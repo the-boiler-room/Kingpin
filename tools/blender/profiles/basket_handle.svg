@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="742" viewBox="0 0 760 742" font-family="Segoe UI, Arial, sans-serif">
+<rect width="100%" height="100%" fill="#fbfaf6"/>
+<line x1="100.0" y1="60.0" x2="100.0" y2="731.5" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="156.0" y1="60.0" x2="156.0" y2="731.5" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="212.0" y1="60.0" x2="212.0" y2="731.5" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="268.0" y1="60.0" x2="268.0" y2="731.5" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="324.0" y1="60.0" x2="324.0" y2="731.5" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="380.0" y1="60.0" x2="380.0" y2="731.5" stroke="#e6e2d8" stroke-width="1.5"/>
+<line x1="436.0" y1="60.0" x2="436.0" y2="731.5" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="492.0" y1="60.0" x2="492.0" y2="731.5" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="548.0" y1="60.0" x2="548.0" y2="731.5" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="604.0" y1="60.0" x2="604.0" y2="731.5" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="100.0" y1="710.5" x2="660.0" y2="710.5" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="100.0" y1="654.5" x2="660.0" y2="654.5" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="100.0" y1="598.5" x2="660.0" y2="598.5" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="100.0" y1="542.5" x2="660.0" y2="542.5" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="100.0" y1="486.5" x2="660.0" y2="486.5" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="100.0" y1="430.5" x2="660.0" y2="430.5" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="100.0" y1="374.5" x2="660.0" y2="374.5" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="100.0" y1="318.5" x2="660.0" y2="318.5" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="100.0" y1="262.5" x2="660.0" y2="262.5" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="100.0" y1="206.5" x2="660.0" y2="206.5" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="100.0" y1="150.5" x2="660.0" y2="150.5" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="100.0" y1="94.5" x2="660.0" y2="94.5" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="100.0" y1="654.5" x2="660.0" y2="654.5" stroke="#777" stroke-width="2"/>
+<rect x="324.0" y="402.5" width="112.0" height="252.0" fill="#888" fill-opacity="0.28" stroke="#555" stroke-width="1"/>
+<line x1="324.0" y1="430.5" x2="436.0" y2="430.5" stroke="#333" stroke-width="1.5"/><text x="439.0" y="434.5" font-size="11" fill="#333">eye 64</text>
+<line x1="100.0" y1="241.5" x2="660.0" y2="241.5" stroke="#a23" stroke-width="1" stroke-dasharray="2,4"/><text x="103.0" y="238.5" font-size="11" fill="#a23">reach 72 + jump 46 = 118</text>
+<path d="M478.00,654.53 L604.00,528.53 L604.00,332.53 L603.77,326.34 L603.09,320.18 L601.95,314.09 L593.72,286.06 L581.96,259.31 L566.88,234.29 L548.70,211.40 L527.75,191.04 L504.36,173.53 L478.92,159.16 L451.84,148.17 L423.59,140.75 L394.61,137.00 L365.39,137.00 L336.41,140.75 L308.16,148.17 L281.08,159.16 L255.64,173.53 L232.25,191.04 L211.30,211.40 L193.12,234.29 L178.04,259.31 L166.28,286.06 L158.05,314.09 L156.91,320.18 L156.23,326.34 L156.00,332.53 L156.00,528.53 L282.00,654.53" fill="none" stroke="#1d4e89" stroke-width="3"/>
+<text x="10" y="20" font-size="15" font-weight="600" fill="#111">Section: basket_handle</text>
+<text x="10" y="38" font-size="12" fill="#444">profile 128 x 148 u (3.05 x 3.52 m)</text>
+<text x="10" y="736" font-size="10" fill="#666">three-centred (basket-handle) arch on vertical walls (Folwell Fig 126c family); proportions INFERRED.</text>
+<rect x="535" y="14" width="14" height="6" fill="#222"/><text x="555" y="20" font-size="10" fill="#333">old 1999 section (dashed)</text>
+<rect x="535" y="27" width="14" height="6" fill="#2a9d3f"/><text x="555" y="33" font-size="10" fill="#333">new: on the old plane</text>
+<rect x="535" y="40" width="14" height="6" fill="#e09b0a"/><text x="555" y="46" font-size="10" fill="#333">new: behind, up to 8 u</text>
+<rect x="535" y="53" width="14" height="6" fill="#d62828"/><text x="555" y="59" font-size="10" fill="#333">RULE BROKEN</text>
+<rect x="535" y="66" width="14" height="6" fill="#1d4e89"/><text x="555" y="72" font-size="10" fill="#333">new: out of reach (free)</text>
+<rect x="535" y="79" width="14" height="6" fill="#8e44ad"/><text x="555" y="85" font-size="10" fill="#333">breaks the rule only for a jump</text>
+<rect x="535" y="92" width="14" height="6" fill="#f2c14e"/><text x="555" y="98" font-size="10" fill="#333">8-unit band behind old walls</text>
+<line x1="10" y1="718" x2="234" y2="718" stroke="#111" stroke-width="2"/>
+<line x1="10" y1="714" x2="10" y2="722" stroke="#111" stroke-width="2"/>
+<line x1="122" y1="714" x2="122" y2="722" stroke="#111" stroke-width="2"/>
+<line x1="234" y1="714" x2="234" y2="722" stroke="#111" stroke-width="2"/>
+<text x="240" y="722" font-size="10" fill="#111">0 - 32 - 64 u  (64 u = 1.52 m)</text>
+</svg>

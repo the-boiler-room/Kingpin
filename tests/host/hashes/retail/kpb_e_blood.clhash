@@ -1,9 +1,0 @@
-clhash 1
-recording sha256=72676459d8495aa9d04868b684864f310f2938fee826463b37ebc7fbecfe42a6
-data pak0.pak sha256=3624ded71d7acf9a6b7670c38e4898d05700b03046d0ea20cc94bc860a49ac43
-reference preset=linux-gcc
-set msec=10
-state frames=80 q=d8c1513a4971e2f4 ev=233927a8e287f3f8 blocks=223cc8282ff9fd75a9b4b1bd92182a143949
-digest frames=822 from=23 refdef=3477b0a308feb0a4 ents=0a6e31ea198c1515 dlights=5600f2c601a1d707 particles=7d0706e3441d644d 2d=153a1760bc6b814e anims=abf4f6401395cfc7
-raw os=linux arch=x86_64 cc=clang ticks=62347c0928303372 calls=17afb5a61439341a
-raw os=linux arch=x86_64 cc=gcc ticks=62347c0928303372 calls=17afb5a61439341a

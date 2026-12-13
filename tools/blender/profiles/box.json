@@ -1,0 +1,29 @@
+{
+ "name": "box",
+ "kind": "box",
+ "params": {
+  "width": 128.0,
+  "height": 96.0
+ },
+ "source": "Brooklyn 10 ft x 6 ft 8 in box sewer (Folwell Fig 134e), KIT-SHEET R1 128 x 96.",
+ "points": [
+  [
+   64.0,
+   0.0
+  ],
+  [
+   64.0,
+   96.0
+  ],
+  [
+   -64.0,
+   96.0
+  ],
+  [
+   -64.0,
+   0.0
+  ]
+ ],
+ "open_at_floor": false,
+ "units": "game units (1 unit = 2.38 cm); points are [y_offset from the centre line, z above the floor]"
+}

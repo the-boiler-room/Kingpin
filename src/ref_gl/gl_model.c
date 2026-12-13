@@ -1,0 +1,2605 @@
+/*
+Copyright (C) 1997-2001 Id Software, Inc.
+Copyright (C) 2026 The kp-refgl contributors
+
+This program is free software; you can redistribute it and/or
+modify it under the terms of the GNU General Public License
+as published by the Free Software Foundation; either version 2
+of the License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  
+
+See the GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program; if not, write to the Free Software
+Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
+
+*/
+// models.c -- model loading and caching
+
+#define R_LOG_AREA	LA_MODEL		// this file's prints are in this log area (R_Printf, gl_local.h)
+#include "gl_local.h"
+#include "gl_prof.h"
+#include "gl_rmodel.h"
+#include "gl_core.h"
+#include "gl_rmgpu.h"
+#include "gl_crash.h"
+
+model_t	*loadmodel;
+int		modfilelen;
+
+void Mod_LoadSpriteModel (model_t *mod, void *buffer);
+void Mod_LoadBrushModel (model_t *mod, void *buffer);
+void Mod_LoadAliasModel (model_t *mod, void *buffer);
+void Mod_LoadAliasModelEx (model_t *mod, void *buffer, byte *gonly, int gonlylen, int gkind);
+model_t *Mod_LoadModel (model_t *mod, qboolean crash);
+
+byte	*mod_novis;
+int		mod_novis_cap;
+
+#define	MAX_MOD_KNOWN	512
+model_t	*mod_known;
+int		mod_numknown;
+int		mod_maxknown;
+
+// the inline * models from the current map are kept seperate
+model_t	*mod_inline;
+int		mod_maxinline;
+
+int		registration_sequence;
+
+static qboolean	mod_is_qbsp;
+
+static void Mod_EnsureVisBuffer (byte **buf, int *cap, int clusters, int leafcount, int fill)
+{
+	int	n = clusters > leafcount ? clusters : leafcount;
+	int	need;
+
+	if (n < 1)
+		n = 1;
+	need = ((n + 31) >> 5) * 4;
+	if (need <= *cap && *buf)
+		return;
+	free (*buf);
+	*buf = (byte *)malloc ((size_t)need);
+	if (!*buf)
+		ri.Sys_Error (ERR_FATAL, "Mod_EnsureVisBuffer: out of memory");
+	memset (*buf, fill, (size_t)need);
+	*cap = need;
+}
+
+/*
+===============
+Mod_PointInLeaf
+===============
+*/
+mleaf_t *Mod_PointInLeaf (vec3_t p, model_t *model)
+{
+	mnode_t		*node;
+	float		d;
+	cplane_t	*plane;
+	
+	if (!model || !model->nodes)
+		ri.Sys_Error (ERR_DROP, "Mod_PointInLeaf: bad model");
+
+	node = model->nodes;
+	while (1)
+	{
+		if (node->contents != -1)
+			return (mleaf_t *)node;
+		plane = node->plane;
+		d = DotProduct (p,plane->normal) - plane->dist;
+		if (d > 0)
+			node = node->children[0];
+		else
+			node = node->children[1];
+	}
+	
+	return NULL;	// never reached
+}
+
+
+/*
+===================
+Mod_DecompressVis
+===================
+*/
+byte *Mod_DecompressVis (byte *in, model_t *model)
+{
+	static byte	*decompressed;
+	static int	decomp_cap;
+	int		c;
+	byte	*out;
+	int		row;
+
+	Mod_EnsureVisBuffer (&decompressed, &decomp_cap, model->vis ? model->vis->numclusters : 1, model->numleafs, 0);
+	row = (model->vis->numclusters+7)>>3;	
+	out = decompressed;
+
+	if (!in)
+	{	// no vis info, so make all visible
+		while (row)
+		{
+			*out++ = 0xff;
+			row--;
+		}
+		return decompressed;		
+	}
+
+	do
+	{
+		if (*in)
+		{
+			*out++ = *in++;
+			continue;
+		}
+	
+		c = in[1];
+		in += 2;
+		while (c)
+		{
+			*out++ = 0;
+			c--;
+		}
+	} while (out - decompressed < row);
+	
+	return decompressed;
+}
+
+/*
+==============
+Mod_ClusterPVS
+==============
+*/
+byte *Mod_ClusterPVS (int cluster, model_t *model)
+{
+	if (cluster == -1 || !model->vis)
+	{
+		Mod_EnsureVisBuffer (&mod_novis, &mod_novis_cap, model && model->vis ? model->vis->numclusters : MAX_MAP_LEAFS, model ? model->numleafs : MAX_MAP_LEAFS, 0xff);
+		return mod_novis;
+	}
+	return Mod_DecompressVis ( (byte *)model->vis + model->vis->bitofs[cluster][DVIS_PVS],
+		model);
+}
+
+
+//===============================================================================
+
+/*
+================
+Mod_Modellist_f
+================
+*/
+void Mod_Modellist_f (void)
+{
+	int		i;
+	model_t	*mod;
+	int		total;
+
+	total = 0;
+	R_Printf (PRINT_ALL,"Loaded models:\n");
+	for (i=0, mod=mod_known ; i < mod_numknown ; i++, mod++)
+	{
+		if (!mod->name[0])
+			continue;
+		R_Printf (PRINT_ALL, "%8i : %s\n",mod->extradatasize, mod->name);
+		total += mod->extradatasize;
+	}
+	R_Printf (PRINT_ALL, "Total resident: %i\n", total);
+}
+
+/*
+===============
+Mod_Init
+===============
+*/
+void Mod_Init (void)
+{
+	free (mod_known);
+	mod_maxknown = (kp_extlimits_world && kp_extlimits_world->value != 0) ? 16384 : MAX_MOD_KNOWN;
+	mod_known = (model_t *)calloc ((size_t)mod_maxknown, sizeof(*mod_known));
+	if (!mod_known)
+		ri.Sys_Error (ERR_FATAL, "Mod_Init: out of memory");
+	mod_numknown = 0;
+	Mod_EnsureVisBuffer (&mod_novis, &mod_novis_cap, MAX_MAP_LEAFS, MAX_MAP_LEAFS, 0xff);
+}
+
+void Mod_Shutdown (void)
+{
+	free (mod_inline);
+	mod_inline = NULL;
+	mod_maxinline = 0;
+	free (mod_known);
+	mod_known = NULL;
+	mod_numknown = 0;
+	mod_maxknown = 0;
+}
+
+
+
+/*
+==================
+Mod_ForName
+
+Loads in a model for the given name
+==================
+*/
+static model_t *Mod_ForName_ (char *name, qboolean crash);
+model_t *Mod_ForName (char *name, qboolean crash)
+{
+	model_t	*m, *r;
+	int		i, known = 0;
+	double	t0;
+
+	if (!Lag_Active () || !name || !name[0] || name[0] == '*')
+		return Mod_ForName_ (name, crash);
+	for (i = 0, m = mod_known; i < mod_numknown; i++, m++)
+		if (m->name[0] && !strcmp (m->name, name))
+		{
+			known = 1;
+			break;
+		}
+	if (known)
+		return Mod_ForName_ (name, crash);
+	t0 = Prof_NowMs ();
+	PROF_BEGIN (PROF_MODLOAD);
+	r = Mod_ForName_ (name, crash);
+	PROF_END (PROF_MODLOAD);
+	PROF_COUNT (PROFC_MODEL_LOADS, 1);
+	Lag_Event ("model", name, Prof_NowMs () - t0);
+	return r;
+}
+
+static model_t *Mod_ForName_ (char *name, qboolean crash)
+{
+	model_t		*model;
+	unsigned	*fileData;
+	int			inlineNum, slot, gltfLen, nameLen;
+
+	if (!name || !name[0])
+		ri.Sys_Error (ERR_DROP, "Mod_ForName: NULL name");
+
+	// "*N" names a submodel of the current world
+	if (name[0] == '*')
+	{
+		inlineNum = atoi (name+1);
+		if (inlineNum < 1 || !r_worldmodel || inlineNum >= r_worldmodel->numsubmodels)
+			ri.Sys_Error (ERR_DROP, "bad inline model number");
+		return &mod_inline[inlineNum];
+	}
+
+	// already loaded
+	for (slot = 0, model = mod_known; slot < mod_numknown; slot++, model++)
+	{
+		if (!model->name[0])
+			continue;
+		if (!strcmp (model->name, name))
+			return model;
+	}
+
+	// take the first empty slot, or grow the list by one
+	for (slot = 0, model = mod_known; slot < mod_numknown; slot++, model++)
+	{
+		if (!model->name[0])
+			break;
+	}
+	if (slot == mod_numknown)
+	{
+		if (mod_numknown == mod_maxknown)
+		{
+			for (slot = 1, model = &mod_known[1]; slot < mod_numknown; slot++, model++)
+			{
+				if (model->type != mod_brush && model->registration_sequence != registration_sequence)
+				{
+					Mod_Free (model);
+					break;
+				}
+			}
+			if (slot == mod_numknown)
+				ri.Sys_Error (ERR_DROP, "mod_numknown == MAX_MOD_KNOWN (%d)", mod_maxknown);
+		}
+		else
+			mod_numknown++;
+	}
+	strncpy (model->name, name, sizeof(model->name) - 1);
+	model->name[sizeof(model->name) - 1] = 0;
+
+	CR_Asset (model->name);
+	modfilelen = ri.FS_LoadFile (model->name, (void **)&fileData);
+	if (!fileData)
+	{
+		// a model that exists only as X.glb, X.gltf or X.md3
+		int		repKind = 0;
+		byte	*gltfData = RM_FindReplacementOnly (model->name, &gltfLen, &repKind);
+
+		if (gltfData)
+		{
+			loadmodel = model;
+			modfilelen = gltfLen;
+			Mod_LoadAliasModelEx (model, NULL, gltfData, gltfLen, repKind);		// frees gltfData
+			loadmodel->extradatasize = Hunk_End ();
+			return model;
+		}
+		if (crash)
+			ri.Sys_Error (ERR_DROP, "Mod_NumForName: %s not found", model->name);
+		memset (model->name, 0, sizeof(model->name));
+		return NULL;
+	}
+
+	loadmodel = model;
+
+	// a glTF file named directly
+	nameLen = strlen (model->name);
+	if ((nameLen > 4 && !Q_stricmp (model->name + nameLen - 4, ".glb"))
+		|| (nameLen > 5 && !Q_stricmp (model->name + nameLen - 5, ".gltf")))
+	{
+		Mod_LoadAliasModelEx (model, NULL, (byte *)fileData, modfilelen,
+			!Q_stricmp (model->name + nameLen - 4, ".glb") ? RM_REP_GLB : RM_REP_GLTF);		// frees fileData
+		loadmodel->extradatasize = Hunk_End ();
+		return model;
+	}
+
+	// a Quake III MD3 file named directly (or found by its magic number): an MD3-only model
+	if (modfilelen >= 4 && LittleLong (*(unsigned *)fileData) == IDMD3HEADER)
+	{
+		Mod_LoadAliasModelEx (model, NULL, (byte *)fileData, modfilelen, RM_REP_MD3);		// frees fileData
+		loadmodel->extradatasize = Hunk_End ();
+		return model;
+	}
+
+	// pick the loader from the file's magic number
+	switch (LittleLong (*(unsigned *)fileData))
+	{
+	case IDALIASHEADER:
+	case IDMDXHEADER:
+		Mod_LoadAliasModel (model, fileData);		// starts its own hunk
+		break;
+
+	case IDSPRITEHEADER:
+		loadmodel->extradata = Hunk_Begin (0x10000);
+		Mod_LoadSpriteModel (model, fileData);
+		break;
+
+	case IDBSPHEADER:
+	case IDQBSPHEADER:
+	{
+		int		is_qbsp = (LittleLong(*(unsigned *)fileData) == IDQBSPHEADER);
+		size_t	hsize;
+
+		if (is_qbsp && !(kp_extlimits_world && kp_extlimits_world->value != 0))
+		{
+			ri.FS_FreeFile (fileData);
+			ri.Sys_Error (ERR_DROP, "Mod_NumForName: %s uses QBSP extended format (enable kp_extlimits_world 1)", model->name);
+		}
+		hsize = (size_t)modfilelen * 8 + (32 << 20);
+		if (hsize < 0x1000000)
+			hsize = 0x1000000;
+		if (hsize > (512u << 20))
+			hsize = (512u << 20);
+		loadmodel->extradata = Hunk_Begin ((int)hsize);
+		Mod_LoadBrushModel (model, fileData);
+		break;
+	}
+
+	default:
+		ri.Sys_Error (ERR_DROP, "Mod_NumForName: unknown fileid for %s", model->name);
+		break;
+	}
+
+	loadmodel->extradatasize = Hunk_End ();
+
+	ri.FS_FreeFile (fileData);
+
+	return model;
+}
+
+/*
+===============================================================================
+
+					BRUSHMODEL LOADING
+
+===============================================================================
+*/
+
+byte	*mod_base;
+
+
+/*
+=================
+Mod_LoadLighting
+=================
+*/
+void Mod_LoadLighting (lump_t *l)
+{
+	if (!l->filelen)
+	{
+		loadmodel->lightdata = NULL;
+		loadmodel->orig_lightdata = NULL;
+		return;
+	}
+	loadmodel->lightdata = Hunk_Alloc ( l->filelen);	
+	memcpy (loadmodel->lightdata, mod_base + l->fileofs, l->filelen);
+	loadmodel->orig_lightdata = Hunk_Alloc ( l->filelen);
+	memcpy (loadmodel->orig_lightdata, loadmodel->lightdata, l->filelen);
+}
+
+
+/*
+=================
+Mod_LoadVisibility
+=================
+*/
+void Mod_LoadVisibility (lump_t *l)
+{
+	int		i;
+
+	if (!l->filelen)
+	{
+		loadmodel->vis = NULL;
+		return;
+	}
+	loadmodel->vis = Hunk_Alloc ( l->filelen);	
+	memcpy (loadmodel->vis, mod_base + l->fileofs, l->filelen);
+
+	loadmodel->vis->numclusters = LittleLong (loadmodel->vis->numclusters);
+	for (i=0 ; i<loadmodel->vis->numclusters ; i++)
+	{
+		loadmodel->vis->bitofs[i][0] = LittleLong (loadmodel->vis->bitofs[i][0]);
+		loadmodel->vis->bitofs[i][1] = LittleLong (loadmodel->vis->bitofs[i][1]);
+	}
+}
+
+
+/*
+=================
+Mod_LoadVertexes
+=================
+*/
+void Mod_LoadVertexes (lump_t *l)
+{
+	dvertex_t	*in;
+	mvertex_t	*out;
+	int			i, count;
+
+	in = (void *)(mod_base + l->fileofs);
+	if (l->filelen % sizeof(*in))
+		ri.Sys_Error (ERR_DROP, "MOD_LoadBmodel: funny lump size in %s",loadmodel->name);
+	count = l->filelen / sizeof(*in);
+	out = Hunk_Alloc ( count*sizeof(*out));	
+
+	loadmodel->vertexes = out;
+	loadmodel->numvertexes = count;
+
+	for ( i=0 ; i<count ; i++, in++, out++)
+	{
+		out->position[0] = LittleFloat (in->point[0]);
+		out->position[1] = LittleFloat (in->point[1]);
+		out->position[2] = LittleFloat (in->point[2]);
+	}
+}
+
+/*
+=================
+RadiusFromBounds
+=================
+*/
+float RadiusFromBounds (vec3_t mins, vec3_t maxs)
+{
+	int		i;
+	vec3_t	corner;
+
+	for (i=0 ; i<3 ; i++)
+	{
+		corner[i] = fabs(mins[i]) > fabs(maxs[i]) ? fabs(mins[i]) : fabs(maxs[i]);
+	}
+
+	return VectorLength (corner);
+}
+
+
+/*
+=================
+Mod_LoadSubmodels
+=================
+*/
+void Mod_LoadSubmodels (lump_t *l)
+{
+	dmodel_t	*in;
+	mmodel_t	*out;
+	int			i, j, count;
+
+	in = (void *)(mod_base + l->fileofs);
+	if (l->filelen % sizeof(*in))
+		ri.Sys_Error (ERR_DROP, "MOD_LoadBmodel: funny lump size in %s",loadmodel->name);
+	count = l->filelen / sizeof(*in);
+	out = Hunk_Alloc ( count*sizeof(*out));	
+
+	loadmodel->submodels = out;
+	loadmodel->numsubmodels = count;
+
+	for ( i=0 ; i<count ; i++, in++, out++)
+	{
+		for (j=0 ; j<3 ; j++)
+		{	// spread the mins / maxs by a pixel
+			out->mins[j] = LittleFloat (in->mins[j]) - 1;
+			out->maxs[j] = LittleFloat (in->maxs[j]) + 1;
+			out->origin[j] = LittleFloat (in->origin[j]);
+		}
+		out->radius = RadiusFromBounds (out->mins, out->maxs);
+		out->headnode = LittleLong (in->headnode);
+		out->firstface = LittleLong (in->firstface);
+		out->numfaces = LittleLong (in->numfaces);
+	}
+}
+
+/*
+=================
+Mod_LoadEdges
+=================
+*/
+void Mod_LoadEdges (lump_t *l)
+{
+	medge_t *out;
+	int 	i, count;
+
+	if (mod_is_qbsp)
+	{
+		dedge_q_t *in = (void *)(mod_base + l->fileofs);
+
+		if (l->filelen % sizeof(*in))
+			ri.Sys_Error (ERR_DROP, "MOD_LoadBmodel: funny lump size in %s",loadmodel->name);
+		count = l->filelen / sizeof(*in);
+		out = Hunk_Alloc ( (count + 1) * sizeof(*out));
+
+		loadmodel->edges = out;
+		loadmodel->numedges = count;
+
+		for ( i=0 ; i<count ; i++, in++, out++)
+		{
+			out->v[0] = (unsigned int)LittleLong(in->v[0]);
+			out->v[1] = (unsigned int)LittleLong(in->v[1]);
+		}
+	}
+	else
+	{
+		dedge_t *in = (void *)(mod_base + l->fileofs);
+
+		if (l->filelen % sizeof(*in))
+			ri.Sys_Error (ERR_DROP, "MOD_LoadBmodel: funny lump size in %s",loadmodel->name);
+		count = l->filelen / sizeof(*in);
+		out = Hunk_Alloc ( (count + 1) * sizeof(*out));
+
+		loadmodel->edges = out;
+		loadmodel->numedges = count;
+
+		for ( i=0 ; i<count ; i++, in++, out++)
+		{
+			out->v[0] = (unsigned short)LittleShort(in->v[0]);
+			out->v[1] = (unsigned short)LittleShort(in->v[1]);
+		}
+	}
+}
+
+/*
+=================
+Mod_LoadTexinfo
+=================
+*/
+// set while a wall texture is loaded: the image gets a specular alpha channel (read by the image upload)
+int		tex_spec_alpha;
+
+// gl_test_specular 1: the textures (matched anywhere in the name) that get the specular flag
+static const char	*spec_alpha_names[] =
+{
+	"bricks/b_sr_v26",
+	"bricks/b_sr_v27",
+	"bricks/b_sr_v30",
+	"bricks/b_sr_v31",
+	"floors/dr_sr_v1",
+	"props/w_sr_m6d",
+	"props/w_sr_m6e",
+	"pvglass/pv_g10",
+	"wood/wd_st_m3",
+};
+
+// the specular flag (0x400) that gl_test_specular adds to a texture
+static int Mod_TestSpecular (int surfFlags, const char *textureName)
+{
+	int		testLevel, nameNum, notChosen;
+
+	testLevel = (int)gl_test_specular->value;
+	if (!testLevel)
+		return surfFlags;
+
+	if (testLevel == 1)
+	{
+		for (nameNum = 0; nameNum < sizeof(spec_alpha_names) / sizeof(spec_alpha_names[0]); nameNum++)
+		{
+			if (strstr (textureName, spec_alpha_names[nameNum]))
+			{
+				surfFlags |= SURF_SPECULAR;
+				break;
+			}
+		}
+		return surfFlags;
+	}
+
+	notChosen = 0;
+	if (surfFlags & SURF_METAL)
+	{
+		if (surfFlags & 0x103c)
+			notChosen = 1;
+		else
+			surfFlags |= SURF_SPECULAR;
+	}
+	else
+	{
+		if ((surfFlags & 0x103c) || (gl_test_specular->value != 3.0f && !strstr (textureName, "metals/")))
+			notChosen = 1;
+		else
+			surfFlags |= SURF_SPECULAR;
+	}
+
+	// level 4 and up also takes most of the rest
+	if (notChosen && testLevel >= 4 && !(surfFlags & 0x100c))
+		surfFlags |= SURF_SPECULAR;
+
+	return surfFlags;
+}
+
+int Mod_LoadTexinfo (lump_t *lump)
+{
+	texinfo_t	*src;
+	mtexinfo_t	*dst, *frame;
+	int			texNum, component, count;
+	char		imageName[MAX_QPATH];
+	int			nextIndex;
+	rm_wmat_t	*material;
+
+	src = (void *)(mod_base + lump->fileofs);
+	if (lump->filelen % sizeof(*src))
+		ri.Sys_Error (ERR_DROP, "MOD_LoadBmodel: funny lump size in %s",loadmodel->name);
+	count = lump->filelen / sizeof(*src);
+	dst = Hunk_Alloc (count*sizeof(*dst));
+
+	loadmodel->texinfo = dst;
+	loadmodel->numtexinfo = count;
+
+	for (texNum = 0; texNum < count; texNum++, src++, dst++)
+	{
+		// both texture axes, each with its offset
+		for (component = 0; component < 8; component++)
+			dst->vecs[0][component] = LittleFloat (src->vecs[0][component]);
+
+		dst->flags = LittleLong (src->flags);
+		nextIndex = LittleLong (src->nexttexinfo);
+		if (nextIndex > 0)
+			dst->next = loadmodel->texinfo + nextIndex;
+
+		Com_sprintf (imageName, sizeof(imageName), "textures/%s.tga", src->texture);
+
+		// wire fences are drawn with the translucent surfaces
+		if (dst->flags & SURF_ALPHA)
+			dst->flags |= SURF_TRANS33;
+
+		dst->flags = Mod_TestSpecular (dst->flags, src->texture);
+
+		if (!(dst->flags & 0x100c))
+			tex_spec_alpha = 1;
+		if (dst->flags & SURF_ALPHA)
+			dst->image = GL_FindImage (imageName, IT_ALPHA_WALL);
+		else
+			dst->image = GL_FindImage (imageName, it_wall);
+		tex_spec_alpha = 0;
+		if (!dst->image)
+		{
+			R_Printf (PRINT_ALL, "Couldn't load %s\n", imageName);
+			dst->image = r_notexture;
+		}
+
+		// the material: derived from the flags, then the texture's own .props
+		material = (rm_wmat_t *)Hunk_Alloc (sizeof(*material));
+		dst->wmat = material;
+		if (RM_WorldMat (material, dst->flags, (const rm_propset_t *)dst->image->props) && material->differs)
+			R_Printf (PRINT_ALL, "%s: material from its .props (differs %x)\n", imageName, material->differs);
+		if (material->env == 2)
+		{
+			material->env_image = GL_FindImage (material->env_path, it_skin);
+			if (!material->env_image || material->env_image == r_notexture)
+			{
+				R_Printf (PRINT_ALL, "%s: env %s: no such image (the engine's reflection map is used)\n", imageName, material->env_path);
+				material->env_image = NULL;
+				material->env = 1;
+			}
+		}
+	}
+
+	// the length of each texture animation chain
+	for (texNum = 0; texNum < count; texNum++)
+	{
+		dst = &loadmodel->texinfo[texNum];
+		dst->numframes = 1;
+		for (frame = dst->next; frame && frame != dst; frame = frame->next)
+			dst->numframes++;
+	}
+
+	return 0;
+}
+
+/*
+================
+CalcSurfaceExtents
+
+Fills in s->texturemins[] and s->extents[]
+================
+*/
+void CalcSurfaceExtents (msurface_t *s)
+{
+	float	mins[2], maxs[2], val;
+	int		i,j, e;
+	mvertex_t	*v;
+	mtexinfo_t	*tex;
+	int		bmins[2], bmaxs[2];
+
+	mins[0] = mins[1] = 999999;
+	maxs[0] = maxs[1] = -99999;
+
+	tex = s->texinfo;
+	
+	for (i=0 ; i<s->numedges ; i++)
+	{
+		e = loadmodel->surfedges[s->firstedge+i];
+		if (e >= 0)
+			v = &loadmodel->vertexes[loadmodel->edges[e].v[0]];
+		else
+			v = &loadmodel->vertexes[loadmodel->edges[-e].v[1]];
+		
+		for (j=0 ; j<2 ; j++)
+		{
+			val = v->position[0] * tex->vecs[j][0] + 
+				v->position[1] * tex->vecs[j][1] +
+				v->position[2] * tex->vecs[j][2] +
+				tex->vecs[j][3];
+			if (val < mins[j])
+				mins[j] = val;
+			if (val > maxs[j])
+				maxs[j] = val;
+		}
+	}
+
+	for (i=0 ; i<2 ; i++)
+	{	
+		bmins[i] = floor(mins[i]/16);
+		bmaxs[i] = ceil(maxs[i]/16);
+
+		s->texturemins[i] = bmins[i] * 16;
+		s->extents[i] = (bmaxs[i] - bmins[i]) * 16;
+
+//		if ( !(tex->flags & TEX_SPECIAL) && s->extents[i] > 512 /* 256 */ )
+//			ri.Sys_Error (ERR_DROP, "Bad surface extents");
+	}
+}
+
+
+void GL_BuildPolygonFromSurface(msurface_t *fa);
+void GL_CreateSurfaceLightmap (msurface_t *surf);
+void GL_EndBuildingLightmaps (void);
+void GL_BeginBuildingLightmaps (model_t *m);
+
+/*
+=================
+Mod_LoadFaces
+=================
+*/
+void Mod_LoadFaces (lump_t *lump)
+{
+	msurface_t	*dst;
+	int			count, faceNum;
+	int			styleNum, axis, lightOffset;
+	int			planeIndex, backSide;
+	int			texinfoIndex;
+	size_t		rec_size = mod_is_qbsp ? sizeof(dface_q_t) : sizeof(dface_t);
+
+	if (lump->filelen % rec_size)
+		ri.Sys_Error (ERR_DROP, "MOD_LoadBmodel: funny lump size in %s",loadmodel->name);
+	count = lump->filelen / (int)rec_size;
+
+	// with a map overlay the array has room for its surfaces after the faces
+	dst = OVL_SurfaceArray (loadmodel, count);
+	if (!dst)
+		dst = Hunk_Alloc (count*sizeof(*dst));
+
+	loadmodel->surfaces = dst;
+	loadmodel->numsurfaces = count;
+
+	currentmodel = loadmodel;
+
+	GL_BeginBuildingLightmaps (loadmodel);
+
+	if (mod_is_qbsp)
+	{
+		dface_q_t *src = (void *)(mod_base + lump->fileofs);
+
+		for (faceNum = 0; faceNum < count; faceNum++, src++, dst++)
+		{
+			dst->firstedge = LittleLong(src->firstedge);
+			dst->numedges = LittleLong(src->numedges);
+			dst->flags = 0;
+
+			planeIndex = LittleLong(src->planenum);
+			backSide = LittleLong(src->side);
+			if (backSide)
+				dst->flags |= SURF_PLANEBACK;
+
+			dst->plane = loadmodel->planes + planeIndex;
+
+			texinfoIndex = LittleLong (src->texinfo);
+			if (texinfoIndex < 0 || texinfoIndex >= loadmodel->numtexinfo)
+				ri.Sys_Error (ERR_DROP, "MOD_LoadBmodel: bad texinfo number");
+			dst->texinfo = loadmodel->texinfo + texinfoIndex;
+
+			CalcSurfaceExtents (dst);
+
+			for (styleNum = 0; styleNum < MAXLIGHTMAPS; styleNum++)
+				dst->styles[styleNum] = src->styles[styleNum];
+			lightOffset = LittleLong(src->lightofs);
+			if (lightOffset == -1)
+			{
+				dst->samples = NULL;
+				dst->orig_samples = NULL;
+			}
+			else
+			{
+				dst->samples = loadmodel->lightdata + lightOffset;
+				dst->orig_samples = loadmodel->orig_lightdata ? (loadmodel->orig_lightdata + lightOffset) : NULL;
+			}
+
+			if (dst->texinfo->flags & SURF_WARP)
+			{
+				dst->flags |= SURF_DRAWTURB;
+				for (axis = 0; axis < 2; axis++)
+				{
+					dst->extents[axis] = 16384;
+					dst->texturemins[axis] = -8192;
+				}
+				GL_SubdivideSurface (dst);
+			}
+
+			if (R_SurfaceIsLit (dst))
+				GL_CreateSurfaceLightmap (dst);
+
+			if (!(dst->texinfo->flags & SURF_WARP))
+				GL_BuildPolygonFromSurface (dst);
+		}
+	}
+	else
+	{
+		dface_t *src = (void *)(mod_base + lump->fileofs);
+
+		for (faceNum = 0; faceNum < count; faceNum++, src++, dst++)
+		{
+			dst->firstedge = LittleLong(src->firstedge);
+			dst->numedges = LittleShort(src->numedges);
+			dst->flags = 0;
+
+			planeIndex = (unsigned short)LittleShort(src->planenum);
+			backSide = LittleShort(src->side);
+			if (backSide)
+				dst->flags |= SURF_PLANEBACK;
+
+			dst->plane = loadmodel->planes + planeIndex;
+
+			texinfoIndex = LittleShort (src->texinfo);
+			if (texinfoIndex < 0 || texinfoIndex >= loadmodel->numtexinfo)
+				ri.Sys_Error (ERR_DROP, "MOD_LoadBmodel: bad texinfo number");
+			dst->texinfo = loadmodel->texinfo + texinfoIndex;
+
+			CalcSurfaceExtents (dst);
+
+			// light styles and the lightmap samples
+			for (styleNum = 0; styleNum < MAXLIGHTMAPS; styleNum++)
+				dst->styles[styleNum] = src->styles[styleNum];
+			lightOffset = LittleLong(src->lightofs);
+			if (lightOffset == -1)
+			{
+				dst->samples = NULL;
+				dst->orig_samples = NULL;
+			}
+			else
+			{
+				dst->samples = loadmodel->lightdata + lightOffset;
+				dst->orig_samples = loadmodel->orig_lightdata ? (loadmodel->orig_lightdata + lightOffset) : NULL;
+			}
+
+			// warped surfaces are cut into small polygons and have no lightmap extents
+			if (dst->texinfo->flags & SURF_WARP)
+			{
+				dst->flags |= SURF_DRAWTURB;
+				for (axis = 0; axis < 2; axis++)
+				{
+					dst->extents[axis] = 16384;
+					dst->texturemins[axis] = -8192;
+				}
+				GL_SubdivideSurface (dst);
+			}
+
+			// the lightmap and the polygon
+			if (R_SurfaceIsLit (dst))
+				GL_CreateSurfaceLightmap (dst);
+
+			if (!(dst->texinfo->flags & SURF_WARP))
+				GL_BuildPolygonFromSurface (dst);
+		}
+	}
+
+	// the map overlay's triangles become world surfaces too
+	OVL_BuildSurfaces (loadmodel, count);
+
+	GL_EndBuildingLightmaps ();
+}
+
+
+/*
+=================
+Mod_SetParent
+=================
+*/
+void Mod_SetParent (mnode_t *node, mnode_t *parent)
+{
+	node->parent = parent;
+	if (node->contents != -1)
+		return;
+	Mod_SetParent (node->children[0], node);
+	Mod_SetParent (node->children[1], node);
+}
+
+/*
+=================
+Mod_LoadNodes
+=================
+*/
+void Mod_LoadNodes (lump_t *l)
+{
+	int			i, j, count, p;
+	mnode_t 	*out;
+
+	if (mod_is_qbsp)
+	{
+		dnode_q_t *in = (void *)(mod_base + l->fileofs);
+
+		if (l->filelen % sizeof(*in))
+			ri.Sys_Error (ERR_DROP, "MOD_LoadBmodel: funny lump size in %s",loadmodel->name);
+		count = l->filelen / sizeof(*in);
+		out = Hunk_Alloc ( count*sizeof(*out));
+
+		loadmodel->nodes = out;
+		loadmodel->numnodes = count;
+
+		for ( i=0 ; i<count ; i++, in++, out++)
+		{
+			for (j=0 ; j<3 ; j++)
+			{
+				out->minmaxs[j] = LittleFloat (in->mins[j]);
+				out->minmaxs[3+j] = LittleFloat (in->maxs[j]);
+			}
+
+			p = LittleLong(in->planenum);
+			out->plane = loadmodel->planes + p;
+
+			out->firstsurface = (unsigned int)LittleLong (in->firstface);
+			out->numsurfaces = (unsigned int)LittleLong (in->numfaces);
+			out->contents = -1;
+
+			for (j=0 ; j<2 ; j++)
+			{
+				p = LittleLong (in->children[j]);
+				if (p >= 0)
+					out->children[j] = loadmodel->nodes + p;
+				else
+					out->children[j] = (mnode_t *)(loadmodel->leafs + (-1 - p));
+			}
+		}
+	}
+	else
+	{
+		dnode_t *in = (void *)(mod_base + l->fileofs);
+
+		if (l->filelen % sizeof(*in))
+			ri.Sys_Error (ERR_DROP, "MOD_LoadBmodel: funny lump size in %s",loadmodel->name);
+		count = l->filelen / sizeof(*in);
+		out = Hunk_Alloc ( count*sizeof(*out));
+
+		loadmodel->nodes = out;
+		loadmodel->numnodes = count;
+
+		for ( i=0 ; i<count ; i++, in++, out++)
+		{
+			for (j=0 ; j<3 ; j++)
+			{
+				out->minmaxs[j] = LittleShort (in->mins[j]);
+				out->minmaxs[3+j] = LittleShort (in->maxs[j]);
+			}
+
+			p = LittleLong(in->planenum);
+			out->plane = loadmodel->planes + p;
+
+			out->firstsurface = (unsigned short)LittleShort (in->firstface);
+			out->numsurfaces = (unsigned short)LittleShort (in->numfaces);
+			out->contents = -1;	// differentiate from leafs
+
+			for (j=0 ; j<2 ; j++)
+			{
+				p = LittleLong (in->children[j]);
+				if (p >= 0)
+					out->children[j] = loadmodel->nodes + p;
+				else
+					out->children[j] = (mnode_t *)(loadmodel->leafs + (-1 - p));
+			}
+		}
+	}
+
+	Mod_SetParent (loadmodel->nodes, NULL);	// sets nodes and leafs
+}
+
+/*
+=================
+Mod_LoadLeafs
+=================
+*/
+void Mod_LoadLeafs (lump_t *lump)
+{
+	mleaf_t 	*dst;
+	int			leafNum, axis, count, p;
+
+	if (mod_is_qbsp)
+	{
+		dleaf_q_t *src = (void *)(mod_base + lump->fileofs);
+
+		if (lump->filelen % sizeof(*src))
+			ri.Sys_Error (ERR_DROP, "MOD_LoadBmodel: funny lump size in %s",loadmodel->name);
+		count = lump->filelen / sizeof(*src);
+		dst = Hunk_Alloc ( count*sizeof(*dst));
+
+		loadmodel->leafs = dst;
+		loadmodel->numleafs = count;
+
+		for (leafNum = 0; leafNum < count; leafNum++, src++, dst++)
+		{
+			for (axis = 0; axis < 3; axis++)
+			{
+				dst->minmaxs[axis] = LittleFloat (src->mins[axis]);
+				dst->minmaxs[3+axis] = LittleFloat (src->maxs[axis]);
+			}
+
+			p = LittleLong(src->contents);
+			dst->contents = p;
+
+			dst->cluster = LittleLong(src->cluster);
+			dst->area = LittleLong(src->area);
+
+			dst->firstmarksurface = loadmodel->marksurfaces +
+				(unsigned int)LittleLong(src->firstleafface);
+			dst->nummarksurfaces = (unsigned int)LittleLong(src->numleaffaces);
+		}
+	}
+	else
+	{
+		dleaf_t *src = (void *)(mod_base + lump->fileofs);
+
+		if (lump->filelen % sizeof(*src))
+			ri.Sys_Error (ERR_DROP, "MOD_LoadBmodel: funny lump size in %s",loadmodel->name);
+		count = lump->filelen / sizeof(*src);
+		dst = Hunk_Alloc ( count*sizeof(*dst));
+
+		loadmodel->leafs = dst;
+		loadmodel->numleafs = count;
+
+		for (leafNum = 0; leafNum < count; leafNum++, src++, dst++)
+		{
+			for (axis = 0; axis < 3; axis++)
+			{
+				dst->minmaxs[axis] = LittleShort (src->mins[axis]);
+				dst->minmaxs[3+axis] = LittleShort (src->maxs[axis]);
+			}
+
+			dst->contents = LittleLong(src->contents);
+
+			dst->cluster = LittleShort(src->cluster);
+			dst->area = LittleShort(src->area);
+
+			dst->firstmarksurface = loadmodel->marksurfaces +
+				(unsigned short)LittleShort(src->firstleafface);
+			dst->nummarksurfaces = (unsigned short)LittleShort(src->numleaffaces);
+		}
+	}
+}
+
+static void Mod_BuildClusterLeafIndex (model_t *mod)
+{
+	int		i, c, nclust, total = 0;
+	int		*counts, *cursor;
+
+	mod->num_vis_clusters = 0;
+	mod->cluster_leaf_offsets = NULL;
+	mod->cluster_leafs = NULL;
+	if (!mod->vis || mod->vis->numclusters <= 0 || mod->numleafs <= 0)
+		return;
+
+	nclust = mod->vis->numclusters;
+	counts = (int *)calloc ((size_t)nclust, sizeof(int));
+	if (!counts)
+		return;
+
+	for (i = 0; i < mod->numleafs; i++)
+	{
+		c = mod->leafs[i].cluster;
+		if (c >= 0 && c < nclust)
+		{
+			counts[c]++;
+			total++;
+		}
+	}
+
+	mod->cluster_leaf_offsets = (int *)Hunk_Alloc ((size_t)(nclust + 1) * sizeof(int));
+	mod->cluster_leafs = (int *)Hunk_Alloc ((size_t)(total > 0 ? total : 1) * sizeof(int));
+	cursor = (int *)calloc ((size_t)nclust, sizeof(int));
+	if (!cursor)
+	{
+		free (counts);
+		mod->cluster_leaf_offsets = NULL;
+		mod->cluster_leafs = NULL;
+		return;
+	}
+
+	mod->cluster_leaf_offsets[0] = 0;
+	for (c = 0; c < nclust; c++)
+	{
+		mod->cluster_leaf_offsets[c + 1] = mod->cluster_leaf_offsets[c] + counts[c];
+		cursor[c] = mod->cluster_leaf_offsets[c];
+	}
+
+	for (i = 0; i < mod->numleafs; i++)
+	{
+		c = mod->leafs[i].cluster;
+		if (c >= 0 && c < nclust)
+			mod->cluster_leafs[cursor[c]++] = i;
+	}
+
+	mod->num_vis_clusters = nclust;
+	free (cursor);
+	free (counts);
+}
+
+/*
+=================
+Mod_LoadMarksurfaces
+=================
+*/
+void Mod_LoadMarksurfaces (lump_t *l)
+{	
+	int		i, count;
+	unsigned int j;
+	msurface_t **out;
+
+	if (mod_is_qbsp)
+	{
+		unsigned int *in = (void *)(mod_base + l->fileofs);
+
+		if (l->filelen % sizeof(*in))
+			ri.Sys_Error (ERR_DROP, "MOD_LoadBmodel: funny lump size in %s",loadmodel->name);
+		count = l->filelen / sizeof(*in);
+		out = Hunk_Alloc ( count*sizeof(*out));
+
+		loadmodel->marksurfaces = out;
+		loadmodel->nummarksurfaces = count;
+
+		for ( i=0 ; i<count ; i++)
+		{
+			j = (unsigned int)LittleLong(in[i]);
+			if (j >= (unsigned int)loadmodel->numsurfaces)
+				ri.Sys_Error (ERR_DROP, "Mod_ParseMarksurfaces: bad surface number");
+			out[i] = loadmodel->surfaces + j;
+		}
+	}
+	else
+	{
+		unsigned short *in = (void *)(mod_base + l->fileofs);
+
+		if (l->filelen % sizeof(*in))
+			ri.Sys_Error (ERR_DROP, "MOD_LoadBmodel: funny lump size in %s",loadmodel->name);
+		count = l->filelen / sizeof(*in);
+		out = Hunk_Alloc ( count*sizeof(*out));
+
+		loadmodel->marksurfaces = out;
+		loadmodel->nummarksurfaces = count;
+
+		for ( i=0 ; i<count ; i++)
+		{
+			j = (unsigned short)LittleShort(in[i]);
+			if (j >= (unsigned int)loadmodel->numsurfaces)
+				ri.Sys_Error (ERR_DROP, "Mod_ParseMarksurfaces: bad surface number");
+			out[i] = loadmodel->surfaces + j;
+		}
+	}
+}
+
+/*
+=================
+Mod_LoadSurfedges
+=================
+*/
+void Mod_LoadSurfedges (lump_t *l)
+{	
+	int		i, count;
+	int		*in, *out;
+	int		limit = (kp_extlimits_world && kp_extlimits_world->value != 0) ? KPX_MAX_MAP_LUMP_ELEMS : MAX_MAP_SURFEDGES;
+	
+	in = (void *)(mod_base + l->fileofs);
+	if (l->filelen % sizeof(*in))
+		ri.Sys_Error (ERR_DROP, "MOD_LoadBmodel: funny lump size in %s",loadmodel->name);
+	count = l->filelen / sizeof(*in);
+	if (count < 1 || count >= limit)
+		ri.Sys_Error (ERR_DROP, "MOD_LoadBmodel: bad surfedges count in %s: %i",
+		loadmodel->name, count);
+
+	out = Hunk_Alloc ( count*sizeof(*out));	
+
+	loadmodel->surfedges = out;
+	loadmodel->numsurfedges = count;
+
+	for ( i=0 ; i<count ; i++)
+		out[i] = LittleLong (in[i]);
+}
+
+
+/*
+=================
+Mod_LoadPlanes
+=================
+*/
+void Mod_LoadPlanes (lump_t *l)
+{
+	int			i, j;
+	cplane_t	*out;
+	dplane_t 	*in;
+	int			count;
+	int			bits;
+	
+	in = (void *)(mod_base + l->fileofs);
+	if (l->filelen % sizeof(*in))
+		ri.Sys_Error (ERR_DROP, "MOD_LoadBmodel: funny lump size in %s",loadmodel->name);
+	count = l->filelen / sizeof(*in);
+	out = Hunk_Alloc ( count*2*sizeof(*out));	
+	
+	loadmodel->planes = out;
+	loadmodel->numplanes = count;
+
+	for ( i=0 ; i<count ; i++, in++, out++)
+	{
+		bits = 0;
+		for (j=0 ; j<3 ; j++)
+		{
+			out->normal[j] = LittleFloat (in->normal[j]);
+			if (out->normal[j] < 0)
+				bits |= 1<<j;
+		}
+
+		out->dist = LittleFloat (in->dist);
+		out->type = LittleLong (in->type);
+		out->signbits = bits;
+	}
+}
+
+
+/*
+=================
+Mod_LoadBrushModel
+=================
+*/
+void Mod_LoadBrushModel (model_t *mod, void *buffer)
+{
+	int			version, word, subNum;
+	dheader_t	*header;
+	mmodel_t	*submodel;
+
+	loadmodel->type = mod_brush;
+	if (loadmodel != &mod_known[0])
+		ri.Sys_Error (ERR_DROP, "Loaded a brush model after the world");
+
+	if (modfilelen < (int)sizeof(dheader_t))
+		ri.Sys_Error (ERR_DROP, "Mod_LoadBrushModel: %s is truncated", mod->name);
+
+	header = (dheader_t *)buffer;
+
+	mod_is_qbsp = (LittleLong (header->ident) == IDQBSPHEADER);
+	if (mod_is_qbsp && !(kp_extlimits_world && kp_extlimits_world->value != 0))
+		ri.Sys_Error (ERR_DROP, "Mod_LoadBrushModel: %s uses QBSP extended format (enable kp_extlimits_world 1)", mod->name);
+	if (!mod_is_qbsp && LittleLong (header->ident) != IDBSPHEADER)
+		ri.Sys_Error (ERR_DROP, "Mod_LoadBrushModel: %s has unknown ident", mod->name);
+
+	version = LittleLong (header->version);
+	if (version != BSPVERSION)
+		ri.Sys_Error (ERR_DROP, "Mod_LoadBrushModel: %s has wrong version number (%i should be %i)", mod->name, version, BSPVERSION);
+
+	// the map overlay (maps/NAME.overlay.glb), checked against this file
+	OVL_Begin (mod, (const byte *)buffer, modfilelen);
+
+	// the header to native byte order
+	mod_base = (byte *)header;
+
+	for (word = 0; word < sizeof(dheader_t)/4; word++)
+		((int *)header)[word] = LittleLong (((int *)header)[word]);
+
+	// the lumps, each after the ones it refers to
+
+	for (word = 0; word < HEADER_LUMPS; word++)
+	{
+		if (word == LUMP_POP)
+			continue;
+		if (header->lumps[word].fileofs < 0 || header->lumps[word].filelen < 0 ||
+			header->lumps[word].fileofs + header->lumps[word].filelen > modfilelen)
+			ri.Sys_Error (ERR_DROP, "Mod_LoadBrushModel: %s lump %d is out of bounds", mod->name, word);
+	}
+	Mod_LoadVertexes (&header->lumps[LUMP_VERTEXES]);
+	Mod_LoadEdges (&header->lumps[LUMP_EDGES]);
+	Mod_LoadSurfedges (&header->lumps[LUMP_SURFEDGES]);
+	Mod_LoadLighting (&header->lumps[LUMP_LIGHTING]);
+	Mod_LoadPlanes (&header->lumps[LUMP_PLANES]);
+	Mod_LoadTexinfo (&header->lumps[LUMP_TEXINFO]);
+	Mod_LoadFaces (&header->lumps[LUMP_FACES]);
+	Mod_LoadMarksurfaces (&header->lumps[LUMP_LEAFFACES]);
+	Mod_LoadVisibility (&header->lumps[LUMP_VISIBILITY]);
+	Mod_LoadLeafs (&header->lumps[LUMP_LEAFS]);
+	Mod_LoadNodes (&header->lumps[LUMP_NODES]);
+	Mod_BuildClusterLeafIndex (loadmodel);
+	Mod_LoadSubmodels (&header->lumps[LUMP_MODELS]);
+	mod->numframes = 2;		// regular and alternate animation
+
+	free (mod_inline);
+	mod_maxinline = mod->numsubmodels > 0 ? mod->numsubmodels : 1;
+	mod_inline = (model_t *)calloc ((size_t)mod_maxinline, sizeof(*mod_inline));
+	if (!mod_inline)
+		ri.Sys_Error (ERR_FATAL, "Mod_LoadBrushModel: out of memory");
+
+	// each submodel becomes an inline model sharing the world's data
+	for (subNum = 0; subNum < mod->numsubmodels; subNum++)
+	{
+		model_t	*inlineModel;
+
+		submodel = &mod->submodels[subNum];
+		inlineModel = &mod_inline[subNum];
+
+		*inlineModel = *loadmodel;
+
+		inlineModel->firstmodelsurface = submodel->firstface;
+		inlineModel->nummodelsurfaces = submodel->numfaces;
+		inlineModel->firstnode = submodel->headnode;
+		if (inlineModel->firstnode >= loadmodel->numnodes)
+			ri.Sys_Error (ERR_DROP, "Inline model %i has bad firstnode", subNum);
+
+		VectorCopy (submodel->maxs, inlineModel->maxs);
+		VectorCopy (submodel->mins, inlineModel->mins);
+		inlineModel->radius = submodel->radius;
+
+		if (subNum == 0)
+			*loadmodel = *inlineModel;
+
+		inlineModel->numleafs = submodel->visleafs;
+	}
+
+	OVL_Finish (mod);			// the overlay surfaces' leaves
+	LP_LoadMapFile (mod);		// the map's light paint
+	RC_Build (mod);				// chunked static world cache (after submodels, cluster index, and light paint)
+}
+
+/*
+==============================================================================
+
+ALIAS MODELS
+
+==============================================================================
+*/
+
+/*
+=================
+Mod_LoadAliasModel
+
+MD2 (version 8) and Kingpin MDX (version 4, dmdx_t header) files: parsed into the model's rmodel_t (gl_rmload.c) and
+the skins registered. The model's hunk holds only the rmodel_t: the file is parsed once into a malloc'd arena to
+size it (Hunk_End keeps the whole reservation), then again into the hunk.
+=================
+*/
+/*
+=================
+Mod_PropsImages
+
+The images a model's resolved properties name, in the order the loader has always registered them:
+1. a replacement's embedded base-colour images, for the materials that use them as their skin (skin = embedded / PATH) or
+   when the original names no skin at all;
+2. the metallicRoughness images of the materials with specular = 1 (data textures, whatever the skin is);
+3. the model's own skins (the file's skin names; MD2: it_skin, MDX: it_sprite = the derived `skins` upload rule);
+4. skin = PATH: the file, else the embedded image. A material left with no image goes back to skin = engine; when none of the
+   materials that asked for an own skin has one, the console says so once.
+=================
+*/
+static void Mod_PropsReport (const char *msg)
+{
+	R_Printf (PRINT_ALL, "%s\n", msg);
+}
+
+/*
+=================
+Mod_PropsTextures
+
+Layer 4 of the property model: the X.props of the image a material shows (its own image, skin = embedded / PATH,
+else the model's first skin) applies its material keys to that material, under whatever the model's own X.props set. Called when
+the model's images are known (Mod_PropsImages) and again when R_AddModelSkin gives a player or actor model its first skin.
+=================
+*/
+static void Mod_PropsTextures (model_t *mod)
+{
+	rmodel_t	*rm = mod->type == mod_alias ? mod->rm : NULL;
+	int			m;
+
+	if (!rm)
+		return;
+	for (m = 0; m < rm->num_mats; m++)
+	{
+		rm_matprops_t	*mp = &rm->mats[m];
+		image_t			*img = (mp->skin != RMP_SKIN_ENGINE && mp->image) ? mp->image : mod->skins[0];
+
+		if (!img || !img->props)
+			continue;
+		if (img == mod->skins[0] && (mp->skin == RMP_SKIN_ENGINE || !mp->image) && rm->gltf && RM_PropsHasPbr ((const rm_propset_t *)img->props))
+		{
+			// a pbr material cannot show the 1999 skin, so that skin's .props cannot make it one (one error policy: the file is not applied)
+			R_Printf (PRINT_ALL, "%s.props line %i: shading = pbr in the .props of a 1999 skin (skin = engine): write shading = pbr in %s.props with skin = embedded or skin = PATH; the file is not applied to %s\n",
+				img->name, RM_PropsHasPbr ((const rm_propset_t *)img->props), mod->name, mod->name);
+			continue;
+		}
+		if (!RM_PropsApplyTexture (rm, m, (const rm_propset_t *)img->props))
+			continue;
+		R_Printf (PRINT_DEVELOPER, "Mod_ForName: %s: material %s takes the properties of %s\n", mod->name, mp->name, img->name);
+		// the images a texture's keys name (environment, metallicRoughness, reflection map)
+		if (mp->env == RMP_ENV_PATH && !mp->env_image)
+		{
+			mp->env_image = GL_FindImage (mp->env_path, it_skin);
+			if (!mp->env_image || mp->env_image == r_notexture)
+			{
+				mp->env_image = NULL;
+				mp->env = RMP_ENV_ENGINE;
+			}
+		}
+		if (mp->reflection == RMP_REFL_MAP && mp->refl_path[0] && !mp->refl_image)
+		{
+			mp->refl_image = GL_FindImage (mp->refl_path, it_skin);
+			if (mp->refl_image == r_notexture)
+				mp->refl_image = NULL;
+		}
+		if (mp->mr == RMP_MR_PATH && mp->spec && !mp->mr_image)
+		{
+			byte	*buf = NULL;
+			int		len = ri.FS_LoadFile (mp->mr_path, (void **)&buf);
+			char	imgname[MAX_QPATH];
+			static int	trcount;
+
+			if (len > 0 && buf)
+			{
+				Com_sprintf (imgname, sizeof(imgname), "*texmr%d", trcount++);
+				mp->mr_image = GL_LoadEmbeddedData (imgname, buf, len);
+			}
+			if (buf)
+				ri.FS_FreeFile (buf);
+			if (!mp->mr_image)
+				mp->mr = RMP_MR_NONE;
+		}
+	}
+	RM_PropsUpdate (rm);
+}
+
+// the glTF colour values are linear, the 1999 engine's colours are display values (sRGB-like): the piecewise sRGB encoding
+// (IEC 61966-2-1); values above 1 (emissive strength) continue the same curve
+float Mod_LinearToSrgb (float x)
+{
+	if (x <= 0)
+		return 0;
+	if (x <= 0.0031308f)
+		return 12.92f * x;
+	return 1.055f * (float)pow (x, 1.0 / 2.4) - 0.055f;
+}
+
+// the bytes of a material slot's image: in the .glb, in the model's arena, or a file beside the model (*tofree: FS_FreeFile it after)
+static const byte *Mod_SlotBytes (const rm_material_t *mat, int slot, int ofs, int len, const byte *glb, int *n, void **tofree)
+{
+	*tofree = NULL;
+	*n = len;
+	if (ofs >= 0 && glb)
+		return glb + ofs;
+	if (mat->src_ptr[slot])
+		return mat->src_ptr[slot];
+	if (mat->src_path[slot][0])
+	{
+		int		l = ri.FS_LoadFile ((char *)mat->src_path[slot], tofree);
+
+		if (l > 0 && *tofree)
+		{
+			*n = l;
+			return (const byte *)*tofree;
+		}
+		if (*tofree)
+			ri.FS_FreeFile (*tofree);
+		*tofree = NULL;
+		R_Printf (PRINT_ALL, "Mod_ForName: %s can no longer be read\n", mat->src_path[slot]);
+	}
+	return NULL;
+}
+
+static void Mod_EmbedOptions (gl_embed_t *opt, const rm_material_t *mat, int slot, int scale)
+{
+	memset (opt, 0, sizeof(*opt));
+	opt->scale = scale;
+	opt->mul[0] = opt->mul[1] = opt->mul[2] = opt->mul[3] = 1;
+	opt->wrap_s = mat->samp[slot][0];
+	opt->wrap_t = mat->samp[slot][1];
+	opt->min_filter = mat->samp[slot][2];
+	opt->mag_filter = mat->samp[slot][3];
+}
+
+/*
+=================
+Mod_PbrImages
+
+The uploads of the materials with shading = pbr (GL_LoadPbr): the base colour (the glTF baseColorTexture, or skin = PATH; the
+factor is not baked in: it is a uniform), skin N = PATH, the metallic-roughness texture (or mr texture = PATH), the normal and occlusion
+textures (the occlusion texture shares the metallic-roughness upload when it is the same image, sampler, set and transform), the emissive
+texture, and the environment image (env = engine: textures/reflmap.tga; PATH). A slot without an image gets the neutral image of its kind
+(white, or the flat normal), so the program always samples something. The content of the normal and metallic-roughness images is checked
+here, where they are decoded (RM_PbrImageCheck): the errors are counted in mod_pbr_errors. Idempotent per material (pbr_done).
+=================
+*/
+unsigned char *GL_DecodeImage (const unsigned char *buf, int len, int *width, int *height, const char **reason);	// gl_imgdec.c
+static int	mod_pbr_errors;
+
+static image_t *Mod_PbrNeutral (int kind)
+{
+	static const char	*names[5] = { "", "*pbr_white", "*pbr_flat", "*pbr_one", "*pbr_grey" };
+	image_t				*img = GL_FindPbr (names[kind], kind);
+	byte				px[4] = { 255, 255, 255, 255 };
+
+	if (img)
+		return img;
+	if (kind == PBR_IMG_NORMAL)
+		px[0] = px[1] = 128;
+	return GL_LoadPbr ((char *)names[kind], px, 1, 1, kind, NULL);
+}
+
+// an embedded (or arena, or beside-the-model) image of a material slot
+static image_t *Mod_PbrSlot (const char *label, rm_material_t *mat, int slot, int ofs, int len, const byte *glb, int kind)
+{
+	void		*tofree;
+	int			n, w, h;
+	const byte	*bytes = Mod_SlotBytes (mat, slot, ofs, len, glb, &n, &tofree);
+	const char	*reason = NULL;
+	byte		*px;
+	char		name[MAX_QPATH];
+	gl_embed_t	opt;
+	image_t		*img;
+
+	if (!bytes)
+		return NULL;
+
+	// an image already uploaded from the same encoded bytes, kind and sampler (the two hands of a view weapon carry the same
+	// 4096 x 4096 skin) is shared: no second decode and mip chain. The name is the content: FNV-1a 64 of the bytes and the options.
+	Mod_EmbedOptions (&opt, mat, slot, 0);
+	{
+		unsigned long long	hsh = 14695981039346656037ull;
+		int					i;
+
+		for (i = 0; i < n; i++)
+			hsh = (hsh ^ bytes[i]) * 1099511628211ull;
+		Com_sprintf (name, sizeof(name), "*pbrc_%08x%08x_%d_%d_%d_%d_%d_%d", (unsigned)(hsh >> 32), (unsigned)hsh, n, kind,
+			opt.wrap_s, opt.wrap_t, opt.min_filter, opt.mag_filter);
+	}
+	img = GL_FindPbr (name, kind);
+	if (img)
+	{
+		if (tofree)
+			ri.FS_FreeFile (tofree);
+		R_Printf (PRINT_DEVELOPER, "GL_LoadPbr: %s: material '%s' shares an upload of the same image (%dx%d)\n", label,
+			mat->name[0] ? mat->name : "(unnamed)", img->upload_width, img->upload_height);
+		return img;
+	}
+
+	px = GL_DecodeImage (bytes, n, &w, &h, &reason);
+	if (tofree)
+		ri.FS_FreeFile (tofree);
+	if (!px)
+	{
+		RM_Diag (RMD_ERROR, label, 0, "material '%s': an image does not decode: %s", mat->name[0] ? mat->name : "(unnamed)", reason ? reason : "unknown error");
+		mod_pbr_errors++;
+		return NULL;
+	}
+	if (RM_PbrImageCheck (label, mat->name[0] ? mat->name : "(unnamed)", slot, px, w, h))
+	{
+		mod_pbr_errors++;
+		free (px);
+		return NULL;
+	}
+	img = GL_LoadPbr (name, px, w, h, kind, &opt);
+	free (px);
+	return img;
+}
+
+// a file named by a .props key (skin = PATH, skin N = PATH, mr texture = PATH, env = PATH / engine)
+static image_t *Mod_PbrFile (const char *modname, const char *what, const char *path, int kind)
+{
+	image_t		*img = GL_FindPbr (path, kind);
+	const char	*reason = "";
+	int			w, h;
+	byte		*px;
+
+	if (img)
+		return img;
+	px = GL_DecodePath (path, &w, &h, &reason);
+	if (!px)
+	{
+		RM_Diag (RMD_ERROR, modname, 0, "%s %s: %s", what, path, reason);
+		mod_pbr_errors++;
+		return NULL;
+	}
+	if (kind == PBR_IMG_DATA && RM_MrSingleChannel (px, w, h))
+		RM_Diag (RMD_WARN, modname, 0, "mr texture %s has G = B in every texel: a single-channel map? (roughness is read from G and metallic from B)", path);
+	img = GL_LoadPbr ((char *)path, px, w, h, kind, NULL);
+	free (px);
+	if (img && kind == PBR_IMG_COLOUR)
+		img->props = RM_ImagePropsLoad ((char *)path);		// layer 4: the image's own .props (Mod_PropsTextures)
+	return img;
+}
+
+static void Mod_PbrImages (model_t *mod, rmodel_t *rm, const byte *glb)
+{
+	char	label[MAX_QPATH + 8];
+	int		m, k;
+
+	if (!rm->gltf || !rm->mats)
+		return;
+	if (!RM_GltfName (mod->name, label, sizeof(label)))
+		Com_sprintf (label, sizeof(label), "%s", mod->name);
+	for (m = 0; m < rm->num_mats; m++)
+	{
+		rm_matprops_t	*mp = &rm->mats[m];
+		rm_material_t	*mat = (m > 0 && m <= rm->num_materials) ? &rm->materials[m - 1] : NULL;
+
+		if (mp->shading != RMP_SHADING_PBR || mp->pbr_done)
+			continue;
+		mp->pbr_done = 1;
+		// base colour
+		mp->pbr_base = NULL;
+		if (mp->skin == RMP_SKIN_PATH)
+			mp->pbr_base = Mod_PbrFile (mod->name, "skin", mp->skin_path, PBR_IMG_COLOUR);
+		else if (mat)
+		{
+			if (!mat->pbr_base)
+				mat->pbr_base = Mod_PbrSlot (label, mat, RM_TEX_BASE, mat->image_ofs, mat->image_len, glb, PBR_IMG_COLOUR);
+			mp->pbr_base = mat->pbr_base;
+		}
+		if (!mp->pbr_base)
+			mp->pbr_base = Mod_PbrNeutral (PBR_IMG_COLOUR);
+		mp->image = mp->pbr_base;
+		for (k = 0; k < mp->num_skinvars; k++)
+			mp->skinvars[k].image = Mod_PbrFile (mod->name, "skin N", mp->skinvars[k].path, PBR_IMG_COLOUR);
+		// metallic-roughness: mr texture = PATH, the embedded texture (mr = embedded), none
+		mp->pbr_mr = NULL;
+		if (mp->mr == RMP_MR_PATH)
+			mp->pbr_mr = Mod_PbrFile (mod->name, "mr texture", mp->mr_path, PBR_IMG_DATA);
+		else if (mp->mr == RMP_MR_EMBEDDED && mat)
+		{
+			if (!mat->pbr_mr)
+				mat->pbr_mr = Mod_PbrSlot (label, mat, RM_TEX_MR, mat->mr_ofs, mat->mr_len, glb, PBR_IMG_DATA);
+			mp->pbr_mr = mat->pbr_mr;
+		}
+		if (!mp->pbr_mr)
+			mp->pbr_mr = Mod_PbrNeutral (PBR_IMG_DATA);
+		mp->mr_image = mp->pbr_mr;
+		if (mat)
+		{
+			if (mat->has_nrm && !mat->pbr_nrm)
+				mat->pbr_nrm = Mod_PbrSlot (label, mat, RM_TEX_NORMAL, mat->nrm_ofs, mat->nrm_len, glb, PBR_IMG_NORMAL);
+			if (mat->has_occ && !mat->pbr_occ)
+				mat->pbr_occ = mat->occ_same && mat->pbr_mr ? mat->pbr_mr : Mod_PbrSlot (label, mat, RM_TEX_OCCL, mat->occ_ofs, mat->occ_len, glb, PBR_IMG_DATA);
+			if (mat->emis_tex && !mat->pbr_emis)
+				mat->pbr_emis = Mod_PbrSlot (label, mat, RM_TEX_EMIS, mat->emis_ofs, mat->emis_len, glb, PBR_IMG_COLOUR);
+		}
+		// the environment of the ambient specular term
+		mp->pbr_env = NULL;
+		if (mp->env == RMP_ENV_PATH)
+			mp->pbr_env = Mod_PbrFile (mod->name, "env", mp->env_path, PBR_IMG_ENV);
+		else if (mp->env == RMP_ENV_ENGINE)
+			mp->pbr_env = Mod_PbrFile (mod->name, "env = engine:", "textures/reflmap.tga", PBR_IMG_ENV);
+		if (mp->pbr_env && mp->pbr_env->lin_mean <= 0)
+		{
+			RM_Diag (RMD_ERROR, mod->name, 0, "env %s is black (its mean linear luminance is 0): it cannot shape the ambient specular term", mp->pbr_env->name);
+			mod_pbr_errors++;
+		}
+	}
+}
+
+/*
+=================
+Mod_PbrErrors
+
+After Mod_PropsImages, the rules of normal maps and pbr materials of a glTF model (RM_PbrCheck) and the image errors Mod_PbrImages
+counted; each problem was printed in one line. Returns the number of errors: the caller rejects the replacement.
+=================
+*/
+cvar_t	*r_pbr;
+
+// pbr materials are drawn as retail ones (as the files without the key) with r_pbr 0 or when the pbr program does not fit the driver
+int Mod_PbrDisabled (void)
+{
+	return !(r_pbr && r_pbr->value) || !glcaps.pbr_ok;
+}
+
+int Mod_PbrErrors (rmodel_t *rm, const char *name)
+{
+	int		bad;
+
+	if (!rm->gltf)
+		return 0;
+	bad = mod_pbr_errors + RM_PbrCheck (rm, name);
+	mod_pbr_errors = 0;
+	return bad;
+}
+
+// the image an MD3 replacement's shader names, a game file read with the engine's image rules (GL_FindImage: TGA, replacement by
+// name, the texture's .props). A TGA the 1999 reader does not take (LoadTGA would drop the client: only true colour, 24 or 32 bit) counts as
+// missing. NULL, with one console line, when it is missing.
+static image_t *Mod_Md3Image (model_t *mod, const char *path, imagetype_t stype)
+{
+	int		n = (int)strlen (path);
+	image_t	*img;
+
+	if (n > 4 && !Q_stricmp ((char *)path + n - 4, ".tga"))
+	{
+		byte	*b = NULL;
+		int		len = ri.FS_LoadFile ((char *)path, (void **)&b);
+
+		if (len > 0 && b)
+		{
+			int		ok = len >= 18 && (b[2] == 2 || b[2] == 10) && (b[16] == 24 || b[16] == 32);
+			int		topdown = len >= 18 && (b[17] & 0x20);
+
+			ri.FS_FreeFile (b);
+			if (ok && topdown)		// (LoadTGA reads every TGA bottom-up, as in 1999; installed community images rely on it, so that is not changed)
+				R_Printf (PRINT_ALL, "Mod_ForName: %s: shader image %s is stored top-down (TGA image descriptor bit 5): the engine reads it bottom-up, so it is drawn upside down (save it bottom-up)\n", mod->name, path);
+			if (!ok)
+			{
+				R_Printf (PRINT_ALL, "Mod_ForName: %s: shader image %s is a TGA the engine does not read (true colour, 24 or 32 bit, only): the engine's skin is drawn\n", mod->name, path);
+				return NULL;
+			}
+		}
+	}
+	img = GL_FindImage ((char *)path, stype);
+	if (!img || img == r_notexture)
+	{
+		R_Printf (PRINT_ALL, "Mod_ForName: %s: shader %s: no such image (the engine's skin is drawn)\n", mod->name, path);
+		return NULL;
+	}
+	return img;
+}
+
+void Mod_PropsImages (model_t *mod, rmodel_t *rm, const byte *glb)
+{
+	imagetype_t	stype = rm->props.skin_scale == RMP_TEXSCALE_INTENSITY ? it_skin : it_sprite;
+	gl_embed_t	opt;
+	char		imgname[MAX_QPATH], skinname[MAX_SKINNAME + 1];
+	static int	imgcount, mrcount;
+	int			i, m, asked = 0, found = 0, md3_said = 0;
+
+	mod_pbr_errors = 0;
+	if (rm->gltf && rm->num_materials > 0 && glb)
+	{
+		for (m = 0; m < rm->num_meshes; m++)
+		{
+			rm_matprops_t	*mp = &rm->mats[rm->meshes[m].mat];
+			rm_material_t	*mat;
+
+			if (!rm->meshes[m].material)
+				continue;
+			if (rm->num_skinnames != 0 && mp->skin == RMP_SKIN_ENGINE)
+			{
+				// the engine's skin wins; an existing shader image that is not drawn is said once
+				const char	*sp = rm->materials[rm->meshes[m].material - 1].src_path[RM_TEX_BASE];
+
+				if (rm->md3 && !md3_said && sp[0] && ri.FS_LoadFile ((char *)sp, NULL) > 0)
+				{
+					R_Printf (PRINT_ALL, "Mod_ForName: %s: its MD3 shader image %s is not drawn: the original names a skin, which is (write `skin = embedded` in %s.props to draw the MD3's own)\n",
+						mod->name, sp, mod->name);
+					md3_said = 1;
+				}
+				continue;
+			}
+			if (mp->shading == RMP_SHADING_PBR)
+				continue;			// handled by Mod_PbrImages
+			mat = &rm->materials[rm->meshes[m].material - 1];
+			if (mat->image)
+				continue;
+			if (rm->md3)
+			{
+				mat->image = Mod_Md3Image (mod, mat->src_path[RM_TEX_BASE], stype);
+				continue;
+			}
+			// the material's own base colour: baseColorTexture x baseColorFactor, or the factor alone (glTF 2.0 3.9.2); the
+			// factor is linear and the engine works in display space, so it is encoded with the sRGB transfer function first (alpha stays linear)
+			Mod_EmbedOptions (&opt, mat, RM_TEX_BASE, 0);
+			for (i = 0; i < 3; i++)
+				opt.mul[i] = Mod_LinearToSrgb (mat->base[i]);
+			opt.mul[3] = mat->base[3];
+			{
+				void		*tofree;
+				int			bn;
+				const byte	*bytes = Mod_SlotBytes (mat, RM_TEX_BASE, mat->image_ofs, mat->image_len, glb, &bn, &tofree);
+
+				if (!bytes && opt.mul[0] == 1 && opt.mul[1] == 1 && opt.mul[2] == 1 && opt.mul[3] == 1)
+					continue;			// no texture, white: nothing of its own (the original's rules stay)
+				Com_sprintf (imgname, sizeof(imgname), "*glb%d", imgcount++);
+				mat->image = GL_LoadEmbeddedEx (imgname, bytes, bn, &opt);
+				if (tofree)
+					ri.FS_FreeFile (tofree);
+			}
+		}
+		for (m = 0; m < rm->num_materials; m++)
+		{
+			rm_material_t	*mat = &rm->materials[m];
+
+			if (!mat->mr_image && (mat->mr_ofs >= 0 || mat->src_ptr[RM_TEX_MR] || mat->src_path[RM_TEX_MR][0]) && rm->mats[m + 1].spec)
+			{
+				void		*tofree;
+				int			bn;
+				const byte	*bytes = Mod_SlotBytes (mat, RM_TEX_MR, mat->mr_ofs, mat->mr_len, glb, &bn, &tofree);
+
+				Com_sprintf (imgname, sizeof(imgname), "*glbmr%d", mrcount++);
+				Mod_EmbedOptions (&opt, mat, RM_TEX_MR, 3);			// data, not colour: raw
+				if (bytes)
+					mat->mr_image = GL_LoadEmbeddedEx (imgname, bytes, bn, &opt);
+				if (tofree)
+					ri.FS_FreeFile (tofree);
+			}
+			// emission (glTF 2.0 3.9.3, KHR_materials_emissive_strength): emissiveTexture x emissiveFactor x strength, the factor sRGB-encoded and
+			// baked into the texels like the base colour factor (each texel clamped at 255: the emission is added to the lit colour, which the frame buffer
+			// clamps at 1 anyway), or the factor alone as a solid image; emitted light, so gamma only (the intensity brightening of skins makes
+			// up for the dim 1999 lighting)
+			if (!mat->emis_image && (mat->emis[0] > 0 || mat->emis[1] > 0 || mat->emis[2] > 0) && rm->mats[m + 1].shading != RMP_SHADING_PBR)
+			{
+				Com_sprintf (imgname, sizeof(imgname), "*glbem%d", mrcount++);
+				Mod_EmbedOptions (&opt, mat, RM_TEX_EMIS, 2);
+				for (i = 0; i < 3; i++)
+					opt.mul[i] = Mod_LinearToSrgb (mat->emis[i]);		// above 1 with a strength: each texel is clamped at 255
+				{
+					void		*tofree;
+					int			bn;
+					const byte	*bytes = Mod_SlotBytes (mat, RM_TEX_EMIS, mat->emis_ofs, mat->emis_len, glb, &bn, &tofree);
+
+					mat->emis_image = GL_LoadEmbeddedEx (imgname, bytes, bn, &opt);		// (no bytes: the factor alone)
+					if (tofree)
+						ri.FS_FreeFile (tofree);
+				}
+			}
+		}
+		for (m = 0; m < rm->num_materials; m++)
+		{
+			if (rm->mats[m + 1].shading == RMP_SHADING_PBR)
+				continue;
+			rm->mats[m + 1].image = rm->materials[m].image;
+			if (rm->mats[m + 1].mr == RMP_MR_EMBEDDED)
+				rm->mats[m + 1].mr_image = rm->materials[m].mr_image;
+		}
+	}
+
+	// register all skins (MD2: it_skin; MDX: it_sprite, except for the player/actor body parts, which get theirs from
+	// R_AddModelSkin: the loader leaves their names out)
+	for (i = 0; i < rm->num_skinnames; i++)
+	{
+		memcpy (skinname, rm->skinnames[i], MAX_SKINNAME);
+		skinname[MAX_SKINNAME] = 0;
+		mod->skins[i] = GL_FindImage (skinname, stype);
+	}
+
+	// the materials with shading = pbr get their own uploads, and none of the retail ones below
+	Mod_PbrImages (mod, rm, glb);
+
+	// env = PATH (an environment image instead of the engine's reflection map), mr texture = PATH (a metallicRoughness image: data, PNG / JPEG)
+	for (m = 0; m < rm->num_mats; m++)
+	{
+		rm_matprops_t	*mp = &rm->mats[m];
+
+		if (mp->shading == RMP_SHADING_PBR)
+			continue;
+
+		if (mp->env == RMP_ENV_PATH)
+		{
+			mp->env_image = GL_FindImage (mp->env_path, it_skin);
+			if (!mp->env_image || mp->env_image == r_notexture)
+			{
+				R_Printf (PRINT_ALL, "Mod_ForName: %s: env %s: no such image (the engine's reflection map is used)\n", mod->name, mp->env_path);
+				mp->env_image = NULL;
+				mp->env = RMP_ENV_ENGINE;
+			}
+		}
+		if (mp->mr == RMP_MR_PATH && mp->spec)
+		{
+			byte	*buf = NULL;
+			int		len = ri.FS_LoadFile (mp->mr_path, (void **)&buf);
+
+			mp->mr_image = NULL;
+			if (len > 0 && buf)
+			{
+				Com_sprintf (imgname, sizeof(imgname), "*glbmr%d", mrcount++);
+				mp->mr_image = GL_LoadEmbeddedData (imgname, buf, len);
+			}
+			if (buf)
+				ri.FS_FreeFile (buf);
+			if (!mp->mr_image)
+			{
+				R_Printf (PRINT_ALL, "Mod_ForName: %s: mr texture %s: no such PNG / JPEG image (the factors are used)\n", mod->name, mp->mr_path);
+				mp->mr = RMP_MR_NONE;
+			}
+		}
+		else if (mp->mr == RMP_MR_NONE)
+			mp->mr_image = NULL;
+	}
+
+	// skin = embedded / PATH: the material's own image wins over the original's skin, entity skins and part skins
+	for (m = 0; m < rm->num_mats; m++)
+	{
+		rm_matprops_t	*mp = &rm->mats[m];
+
+		if (mp->skin == RMP_SKIN_ENGINE || mp->shading == RMP_SHADING_PBR)
+			continue;
+		asked = 1;
+		if (mp->skin == RMP_SKIN_PATH)
+		{
+			image_t	*pathimg = GL_FindImage (mp->skin_path, stype);
+
+			if (!pathimg || pathimg == r_notexture)
+				R_Printf (PRINT_ALL, "Mod_ForName: %s: skin %s: no such image (the embedded image is used)\n", mod->name, mp->skin_path);
+			else
+				mp->image = pathimg;
+		}
+		if (!mp->image)
+			mp->skin = RMP_SKIN_ENGINE;
+	}
+	if (asked)
+	{
+		for (m = 0; m < rm->num_meshes; m++)
+		{
+			rm_matprops_t	*mp = &rm->mats[rm->meshes[m].mat];
+
+			if (mp->skin == RMP_SKIN_ENGINE || !mp->image || mp->shading == RMP_SHADING_PBR)
+				continue;
+			found++;
+			// reflection = auto follows the model's own skin when it has one: a developer note when that changes the decision
+			if (m == 0 && mod->skins[0] && mp->image->has_alpha != mod->skins[0]->has_alpha)
+				R_Printf (PRINT_DEVELOPER, "Mod_ForName: %s: the own skin %s alpha, the original's skin %s: the two-pass reflection follows the own skin (reflection = auto)\n",
+					mod->name, mp->image->has_alpha ? "has" : "has no", mod->skins[0]->has_alpha ? "has" : "has none");
+		}
+		if (!found)
+			R_Printf (PRINT_ALL, "Mod_ForName: %s: skin = embedded / PATH, but no material has a base-colour image (embedded PNG / JPEG) and no usable PATH: the original's skin is used\n", mod->name);
+		else
+			R_Printf (PRINT_ALL, "Mod_ForName: %s uses its own skin (%i meshes)\n", mod->name, found);
+	}
+
+	// skin N = PATH (the image for skin number N: skinnum, part skins, pain-skin slots) and reflection = PATH (the map of the two-pass reflection)
+	for (m = 0; m < rm->num_mats; m++)
+	{
+		rm_matprops_t	*mp = &rm->mats[m];
+		int				k;
+
+		if (mp->shading == RMP_SHADING_PBR)
+			continue;
+		for (k = 0; k < mp->num_skinvars; k++)
+		{
+			mp->skinvars[k].image = GL_FindImage (mp->skinvars[k].path, stype);
+			if (!mp->skinvars[k].image || mp->skinvars[k].image == r_notexture)
+			{
+				R_Printf (PRINT_ALL, "Mod_ForName: %s: skin %i %s: no such image (the engine's skin is used)\n", mod->name, mp->skinvars[k].num, mp->skinvars[k].path);
+				mp->skinvars[k].image = NULL;
+			}
+		}
+		if (mp->reflection == RMP_REFL_MAP && mp->refl_path[0])
+		{
+			mp->refl_image = GL_FindImage (mp->refl_path, it_skin);
+			if (!mp->refl_image || mp->refl_image == r_notexture)
+			{
+				R_Printf (PRINT_ALL, "Mod_ForName: %s: reflection %s: no such image (the engine's reflection map is used)\n", mod->name, mp->refl_path);
+				mp->refl_image = NULL;
+			}
+		}
+	}
+	RM_PropsUpdate (rm);
+	Mod_PropsTextures (mod);
+	Mod_PbrImages (mod, rm, glb);			// a material an image's own .props made pbr (layer 4)
+}
+
+// hires/X.mdx / hires/X.md2 from the community patch's overlay (r_hires), same format as the original; the rank rule of
+// the other replacements (a mod's own original beats main/hires). NULL when there is none.
+static byte *Mod_FindHires (const char *name, int *len)
+{
+	extern cvar_t	*r_hires;
+	char			alt[MAX_QPATH + 8];
+	void			*buf = NULL;
+	int				orank, rrank, n;
+
+	if (!r_hires || !r_hires->value || strlen (name) + 6 >= sizeof(alt))
+		return NULL;
+	Com_sprintf (alt, sizeof(alt), "hires/%s", name);
+	if (ri.FS_LoadFile (alt, NULL) <= 0)
+		return NULL;
+	orank = ri.FS_FileGamedir ((char *)name);
+	rrank = ri.FS_FileGamedir (alt);
+	if (orank >= 0 && rrank < orank)
+	{
+		R_Printf (PRINT_DEVELOPER, "Mod_ForName: %s ignored, %s comes from a higher-priority game directory\n", alt, name);
+		return NULL;
+	}
+	n = ri.FS_LoadFile (alt, &buf);
+	if (n <= 0 || !buf)
+		return NULL;
+	*len = n;
+	return (byte *)buf;
+}
+
+void Mod_LoadAliasModel (model_t *mod, void *buffer)
+{
+	Mod_LoadAliasModelEx (mod, buffer, NULL, 0, 0);
+}
+
+// buffer: the original's file (X.mdx / X.md2), loaded and replaced as before; or NULL with gonly: a glTF-only model or, with
+// gkind RM_REP_MD3, an MD3-only model, whose synthetic original (RM_GltfOrigin / RM_Md3Origin) supplies what an original
+// would; gonly is freed here (FS_FreeFile)
+void Mod_LoadAliasModelEx (model_t *mod, void *buffer, byte *gonly, int gonlylen, int gkind)
+{
+	rm_arena_t	arena, orig_arena, garena;
+	rm_error_t	err;
+	rmodel_t	*rm, *rm0;
+	size_t		total;
+	int			glblen = 0, use_gltf = 0, kind = RM_REP_GLB;
+	byte		*glb;
+	int			hireslen = 0, use_hires = 0;
+	byte		*hires = NULL;
+
+	RM_ArenaInit (&orig_arena, 0);
+	orig_arena.file_only = 1;		// the original as its file has it: r_dewobble runs once, in the real load below
+	if (gonly)
+		rm0 = gkind == RM_REP_MD3 ? RM_Md3Origin (&orig_arena, mod->name, gonly, gonlylen, &err) : RM_GltfOrigin (&orig_arena, mod->name, gonly, gonlylen, &err);
+	else
+		rm0 = RM_Load (&orig_arena, mod->name, (const byte *)buffer, modfilelen, 0, &err);
+	if (!rm0)
+	{
+		RM_ArenaFree (&orig_arena);
+		if (gonly)
+			ri.FS_FreeFile (gonly);
+		if (gonly && gkind == RM_REP_MD3)
+			ri.Sys_Error (ERR_DROP, "Mod_ForName: MD3-only model %s rejected: %s", mod->name, err.drop_msg);		// (the synthetic original checks the file)
+		ri.Sys_Error (ERR_DROP, "%s", err.drop_msg);
+	}
+	total = orig_arena.total;
+
+	// a replacement X.glb for X.mdx / X.md2: the original above supplies the frame count, the emitters and the
+	// sub-object structure; a first load into a malloc'd arena sizes the hunk and shows whether the file is acceptable
+	if (gonly)
+	{
+		glb = gonly;
+		glblen = gonlylen;
+		kind = gkind == RM_REP_MD3 ? RM_REP_MD3 : RM_REP_GLB;
+	}
+	else
+		glb = RM_FindReplacement (mod->name, &glblen, &kind);		// X.glb, X.gltf or X.md3
+	if (glb)
+	{
+		RM_ArenaInit (&garena, 0);
+		garena.sizing = 1;
+		rm = kind == RM_REP_MD3 ? RM_LoadMd3 (&garena, mod->name, rm0, glb, glblen, 0, &err) : RM_LoadGltf (&garena, mod->name, rm0, glb, glblen, 0, &err);
+		if (rm)
+		{
+			use_gltf = 1;
+			total += garena.total;		// the original's size stays in the reservation: it is the fallback below (Hunk_End counts committed bytes only)
+		}
+		else if (gonly)
+		{
+			// a glTF-only or MD3-only model has nothing to fall back to
+			RM_ArenaFree (&garena);
+			RM_ArenaFree (&orig_arena);
+			ri.FS_FreeFile (gonly);
+			ri.Sys_Error (ERR_DROP, "Mod_ForName: %s-only model %s rejected: %s", RM_RepFormat (kind), mod->name, err.drop_msg);
+		}
+		else
+			R_Printf (PRINT_ALL, "Mod_ForName: replacement for %s rejected: %s (using the original)\n", mod->name, err.drop_msg);
+		RM_ArenaFree (&garena);
+	}
+
+	// with no .glb, hires/X.mdx|md2 (the patch's overlay). The original still has to load (above); the hires file must have its frame count
+	if (!use_gltf && (hires = Mod_FindHires (mod->name, &hireslen)) != NULL)
+	{
+		RM_ArenaInit (&garena, 0);
+		garena.file_only = 1;
+		rm = RM_Load (&garena, mod->name, hires, hireslen, 0, &err);
+		if (rm && rm->num_frames == rm0->num_frames)
+		{
+			use_hires = 1;
+			total += garena.total;
+		}
+		else
+			R_Printf (PRINT_ALL, "Mod_ForName: hires/%s rejected: %s (using the original)\n", mod->name,
+				rm ? "its frame count differs from the original's" : err.drop_msg);
+		RM_ArenaFree (&garena);
+	}
+
+#ifdef KP_OPTIONAL_RAGDOLL
+	if (!use_gltf && !gonly && buffer && modfilelen > 0 && rm0->source == RM_SRC_MDX &&
+		(!strncmp (mod->name, "models/actors/", 14) || !strncmp (mod->name, "players/", 8)))
+		total += (size_t)modfilelen + 32;
+#endif
+	loadmodel->extradata = Hunk_Begin ((int)total + 0x1000);
+	RM_ArenaInit (&arena, 1);
+	rm = NULL;
+	if (use_gltf)
+	{
+		rm = kind == RM_REP_MD3 ? RM_LoadMd3 (&arena, mod->name, rm0, glb, glblen, 1, &err) : RM_LoadGltf (&arena, mod->name, rm0, glb, glblen, 1, &err);
+		if (!rm)
+			R_Printf (PRINT_ALL, "Mod_ForName: replacement for %s rejected: %s (using the original)\n", mod->name, err.drop_msg);
+		else if (gonly)
+			R_Printf (PRINT_DEVELOPER, "Mod_ForName: %s loaded from its %s file (no MD2/MDX file)\n", mod->name, RM_RepFormat (kind));
+		else
+			R_Printf (PRINT_DEVELOPER, "Mod_ForName: %s replaced by its %s file\n", mod->name, kind == RM_REP_MD3 ? "MD3" : "glTF");
+	}
+	if (!rm && use_hires)
+	{
+		rm = RM_Load (&arena, mod->name, hires, hireslen, 1, &err);
+		if (rm)
+			R_Printf (PRINT_DEVELOPER, "Mod_ForName: %s replaced by hires/%s\n", mod->name, mod->name);
+	}
+	if (hires)
+		ri.FS_FreeFile (hires);
+	if (!rm && !gonly)
+		rm = RM_Load (&arena, mod->name, (const byte *)buffer, modfilelen, 1, &err);
+	if (!rm)
+	{
+		if (glb)
+			ri.FS_FreeFile (glb);
+		RM_ArenaFree (&orig_arena);
+		ri.Sys_Error (ERR_DROP, "%s", err.drop_msg);
+	}
+	mod->rm = rm;
+	mod->type = mod_alias;
+#ifdef KP_OPTIONAL_RAGDOLL
+	if (!rm->gltf && !gonly && buffer && modfilelen > 0 && rm->source == RM_SRC_MDX &&
+		(!strncmp (mod->name, "models/actors/", 14) || !strncmp (mod->name, "players/", 8)))
+	{
+		byte *raw_copy = Hunk_Alloc (modfilelen);
+		memcpy (raw_copy, buffer, modfilelen);
+		rm->raw_mdx = raw_copy;
+		rm->raw_mdx_bytes = (unsigned int)modfilelen;
+	}
+#endif
+
+	// the property model: every value the draw reads, resolved from the layers (gl_rmprops.c); then the images the
+	// properties name are registered: the skins, the embedded and PATH skins, the metallicRoughness images
+	rmp_report = Mod_PropsReport;
+	rm_pbr_disabled = Mod_PbrDisabled ();
+	RM_PropsResolve (rm, mod->name, RMP_RESOLVE_IMAGES);
+	if (rm->props.pbr_off)
+		R_Printf (PRINT_DEVELOPER, "Mod_ForName: %s: its pbr materials are drawn with retail shading (%s)\n", mod->name,
+			!glcaps.pbr_ok ? glcaps.pbr_reason : "r_pbr 0");
+	RM_GltfColourCheck (rm, mod->name);			// a glTF base colour factor the resolved skin does not show, and how colours are drawn
+	Mod_PropsImages (mod, rm, glb);
+	if (rm->gltf)
+	{
+		// the rules of normal maps and pbr materials, after every layer of properties and the images (fail early: one line per
+		// problem above, then the replacement is rejected as a whole and the original drawn; a glTF-only model has nothing to fall back to)
+		int		bad = Mod_PbrErrors (rm, mod->name);
+
+		if (bad)
+		{
+			if (gonly)
+			{
+				RM_ArenaFree (&orig_arena);
+				ri.FS_FreeFile (gonly);
+				ri.Sys_Error (ERR_DROP, "Mod_ForName: %s-only model %s rejected: %i error(s) of its materials (above)", RM_RepFormat (kind), mod->name, bad);
+			}
+			R_Printf (PRINT_ALL, "Mod_ForName: replacement for %s rejected: %i error(s) of its materials (above) (using the original)\n", mod->name, bad);
+			rm = RM_Load (&arena, mod->name, (const byte *)buffer, modfilelen, 1, &err);
+			if (!rm)
+			{
+				if (glb)
+					ri.FS_FreeFile (glb);
+				RM_ArenaFree (&orig_arena);
+				ri.Sys_Error (ERR_DROP, "%s", err.drop_msg);
+			}
+			mod->rm = rm;
+#ifdef KP_OPTIONAL_RAGDOLL
+			if (!rm->gltf && !gonly && buffer && modfilelen > 0 && rm->source == RM_SRC_MDX &&
+				(!strncmp (mod->name, "models/actors/", 14) || !strncmp (mod->name, "players/", 8)))
+			{
+				byte *raw_copy = Hunk_Alloc (modfilelen);
+				memcpy (raw_copy, buffer, modfilelen);
+				rm->raw_mdx = raw_copy;
+				rm->raw_mdx_bytes = (unsigned int)modfilelen;
+			}
+#endif
+			RM_PropsResolve (rm, mod->name, RMP_RESOLVE_IMAGES);
+			Mod_PropsImages (mod, rm, NULL);
+		}
+	}
+	if (glb)
+		ri.FS_FreeFile (glb);
+	RM_ArenaFree (&orig_arena);
+
+	// the sidecar's animation declaration; a bad one is reported and the model loads without it
+	{
+		char	amsg[160];
+
+		if (RM_AnimAttach (rm, mod->name, amsg, sizeof(amsg)) < 0)
+			R_Printf (PRINT_ALL, "Mod_ForName: animation declaration for %s rejected: %s (the model loads without it)\n", mod->name, amsg);
+	}
+
+	mod->mins[0] = -32;
+	mod->mins[1] = -32;
+	mod->mins[2] = -32;
+	mod->maxs[0] = 32;
+	mod->maxs[1] = 32;
+	mod->maxs[2] = 32;
+
+	// the GPU path's vertex buffers (gl_rmgpu.c); Mod_Free releases them
+	RMG_Upload (rm);
+	RM_WarmModel (mod);			// every program the model's materials can select, built now, not at its first draw
+}
+
+/*
+==============================================================================
+
+SPRITE MODELS
+
+==============================================================================
+*/
+
+/*
+=================
+Mod_LoadSpriteModel
+=================
+*/
+void Mod_LoadSpriteModel (model_t *mod, void *buffer)
+{
+	dsprite_t	*sprin, *sprout;
+	int			i;
+
+	sprin = (dsprite_t *)buffer;
+	sprout = Hunk_Alloc (modfilelen);
+
+	sprout->ident = LittleLong (sprin->ident);
+	sprout->version = LittleLong (sprin->version);
+	sprout->numframes = LittleLong (sprin->numframes);
+
+	if (sprout->version != SPRITE_VERSION)
+		ri.Sys_Error (ERR_DROP, "%s has wrong version number (%i should be %i)",
+				 mod->name, sprout->version, SPRITE_VERSION);
+
+	if (sprout->numframes > MAX_MD2SKINS)
+		ri.Sys_Error (ERR_DROP, "%s has too many frames (%i > %i)",
+				 mod->name, sprout->numframes, MAX_MD2SKINS);
+
+	// byte swap everything
+	for (i=0 ; i<sprout->numframes ; i++)
+	{
+		sprout->frames[i].width = LittleLong (sprin->frames[i].width);
+		sprout->frames[i].height = LittleLong (sprin->frames[i].height);
+		sprout->frames[i].origin_x = LittleLong (sprin->frames[i].origin_x);
+		sprout->frames[i].origin_y = LittleLong (sprin->frames[i].origin_y);
+		memcpy (sprout->frames[i].name, sprin->frames[i].name, MAX_SKINNAME);
+		mod->skins[i] = GL_FindImage (sprout->frames[i].name,
+			it_sprite);
+	}
+
+	mod->type = mod_sprite;
+
+	// the sprite model's own .props beside it (effect keys, no blocks)
+	mod->fxprops = NULL;
+	{
+		rm_propset_t	*set = FX_PropsLoad (mod->name, RMP_FILE_SPRITE);
+
+		if (set)
+		{
+			fx_props_t	*fp = (fx_props_t *)Hunk_Alloc (sizeof (fx_props_t)), d;
+
+			FX_PropsDefaults (fp);
+			FX_PropsDerive (fp, -1, sprout->numframes > 0 ? sprout->frames[0].name : NULL, 0, NULL);
+			d = *fp;
+			FX_PropsApply (fp, -1, set, 5, rmp_report, mod->name);
+			FX_PropsDiffers (fp, &d);
+			free (set);
+			if (fp->differs)
+				mod->fxprops = fp;
+		}
+	}
+}
+
+//=============================================================================
+
+/*
+@@@@@@@@@@@@@@@@@@@@@
+R_BeginRegistration
+
+Specifies the model that will be used as the world
+@@@@@@@@@@@@@@@@@@@@@
+*/
+void R_BeginRegistration (char *mapName)
+{
+	char	bspPath[MAX_QPATH];
+	cvar_t	*flushmapVar;
+
+	Mod_FreeAll ();
+
+	// "pawn" maps keep the models of the previous sequence
+	if (!strstr (mapName, "pawn"))
+		registration_sequence++;
+
+	RMG_LateReset ();
+	R_LogStatsNewMap ();
+
+	r_oldviewcluster = -1;		// the visible leaves are marked again
+
+	Com_sprintf (bspPath, sizeof(bspPath), "maps/%s.bsp", mapName);
+
+	// a different map (or flushmap) frees the old one, so the world is always mod_known[0]
+	flushmapVar = ri.Cvar_Get ("flushmap", "0", 0);
+	if (strcmp(mod_known[0].name, bspPath) || flushmapVar->value)
+		Mod_Free (&mod_known[0]);
+	r_worldmodel = Mod_ForName(bspPath, true);
+
+	r_viewcluster = -1;
+}
+
+
+/*
+@@@@@@@@@@@@@@@@@@@@@
+R_RegisterModel
+
+@@@@@@@@@@@@@@@@@@@@@
+*/
+struct model_s *R_RegisterModel (char *name)
+{
+	model_t		*model;
+	int			index;
+	dsprite_t	*spriteHeader;
+
+	model = Mod_ForName (name, false);
+	if (!model)
+		return NULL;
+
+	model->registration_sequence = registration_sequence;
+
+	// register any images used by the model (alias model skins come through R_AddModelSkin)
+	if (model->type == mod_sprite)
+	{
+		spriteHeader = (dsprite_t *)model->extradata;
+		for (index = 0; index < spriteHeader->numframes; index++)
+			model->skins[index] = GL_FindImage (spriteHeader->frames[index].name, it_sprite);
+	}
+	else if (model->type == mod_brush)
+	{
+		for (index = 0; index < model->numtexinfo; index++)
+			model->texinfo[index].image->registration_sequence = registration_sequence;
+	}
+	return model;
+}
+
+
+/*
+@@@@@@@@@@@@@@@@@@@@@
+R_AddModelSkin
+
+Adds a skin to a character model. The image lives next to the model, named
+<model>_<skin>.tga; some model directories share the skins of another one.
+@@@@@@@@@@@@@@@@@@@@@
+*/
+
+// a model directory whose skins are found in another directory
+typedef struct
+{
+	char	*dir;		// model directory
+	char	*need;		// and this must also be in the path (NULL: no condition)
+	char	*skindir;	// directory holding the skins
+} skindir_t;
+
+// checked in this order; the first match is used
+static const skindir_t	skin_dirs[] =
+{
+	{"/punk/",		NULL,		"/thug/"},
+	{"/thug_sit/",	NULL,		"/thug/"},
+	{"/bitch_sit/",	NULL,		"/bitch/"},
+	{"/whore/",		NULL,		"/bitch/"},
+	{"/shorty/",	"/legs",	"/thug/"},
+	{"/shorty/",	NULL,		"/runt/"},
+	{"/runt/",		"/legs",	"/thug/"},
+	{"/bum_sit/",	NULL,		"/thug/"},
+};
+
+// head models whose skins are the plain head skins (first match is used)
+static char	*skin_heads[] = {"/bald_", "/ski_", "/weld_", "/pony_"};
+
+// bounded string copy, always terminated
+static void Mod_CopyName (char *dest, const char *source, int destSize)
+{
+	strncpy (dest, source, destSize - 1);
+	dest[destSize - 1] = 0;
+}
+
+image_t *Mod_FindActorSkin (struct model_s *model, const char *name)
+{
+	char	skinPath[MAX_QPATH], modelBase[MAX_QPATH], scratch[MAX_QPATH], baseScratch[MAX_QPATH];
+	char	skinCode[32];
+	char	*found;
+	int		index, nameLen, origLen, isPain = 0;
+	float	painVal;
+	image_t	*img;
+
+	if (!model || !name || !name[0])
+		return NULL;
+
+	// model name without its extension
+	Mod_CopyName (skinPath, model->name, sizeof(skinPath));
+	nameLen = (int)strlen (skinPath);
+	if (nameLen >= 4)
+		skinPath[nameLen - 4] = 0;
+
+	Mod_CopyName (skinCode, name, sizeof(skinCode));
+	origLen = (int)strlen (skinCode);
+
+	// pain skins: 0 never, 1 only the heavier one, 2 both
+	painVal = r_painskins ? r_painskins->value : 1.0f;
+	if (origLen >= 2 && skinCode[origLen - 2] == 'p' &&
+		(skinCode[origLen - 1] == '1' || skinCode[origLen - 1] == '2'))
+	{
+		isPain = 1;
+		if (!(painVal > 0.0f))
+		{
+			skinCode[origLen - 2] = 0;
+			isPain = 0;
+		}
+		else if (painVal < 2.0f)
+		{
+			if (skinCode[origLen - 1] == '1')
+				skinCode[origLen - 1] = '2';
+		}
+	}
+
+	found = strrchr (skinPath, '/');
+	Mod_CopyName (modelBase, found ? found + 1 : skinPath, sizeof(modelBase));
+
+	for (index = 0; index < (int)(sizeof(skin_dirs) / sizeof(skin_dirs[0])); index++)
+	{
+		found = strstr (skinPath, skin_dirs[index].dir);
+		if (!found || (skin_dirs[index].need && !strstr (skinPath, skin_dirs[index].need)))
+			continue;
+		*found = 0;
+		Com_sprintf (scratch, sizeof(scratch), "%s%s%s", skinPath, skin_dirs[index].skindir, modelBase);
+		Mod_CopyName (skinPath, scratch, sizeof(skinPath));
+		break;
+	}
+
+	for (index = 0; index < (int)(sizeof(skin_heads) / sizeof(skin_heads[0])); index++)
+	{
+		found = strstr (skinPath, skin_heads[index]);
+		if (!found)
+			continue;
+		*found = 0;
+		Mod_CopyName (scratch, skinPath, sizeof(scratch));
+		Com_sprintf (skinPath, sizeof(skinPath), "%s/head", scratch);
+		break;
+	}
+
+	Com_sprintf (scratch, sizeof(scratch), "%s_%s.tga", skinPath, skinCode);
+	img = GL_FindImage (scratch, it_sprite);
+	if (!img && isPain && origLen > 2)
+	{
+		// Missing p1/p2 on a custom skin: fall back to the undamaged base skin rather than
+		// returning NULL and shifting subsequent (base, p1, p2) slots.
+		Com_sprintf (baseScratch, sizeof(baseScratch), "%s_%.*s.tga", skinPath, origLen - 2, name);
+		img = GL_FindImage (baseScratch, it_sprite);
+	}
+	return img;
+}
+
+void R_AddModelSkin (struct model_s *model, char *name)
+{
+	int		index;
+	image_t	*img;
+
+	if (!model || !name || !name[0])
+		return;
+
+	img = Mod_FindActorSkin (model, name);
+	if (!img)
+		img = r_notexture;
+
+	// the first free skin slot (always occupy the slot so a missing custom texture cannot
+	// shift subsequent 3-slot (base, p1, p2) groups into hurt skins)
+	for (index = 0; index < MAX_MD2SKINS; index++)
+	{
+		if (model->skins[index])
+			continue;
+		model->skins[index] = img;
+		if (index == 0)
+			Mod_PropsTextures (model);
+		break;
+	}
+}
+
+
+/*
+@@@@@@@@@@@@@@@@@@@@@
+R_EndRegistration
+
+@@@@@@@@@@@@@@@@@@@@@
+*/
+void R_EndRegistration (void)
+{
+	int		slot;
+	model_t	*model;
+
+	for (slot = 0, model = mod_known; slot < mod_numknown; slot++, model++)
+	{
+		if (!model->name[0])
+			continue;
+		if (model->registration_sequence != registration_sequence)
+			Mod_Free (model);		// not needed by this map
+	}
+
+	GL_FreeUnusedImages ();
+	RMG_PrintTotals ();
+}
+
+
+//=============================================================================
+
+/*
+================
+Mod_Free
+================
+*/
+void Mod_Free (model_t *model)
+{
+	if (model->type == mod_alias && model->rm)
+	{
+		RM_AnimFree (model->rm);
+		RM_PropsFree (model->rm);
+		RMG_Free (model->rm);
+	}
+	else if (model->type == mod_brush)
+	{
+		RC_FreeModel (model);
+		RW_FreeModel (model);
+		OVL_FreeModel (model);
+	}
+	Hunk_Free (model->extradata);
+	memset (model, 0, sizeof(*model));
+}
+
+/*
+================
+Mod_FreeAll
+================
+*/
+void Mod_FreeAll (void)
+{
+	int		i;
+
+	for (i = 0; i < mod_numknown; i++)
+	{
+		if (mod_known[i].extradatasize)
+			Mod_Free (&mod_known[i]);
+	}
+}

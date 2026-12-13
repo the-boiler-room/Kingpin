@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="459" viewBox="0 0 760 459" font-family="Segoe UI, Arial, sans-serif">
+<rect width="100%" height="100%" fill="#fbfaf6"/>
+<line x1="268.0" y1="60.0" x2="268.0" y2="449.2" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="324.0" y1="60.0" x2="324.0" y2="449.2" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="380.0" y1="60.0" x2="380.0" y2="449.2" stroke="#e6e2d8" stroke-width="1.5"/>
+<line x1="436.0" y1="60.0" x2="436.0" y2="449.2" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="492.0" y1="60.0" x2="492.0" y2="449.2" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="240.0" y1="428.2" x2="520.0" y2="428.2" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="240.0" y1="372.2" x2="520.0" y2="372.2" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="240.0" y1="316.2" x2="520.0" y2="316.2" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="240.0" y1="260.2" x2="520.0" y2="260.2" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="240.0" y1="204.2" x2="520.0" y2="204.2" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="240.0" y1="148.2" x2="520.0" y2="148.2" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="240.0" y1="92.2" x2="520.0" y2="92.2" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="240.0" y1="372.2" x2="520.0" y2="372.2" stroke="#777" stroke-width="2"/>
+<rect x="324.0" y="120.2" width="112.0" height="252.0" fill="#888" fill-opacity="0.28" stroke="#555" stroke-width="1"/>
+<line x1="324.0" y1="148.2" x2="436.0" y2="148.2" stroke="#333" stroke-width="1.5"/><text x="439.0" y="152.2" font-size="11" fill="#333">eye 64</text>
+<line x1="240.0" y1="-40.8" x2="520.0" y2="-40.8" stroke="#a23" stroke-width="1" stroke-dasharray="2,4"/><text x="243.0" y="-43.8" font-size="11" fill="#a23">reach 72 + jump 46 = 118</text>
+<path d="M413.60,372.20 L428.63,349.75 L441.16,325.82 L451.07,300.69 L458.23,274.64 L462.55,247.97 L464.00,221.00 L463.28,210.03 L461.14,199.26 L457.61,188.86 L452.75,179.00 L446.64,169.87 L439.40,161.60 L431.13,154.36 L422.00,148.25 L412.14,143.39 L401.74,139.86 L390.97,137.72 L380.00,137.00 L369.03,137.72 L358.26,139.86 L347.86,143.39 L338.00,148.25 L328.87,154.36 L320.60,161.60 L313.36,169.87 L307.25,179.00 L302.39,188.86 L298.86,199.26 L296.72,210.03 L296.00,221.00 L297.45,247.97 L301.77,274.64 L308.93,300.69 L318.84,325.82 L331.37,349.75 L346.40,372.20" fill="none" stroke="#1d4e89" stroke-width="3"/>
+<text x="10" y="20" font-size="15" font-weight="600" fill="#111">Section: egg</text>
+<text x="10" y="38" font-size="12" fill="#444">profile 48 x 67 u (1.14 x 1.60 m)</text>
+<text x="10" y="453" font-size="10" fill="#666">Folwell 1910 'Sewerage' p. 67 Fig 2 (egg: H = 1.5D, crown r 0.5D, sides 1.5D, invert 0.25D); cut at 0.1 D above the invert.</text>
+<rect x="535" y="14" width="14" height="6" fill="#222"/><text x="555" y="20" font-size="10" fill="#333">old 1999 section (dashed)</text>
+<rect x="535" y="27" width="14" height="6" fill="#2a9d3f"/><text x="555" y="33" font-size="10" fill="#333">new: on the old plane</text>
+<rect x="535" y="40" width="14" height="6" fill="#e09b0a"/><text x="555" y="46" font-size="10" fill="#333">new: behind, up to 8 u</text>
+<rect x="535" y="53" width="14" height="6" fill="#d62828"/><text x="555" y="59" font-size="10" fill="#333">RULE BROKEN</text>
+<rect x="535" y="66" width="14" height="6" fill="#1d4e89"/><text x="555" y="72" font-size="10" fill="#333">new: out of reach (free)</text>
+<rect x="535" y="79" width="14" height="6" fill="#8e44ad"/><text x="555" y="85" font-size="10" fill="#333">breaks the rule only for a jump</text>
+<rect x="535" y="92" width="14" height="6" fill="#f2c14e"/><text x="555" y="98" font-size="10" fill="#333">8-unit band behind old walls</text>
+<line x1="10" y1="435" x2="234" y2="435" stroke="#111" stroke-width="2"/>
+<line x1="10" y1="431" x2="10" y2="439" stroke="#111" stroke-width="2"/>
+<line x1="122" y1="431" x2="122" y2="439" stroke="#111" stroke-width="2"/>
+<line x1="234" y1="431" x2="234" y2="439" stroke="#111" stroke-width="2"/>
+<text x="240" y="439" font-size="10" fill="#111">0 - 32 - 64 u  (64 u = 1.52 m)</text>
+</svg>

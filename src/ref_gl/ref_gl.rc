@@ -1,0 +1,37 @@
+// Copyright (C) 2026 The kp-refgl contributors
+// GNU General Public License, version 2 or later (see LICENSE).
+
+// ref_gl.rc -- version resource of the renderer DLL
+
+#include <winver.h>
+#include "ref_version.h"
+#include "ref_build.h"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION		REF_VERSION_MAJOR, REF_VERSION_MINOR, REF_VERSION_PATCH, 0
+ PRODUCTVERSION		REF_VERSION_MAJOR, REF_VERSION_MINOR, REF_VERSION_PATCH, 0
+ FILEFLAGSMASK		VS_FFI_FILEFLAGSMASK
+ FILEFLAGS			0
+ FILEOS				VOS_NT_WINDOWS32
+ FILETYPE			VFT_DLL
+ FILESUBTYPE		VFT2_UNKNOWN
+BEGIN
+	BLOCK "StringFileInfo"
+	BEGIN
+		BLOCK "040904B0"
+		BEGIN
+			VALUE "ProductName",		REF_PRODUCT_NAME
+			VALUE "ProductVersion",		REF_VERSION_STRING "+" REF_BUILD_REVISION
+			VALUE "FileVersion",		REF_VERSION_STRING
+			VALUE "FileDescription",	"OpenGL renderer for Kingpin: Life of Crime"
+			VALUE "InternalName",		"ref_gl"
+			VALUE "OriginalFilename",	"ref_gl.dll"
+			VALUE "LegalCopyright",		"Free software under the GNU General Public License, version 2 or later. Based on the Quake II source code (c) id Software."
+			VALUE "Comments",			"Not affiliated with or endorsed by Interplay, Xatrix or id Software."
+		END
+	END
+	BLOCK "VarFileInfo"
+	BEGIN
+		VALUE "Translation", 0x409, 1200
+	END
+END

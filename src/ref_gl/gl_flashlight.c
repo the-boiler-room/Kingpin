@@ -1,0 +1,1145 @@
+/*
+Copyright (C) 2026 The KPX contributors
+
+This program is free software; you can redistribute it and/or
+modify it under the terms of the GNU General Public License
+as published by the Free Software Foundation; either version 2
+of the License, or (at your option) any later version.
+*/
+
+/*
+ * gl_flashlight.c: Doom 3-style projective spotlight flashlights with a shared
+ * 2x2 depth shadow-map atlas (up to 4 simultaneous shadowed flashlights),
+ * procedural reflector lens cookie, and soft PCF shadows across world, brush
+ * entities, alpha-cutout fences/grates, and animated models/ragdolls.
+ */
+#define R_LOG_AREA	LA_VIDEO
+#include "gl_local.h"
+#include "gl_glstate.h"
+#include "gl_core.h"
+#include "gl_flashlight.h"
+#include <math.h>
+
+#ifndef GL_FRAMEBUFFER
+#define GL_FRAMEBUFFER					0x8D40
+#define GL_DEPTH_ATTACHMENT				0x8D00
+#define GL_FRAMEBUFFER_COMPLETE			0x8CD5
+#define GL_DEPTH_COMPONENT24			0x81A6
+#endif
+#ifndef GL_CLAMP_TO_EDGE
+#define GL_CLAMP_TO_EDGE				0x812F
+#endif
+
+static void   (APIENTRY *fl_glGenFramebuffers) (GLsizei, GLuint *);
+static void   (APIENTRY *fl_glDeleteFramebuffers) (GLsizei, const GLuint *);
+static void   (APIENTRY *fl_glBindFramebuffer) (GLenum, GLuint);
+static void   (APIENTRY *fl_glFramebufferTexture2D) (GLenum, GLenum, GLenum, GLuint, GLint);
+static GLenum (APIENTRY *fl_glCheckFramebufferStatus) (GLenum);
+static void   (APIENTRY *fl_glActiveTexture) (GLenum);
+
+static cvar_t	*r_flashlight_projected;
+static cvar_t	*r_flashlight_shadows;
+static cvar_t	*r_flashlight_max_shadows;
+static cvar_t	*r_flashlight_shadow_res;
+static cvar_t	*r_flashlight_fov;
+static cvar_t	*r_flashlight_range;
+static cvar_t	*r_flashlight_intensity;
+
+static int		fl_procs_tried;
+static int		fl_fbo_ok;
+static GLuint	fl_fbo;
+static GLuint	fl_shadow_tex;
+static int		fl_atlas_size;
+static GLuint	fl_cookie_tex;
+
+static glprog_t	fl_depth_opaque_prog;
+static glprog_t	fl_depth_alpha_prog;
+static int		fl_depth_alpha_u_tex = -1;
+static int		fl_depth_ready;
+static int		fl_depth_failed;
+
+/* Dedicated projected-flashlight surface shader for alpha/trans/water/bmodel/fallback draws */
+static glprog_t		fl_surf_prog;
+static int			fl_surf_u_tex = -1;
+static int			fl_surf_u_lm = -1;
+static int			fl_surf_u_fogon = -1;
+static int			fl_surf_u_tint = -1;
+static int			fl_surf_u_params = -1;
+static int			fl_surf_u_xform = -1;
+static fl_uniforms_t	fl_surf_fl;
+static int			fl_surf_ready;
+static int			fl_surf_failed;
+
+/* Per-frame submitted flashlights & computed GPU uniform buffers */
+static rflashlight_t	fl_lights[KP_MAX_FLASHLIGHTS];
+static int				fl_count;
+static int				fl_active_count;		/* prepared for current frame */
+static float			fl_u_pos[KP_MAX_FLASHLIGHTS * 4];
+static float			fl_u_col[KP_MAX_FLASHLIGHTS * 4];
+static float			fl_u_mat[KP_MAX_FLASHLIGHTS * 16];
+static float			fl_u_atlas[KP_MAX_FLASHLIGHTS * 4];
+
+/* Active light culling state during shadow pass */
+static vec3_t	fl_cull_org;
+static float	fl_cull_range;
+static vec3_t	fl_cull_mins;
+static vec3_t	fl_cull_maxs;
+static cplane_t	fl_cull_planes[5];	/* left, right, bottom, top, far */
+
+static const char fl_depth_vs[] =
+	"varying vec2 v_st;\n"
+	"void main ()\n"
+	"{\n"
+	"\tgl_Position = ftransform ();\n"
+	"\tv_st = gl_MultiTexCoord0.xy;\n"
+	"}\n";
+
+static const char fl_depth_opaque_fs[] =
+	"void main ()\n"
+	"{\n"
+	"\tgl_FragColor = vec4 (1.0);\n"
+	"}\n";
+
+static const char fl_depth_alpha_fs[] =
+	"uniform sampler2D u_tex;\n"
+	"varying vec2 v_st;\n"
+	"void main ()\n"
+	"{\n"
+	"\tif (texture2D (u_tex, v_st).a <= 0.60)\n"
+	"\t\tdiscard;\n"
+	"\tgl_FragColor = vec4 (1.0);\n"
+	"}\n";
+
+static const char fl_snip_fs[] =
+	"uniform float u_fl_count;\n"
+	"uniform vec3 u_fl_eye;\n"
+	"uniform vec4 u_fl_pos[4];\n"
+	"uniform vec4 u_fl_col[4];\n"
+	"uniform vec4 u_fl_mat[16];\n"
+	"uniform vec4 u_fl_atlas[4];\n"
+	"uniform sampler2D u_fl_shadow;\n"
+	"uniform sampler2D u_fl_cookie;\n"
+	"vec3 fl_eval (vec3 wpos, vec3 wnrm, float twosided)\n"
+	"{\n"
+	"\tif (u_fl_count < 0.5)\n"
+	"\t\treturn vec3 (0.0);\n"
+	"\tvec3 sum = vec3 (0.0);\n"
+	"\tfor (int i = 0; i < 4; i++)\n"
+	"\t{\n"
+	"\t\tif (float (i) >= u_fl_count)\n"
+	"\t\t\tbreak;\n"
+	"\t\tvec3 to_l = u_fl_pos[i].xyz - wpos;\n"
+	"\t\tfloat dist = length (to_l);\n"
+	"\t\tfloat nr = dist * u_fl_pos[i].w;\n"
+	"\t\tif (nr >= 1.0 || dist < 1.0)\n"
+	"\t\t\tcontinue;\n"
+	"\t\tvec3 L = to_l / dist;\n"
+	"\t\tfloat ndl = dot (wnrm, L);\n"
+	"\t\tif (twosided > 0.5)\n"
+	"\t\t\tndl = abs (ndl);\n"
+	"\t\tif (ndl <= -0.05)\n"
+	"\t\t\tcontinue;\n"
+	"\t\tfloat bias_n = 0.85 + dist * 0.0018;\n"
+	"\t\tvec3 bn = (twosided > 0.5 && dot (wnrm, L) < 0.0) ? -wnrm : wnrm;\n"
+	"\t\tvec4 wp = vec4 (wpos + bn * bias_n, 1.0);\n"
+	"\t\tint m = i * 4;\n"
+	"\t\tvec4 clip = vec4 (\n"
+	"\t\t\tdot (u_fl_mat[m + 0], wp),\n"
+	"\t\t\tdot (u_fl_mat[m + 1], wp),\n"
+	"\t\t\tdot (u_fl_mat[m + 2], wp),\n"
+	"\t\t\tdot (u_fl_mat[m + 3], wp));\n"
+	"\t\tif (clip.w <= 0.0)\n"
+	"\t\t\tcontinue;\n"
+	"\t\tvec3 ndc = clip.xyz / clip.w;\n"
+	"\t\tif (abs (ndc.x) > 1.0 || abs (ndc.y) > 1.0 || ndc.z < -1.0 || ndc.z > 1.0)\n"
+	"\t\t\tcontinue;\n"
+	"\t\tvec2 uv = ndc.xy * 0.5 + 0.5;\n"
+	"\t\tvec3 cookie = texture2D (u_fl_cookie, uv).rgb;\n"
+	"\t\tif (max (cookie.r, max (cookie.g, cookie.b)) <= 0.001)\n"
+	"\t\t\tcontinue;\n"
+	"\t\tfloat att = 1.0 - nr;\n"
+	"\t\tatt = att * att * (3.0 - 2.0 * nr);\n"
+	"\t\tfloat sh = 1.0;\n"
+	"\t\tif (u_fl_col[i].w > 0.5)\n"
+	"\t\t{\n"
+	"\t\t\tfloat z = ndc.z * 0.5 + 0.5 - 0.00045;\n"
+	"\t\t\tfloat ts = u_fl_atlas[i].w;\n"
+	"\t\t\tvec2 tmin = u_fl_atlas[i].xy + vec2 (ts * 1.5);\n"
+	"\t\t\tvec2 tmax = u_fl_atlas[i].xy + vec2 (u_fl_atlas[i].z - ts * 1.5);\n"
+	"\t\t\tvec2 suv = clamp (u_fl_atlas[i].xy + uv * u_fl_atlas[i].z, tmin, tmax);\n"
+	"\t\t\tfloat o = ts * 1.25;\n"
+	"\t\t\tsh  = (z <= texture2D (u_fl_shadow, suv).r) ? 0.24 : 0.0;\n"
+	"\t\t\tsh += (z <= texture2D (u_fl_shadow, clamp (suv + vec2 (-o, -o), tmin, tmax)).r) ? 0.14 : 0.0;\n"
+	"\t\t\tsh += (z <= texture2D (u_fl_shadow, clamp (suv + vec2 ( o, -o), tmin, tmax)).r) ? 0.14 : 0.0;\n"
+	"\t\t\tsh += (z <= texture2D (u_fl_shadow, clamp (suv + vec2 (-o,  o), tmin, tmax)).r) ? 0.14 : 0.0;\n"
+	"\t\t\tsh += (z <= texture2D (u_fl_shadow, clamp (suv + vec2 ( o,  o), tmin, tmax)).r) ? 0.14 : 0.0;\n"
+	"\t\t\tsh += (z <= texture2D (u_fl_shadow, clamp (suv + vec2 (0.0, -o * 1.4), tmin, tmax)).r) ? 0.05 : 0.0;\n"
+	"\t\t\tsh += (z <= texture2D (u_fl_shadow, clamp (suv + vec2 (0.0,  o * 1.4), tmin, tmax)).r) ? 0.05 : 0.0;\n"
+	"\t\t\tsh += (z <= texture2D (u_fl_shadow, clamp (suv + vec2 (-o * 1.4, 0.0), tmin, tmax)).r) ? 0.05 : 0.0;\n"
+	"\t\t\tsh += (z <= texture2D (u_fl_shadow, clamp (suv + vec2 ( o * 1.4, 0.0), tmin, tmax)).r) ? 0.05 : 0.0;\n"
+	"\t\t}\n"
+	"\t\tfloat nterm = 0.22 + 0.78 * max (ndl, 0.0);\n"
+	"\t\tsum += u_fl_col[i].rgb * cookie * (att * nterm * sh);\n"
+	"\t}\n"
+	"\treturn sum;\n"
+	"}\n"
+	"vec3 fl_tonemap (vec3 c)\n"
+	"{\n"
+	"\tfloat cm = max (c.r, max (c.g, c.b));\n"
+	"\tif (cm <= 0.82)\n"
+	"\t\treturn c;\n"
+	"\tfloat mapped = 0.82 + 0.18 * (1.0 - exp (-(cm - 0.82) * 2.4));\n"
+	"\treturn c * (mapped / cm);\n"
+	"}\n";
+
+static const char fl_surf_vs[] =
+	"uniform vec4 u_fl_xform[3];\n"
+	"varying vec2 v_st, v_lm;\n"
+	"varying vec3 v_wpos;\n"
+	"void main ()\n"
+	"{\n"
+	"\tgl_Position = ftransform ();\n"
+	"\tv_st = gl_MultiTexCoord0.xy;\n"
+	"\tv_lm = gl_MultiTexCoord1.xy;\n"
+	"\tvec4 wp = vec4 (gl_Vertex.xyz, 1.0);\n"
+	"\tv_wpos = vec3 (dot (u_fl_xform[0], wp), dot (u_fl_xform[1], wp), dot (u_fl_xform[2], wp));\n"
+	"\tfog_vertex (gl_ModelViewMatrix * gl_Vertex);\n"
+	"}\n";
+
+static const char fl_surf_fs[] =
+	"uniform sampler2D u_tex;\n"
+	"uniform sampler2D u_lm;\n"
+	"uniform vec4 u_tint;\n"
+	"uniform vec4 u_params;\n"		/* x: use_lm, y: alpha_cutoff (>0 enables discard), z: twosided, w: cutoff_gequal */
+	"varying vec2 v_st, v_lm;\n"
+	"varying vec3 v_wpos;\n"
+	"void main ()\n"
+	"{\n"
+	"\tvec4 base = texture2D (u_tex, v_st);\n"
+	"\tif (u_params.y > 0.0)\n"
+	"\t{\n"
+	"\t\tif (u_params.w > 0.5)\n"
+	"\t\t{\n"
+	"\t\t\tif (base.a < u_params.y)\n"
+	"\t\t\t\tdiscard;\n"
+	"\t\t}\n"
+	"\t\telse\n"
+	"\t\t{\n"
+	"\t\t\tif (base.a <= u_params.y)\n"
+	"\t\t\t\tdiscard;\n"
+	"\t\t}\n"
+	"\t}\n"
+	"\tvec3 lm = (u_params.x > 0.5) ? (texture2D (u_lm, v_lm).rgb * u_tint.rgb) : u_tint.rgb;\n"
+	"\tif (u_fl_count > 0.5)\n"
+	"\t{\n"
+	"\t\tvec3 fn = cross (dFdx (v_wpos), dFdy (v_wpos));\n"
+	"\t\tfloat fnl = length (fn);\n"
+	"\t\tvec3 wn = fnl > 1e-6 ? fn / fnl : vec3 (0.0, 0.0, 1.0);\n"
+	"\t\tif (dot (wn, u_fl_eye - v_wpos) < 0.0)\n"
+	"\t\t\twn = -wn;\n"
+	"\t\tlm += fl_eval (v_wpos, wn, u_params.z);\n"
+	"\t\tfloat fl_cap = (u_params.x > 0.5) ? 1.75 : max (1.75, max (u_tint.r, max (u_tint.g, u_tint.b)) * 1.75);\n"
+	"\t\tfloat fl_m = max (max (lm.r, lm.g), lm.b);\n"
+	"\t\tif (fl_m > fl_cap)\n"
+	"\t\t\tlm *= fl_cap / fl_m;\n"
+	"\t}\n"
+	"\tvec3 out_rgb = base.rgb * lm;\n"
+	"\tif (u_fl_count > 0.5)\n"
+	"\t\tout_rgb = fl_tonemap (out_rgb);\n"
+	"\tfloat out_a = (u_params.y > 0.0) ? base.a : (base.a * u_tint.a);\n"
+	"\tgl_FragColor = fog_apply (vec4 (out_rgb, out_a));\n"
+	"}\n";
+
+static void *FL_Proc (const char *name)
+{
+	size_t p;
+
+	if (!qwglGetProcAddress)
+		return NULL;
+	p = (size_t)qwglGetProcAddress (name);
+	if (p <= 3 || p == (size_t)-1)
+		return NULL;
+	return (void *)p;
+}
+
+static void FL_LoadProcs (void)
+{
+	if (fl_procs_tried)
+		return;
+	fl_procs_tried = 1;
+
+	*(void **)&fl_glGenFramebuffers = FL_Proc ("glGenFramebuffers");
+	if (!fl_glGenFramebuffers)
+		*(void **)&fl_glGenFramebuffers = FL_Proc ("glGenFramebuffersEXT");
+	*(void **)&fl_glDeleteFramebuffers = FL_Proc ("glDeleteFramebuffers");
+	if (!fl_glDeleteFramebuffers)
+		*(void **)&fl_glDeleteFramebuffers = FL_Proc ("glDeleteFramebuffersEXT");
+	*(void **)&fl_glBindFramebuffer = FL_Proc ("glBindFramebuffer");
+	if (!fl_glBindFramebuffer)
+		*(void **)&fl_glBindFramebuffer = FL_Proc ("glBindFramebufferEXT");
+	*(void **)&fl_glFramebufferTexture2D = FL_Proc ("glFramebufferTexture2D");
+	if (!fl_glFramebufferTexture2D)
+		*(void **)&fl_glFramebufferTexture2D = FL_Proc ("glFramebufferTexture2DEXT");
+	*(void **)&fl_glCheckFramebufferStatus = FL_Proc ("glCheckFramebufferStatus");
+	if (!fl_glCheckFramebufferStatus)
+		*(void **)&fl_glCheckFramebufferStatus = FL_Proc ("glCheckFramebufferStatusEXT");
+	*(void **)&fl_glActiveTexture = FL_Proc ("glActiveTexture");
+	if (!fl_glActiveTexture)
+		*(void **)&fl_glActiveTexture = FL_Proc ("glActiveTextureARB");
+
+	fl_fbo_ok = (fl_glGenFramebuffers && fl_glDeleteFramebuffers && fl_glBindFramebuffer
+		&& fl_glFramebufferTexture2D && fl_glCheckFramebufferStatus && fl_glActiveTexture) ? 1 : 0;
+}
+
+static float FL_SmoothStep (float e0, float e1, float x)
+{
+	float t = (x - e0) / (e1 - e0);
+	if (t < 0.0f)
+		t = 0.0f;
+	else if (t > 1.0f)
+		t = 1.0f;
+	return t * t * (3.0f - 2.0f * t);
+}
+
+static void FL_BuildCookieTexture (void)
+{
+	byte	*pix;
+	int		x, y;
+	const int sz = 256;
+
+	if (fl_cookie_tex)
+		return;
+
+	pix = (byte *)R_Malloc ((size_t)sz * sz * 4, "FL_Cookie");
+	for (y = 0; y < sz; y++)
+	{
+		float ny = ((float)y + 0.5f) / (sz * 0.5f) - 1.0f;
+		for (x = 0; x < sz; x++)
+		{
+			float nx = ((float)x + 0.5f) / (sz * 0.5f) - 1.0f;
+			float r = sqrtf (nx * nx + ny * ny);
+			float cr = 0.0f, cg = 0.0f, cb = 0.0f;
+			int idx = (y * sz + x) * 4;
+
+			if (r < 0.99f)
+			{
+				/* Classic incandescent Maglite beam: warm glowing hotspot with subtle filament center dimple,
+				 * soft twin concentric reflector caustic rings, and wide cool-tinted feathered spill */
+				float ang = atan2f (ny, nx);
+				float rwob = 0.006f * sinf (ang * 3.0f + 0.5f) + 0.003f * cosf (ang * 5.0f - 1.3f);
+				float bwob = 1.0f + 0.06f * sinf (ang * 2.0f + 0.4f) + 0.04f * cosf (ang * 3.0f - 0.8f);
+				float edge = FL_SmoothStep (0.99f, 0.66f, r);
+				float spill = 0.50f * powf (1.0f - r / 0.99f, 0.95f) * edge;
+				float r_core = r + rwob * 0.4f;
+				float core = FL_SmoothStep (0.62f, 0.16f, r_core) * 0.68f + expf (-r_core * r_core * 3.2f) * 0.14f;
+				float dimple_d = r / 0.165f;
+				float dimple_k = expf (-dimple_d * dimple_d);
+				float moat_d = (r - 0.55f) / 0.085f;
+				float moat = 1.0f - 0.06f * expf (-moat_d * moat_d);
+				float r1 = r + rwob;
+				float d1 = (r1 - 0.635f) / 0.082f;
+				float d2 = (r1 - 0.795f) / 0.076f;
+				float ring1 = expf (-d1 * d1) * 0.095f * bwob * edge;
+				float ring2 = expf (-d2 * d2) * 0.082f * (2.0f - bwob) * edge;
+				float outer_cool = FL_SmoothStep (0.36f, 0.70f, r) * edge;
+				float cw_d = (r - 0.34f) / 0.16f;
+				float ring_warm = (ring1 + ring2) * 1.12f + expf (-cw_d * cw_d) * 0.06f;
+				float base;
+
+				core *= (1.0f - 0.21f * dimple_k);
+				base = spill * moat + core;
+
+				cr = base * (1.00f - 0.08f * dimple_k) * (1.0f - 0.22f * outer_cool) + ring_warm * 1.12f;
+				cg = base * (0.98f - 0.05f * dimple_k) * (1.0f - 0.04f * outer_cool) + ring_warm * 1.02f;
+				cb = base * (0.94f + 0.07f * dimple_k) * (1.0f + 0.24f * outer_cool) + ring_warm * 0.68f;
+
+				if (cr > 1.0f) cr = 1.0f; else if (cr < 0.0f) cr = 0.0f;
+				if (cg > 1.0f) cg = 1.0f; else if (cg < 0.0f) cg = 0.0f;
+				if (cb > 1.0f) cb = 1.0f; else if (cb < 0.0f) cb = 0.0f;
+			}
+			pix[idx + 0] = (byte)(cr * 255.0f + 0.5f);
+			pix[idx + 1] = (byte)(cg * 255.0f + 0.5f);
+			pix[idx + 2] = (byte)(cb * 255.0f + 0.5f);
+			pix[idx + 3] = 255;
+		}
+	}
+
+	qglGenTextures (1, &fl_cookie_tex);
+	qglBindTexture (GL_TEXTURE_2D, fl_cookie_tex);
+	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	qglTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA, sz, sz, 0, GL_RGBA, GL_UNSIGNED_BYTE, pix);
+	gl_state.currenttextures[gl_state.currenttmu] = -1;
+	free (pix);
+}
+
+static int FL_DesiredAtlasSize (void)
+{
+	int res = r_flashlight_shadow_res ? (int)r_flashlight_shadow_res->value : 1024;
+	if (res <= 512)
+		return 512;
+	if (res >= 2048)
+		return 2048;
+	return 1024;
+}
+
+static qboolean FL_EnsureShadowAtlas (void)
+{
+	int want;
+	GLenum status;
+
+	FL_LoadProcs ();
+	if (!fl_fbo_ok || !glcaps.gpu_ok || glcaps.max_texture_image_units < 8)
+		return false;
+
+	FL_BuildCookieTexture ();
+
+	if (!fl_depth_ready && !fl_depth_failed)
+	{
+		if (GLP_Build (&fl_depth_opaque_prog, "fl_depth_opaque", fl_depth_vs, fl_depth_opaque_fs, "", NULL, 0)
+			&& GLP_Build (&fl_depth_alpha_prog, "fl_depth_alpha", fl_depth_vs, fl_depth_alpha_fs, "", NULL, 0))
+		{
+			fl_depth_alpha_u_tex = GLP_Uniform (&fl_depth_alpha_prog, "u_tex");
+			fl_depth_ready = 1;
+		}
+		else
+		{
+			GLP_Free (&fl_depth_opaque_prog);
+			GLP_Free (&fl_depth_alpha_prog);
+			fl_depth_failed = 1;
+		}
+	}
+
+	want = FL_DesiredAtlasSize ();
+	if (fl_fbo && fl_shadow_tex && fl_atlas_size == want)
+		return true;
+
+	if (fl_fbo)
+	{
+		fl_glDeleteFramebuffers (1, &fl_fbo);
+		fl_fbo = 0;
+	}
+	if (fl_shadow_tex)
+	{
+		qglDeleteTextures (1, &fl_shadow_tex);
+		fl_shadow_tex = 0;
+	}
+
+	qglGenTextures (1, &fl_shadow_tex);
+	qglBindTexture (GL_TEXTURE_2D, fl_shadow_tex);
+	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	qglTexParameteri (GL_TEXTURE_2D, 0x813C /* GL_TEXTURE_BASE_LEVEL */, 0);
+	qglTexParameteri (GL_TEXTURE_2D, 0x813D /* GL_TEXTURE_MAX_LEVEL */, 0);
+	qglTexParameteri (GL_TEXTURE_2D, 0x884C /* GL_TEXTURE_COMPARE_MODE */, GL_NONE);
+	qglTexImage2D (GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, want, want, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, NULL);
+	gl_state.currenttextures[gl_state.currenttmu] = -1;
+
+	fl_glGenFramebuffers (1, &fl_fbo);
+	fl_glBindFramebuffer (GL_FRAMEBUFFER, fl_fbo);
+	fl_glFramebufferTexture2D (GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, fl_shadow_tex, 0);
+	qglDrawBuffer (GL_NONE);
+	qglReadBuffer (GL_NONE);
+	status = fl_glCheckFramebufferStatus (GL_FRAMEBUFFER);
+	fl_glBindFramebuffer (GL_FRAMEBUFFER, 0);
+	qglDrawBuffer (GL_BACK);
+	qglReadBuffer (GL_BACK);
+
+	if (status != GL_FRAMEBUFFER_COMPLETE)
+	{
+		R_Printf (PRINT_ALL, "FL_EnsureShadowAtlas: incomplete FBO (0x%x)\n", (unsigned)status);
+		fl_glDeleteFramebuffers (1, &fl_fbo);
+		qglDeleteTextures (1, &fl_shadow_tex);
+		fl_fbo = 0;
+		fl_shadow_tex = 0;
+		fl_fbo_ok = 0;
+		return false;
+	}
+
+	fl_atlas_size = want;
+	return true;
+}
+
+void FL_Register (void)
+{
+	r_flashlight_projected = ri.Cvar_Get ("r_flashlight_projected", "1", CVAR_ARCHIVE);
+	r_flashlight_shadows = ri.Cvar_Get ("r_flashlight_shadows", "1", CVAR_ARCHIVE);
+	r_flashlight_max_shadows = ri.Cvar_Get ("r_flashlight_max_shadows", "4", CVAR_ARCHIVE);
+	r_flashlight_shadow_res = ri.Cvar_Get ("r_flashlight_shadow_res", "1024", CVAR_ARCHIVE);
+	r_flashlight_fov = ri.Cvar_Get ("r_flashlight_fov", "76", CVAR_ARCHIVE);
+	if (r_flashlight_fov && r_flashlight_fov->string && !strcmp (r_flashlight_fov->string, "54"))
+		ri.Cvar_Set ("r_flashlight_fov", "76");
+	r_flashlight_range = ri.Cvar_Get ("r_flashlight_range", "900", CVAR_ARCHIVE);
+	r_flashlight_intensity = ri.Cvar_Get ("r_flashlight_intensity", "1.65", CVAR_ARCHIVE);
+}
+
+void FL_Shutdown (void)
+{
+	if (fl_fbo && fl_glDeleteFramebuffers)
+		fl_glDeleteFramebuffers (1, &fl_fbo);
+	if (fl_shadow_tex)
+		qglDeleteTextures (1, &fl_shadow_tex);
+	if (fl_cookie_tex)
+		qglDeleteTextures (1, &fl_cookie_tex);
+	GLP_Free (&fl_depth_opaque_prog);
+	GLP_Free (&fl_depth_alpha_prog);
+	GLP_Free (&fl_surf_prog);
+
+	fl_fbo = 0;
+	fl_shadow_tex = 0;
+	fl_cookie_tex = 0;
+	fl_atlas_size = 0;
+	fl_depth_ready = 0;
+	fl_depth_failed = 0;
+	fl_surf_ready = 0;
+	fl_surf_failed = 0;
+	fl_procs_tried = 0;
+	fl_fbo_ok = 0;
+	fl_count = 0;
+	fl_active_count = 0;
+}
+
+int FL_IsProjectedReady (void)
+{
+	if (!r_flashlight_projected || !r_flashlight_projected->value)
+		return 0;
+	if (!glcaps.gpu_ok || glcaps.max_texture_image_units < 8)
+		return 0;
+	FL_LoadProcs ();
+	if (!fl_glActiveTexture)
+		return 0;
+	return 1;
+}
+
+int FL_SetFlashlights (const rflashlight_t *lights, int count)
+{
+	if (!lights || count <= 0)
+	{
+		fl_count = 0;
+		return FL_IsProjectedReady ();
+	}
+	if (count > KP_MAX_FLASHLIGHTS)
+		count = KP_MAX_FLASHLIGHTS;
+	memcpy (fl_lights, lights, (size_t)count * sizeof(rflashlight_t));
+	fl_count = count;
+	return FL_IsProjectedReady ();
+}
+
+int FL_ActiveCount (void)
+{
+	return fl_active_count;
+}
+
+/* CPU evaluation of active projected flashlights at a world point (for blood/puffs/dollars).
+ * Uses the same cone projection, radial Maglite cookie, and range falloff as fl_snip_fs,
+ * plus a BSP solid-ray occlusion check so walls block flashlight beams on decals behind them. */
+void FL_EvalPointN (const vec3_t pos, const vec3_t normal, vec3_t out_rgb)
+{
+	int			i;
+	qboolean	check_bsp;
+
+	out_rgb[0] = out_rgb[1] = out_rgb[2] = 0.0f;
+	if (fl_active_count <= 0)
+		return;
+
+	check_bsp = (r_worldmodel && r_worldmodel->nodes && r_worldmodel->submodels
+		&& !(r_newrefdef.rdflags & RDF_NOWORLDMODEL)) ? true : false;
+
+	for (i = 0; i < fl_active_count; i++)
+	{
+		const float	*lp = &fl_u_pos[i * 4];
+		const float	*lc = &fl_u_col[i * 4];
+		const float	*m = &fl_u_mat[i * 16];
+		vec3_t		to_l, wp, lorg;
+		float		dist, inv_rng, nr, nterm;
+		float		cx, cy, cz, cw, nx, ny, nz, r;
+		float		edge, spill, core, cookie, att, k;
+
+		lorg[0] = lp[0];
+		lorg[1] = lp[1];
+		lorg[2] = lp[2];
+		inv_rng = lp[3];
+
+		VectorSubtract (lorg, pos, to_l);
+		dist = VectorLength (to_l);
+		nr = dist * inv_rng;
+		if (nr >= 1.0f || dist < 1.0f)
+			continue;
+
+		if (normal && (normal[0] || normal[1] || normal[2]))
+		{
+			float ndl = DotProduct (normal, to_l) / dist;
+			float bias = 0.85f + dist * 0.0018f;
+			if (ndl <= -0.05f)
+				continue;
+			nterm = 0.22f + 0.78f * (ndl > 0.0f ? ndl : 0.0f);
+			VectorMA ((float *)pos, bias, (float *)normal, wp);
+		}
+		else
+		{
+			nterm = 0.85f;
+			VectorCopy (pos, wp);
+		}
+
+		cx = m[0]  * wp[0] + m[1]  * wp[1] + m[2]  * wp[2] + m[3];
+		cy = m[4]  * wp[0] + m[5]  * wp[1] + m[6]  * wp[2] + m[7];
+		cz = m[8]  * wp[0] + m[9]  * wp[1] + m[10] * wp[2] + m[11];
+		cw = m[12] * wp[0] + m[13] * wp[1] + m[14] * wp[2] + m[15];
+		if (cw <= 0.0f)
+			continue;
+
+		nx = cx / cw;
+		ny = cy / cw;
+		nz = cz / cw;
+		if (fabsf (nx) > 1.0f || fabsf (ny) > 1.0f || nz < -1.0f || nz > 1.0f)
+			continue;
+
+		r = sqrtf (nx * nx + ny * ny);
+		if (r >= 0.99f)
+			continue;
+
+		if (check_bsp && OVL_SolidFrac (r_worldmodel, lorg, wp) < 0.98f)
+			continue;
+
+		edge = FL_SmoothStep (0.99f, 0.66f, r);
+		spill = 0.50f * powf (1.0f - r / 0.99f, 0.95f) * edge;
+		core = FL_SmoothStep (0.62f, 0.16f, r) * 0.68f + expf (-r * r * 3.2f) * 0.14f;
+		cookie = spill + core;
+		if (cookie > 1.0f)
+			cookie = 1.0f;
+
+		att = 1.0f - nr;
+		att = att * att * (3.0f - 2.0f * nr);
+		k = cookie * att * nterm;
+
+		out_rgb[0] += lc[0] * k;
+		out_rgb[1] += lc[1] * k;
+		out_rgb[2] += lc[2] * k;
+	}
+}
+
+void FL_EvalPoint (const vec3_t pos, vec3_t out_rgb)
+{
+	FL_EvalPointN (pos, NULL, out_rgb);
+}
+
+const char *FL_SnipFS (void)
+{
+	return fl_snip_fs;
+}
+
+void FL_QueryUniforms (glprog_t *prog, fl_uniforms_t *u)
+{
+	memset (u, 0, sizeof(*u));
+	u->u_count = GLP_Uniform (prog, "u_fl_count");
+	u->u_pos = GLP_Uniform (prog, "u_fl_pos");
+	u->u_col = GLP_Uniform (prog, "u_fl_col");
+	u->u_mat = GLP_Uniform (prog, "u_fl_mat");
+	u->u_atlas = GLP_Uniform (prog, "u_fl_atlas");
+	u->u_shadow = GLP_Uniform (prog, "u_fl_shadow");
+	u->u_cookie = GLP_Uniform (prog, "u_fl_cookie");
+	u->u_eye = GLP_Uniform (prog, "u_fl_eye");
+	u->last_frame = -1;
+	u->last_enabled = -1;
+}
+
+void FL_ApplyUniforms (glprog_t *prog, fl_uniforms_t *u, int enabled)
+{
+	int eff = (enabled && fl_active_count > 0 && fl_cookie_tex) ? fl_active_count : 0;
+
+	if (u->u_count < 0)
+		return;
+	if (eff == 0)
+	{
+		if (u->last_frame != r_framecount || u->last_enabled != 0)
+		{
+			GLP_Set1f (prog, u->u_count, 0.0f);
+			/* Always bind flashlight samplers away from unit 0 so sampler2D never collides with sampler2DArray */
+			if (u->u_shadow >= 0)
+				GLP_Set1i (prog, u->u_shadow, FL_SHADOW_UNIT);
+			if (u->u_cookie >= 0)
+				GLP_Set1i (prog, u->u_cookie, FL_COOKIE_UNIT);
+			u->last_frame = r_framecount;
+			u->last_enabled = 0;
+		}
+		return;
+	}
+
+	if (fl_glActiveTexture)
+	{
+		if (fl_shadow_tex)
+		{
+			fl_glActiveTexture (GL_TEXTURE0_SGIS + FL_SHADOW_UNIT);
+			qglBindTexture (GL_TEXTURE_2D, fl_shadow_tex);
+		}
+		fl_glActiveTexture (GL_TEXTURE0_SGIS + FL_COOKIE_UNIT);
+		qglBindTexture (GL_TEXTURE_2D, fl_cookie_tex);
+		fl_glActiveTexture (gl_state.currenttmu ? GL_TEXTURE1_SGIS : GL_TEXTURE0_SGIS);
+	}
+
+	if (u->last_frame != r_framecount || u->last_enabled != eff)
+	{
+		GLP_Set1f (prog, u->u_count, (float)eff);
+		GLP_Set4fvN (prog, u->u_pos, KP_MAX_FLASHLIGHTS, fl_u_pos);
+		GLP_Set4fvN (prog, u->u_col, KP_MAX_FLASHLIGHTS, fl_u_col);
+		GLP_Set4fvN (prog, u->u_mat, KP_MAX_FLASHLIGHTS * 4, fl_u_mat);
+		GLP_Set4fvN (prog, u->u_atlas, KP_MAX_FLASHLIGHTS, fl_u_atlas);
+		GLP_Set1i (prog, u->u_shadow, FL_SHADOW_UNIT);
+		GLP_Set1i (prog, u->u_cookie, FL_COOKIE_UNIT);
+		if (u->u_eye >= 0)
+			GLP_Set3fv (prog, u->u_eye, r_newrefdef.vieworg);
+		u->last_frame = r_framecount;
+		u->last_enabled = eff;
+	}
+}
+
+void FL_BuildBrushXform (const entity_t *ent, float out_xform[12])
+{
+	if (!ent || (!ent->origin[0] && !ent->origin[1] && !ent->origin[2] &&
+		!ent->angles[0] && !ent->angles[1] && !ent->angles[2]))
+	{
+		out_xform[0] = 1; out_xform[1] = 0; out_xform[2] = 0; out_xform[3] = 0;
+		out_xform[4] = 0; out_xform[5] = 1; out_xform[6] = 0; out_xform[7] = 0;
+		out_xform[8] = 0; out_xform[9] = 0; out_xform[10] = 1; out_xform[11] = 0;
+		return;
+	}
+	if (ent->angles[0] || ent->angles[1] || ent->angles[2])
+	{
+		vec3_t fwd, right, up, ang;
+		VectorCopy (ent->angles, ang);
+		AngleVectors (ang, fwd, right, up);
+		out_xform[0] = fwd[0]; out_xform[1] = -right[0]; out_xform[2] = up[0]; out_xform[3] = ent->origin[0];
+		out_xform[4] = fwd[1]; out_xform[5] = -right[1]; out_xform[6] = up[1]; out_xform[7] = ent->origin[1];
+		out_xform[8] = fwd[2]; out_xform[9] = -right[2]; out_xform[10] = up[2]; out_xform[11] = ent->origin[2];
+	}
+	else
+	{
+		out_xform[0] = 1; out_xform[1] = 0; out_xform[2] = 0; out_xform[3] = ent->origin[0];
+		out_xform[4] = 0; out_xform[5] = 1; out_xform[6] = 0; out_xform[7] = ent->origin[1];
+		out_xform[8] = 0; out_xform[9] = 0; out_xform[10] = 1; out_xform[11] = ent->origin[2];
+	}
+}
+
+static qboolean FL_EnsureSurfShader (void)
+{
+	char vs[4096], fs[10240];
+
+	if (fl_surf_ready)
+		return true;
+	if (fl_surf_failed || !glcaps.gpu_ok)
+		return false;
+
+	Com_sprintf (vs, sizeof(vs), "%s%s", glp_snip_fog_vs, fl_surf_vs);
+	Com_sprintf (fs, sizeof(fs), "%s%s%s", glp_snip_fog_fs, fl_snip_fs, fl_surf_fs);
+	if (!GLP_Build (&fl_surf_prog, "fl_surf", vs, fs, "", NULL, 0))
+	{
+		fl_surf_failed = 1;
+		return false;
+	}
+	fl_surf_u_tex = GLP_Uniform (&fl_surf_prog, "u_tex");
+	fl_surf_u_lm = GLP_Uniform (&fl_surf_prog, "u_lm");
+	fl_surf_u_fogon = GLP_Uniform (&fl_surf_prog, "u_fogon");
+	fl_surf_u_tint = GLP_Uniform (&fl_surf_prog, "u_tint");
+	fl_surf_u_params = GLP_Uniform (&fl_surf_prog, "u_params");
+	fl_surf_u_xform = GLP_Uniform (&fl_surf_prog, "u_fl_xform");
+	FL_QueryUniforms (&fl_surf_prog, &fl_surf_fl);
+	fl_surf_ready = 1;
+	return true;
+}
+
+qboolean FL_BeginSurfShader (int use_lm, float alpha_cutoff, int cutoff_gequal, float twosided, const float tint[4], const entity_t *ent)
+{
+	float xform[12];
+	float params[4];
+
+	if (fl_active_count <= 0 || !fl_cookie_tex || !FL_EnsureSurfShader ())
+		return false;
+
+	FL_BuildBrushXform (ent, xform);
+	params[0] = use_lm ? 1.0f : 0.0f;
+	params[1] = alpha_cutoff;
+	params[2] = twosided;
+	params[3] = cutoff_gequal ? 1.0f : 0.0f;
+
+	GLP_Use (&fl_surf_prog);
+	GLP_Set1i (&fl_surf_prog, fl_surf_u_tex, 0);
+	GLP_Set1i (&fl_surf_prog, fl_surf_u_lm, 1);
+	GLP_Set1f (&fl_surf_prog, fl_surf_u_fogon, GLS_FogOn () ? 1.0f : 0.0f);
+	GLP_Set4fv (&fl_surf_prog, fl_surf_u_tint, tint);
+	GLP_Set4fv (&fl_surf_prog, fl_surf_u_params, params);
+	GLP_Set4fvN (&fl_surf_prog, fl_surf_u_xform, 3, xform);
+	FL_ApplyUniforms (&fl_surf_prog, &fl_surf_fl, 1);
+	return true;
+}
+
+void FL_EndSurfShader (void)
+{
+	GLP_Use (NULL);
+}
+
+/* Build right-handed OpenGL column-major View, Proj, and ViewProj matrices for a spotlight */
+static void FL_BuildLightMatrices (const rflashlight_t *L, float fov_deg, float znear, float zfar,
+	float out_proj[16], float out_view[16], float out_vp[16])
+{
+	float f = 1.0f / tanf (fov_deg * (float)(M_PI / 360.0));
+	float nf = 1.0f / (znear - zfar);
+	vec3_t r, u, fwd;
+	int col, row, k;
+
+	VectorCopy (L->forward, fwd);
+	VectorNormalize (fwd);
+	VectorCopy (L->right, r);
+	if (VectorLength (r) < 0.01f)
+	{
+		vec3_t tmp = { 0.0f, 0.0f, 1.0f };
+		if (fabsf (fwd[2]) > 0.95f)
+			VectorSet (tmp, 1.0f, 0.0f, 0.0f);
+		CrossProduct (fwd, tmp, r);
+	}
+	VectorNormalize (r);
+	CrossProduct (r, fwd, u);
+	VectorNormalize (u);
+
+	/* Projection matrix (column-major) */
+	memset (out_proj, 0, sizeof(float) * 16);
+	out_proj[0]  = f;
+	out_proj[5]  = f;
+	out_proj[10] = (zfar + znear) * nf;
+	out_proj[11] = -1.0f;
+	out_proj[14] = (2.0f * zfar * znear) * nf;
+
+	/* View matrix: eye X = right, eye Y = up, eye Z = -forward (column-major) */
+	memset (out_view, 0, sizeof(float) * 16);
+	out_view[0]  = r[0];   out_view[4]  = r[1];   out_view[8]  = r[2];   out_view[12] = -DotProduct (r, L->origin);
+	out_view[1]  = u[0];   out_view[5]  = u[1];   out_view[9]  = u[2];   out_view[13] = -DotProduct (u, L->origin);
+	out_view[2]  = -fwd[0]; out_view[6]  = -fwd[1]; out_view[10] = -fwd[2]; out_view[14] =  DotProduct (fwd, L->origin);
+	out_view[15] = 1.0f;
+
+	/* out_vp = out_proj * out_view (column-major) */
+	for (col = 0; col < 4; col++)
+	{
+		for (row = 0; row < 4; row++)
+		{
+			float s = 0.0f;
+			for (k = 0; k < 4; k++)
+				s += out_proj[k * 4 + row] * out_view[col * 4 + k];
+			out_vp[col * 4 + row] = s;
+		}
+	}
+}
+
+/* Extract 5 inward-facing frustum planes from column-major ViewProj matrix */
+static void FL_SetupCullFrustum (const rflashlight_t *L, float range, const float vp[16])
+{
+	int i;
+	float r0[4], r1[4], r2[4], r3[4];
+	float eq[5][4];
+
+	VectorCopy (L->origin, fl_cull_org);
+	fl_cull_range = range;
+	for (i = 0; i < 3; i++)
+	{
+		fl_cull_mins[i] = L->origin[i] - range;
+		fl_cull_maxs[i] = L->origin[i] + range;
+	}
+
+	for (i = 0; i < 4; i++)
+	{
+		r0[i] = vp[i * 4 + 0];
+		r1[i] = vp[i * 4 + 1];
+		r2[i] = vp[i * 4 + 2];
+		r3[i] = vp[i * 4 + 3];
+	}
+
+	for (i = 0; i < 4; i++)
+	{
+		eq[0][i] = r3[i] + r0[i];	/* left */
+		eq[1][i] = r3[i] - r0[i];	/* right */
+		eq[2][i] = r3[i] + r1[i];	/* bottom */
+		eq[3][i] = r3[i] - r1[i];	/* top */
+		eq[4][i] = r3[i] - r2[i];	/* far */
+	}
+
+	for (i = 0; i < 5; i++)
+	{
+		float len = sqrtf (eq[i][0] * eq[i][0] + eq[i][1] * eq[i][1] + eq[i][2] * eq[i][2]);
+		if (len > 1e-6f)
+		{
+			fl_cull_planes[i].normal[0] = eq[i][0] / len;
+			fl_cull_planes[i].normal[1] = eq[i][1] / len;
+			fl_cull_planes[i].normal[2] = eq[i][2] / len;
+			fl_cull_planes[i].dist = -eq[i][3] / len;
+		}
+		else
+		{
+			VectorSet (fl_cull_planes[i].normal, 0.0f, 0.0f, 1.0f);
+			fl_cull_planes[i].dist = -1e9f;
+		}
+		fl_cull_planes[i].type = 5;
+		fl_cull_planes[i].signbits =
+			(fl_cull_planes[i].normal[0] < 0 ? 1 : 0) |
+			(fl_cull_planes[i].normal[1] < 0 ? 2 : 0) |
+			(fl_cull_planes[i].normal[2] < 0 ? 4 : 0);
+	}
+}
+
+qboolean FL_CullBox (const vec3_t mins, const vec3_t maxs)
+{
+	int i;
+
+	if (maxs[0] < fl_cull_mins[0] || mins[0] > fl_cull_maxs[0]
+		|| maxs[1] < fl_cull_mins[1] || mins[1] > fl_cull_maxs[1]
+		|| maxs[2] < fl_cull_mins[2] || mins[2] > fl_cull_maxs[2])
+		return true;
+
+	for (i = 0; i < 5; i++)
+	{
+		if (BOX_ON_PLANE_SIDE ((float *)mins, (float *)maxs, &fl_cull_planes[i]) == 2)
+			return true;
+	}
+	return false;
+}
+
+qboolean FL_CullSphere (const vec3_t org, float radius)
+{
+	int i;
+	vec3_t d;
+
+	VectorSubtract (org, fl_cull_org, d);
+	if (DotProduct (d, d) > (fl_cull_range + radius) * (fl_cull_range + radius))
+		return true;
+
+	for (i = 0; i < 5; i++)
+	{
+		if (DotProduct (org, fl_cull_planes[i].normal) - fl_cull_planes[i].dist < -radius)
+			return true;
+	}
+	return false;
+}
+
+void FL_UseDepthShader (int alpha_mask)
+{
+	if (!fl_depth_ready)
+	{
+		GLP_Use (NULL);
+		return;
+	}
+	if (alpha_mask)
+	{
+		GLP_Use (&fl_depth_alpha_prog);
+		GLP_Set1i (&fl_depth_alpha_prog, fl_depth_alpha_u_tex, 0);
+	}
+	else
+	{
+		GLP_Use (&fl_depth_opaque_prog);
+	}
+}
+
+void FL_RenderShadowMaps (void)
+{
+	int		i, e, max_sh, want_sh;
+	int		tile_sz;
+	float	proj[KP_MAX_FLASHLIGHTS][16];
+	float	view[KP_MAX_FLASHLIGHTS][16];
+	float	vp[KP_MAX_FLASHLIGHTS][16];
+	float	ranges[KP_MAX_FLASHLIGHTS];
+	float	intensity_scale;
+	float	default_fov, default_range;
+	int		shadow_count = 0;
+
+	fl_active_count = 0;
+
+	if (fl_count <= 0 || !FL_IsProjectedReady ())
+		return;
+	if (!r_worldmodel || (r_newrefdef.rdflags & (RDF_NOWORLDMODEL | RDF_NOWORLDMODELALPHA)))
+		return;
+
+	FL_BuildCookieTexture ();
+
+	intensity_scale = r_flashlight_intensity ? r_flashlight_intensity->value : 1.65f;
+	if (intensity_scale < 0.1f)
+		intensity_scale = 0.1f;
+	default_fov = r_flashlight_fov ? r_flashlight_fov->value : 76.0f;
+	if (default_fov < 20.0f)
+		default_fov = 20.0f;
+	else if (default_fov > 115.0f)
+		default_fov = 115.0f;
+	default_range = r_flashlight_range ? r_flashlight_range->value : 900.0f;
+	if (default_range < 128.0f)
+		default_range = 128.0f;
+
+	want_sh = (r_flashlight_shadows && r_flashlight_shadows->value != 0.0f) ? 1 : 0;
+	max_sh = r_flashlight_max_shadows ? (int)r_flashlight_max_shadows->value : KP_MAX_FLASHLIGHTS;
+	if (max_sh < 0)
+		max_sh = 0;
+	else if (max_sh > KP_MAX_FLASHLIGHTS)
+		max_sh = KP_MAX_FLASHLIGHTS;
+	if (!want_sh || max_sh == 0 || !FL_EnsureShadowAtlas ())
+		max_sh = 0;
+
+	tile_sz = (fl_atlas_size > 0) ? (fl_atlas_size / 2) : 512;
+
+	memset (fl_u_pos, 0, sizeof(fl_u_pos));
+	memset (fl_u_col, 0, sizeof(fl_u_col));
+	memset (fl_u_mat, 0, sizeof(fl_u_mat));
+	memset (fl_u_atlas, 0, sizeof(fl_u_atlas));
+
+	for (i = 0; i < fl_count; i++)
+	{
+		const rflashlight_t *L = &fl_lights[i];
+		float fov = (L->fov_deg > 10.0f) ? L->fov_deg : default_fov;
+		float rng = (L->range > 64.0f) ? L->range : default_range;
+		int has_sh = (i < max_sh) ? 1 : 0;
+		int row;
+
+		ranges[i] = rng;
+		FL_BuildLightMatrices (L, fov, 10.0f, rng, proj[i], view[i], vp[i]);
+
+		fl_u_pos[i * 4 + 0] = L->origin[0];
+		fl_u_pos[i * 4 + 1] = L->origin[1];
+		fl_u_pos[i * 4 + 2] = L->origin[2];
+		fl_u_pos[i * 4 + 3] = 1.0f / rng;
+
+		fl_u_col[i * 4 + 0] = L->color[0] * intensity_scale;
+		fl_u_col[i * 4 + 1] = L->color[1] * intensity_scale;
+		fl_u_col[i * 4 + 2] = L->color[2] * intensity_scale;
+		fl_u_col[i * 4 + 3] = has_sh ? 1.0f : 0.0f;
+
+		/* Store column-major vp[i] as 4 row vec4s for dot() in GLSL */
+		for (row = 0; row < 4; row++)
+		{
+			fl_u_mat[(i * 4 + row) * 4 + 0] = vp[i][0 + row];
+			fl_u_mat[(i * 4 + row) * 4 + 1] = vp[i][4 + row];
+			fl_u_mat[(i * 4 + row) * 4 + 2] = vp[i][8 + row];
+			fl_u_mat[(i * 4 + row) * 4 + 3] = vp[i][12 + row];
+		}
+
+		fl_u_atlas[i * 4 + 0] = (i & 1) ? 0.5f : 0.0f;
+		fl_u_atlas[i * 4 + 1] = (i & 2) ? 0.5f : 0.0f;
+		fl_u_atlas[i * 4 + 2] = 0.5f;
+		fl_u_atlas[i * 4 + 3] = (fl_atlas_size > 0) ? (1.0f / (float)fl_atlas_size) : (1.0f / 1024.0f);
+
+		if (has_sh)
+			shadow_count++;
+	}
+
+	fl_active_count = fl_count;
+
+	if (shadow_count <= 0 || !fl_fbo || !fl_depth_ready)
+		return;
+
+	/* ---- Shadow-map depth pass into 2x2 atlas ---- */
+	fl_glBindFramebuffer (GL_FRAMEBUFFER, fl_fbo);
+	qglDrawBuffer (GL_NONE);
+	qglReadBuffer (GL_NONE);
+	qglColorMask (GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+	qglEnable (GL_DEPTH_TEST);
+	qglDepthMask (GL_TRUE);
+	qglDepthFunc (GL_LEQUAL);
+	qglDepthRange (0.0, 1.0);
+	qglEnable (GL_CULL_FACE);
+	qglCullFace (GL_FRONT);
+	qglDisable (GL_BLEND);
+	qglDisable (GL_ALPHA_TEST);
+	qglDisable (GL_FOG);
+	qglEnable (GL_POLYGON_OFFSET_FILL);
+	qglPolygonOffset (2.2f, 4.0f);
+	qglEnable (GL_SCISSOR_TEST);
+	GL_EnableMultitexture (false);
+	GL_SelectTexture (GL_TEXTURE0_SGIS);
+
+	for (i = 0; i < shadow_count; i++)
+	{
+		const rflashlight_t *L = &fl_lights[i];
+		int vx = (i & 1) * tile_sz;
+		int vy = ((i >> 1) & 1) * tile_sz;
+
+		qglViewport (vx, vy, tile_sz, tile_sz);
+		qglScissor (vx, vy, tile_sz, tile_sz);
+		qglClearDepth (1.0);
+		qglClear (GL_DEPTH_BUFFER_BIT);
+
+		qglMatrixMode (GL_PROJECTION);
+		qglLoadMatrixf (proj[i]);
+		qglMatrixMode (GL_MODELVIEW);
+		qglLoadMatrixf (view[i]);
+
+		FL_SetupCullFrustum (L, ranges[i], vp[i]);
+
+		/* 1. Static world + static func_walls + alpha-cutout fences/grates */
+		if (!RC_DrawShadowDepth ())
+			RW_DrawShadowDepth ();
+
+		/* 2. Dynamic brush entities (doors, moving crates, platforms) & mesh entities (players, NPCs, props, ragdolls) */
+		for (e = 0; e < r_newrefdef.num_entities; e++)
+		{
+			entity_t *ent = &r_newrefdef.entities[e];
+
+			if (!ent->model)
+				continue;
+			if (ent->flags & (RF_WEAPONMODEL | RF_BEAM | RF_TRANSLUCENT))
+				continue;
+			if ((L->flags & RFL_LOCAL) && (ent->flags & RF_VIEWERMODEL))
+				continue;
+
+			if (ent->model->type == mod_brush)
+			{
+				extern void RW_DrawBrushShadowDepth (entity_t *ent);
+				vec3_t mins, maxs;
+				float rad = ent->model->radius > 0 ? ent->model->radius : 128.0f;
+
+				if (ent->angles[0] || ent->angles[1] || ent->angles[2])
+				{
+					VectorSet (mins, ent->origin[0] - rad, ent->origin[1] - rad, ent->origin[2] - rad);
+					VectorSet (maxs, ent->origin[0] + rad, ent->origin[1] + rad, ent->origin[2] + rad);
+				}
+				else
+				{
+					VectorAdd (ent->origin, ent->model->mins, mins);
+					VectorAdd (ent->origin, ent->model->maxs, maxs);
+				}
+				if (FL_CullBox (mins, maxs))
+					continue;
+				RW_DrawBrushShadowDepth (ent);
+			}
+			else if (ent->model->type == mod_alias && ent->model->rm)
+			{
+				vec3_t d;
+				float rad = ent->model->radius > 0 ? ent->model->radius : 64.0f;
+
+				if (ent->scale != 0.0f)
+				{
+					float grow = ent->scale + 1.0f;
+					if (grow < 0.01f)
+						grow = 0.01f;
+					rad *= grow;
+				}
+				VectorSubtract (ent->origin, L->origin, d);
+				/* Skip the light owner's own body parts so they don't occlude their own beam */
+				if ((L->flags & RFL_LOCAL) && DotProduct (d, d) < 28.0f * 28.0f)
+					continue;
+				if (!(L->flags & RFL_LOCAL) && L->owner_entnum > 0 && DotProduct (d, d) < 30.0f * 30.0f)
+					continue;
+				if (FL_CullSphere (ent->origin, rad))
+					continue;
+				RM_DrawShadowDepth (ent);
+			}
+		}
+	}
+
+	/* Restore GL state cleanly */
+	GLP_Use (NULL);
+	GLV_Invalidate ();
+	qglDisable (GL_SCISSOR_TEST);
+	qglDisable (GL_POLYGON_OFFSET_FILL);
+	qglColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+	fl_glBindFramebuffer (GL_FRAMEBUFFER, 0);
+	qglDrawBuffer (GL_BACK);
+	qglReadBuffer (GL_BACK);
+	qglViewport (0, 0, vid.width, vid.height);
+	gl_state.currenttextures[0] = gl_state.currenttextures[1] = -1;
+}

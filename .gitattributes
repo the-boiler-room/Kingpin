@@ -1,6 +1,0 @@
-# Line endings: the repository stores LF, and every checkout gets LF (Windows included; cmd, rc and MSVC read
-# LF files). Files already stored with CRLF are left as they are.
-* text=auto eol=lf
-
-# stored with CRLF: kept byte for byte
-/README.md -text

@@ -1,0 +1,788 @@
+/*
+ * feat_test.c: Offline unit tests for kp_features registry, presets, dependency
+ * normalization, ordered asset packs, profile save/load round-trip, and JSON export.
+ */
+#include "kp_features.h"
+#include "kp_svopts.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int g_fails = 0;
+
+#define CHECK(cond, msg) do { \
+    if (!(cond)) { \
+        fprintf(stderr, "FAIL [%s:%d]: %s\n", __FILE__, __LINE__, (msg)); \
+        g_fails++; \
+    } \
+} while (0)
+
+static void test_registry_integrity (void)
+{
+    int i, j, count = KP_FeatureCount();
+
+    CHECK(count > 15 && count < KP_MAX_FEATURES, "feature count in bounds");
+    for (i = 0; i < count; i++)
+    {
+        const kp_feature_t *a = KP_FeatureGet(i);
+        CHECK(a != NULL, "non-null feature");
+        CHECK(a->cvar && a->cvar[0], "cvar non-empty");
+        CHECK(a->label && a->label[0], "label non-empty");
+        CHECK(a->contributor && a->contributor[0], "contributor non-empty");
+        CHECK(a->val_off && a->val_on, "val_off/val_on present");
+        if (a->requires_cvar)
+            CHECK(KP_FeatureFind(a->requires_cvar) >= 0, "requires_cvar exists");
+        if (a->conflicts_cvar)
+            CHECK(KP_FeatureFind(a->conflicts_cvar) >= 0, "conflicts_cvar exists");
+        for (j = i + 1; j < count; j++)
+        {
+            const kp_feature_t *b = KP_FeatureGet(j);
+            CHECK(_stricmp(a->cvar, b->cvar) != 0, "no duplicate cvar names");
+        }
+    }
+}
+
+static void test_presets_and_normalization (void)
+{
+    kp_profile_t prof;
+    int i_pow2 = KP_FeatureFind("gl_pow2");
+    int i_bloom = KP_FeatureFind("r_bloom");
+    int i_ew = KP_FeatureFind("kp_extlimits_world");
+    int i_eg = KP_FeatureFind("kp_extlimits_game");
+    int i_zf = KP_FeatureFind("kp_zfar");
+    int i_pbr = KP_FeatureFind("r_pbr");
+    int i_gltf = KP_FeatureFind("r_gltf");
+    int i_rag = KP_FeatureFind("cl_ragdoll");
+    int i_drc = KP_FeatureFind("dm_ragdoll_corpses");
+    int i_dgore = KP_FeatureFind("dm_gore");
+    int i_fl = KP_FeatureFind("cl_flashlight_smooth");
+    int i_hurt = KP_FeatureFind("cl_hurt_indicator");
+    int i_kill = KP_FeatureFind("cl_kill_highlight");
+    int i_vote = KP_FeatureFind("cl_vote_menu");
+    int i_svv = KP_FeatureFind("sv_allow_vote");
+    int i_svvs = KP_FeatureFind("sv_allow_vote_server");
+    int i_svkf = KP_FeatureFind("sv_kpx_force");
+    int i_fov = KP_FeatureFind("cl_adjustfov");
+    int i_async = KP_FeatureFind("cl_async");
+
+    CHECK(i_pow2 >= 0 && i_bloom >= 0 && i_ew >= 0 && i_eg >= 0 && i_zf >= 0, "core cvars present");
+    CHECK(i_rag >= 0 && i_drc >= 0 && i_dgore >= 0, "ragdoll and gore cvars present");
+    CHECK(i_fl >= 0 && i_hurt >= 0 && i_kill >= 0 && i_vote >= 0 && i_svv >= 0 && i_svvs >= 0 && i_svkf >= 0,
+          "new KPX HUD/QoL and server vote cvars present");
+
+    KP_ProfileInitPreset(&prof, KP_PRESET_VANILLA, KP_TARGET_CLIENT);
+    CHECK(prof.enabled[i_pow2] == 1, "vanilla enables gl_pow2");
+    CHECK(prof.enabled[i_bloom] == 0, "vanilla disables r_bloom");
+    CHECK(prof.enabled[i_ew] == 0 && prof.enabled[i_eg] == 0, "vanilla disables KPX");
+    CHECK(prof.enabled[i_rag] == 0 && prof.enabled[i_drc] == 0 && prof.enabled[i_dgore] == 0, "vanilla disables ragdoll/gore");
+    CHECK(prof.enabled[i_fl] == 0 && prof.enabled[i_hurt] == 0 && prof.enabled[i_kill] == 0 && prof.enabled[i_vote] == 0,
+          "vanilla disables KPX HUD/QoL features");
+
+    /* Patched = Vanilla + Community Patch only (nothing more) */
+    KP_ProfileInitPreset(&prof, KP_PRESET_MODERN_ONLINE, KP_TARGET_CLIENT);
+    CHECK(prof.enabled[i_pow2] == 0 && prof.enabled[i_fov] == 1 && prof.enabled[i_async] == 1, "patched enables community patch features");
+    CHECK(prof.enabled[i_bloom] == 0 && prof.enabled[i_rag] == 0 && prof.enabled[i_drc] == 0 && prof.enabled[i_dgore] == 0,
+          "patched keeps post-CP bloom/ragdoll/gore off");
+    CHECK(prof.enabled[i_fl] == 0 && prof.enabled[i_hurt] == 0 && prof.enabled[i_kill] == 0 && prof.enabled[i_vote] == 0,
+          "patched keeps KPX HUD/QoL features off");
+    CHECK(prof.enabled[i_ew] == 0 && prof.enabled[i_eg] == 0 && prof.enabled[i_svv] == 0 && prof.enabled[i_svvs] == 0,
+          "patched disables KPX limits and voting");
+    CHECK(strncmp(KP_PresetName(KP_PRESET_MODERN_ONLINE), "Patched (", 9) == 0, "patched preset named Patched");
+
+    KP_ProfileInitPreset(&prof, KP_PRESET_EXT_FULL, KP_TARGET_CLIENT);
+    CHECK(prof.enabled[i_ew] == 1 && prof.enabled[i_eg] == 1 && prof.enabled[i_zf] == 1, "ext_full enables Layer A+B");
+    CHECK(prof.enabled[i_bloom] == 1 && prof.enabled[i_rag] == 1 && prof.enabled[i_drc] == 1 && prof.enabled[i_dgore] == 1,
+          "ext_full enables bloom/ragdoll/gore");
+    CHECK(prof.enabled[i_fl] == 1 && prof.enabled[i_hurt] == 1 && prof.enabled[i_kill] == 1 && prof.enabled[i_vote] == 1,
+          "ext_full enables KPX HUD/QoL features");
+    CHECK(prof.enabled[i_svv] == 1 && prof.enabled[i_svvs] == 1 && prof.enabled[i_svkf] == 0,
+          "ext_full enables server voting and keeps sv_kpx_force off by default");
+    CHECK(strncmp(KP_PresetName(KP_PRESET_EXT_FULL), "Full KPX (", 10) == 0, "ext_full preset named Full KPX");
+
+    /* Turning off Layer A must turn off Layer B and zfar */
+    prof.enabled[i_ew] = 0;
+    KP_ProfileNormalize(&prof);
+    CHECK(prof.enabled[i_eg] == 0 && prof.enabled[i_zf] == 0, "requires_cvar cascade");
+
+    /* Turning off gltf must turn off pbr */
+    prof.enabled[i_gltf] = 0;
+    KP_ProfileNormalize(&prof);
+    CHECK(prof.enabled[i_pbr] == 0, "pbr requires gltf");
+
+    /* Stock kpded2 target strips KPX limits */
+    KP_ProfileInitPreset(&prof, KP_PRESET_EXT_FULL, KP_TARGET_KPDED2_STOCK);
+    CHECK(prof.enabled[i_ew] == 0 && prof.enabled[i_eg] == 0, "stock kpded2 strips KPX");
+
+    CHECK(KP_FeatureFind("sv_plugins_autoload") >= 0, "sv_plugins_autoload feature present");
+
+    /* Verify new KPX-only features are individually toggleable, ON in Full KPX, and OFF in Vanilla & Patched */
+    {
+        const char *kpx_only_feats[] = {
+            "r_flashlight_projected",
+            "r_flashlight_shadows",
+            "cl_mp_hands",
+            "cl_reload_anim",
+            "g_weapon_cancel",
+            "dm_cast",
+            "sv_kpx_advertise",
+            "cl_kill_stats",
+            "cl_server_feed",
+            "cl_bot_icon",
+            "sv_killer_armor"
+        };
+        const char *patched_mp_feats[] = {
+            "dm_lightramp",
+            "dm_cast_bum",
+            "dm_jumppad_lock",
+            "dm_props",
+            "dm_modern_entities"
+        };
+        int fi;
+        int i_flp = KP_FeatureFind("r_flashlight_projected");
+        int i_fls = KP_FeatureFind("r_flashlight_shadows");
+
+        for (fi = 0; fi < (int)(sizeof(patched_mp_feats) / sizeof(patched_mp_feats[0])); fi++)
+        {
+            int idx = KP_FeatureFind(patched_mp_feats[fi]);
+            CHECK(idx >= 0, "patched MP feature registered");
+            if (idx < 0)
+                continue;
+
+            KP_ProfileInitPreset(&prof, KP_PRESET_VANILLA, KP_TARGET_CLIENT);
+            CHECK(prof.enabled[idx] == 0, "vanilla omits patched MP feature");
+
+            KP_ProfileInitPreset(&prof, KP_PRESET_MODERN_ONLINE, KP_TARGET_CLIENT);
+            CHECK(prof.enabled[idx] == 1, "patched enables patched MP feature");
+
+            KP_ProfileInitPreset(&prof, KP_PRESET_EXT_FULL, KP_TARGET_CLIENT);
+            CHECK(prof.enabled[idx] == 1, "Full KPX enables patched MP feature");
+
+            prof.enabled[idx] = 0;
+            KP_ProfileNormalize(&prof);
+            CHECK(prof.enabled[idx] == 0 && prof.preset == KP_PRESET_CUSTOM, "patched MP feature individually toggleable");
+        }
+
+        for (fi = 0; fi < (int)(sizeof(kpx_only_feats) / sizeof(kpx_only_feats[0])); fi++)
+        {
+            int idx = KP_FeatureFind(kpx_only_feats[fi]);
+            CHECK(idx >= 0, "new KPX feature registered");
+            if (idx < 0)
+                continue;
+
+            KP_ProfileInitPreset(&prof, KP_PRESET_VANILLA, KP_TARGET_CLIENT);
+            CHECK(prof.enabled[idx] == 0, "vanilla omits new KPX feature");
+
+            KP_ProfileInitPreset(&prof, KP_PRESET_MODERN_ONLINE, KP_TARGET_CLIENT);
+            CHECK(prof.enabled[idx] == 0, "patched omits new KPX feature");
+
+            KP_ProfileInitPreset(&prof, KP_PRESET_EXT_FULL, KP_TARGET_CLIENT);
+            CHECK(prof.enabled[idx] == 1, "Full KPX enables new KPX feature");
+
+            /* Individually toggling one feature moves profile to Custom cleanly */
+            prof.enabled[idx] = 0;
+            KP_ProfileNormalize(&prof);
+            CHECK(prof.enabled[idx] == 0 && prof.preset == KP_PRESET_CUSTOM, "individual toggle works");
+        }
+
+        /* Turning off projected flashlight cascades off dynamic flashlight shadows */
+        KP_ProfileInitPreset(&prof, KP_PRESET_EXT_FULL, KP_TARGET_CLIENT);
+        prof.enabled[i_flp] = 0;
+        KP_ProfileNormalize(&prof);
+        CHECK(prof.enabled[i_fls] == 0, "r_flashlight_shadows requires r_flashlight_projected");
+
+        /* sv_require_kpx defaults OFF in all presets, does not require Protocol 33, and toggles cleanly */
+        {
+            int i_rk = KP_FeatureFind("sv_require_kpx");
+            const kp_feature_t *f_rk = KP_FeatureGet(i_rk);
+            CHECK(i_rk >= 0 && f_rk != NULL, "sv_require_kpx registered");
+            if (f_rk)
+            {
+                CHECK(!KP_FeatureIsNumeric(f_rk), "sv_require_kpx is KP_FEAT_BOOL");
+                CHECK(f_rk->apply == KP_APPLY_LIVE, "sv_require_kpx is KP_APPLY_LIVE");
+                CHECK(f_rk->requires_cvar == NULL, "sv_require_kpx does not require kp_extlimits_game");
+                KP_ProfileInitPreset(&prof, KP_PRESET_VANILLA, KP_TARGET_CLIENT);
+                CHECK(prof.enabled[i_rk] == 0, "vanilla keeps sv_require_kpx OFF");
+                KP_ProfileInitPreset(&prof, KP_PRESET_MODERN_ONLINE, KP_TARGET_CLIENT);
+                CHECK(prof.enabled[i_rk] == 0, "patched keeps sv_require_kpx OFF");
+                KP_ProfileInitPreset(&prof, KP_PRESET_EXT_FULL, KP_TARGET_CLIENT);
+                CHECK(prof.enabled[i_rk] == 0, "Full KPX keeps sv_require_kpx OFF");
+                prof.enabled[i_ew] = 0;
+                prof.enabled[i_eg] = 0;
+                prof.enabled[i_rk] = 1;
+                KP_ProfileNormalize(&prof);
+                CHECK(prof.enabled[i_rk] == 1 && prof.enabled[i_eg] == 0 && prof.preset == KP_PRESET_CUSTOM,
+                      "sv_require_kpx toggles ON independently without forcing Protocol 33");
+            }
+        }
+
+        /* sv_killer_health is optional (default OFF in all presets) and synced from server */
+        {
+            int i_kh = KP_FeatureFind("sv_killer_health");
+            int i_ka = KP_FeatureFind("sv_killer_armor");
+            CHECK(i_kh >= 0 && KP_FeatureIsServerOpt(KP_FeatureGet(i_kh)) == 1, "sv_killer_health registered as KP_SYNC_SERVER_OPT");
+            CHECK(i_ka >= 0 && KP_FeatureIsServerOpt(KP_FeatureGet(i_ka)) == 1, "sv_killer_armor registered as KP_SYNC_SERVER_OPT");
+            if (i_kh >= 0)
+            {
+                KP_ProfileInitPreset(&prof, KP_PRESET_EXT_FULL, KP_TARGET_CLIENT);
+                CHECK(prof.enabled[i_kh] == 0, "sv_killer_health defaults OFF in Full KPX");
+                prof.enabled[i_kh] = 1;
+                KP_ProfileNormalize(&prof);
+                CHECK(prof.enabled[i_kh] == 1 && prof.preset == KP_PRESET_CUSTOM, "sv_killer_health individually toggleable");
+            }
+        }
+    }
+}
+
+static void test_roundtrip_and_cli (void)
+{
+    kp_profile_t a, b;
+    char packs[256], exe[64], args[1024];
+    const char *tmp_path = "build-opt\\feattest\\test_profile.cfg";
+    const char *json_path = "build-opt\\feattest\\test_features.json";
+    int toks = 0, in_tok = 0, i;
+    FILE *jf;
+    char head[16] = {0};
+
+    KP_ProfileInitPreset(&a, KP_PRESET_EXT_FULL, KP_TARGET_KPDED2_KPX);
+    strcpy(a.gamedir, "mmod");
+    strcpy(a.map, "kpdm1");
+    a.maxclients = 64;
+    a.port = 31520;
+    strcpy(a.extra_args, "+set developer 1");
+    a.num_packs = 3;
+    strcpy(a.pack_dirs[0], "packs/hd_textures");
+    a.pack_enabled[0] = 1;
+    strcpy(a.pack_dirs[1], "packs/disabled_pack");
+    a.pack_enabled[1] = 0;
+    strcpy(a.pack_dirs[2], "packs/audio_overhaul");
+    a.pack_enabled[2] = 1;
+
+    CHECK(KP_ProfileSave(&a, tmp_path) == 1, "save profile");
+    CHECK(KP_ProfileLoad(&b, tmp_path) == 1, "load profile");
+
+    CHECK(b.target == a.target, "roundtrip target");
+    CHECK(strcmp(b.gamedir, "mmod") == 0, "roundtrip gamedir");
+    CHECK(strcmp(b.map, "kpdm1") == 0, "roundtrip map");
+    CHECK(b.maxclients == 64 && b.port == 31520, "roundtrip server opts");
+    CHECK(strcmp(b.extra_args, "+set developer 1") == 0, "roundtrip extra_args");
+    CHECK(b.num_packs == 3 && b.pack_enabled[0] == 1 && b.pack_enabled[1] == 0 && b.pack_enabled[2] == 1, "roundtrip packs");
+    CHECK(KP_ProfileMatchesPreset(&b, KP_PRESET_EXT_FULL), "roundtrip preset match");
+
+    KP_ProfileFormatPackDirs(&b, packs, sizeof(packs));
+    CHECK(strcmp(packs, "packs/hd_textures;packs/audio_overhaul") == 0, "pack order formatting");
+
+    /* kpded2 kpx target includes kp_packdirs; stock kpded2 omits it */
+    b.target = KP_TARGET_KPDED2_KPX;
+    CHECK(KP_ProfileBuildArgs(&b, "profiles/active.cfg", exe, sizeof(exe), args, sizeof(args)) == 1, "build kpded2 kpx args");
+    CHECK(strcmp(exe, "kpded2.exe") == 0, "kpded2 kpx exe");
+    CHECK(strstr(args, "+set kp_packdirs packs/hd_textures;packs/audio_overhaul") != NULL, "kpded2 kpx emits kp_packdirs");
+    CHECK(strchr(args, '"') == NULL, "no quotes in kpded2 kpx args");
+
+    b.target = KP_TARGET_KPDED2_STOCK;
+    CHECK(KP_ProfileBuildArgs(&b, "profiles/active.cfg", exe, sizeof(exe), args, sizeof(args)) == 1, "build kpded2 stock args");
+    CHECK(strstr(args, "kp_packdirs") == NULL, "stock kpded2 omits kp_packdirs");
+
+    /* Client build args check */
+    b.target = KP_TARGET_CLIENT;
+    CHECK(KP_ProfileBuildArgs(&b, "profiles/active.cfg", exe, sizeof(exe), args, sizeof(args)) == 1, "build args");
+    CHECK(strcmp(exe, "kingpin.exe") == 0, "client exe");
+    CHECK(strchr(args, '"') == NULL, "no quotes in sys_win ParseCommandLine args");
+    for (i = 0; args[i]; i++)
+    {
+        if (args[i] == ' ' || args[i] == '\t')
+            in_tok = 0;
+        else if (!in_tok)
+        {
+            in_tok = 1;
+            toks++;
+        }
+    }
+    CHECK(toks < 20, "args stay well below MAX_NUM_ARGVS=50");
+
+    CHECK(KP_FeaturesWriteJSON(json_path) == 1, "write json");
+    jf = fopen(json_path, "r");
+    CHECK(jf != NULL, "open json");
+    if (jf)
+    {
+        fread(head, 1, 1, jf);
+        fclose(jf);
+        CHECK(head[0] == '{', "json starts with brace");
+    }
+
+    /* Verify KP_ProfileSave emits schema=3 tag */
+    {
+        FILE *sf = fopen(tmp_path, "r");
+        char buf[8192];
+        size_t n = 0;
+        CHECK(sf != NULL, "reopen saved profile for schema check");
+        if (sf)
+        {
+            n = fread(buf, 1, sizeof(buf) - 1, sf);
+            buf[n] = 0;
+            fclose(sf);
+            CHECK(strstr(buf, "// kp_meta schema=3") != NULL, "KP_ProfileSave writes schema=3 tag");
+        }
+    }
+
+    /* Verify legacy pre-schema-2 upgrade migration (no schema tag or schema < 2):
+       resets all feature toggles to Full KPX while preserving non-feature fields
+       (target, gamedir, map, maxclients, port, extra_args, and pack_dirs/pack_enabled). */
+    {
+        const char *mig_path = "build-opt\\feattest\\test_legacy_schema.cfg";
+        kp_profile_t m;
+        int i_ew = KP_FeatureFind("kp_extlimits_world");
+        int i_eg = KP_FeatureFind("kp_extlimits_game");
+        int i_bloom = KP_FeatureFind("r_bloom");
+        int i_pow2 = KP_FeatureFind("gl_pow2");
+        int i_flp = KP_FeatureFind("r_flashlight_projected");
+        FILE *mf;
+
+        /* Case 1: Legacy profile with NO schema tag (old Patched/Vanilla/Custom cvars) */
+        mf = fopen(mig_path, "w");
+        CHECK(mf != NULL, "write legacy no-schema cfg");
+        if (mf)
+        {
+            fprintf(mf,
+                "// Kingpin Extended Launcher Profile\n"
+                "// kp_meta target=1\n"
+                "// kp_meta preset=1\n"
+                "// kp_meta gamedir=mmod\n"
+                "// kp_meta map=team_terra_firma_b13\n"
+                "// kp_meta maxclients=16\n"
+                "// kp_meta port=31555\n"
+                "// kp_meta extra_args=+set developer 1\n"
+                "// kp_meta pack=1:packs/hd_tex\n"
+                "// kp_meta pack=0:packs/disabled_mod\n"
+                "// kp_meta pack=1:packs/sounds\n"
+                "set gl_pow2 \"1\"\n"
+                "set r_bloom \"0\"\n"
+                "set kp_extlimits_world \"0\"\n"
+                "set kp_extlimits_game \"0\"\n"
+                "set r_flashlight_projected \"0\"\n");
+            fclose(mf);
+            CHECK(KP_ProfileLoad(&m, mig_path) == 1, "load legacy no-schema cfg");
+            CHECK(m.preset == KP_PRESET_EXT_FULL && KP_ProfileMatchesPreset(&m, KP_PRESET_EXT_FULL),
+                  "legacy no-schema migrates features to Full KPX");
+            CHECK(m.enabled[i_ew] == 1 && m.enabled[i_eg] == 1 && m.enabled[i_bloom] == 1 &&
+                  m.enabled[i_pow2] == 0 && m.enabled[i_flp] == 1,
+                  "legacy no-schema enables all Full KPX toggles");
+            CHECK(m.target == KP_TARGET_LISTEN, "legacy migration preserves target");
+            CHECK(strcmp(m.gamedir, "mmod") == 0, "legacy migration preserves gamedir");
+            CHECK(strcmp(m.map, "team_terra_firma_b13") == 0, "legacy migration preserves map");
+            CHECK(m.maxclients == 16 && m.port == 31555, "legacy migration preserves maxclients/port");
+            CHECK(strcmp(m.extra_args, "+set developer 1") == 0, "legacy migration preserves extra_args");
+            CHECK(m.num_packs == 3 &&
+                  m.pack_enabled[0] == 1 && strcmp(m.pack_dirs[0], "packs/hd_tex") == 0 &&
+                  m.pack_enabled[1] == 0 && strcmp(m.pack_dirs[1], "packs/disabled_mod") == 0 &&
+                  m.pack_enabled[2] == 1 && strcmp(m.pack_dirs[2], "packs/sounds") == 0,
+                  "legacy migration preserves pack_dirs and pack_enabled");
+        }
+
+        /* Case 2: Explicit schema=1 profile also performs one-time upgrade to Full KPX */
+        mf = fopen(mig_path, "w");
+        CHECK(mf != NULL, "write legacy schema=1 cfg");
+        if (mf)
+        {
+            fprintf(mf,
+                "// kp_meta schema=1\n"
+                "// kp_meta target=0\n"
+                "// kp_meta preset=0\n"
+                "// kp_meta gamedir=compbots\n"
+                "// kp_meta pack=1:packs/my_pack\n"
+                "set kp_extlimits_world \"0\"\n"
+                "set kp_extlimits_game \"0\"\n");
+            fclose(mf);
+            CHECK(KP_ProfileLoad(&m, mig_path) == 1, "load legacy schema=1 cfg");
+            CHECK(m.preset == KP_PRESET_EXT_FULL && KP_ProfileMatchesPreset(&m, KP_PRESET_EXT_FULL),
+                  "legacy schema=1 migrates features to Full KPX");
+            CHECK(strcmp(m.gamedir, "compbots") == 0 && m.num_packs == 1 &&
+                  m.pack_enabled[0] == 1 && strcmp(m.pack_dirs[0], "packs/my_pack") == 0,
+                  "legacy schema=1 preserves gamedir and packs");
+        }
+
+        /* Case 3: Schema=2 Vanilla, Patched, and Full KPX round-trips with newly added missing toggles
+           (simulates loading a schema=2 profile written before new toggles were added to the registry). */
+        {
+            kp_preset_t presets[3] = { KP_PRESET_VANILLA, KP_PRESET_MODERN_ONLINE, KP_PRESET_EXT_FULL };
+            int pi;
+            for (pi = 0; pi < 3; pi++)
+            {
+                kp_preset_t pr = presets[pi];
+                kp_profile_t src, dst;
+                const char *full_path = "build-opt\\feattest\\test_schema2_full.cfg";
+                const char *trim_path = "build-opt\\feattest\\test_schema2_missing.cfg";
+                FILE *in_f, *out_f;
+                char lbuf[1024];
+
+                KP_ProfileInitPreset(&src, pr, KP_TARGET_CLIENT);
+                strcpy(src.gamedir, "main");
+                CHECK(KP_ProfileSave(&src, full_path) == 1, "save schema=2 preset");
+
+                /* Strip several recently added feature lines to simulate future new toggles not yet in file */
+                in_f = fopen(full_path, "r");
+                out_f = fopen(trim_path, "w");
+                CHECK(in_f != NULL && out_f != NULL, "open schema=2 trim files");
+                if (in_f && out_f)
+                {
+                    while (fgets(lbuf, sizeof(lbuf), in_f))
+                    {
+                        if (strstr(lbuf, "dm_jumppad_lock") ||
+                            strstr(lbuf, "dm_modern_entities") ||
+                            strstr(lbuf, "r_flashlight_projected") ||
+                            strstr(lbuf, "r_flashlight_shadows") ||
+                            strstr(lbuf, "dm_cast "))
+                            continue;
+                        fputs(lbuf, out_f);
+                    }
+                    fclose(in_f);
+                    fclose(out_f);
+
+                    CHECK(KP_ProfileLoad(&dst, trim_path) == 1, "load schema=2 preset with missing toggles");
+                    CHECK(dst.preset == pr && KP_ProfileMatchesPreset(&dst, pr),
+                          "schema=2 preset seeds missing toggles without flipping to Custom");
+                }
+            }
+        }
+
+        /* Case 4: Schema=2 explicit Custom profile preserves custom overrides */
+        mf = fopen(mig_path, "w");
+        CHECK(mf != NULL, "write schema=2 custom cfg");
+        if (mf)
+        {
+            fprintf(mf,
+                "// kp_meta schema=2\n"
+                "// kp_meta target=0\n"
+                "// kp_meta preset=3\n"
+                "set kp_extlimits_world \"1\"\n"
+                "set kp_extlimits_game \"0\"\n");
+            fclose(mf);
+            CHECK(KP_ProfileLoad(&m, mig_path) == 1, "load schema=2 custom cfg");
+            CHECK(m.enabled[i_ew] == 1 && m.enabled[i_eg] == 0 && m.preset == KP_PRESET_CUSTOM,
+                  "schema=2 explicit Custom stays Custom");
+        }
+
+        /* Case 5: Schema=2 preset=1 (Patched) with one explicit override applies override on top of Patched defaults */
+        mf = fopen(mig_path, "w");
+        CHECK(mf != NULL, "write schema=2 patched+override cfg");
+        if (mf)
+        {
+            fprintf(mf,
+                "// kp_meta schema=2\n"
+                "// kp_meta target=0\n"
+                "// kp_meta preset=1\n"
+                "set r_bloom \"1\"\n");
+            fclose(mf);
+            CHECK(KP_ProfileLoad(&m, mig_path) == 1, "load schema=2 patched+override cfg");
+            CHECK(m.enabled[i_bloom] == 1 && m.enabled[i_ew] == 0 && m.enabled[i_flp] == 0 &&
+                  m.preset == KP_PRESET_CUSTOM,
+                  "schema=2 applies per-cvar overrides on top of seeded preset");
+        }
+
+        /* Case 6: Schema=2 -> Schema=3 clean migration preserves Vanilla/Patched/Full KPX without flipping to Custom */
+        {
+            kp_preset_t prs[3] = { KP_PRESET_VANILLA, KP_PRESET_MODERN_ONLINE, KP_PRESET_EXT_FULL };
+            int pi;
+            for (pi = 0; pi < 3; pi++)
+            {
+                mf = fopen(mig_path, "w");
+                CHECK(mf != NULL, "write schema=2 migration preset cfg");
+                if (mf)
+                {
+                    fprintf(mf,
+                        "// kp_meta schema=2\n"
+                        "// kp_meta target=0\n"
+                        "// kp_meta preset=%d\n", (int)prs[pi]);
+                    fclose(mf);
+                    CHECK(KP_ProfileLoad(&m, mig_path) == 1, "load schema=2 migration preset cfg");
+                    CHECK(m.preset == prs[pi] && KP_ProfileMatchesPreset(&m, prs[pi]),
+                          "schema=2 -> schema=3 keeps saved preset intact with numeric defaults");
+                }
+            }
+        }
+    }
+}
+
+static void test_v0422_features_and_numerics (void)
+{
+    kp_profile_t prof, loaded;
+    const char *num_path = "build-opt\\feattest\\test_numeric_profile.cfg";
+    static const struct {
+        const char *cvar;
+        kp_feat_sync_t sync;
+    } bool_feats[] = {
+        { "sv_no_weapon_rng",        KP_SYNC_SERVER_OPT },
+        { "sv_melee_balance",        KP_SYNC_SERVER_OPT },
+        { "sv_killer_armor",         KP_SYNC_SERVER_OPT },
+        { "sv_item_timers",          KP_SYNC_SERVER_OPT },
+        { "cl_armor_puff",           KP_SYNC_CLIENT     },
+        { "r_blood_lighting",        KP_SYNC_CLIENT     },
+        { "sv_activate_range",       KP_SYNC_SERVER_OPT },
+        { "sv_melee_cone",           KP_SYNC_SERVER_OPT },
+        { "sv_flame_hit",            KP_SYNC_SERVER_OPT },
+        { "cl_pistol_no_autoswitch", KP_SYNC_CLIENT     },
+        { "sv_magmod_drop_invuln",   KP_SYNC_SERVER_OPT },
+        { "sv_persist_pistol_mods",  KP_SYNC_SERVER_OPT },
+        { "cl_hmg_muzzle",           KP_SYNC_CLIENT     },
+        { "cl_hmg_sfx",              KP_SYNC_CLIENT     },
+        { "s_ext_audio",             KP_SYNC_CLIENT     },
+        { "g_props_model",           KP_SYNC_CLIENT     },
+        { "g_entity_scale",          KP_SYNC_CLIENT     },
+        { "sv_allow_dm_entities",    KP_SYNC_SERVER_OPT },
+        { "g_unrestricted_keys",     KP_SYNC_CLIENT     },
+        { "sv_dm_cutscenes",         KP_SYNC_SERVER_OPT },
+        { "sv_dm_spawn_fix",         KP_SYNC_CLIENT     },
+        { "cl_taunt_anim_fix",       KP_SYNC_CLIENT     },
+        { "sv_fall_impact",          KP_SYNC_SERVER_OPT },
+        { "bm_cash_transfer",        KP_SYNC_SERVER_OPT },
+        { "bm_cash_models",          KP_SYNC_CLIENT     },
+        { "bm_team_grenades",        KP_SYNC_SERVER_OPT },
+        { "cl_bag_view",             KP_SYNC_CLIENT     },
+        { "bm_cash_particles",       KP_SYNC_SERVER_OPT },
+        { "bm_bag_return_near",      KP_SYNC_SERVER_OPT },
+        { "bm_bag_return_auto",      KP_SYNC_SERVER_OPT },
+        { "cl_bm_winner",            KP_SYNC_CLIENT     },
+        { "bm_team_softcoll",        KP_SYNC_SERVER_OPT },
+        { "cl_zoom_sens",            KP_SYNC_CLIENT     },
+        { "crash_quick_nade",        KP_SYNC_SERVER_OPT },
+        { "cl_crash_radar",          KP_SYNC_CLIENT     },
+        { "crash_fast_equip",        KP_SYNC_SERVER_OPT },
+        { "crash_nade_sync",         KP_SYNC_SERVER_OPT },
+        { "crash_extra_models",      KP_SYNC_CLIENT     },
+        { "crash_fix_corpses",       KP_SYNC_SERVER_OPT },
+        { "crash_easy_bomb",         KP_SYNC_CLIENT     },
+        { "cl_crash_bomb_lower",     KP_SYNC_CLIENT     },
+        { "crash_bomb_retract",      KP_SYNC_SERVER_OPT },
+        { "crash_team_outline",      KP_SYNC_SERVER_OPT },
+        { "cl_bot_icon",             KP_SYNC_CLIENT     }
+    };
+    static const struct {
+        const char *cvar;
+        float def_val;
+        float min_val;
+        float max_val;
+    } num_feats[] = {
+        { "sv_respawn_time",     1.0f,  0.0f,  60.0f },
+        { "sv_respawn_armor",   -1.0f, -1.0f, 600.0f },
+        { "sv_respawn_health",  -1.0f, -1.0f, 600.0f },
+        { "sv_respawn_mods",    -1.0f, -1.0f, 600.0f },
+        { "sv_respawn_weapons", -1.0f, -1.0f, 600.0f },
+        { "sv_respawn_ammo",    -1.0f, -1.0f, 600.0f },
+        { "sv_respawn_powerups",-1.0f, -1.0f, 600.0f }
+    };
+    int i, i_rt, i_ra;
+    char vbuf[32];
+
+    for (i = 0; i < (int)(sizeof(bool_feats) / sizeof(bool_feats[0])); i++)
+    {
+        int idx = KP_FeatureFind(bool_feats[i].cvar);
+        const kp_feature_t *f = KP_FeatureGet(idx);
+        CHECK(idx >= 0 && f != NULL, "v0.4.22 bool feature registered");
+        if (!f)
+            continue;
+        CHECK(!KP_FeatureIsNumeric(f), "bool feature has KP_FEAT_BOOL");
+        CHECK(f->sync == bool_feats[i].sync, "bool feature sync class matches contract");
+
+        KP_ProfileInitPreset(&prof, KP_PRESET_VANILLA, KP_TARGET_CLIENT);
+        CHECK(prof.enabled[idx] == 0, "vanilla keeps post-MonkeyMod KPX bool feature OFF");
+
+        KP_ProfileInitPreset(&prof, KP_PRESET_MODERN_ONLINE, KP_TARGET_CLIENT);
+        CHECK(prof.enabled[idx] == 0, "patched omits post-MonkeyMod KPX bool feature");
+
+        KP_ProfileInitPreset(&prof, KP_PRESET_EXT_FULL, KP_TARGET_CLIENT);
+        CHECK(prof.enabled[idx] == 1, "Full KPX enables post-MonkeyMod KPX bool feature");
+    }
+
+    for (i = 0; i < (int)(sizeof(num_feats) / sizeof(num_feats[0])); i++)
+    {
+        int idx = KP_FeatureFind(num_feats[i].cvar);
+        const kp_feature_t *f = KP_FeatureGet(idx);
+        CHECK(idx >= 0 && f != NULL, "v0.4.22 numeric feature registered");
+        if (!f)
+            continue;
+        CHECK(KP_FeatureIsNumeric(f), "numeric feature has KP_FEAT_FLOAT");
+        CHECK(KP_FeatureIsServerOpt(f), "numeric timer is KP_SYNC_SERVER_OPT");
+        CHECK(fabs((double)(f->min_val - num_feats[i].min_val)) < 0.001, "numeric min_val matches contract");
+        CHECK(fabs((double)(f->max_val - num_feats[i].max_val)) < 0.001, "numeric max_val matches contract");
+
+        KP_ProfileInitPreset(&prof, KP_PRESET_VANILLA, KP_TARGET_CLIENT);
+        CHECK(fabs((double)(KP_ProfileGetFloat(&prof, idx) - num_feats[i].def_val)) < 0.001, "vanilla numeric default");
+        KP_ProfileInitPreset(&prof, KP_PRESET_MODERN_ONLINE, KP_TARGET_CLIENT);
+        CHECK(prof.enabled[idx] == 0, "patched keeps numeric timer unchecked");
+        CHECK(fabs((double)(KP_ProfileGetFloat(&prof, idx) - num_feats[i].def_val)) < 0.001, "patched numeric default");
+        KP_ProfileInitPreset(&prof, KP_PRESET_EXT_FULL, KP_TARGET_CLIENT);
+        CHECK(fabs((double)(KP_ProfileGetFloat(&prof, idx) - num_feats[i].def_val)) < 0.001, "Full KPX numeric default");
+    }
+
+    /* OFF-by-default server options MUST default OFF=0 in ALL presets (Vanilla, Patched, Full KPX) */
+    {
+        const char *off_by_def[] = { "crash_sniper_hs", "sv_team_outline" };
+        int oi;
+        for (oi = 0; oi < (int)(sizeof(off_by_def) / sizeof(off_by_def[0])); oi++)
+        {
+            int idx = KP_FeatureFind(off_by_def[oi]);
+            const kp_feature_t *f = KP_FeatureGet(idx);
+            CHECK(idx >= 0 && f != NULL, "off-by-default server opt registered");
+            if (f)
+            {
+                CHECK(!KP_FeatureIsNumeric(f), "off-by-default server opt is KP_FEAT_BOOL");
+                CHECK(f->sync == KP_SYNC_SERVER_OPT, "off-by-default server opt is KP_SYNC_SERVER_OPT");
+                KP_ProfileInitPreset(&prof, KP_PRESET_VANILLA, KP_TARGET_CLIENT);
+                CHECK(prof.enabled[idx] == 0, "vanilla keeps off-by-default server opt OFF");
+                KP_ProfileInitPreset(&prof, KP_PRESET_MODERN_ONLINE, KP_TARGET_CLIENT);
+                CHECK(prof.enabled[idx] == 0, "patched keeps off-by-default server opt OFF");
+                KP_ProfileInitPreset(&prof, KP_PRESET_EXT_FULL, KP_TARGET_CLIENT);
+                CHECK(prof.enabled[idx] == 0, "Full KPX keeps off-by-default server opt OFF");
+                prof.enabled[idx] = 1;
+                KP_ProfileNormalize(&prof);
+                CHECK(prof.enabled[idx] == 1 && prof.preset == KP_PRESET_CUSTOM, "off-by-default server opt toggles ON");
+            }
+        }
+    }
+
+    /* Custom numeric values round-trip via schema=3 and clamp cleanly */
+    i_rt = KP_FeatureFind("sv_respawn_time");
+    i_ra = KP_FeatureFind("sv_respawn_armor");
+    KP_ProfileInitPreset(&prof, KP_PRESET_EXT_FULL, KP_TARGET_CLIENT);
+    KP_ProfileSetFloat(&prof, i_rt, 3.5f);
+    KP_ProfileSetFloat(&prof, i_ra, 9999.0f); /* clamps to 600 */
+    KP_ProfileNormalize(&prof);
+    CHECK(prof.preset == KP_PRESET_CUSTOM, "custom numeric value switches preset to Custom");
+    CHECK(fabs((double)(KP_ProfileGetFloat(&prof, i_rt) - 3.5f)) < 0.001, "sv_respawn_time custom float");
+    CHECK(fabs((double)(KP_ProfileGetFloat(&prof, i_ra) - 600.0f)) < 0.001, "sv_respawn_armor clamps to max 600");
+
+    CHECK(KP_ProfileSave(&prof, num_path) == 1, "save numeric schema=3 profile");
+    CHECK(KP_ProfileLoad(&loaded, num_path) == 1, "load numeric schema=3 profile");
+    CHECK(loaded.preset == KP_PRESET_CUSTOM, "loaded custom numeric stays Custom");
+    CHECK(fabs((double)(KP_ProfileGetFloat(&loaded, i_rt) - 3.5f)) < 0.001, "roundtrip sv_respawn_time=3.5");
+    CHECK(fabs((double)(KP_ProfileGetFloat(&loaded, i_ra) - 600.0f)) < 0.001, "roundtrip sv_respawn_armor=600");
+    KP_ProfileGetValue(&loaded, i_rt, vbuf, sizeof(vbuf));
+    CHECK(strcmp(vbuf, "3.5") == 0, "KP_ProfileGetValue formats 3.5 cleanly");
+
+    /* Resetting numeric overrides restores preset match */
+    KP_ProfileResetFeature(&loaded, i_rt);
+    KP_ProfileResetFeature(&loaded, i_ra);
+    KP_ProfileNormalize(&loaded);
+    CHECK(loaded.preset == KP_PRESET_EXT_FULL, "resetting numeric features restores Full KPX preset");
+}
+
+static int g_mock_server_state = 1;
+static int mock_server_state (void) { return g_mock_server_state; }
+
+static int mock_local_cvar (const char *cvar, char *out, int out_size)
+{
+    static const struct { const char *k; const char *v; } locals[] = {
+        { "sv_no_weapon_rng",  "1"    },
+        { "sv_killer_armor",   "1"    },
+        { "sv_item_timers",    "1"    },
+        { "bm_team_softcoll",  "1"    },
+        { "sv_respawn_time",   "4.5"  },
+        { "sv_respawn_armor",  "25"   },
+        { "cl_armor_puff",     "1"    },
+        { "r_blood_lighting",  "1"    },
+        { "cl_zoom_sens",      "1"    },
+        { "s_ext_audio",       "1"    },
+        { "cl_bag_view",       "0"    },
+        { "crash_quick_nade",  "1"    },
+        { "crash_sniper_hs",   "1"    },
+        { "cl_crash_radar",    "1"    },
+        { "cl_bot_icon",       "1"    }
+    };
+    int i;
+    for (i = 0; i < (int)(sizeof(locals) / sizeof(locals[0])); i++)
+    {
+        if (_stricmp(cvar, locals[i].k) == 0)
+        {
+            if (out && out_size > 0)
+            {
+                strncpy(out, locals[i].v, (size_t)out_size - 1);
+                out[out_size - 1] = 0;
+            }
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void test_svopts_resolution (void)
+{
+    char rem[64];
+
+    KP_OptSetHooks(mock_server_state, mock_local_cvar);
+    KP_OptReset();
+
+    /* 1. Offline / hosting (server_state != 0): always uses local cvars */
+    g_mock_server_state = 1;
+    CHECK(KP_OptIsRemoteKPX() == 0, "offline is not remote KPX");
+    CHECK(KP_OptEnabled("sv_no_weapon_rng") == 1, "offline reads local server opt");
+    CHECK(KP_OptEnabled("bm_team_softcoll") == 1, "offline reads local bagman server opt");
+    CHECK(fabs((double)(KP_OptGetFloat("sv_respawn_time", 1.0f) - 4.5f)) < 0.001, "offline reads local numeric opt");
+    CHECK(KP_OptEnabled("cl_armor_puff") == 1, "offline reads local client opt");
+    CHECK(KP_OptEnabled("cl_bag_view") == 0, "offline reads local client opt OFF");
+
+    /* 2. Connected to remote vanilla / non-KPX server: SERVER_OPT -> stock default, CLIENT -> local */
+    g_mock_server_state = 0;
+    CHECK(KP_OptIsRemoteKPX() == 0, "remote vanilla is not remote KPX");
+    CHECK(KP_OptEnabled("sv_no_weapon_rng") == 0, "remote vanilla forces sv_no_weapon_rng to stock 0");
+    CHECK(KP_OptEnabled("sv_killer_armor") == 0, "remote vanilla forces sv_killer_armor to stock 0");
+    CHECK(KP_OptEnabled("sv_item_timers") == 0, "remote vanilla forces sv_item_timers to stock 0");
+    CHECK(KP_OptEnabled("bm_team_softcoll") == 0, "remote vanilla forces bm_team_softcoll to stock 0");
+    CHECK(fabs((double)(KP_OptGetFloat("sv_respawn_time", 1.0f) - 1.0f)) < 0.001, "remote vanilla forces sv_respawn_time to stock 1.0");
+    CHECK(fabs((double)(KP_OptGetFloat("sv_respawn_armor", -1.0f) - (-1.0f))) < 0.001, "remote vanilla forces sv_respawn_armor to stock -1");
+    CHECK(KP_OptEnabled("cl_armor_puff") == 1, "remote vanilla keeps client feature cl_armor_puff ON");
+    CHECK(KP_OptEnabled("r_blood_lighting") == 1, "remote vanilla keeps client feature r_blood_lighting ON");
+    CHECK(KP_OptEnabled("cl_zoom_sens") == 1, "remote vanilla keeps client feature cl_zoom_sens ON");
+    CHECK(KP_OptEnabled("cl_crash_radar") == 1, "remote vanilla keeps client feature cl_crash_radar ON");
+    CHECK(KP_OptEnabled("cl_bot_icon") == 1, "remote vanilla keeps client feature cl_bot_icon ON");
+    CHECK(KP_OptEnabled("crash_quick_nade") == 0, "remote vanilla forces crash_quick_nade to stock 0");
+    CHECK(KP_OptEnabled("crash_sniper_hs") == 0, "remote vanilla forces crash_sniper_hs to stock 0");
+    CHECK(KP_OptEnabled("cl_bag_view") == 0, "remote vanilla keeps client feature cl_bag_view OFF");
+
+    /* 3. Connected to remote KPX server: obeys server values, absent SERVER_OPT stays stock, CLIENT stays local */
+    KP_OptApplyLine("sv_no_weapon_rng=1;sv_killer_armor=0;sv_item_timers=1;sv_respawn_time=2.5;sv_respawn_armor=15;");
+    KP_OptApplyLine("bm_team_softcoll=1;crash_quick_nade=1;crash_sniper_hs=0;\n");
+    KP_OptMarkSynced();
+    CHECK(KP_OptIsRemoteKPX() == 1, "remote KPX detected after opts/optsend");
+    CHECK(KP_OptGetRemote("sv_respawn_time", rem, sizeof(rem)) == 1 && strcmp(rem, "2.5") == 0, "KP_OptGetRemote returns server value");
+    CHECK(KP_OptEnabled("sv_no_weapon_rng") == 1, "remote KPX obeys server ON");
+    CHECK(KP_OptEnabled("sv_killer_armor") == 0, "remote KPX obeys server OFF even when local is ON");
+    CHECK(KP_OptEnabled("sv_item_timers") == 1, "remote KPX obeys server sv_item_timers=1");
+    CHECK(KP_OptEnabled("bm_team_softcoll") == 1, "remote KPX obeys server bm_team_softcoll=1");
+    CHECK(KP_OptEnabled("crash_quick_nade") == 1, "remote KPX obeys server crash_quick_nade=1");
+    CHECK(KP_OptEnabled("crash_sniper_hs") == 0, "remote KPX obeys server crash_sniper_hs=0 even when local is 1");
+    CHECK(KP_OptEnabled("sv_melee_balance") == 0, "remote KPX absent server opt stays stock 0");
+    CHECK(fabs((double)(KP_OptGetFloat("sv_respawn_time", 1.0f) - 2.5f)) < 0.001, "remote KPX obeys server numeric sv_respawn_time=2.5");
+    CHECK(fabs((double)(KP_OptGetFloat("sv_respawn_armor", -1.0f) - 15.0f)) < 0.001, "remote KPX obeys server numeric sv_respawn_armor=15");
+    CHECK(KP_OptEnabled("cl_armor_puff") == 1, "remote KPX keeps client feature cl_armor_puff");
+    CHECK(KP_OptEnabled("cl_bot_icon") == 1, "remote KPX keeps client feature cl_bot_icon");
+
+    /* 4. Live update overrides existing key cleanly, then KP_OptReset clears state on disconnect */
+    KP_OptApplyLine("sv_killer_armor=1;sv_respawn_time=0.5\n");
+    CHECK(KP_OptEnabled("sv_killer_armor") == 1, "live opts update flips sv_killer_armor ON");
+    CHECK(fabs((double)(KP_OptGetFloat("sv_respawn_time", 1.0f) - 0.5f)) < 0.001, "live opts update updates numeric");
+
+    KP_OptReset();
+    CHECK(KP_OptIsRemoteKPX() == 0, "KP_OptReset clears remote KPX flag");
+    CHECK(KP_OptGetRemote("sv_respawn_time", rem, sizeof(rem)) == 0, "KP_OptReset clears override table");
+    CHECK(KP_OptEnabled("sv_no_weapon_rng") == 0, "after reset while disconnected from KPX, falls back to stock on remote");
+
+    KP_OptSetHooks(NULL, NULL);
+}
+
+int main (void)
+{
+    test_registry_integrity();
+    test_presets_and_normalization();
+    test_roundtrip_and_cli();
+    test_v0422_features_and_numerics();
+    test_svopts_resolution();
+
+    if (g_fails == 0)
+    {
+        printf("feat_test: ALL PASSED (%d features checked)\n", KP_FeatureCount());
+        return 0;
+    }
+    fprintf(stderr, "feat_test: %d FAILURE(S)\n", g_fails);
+    return 1;
+}

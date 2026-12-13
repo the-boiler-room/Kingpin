@@ -1,0 +1,442 @@
+/*
+Copyright (C) 1997-2001 Id Software, Inc.
+
+This program is free software; you can redistribute it and/or
+modify it under the terms of the GNU General Public License
+as published by the Free Software Foundation; either version 2
+of the License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  
+
+See the GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program; if not, write to the Free Software
+Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
+
+*/
+
+#define KPLOG_AREA	LA_CLIENT		// this file's prints are in this log area (qcommon.h, kplog.h)
+#include "client.h"
+#include "../qcommon/kp_svopts.h"
+
+
+/*
+===================
+CL_CheckPredictionError
+===================
+*/
+void CL_CheckPredictionError (void)
+{
+	int		frame;
+	int		delta[3];
+	int		i;
+	int		len;
+
+	if (!cl_predict->value || (cl.frame.playerstate.pmove.pm_flags & PMF_NO_PREDICTION))
+		return;
+
+	// calculate the last usercmd_t we sent that the server has processed
+	frame = cls.netchan.incoming_acknowledged;
+	frame &= (CMD_BACKUP-1);
+
+	// compare what the server returned with what we had predicted it to be
+	VectorSubtract (cl.frame.kpx_pm_origin, cl.predicted_origins32[frame], delta);
+
+	// save the prediction error for interpolation
+	len = abs(delta[0]) + abs(delta[1]) + abs(delta[2]);
+	if (len > 640)	// 80 world units
+	{	// a teleport or something
+		VectorClear (cl.prediction_error);
+	}
+	else
+	{
+		if (cl_showmiss->value && (delta[0] || delta[1] || delta[2]) )
+			Com_Printf ("prediction miss on %i: %i\n", cl.frame.serverframe, 
+			delta[0] + delta[1] + delta[2]);
+
+		if (len)
+			CL_NetStats_PredictionMiss (len);		// net.window (cl_netstats.c)
+		VectorCopy (cl.frame.kpx_pm_origin, cl.predicted_origins32[frame]);
+		for (i=0 ; i<3 ; i++)
+		{
+			int v = cl.frame.kpx_pm_origin[i];
+			cl.predicted_origins[frame][i] = (short)((v < -32768) ? -32768 : (v > 32767 ? 32767 : v));
+		}
+
+		// save for error itnerpolation
+		for (i=0 ; i<3 ; i++)
+			cl.prediction_error[i] = delta[i]*0.125;
+	}
+}
+
+
+/*
+====================
+CL_SoftCollTeam
+
+KPX bm_team_softcoll: the local player's team bit (RF2_TEAM1 / RF2_TEAM2, set by a KPX game DLL on teamplay players), or 0 when the
+option is off (on a non-KPX server it resolves to the stock 0, kp_svopts.c) or the player has no team. Teammates are then not solid to
+the prediction, as the server's Pmove lets them pass; the gentle separation push is the server's, applied to the velocity it sends
+(predicting it here too would push twice and show as prediction misses).
+====================
+*/
+static int CL_SoftCollTeam (void)
+{
+	static int	cache_time = -1, cache_frame = -1, cache_bits;
+	int		bits;
+
+	// one resolution per client frame: the movement traces call this many times
+	if (cache_time == cls.realtime && cache_frame == cl.frame.serverframe)
+		return cache_bits;
+	cache_time = cls.realtime;
+	cache_frame = cl.frame.serverframe;
+	cache_bits = 0;
+	if (!cl_entities || cl.playernum + 1 >= cl_max_entities || !KP_OptEnabled ("bm_team_softcoll"))
+		return 0;
+	bits = cl_entities[cl.playernum + 1].current.renderfx2 & (RF2_TEAM1 | RF2_TEAM2);
+	if (bits != RF2_TEAM1 && bits != RF2_TEAM2)
+		return 0;
+	return cache_bits = bits;
+}
+
+/*
+====================
+CL_ClipMoveToEntities
+
+====================
+*/
+void CL_ClipMoveToEntities ( vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, trace_t *tr )
+{
+	int			i, x, zd, zu;
+	trace_t		trace;
+	int			headnode;
+	float		*angles;
+	entity_state_t	*ent;
+	int			num;
+	cmodel_t		*cmodel;
+	vec3_t		bmins, bmaxs;
+	int			soft_team = CL_SoftCollTeam ();
+	int			max_clients = CL_MAX_CLIENTS ();
+
+	for (i=0 ; i<cl.frame.num_entities ; i++)
+	{
+		num = (cl.frame.parse_entities + i)&cl_parse_entities_mask;
+		ent = &cl_parse_entities[num];
+
+		if (!ent->solid)
+			continue;
+
+		if (ent->number == cl.playernum+1)
+			continue;
+
+		if (ent->solid == 31)
+		{	// special value for bmodel
+			if (cl_model_clip_gen != CM_MapGeneration ())
+				continue;
+			cmodel = cl.model_clip[ent->modelindex];
+			if (!cmodel)
+				continue;
+			headnode = cmodel->headnode;
+			angles = ent->angles;
+		}
+		else
+		{	// encoded bbox
+			x = 8*(ent->solid & 31);
+			zd = 8*((ent->solid>>5) & 31);
+			zu = 8*((ent->solid>>10) & 63) - 32;
+
+			// KPX bm_team_softcoll: pass through teammates side-by-side while keeping heads solid from above
+			if (soft_team && ent->number >= 1 && ent->number <= max_clients
+				&& (ent->renderfx2 & (RF2_TEAM1 | RF2_TEAM2)) == soft_team
+				&& start[2] + mins[2] < ent->origin[2] + zu - 8.0f
+				&& ent->origin[2] - zd < start[2] + maxs[2] - 8.0f)
+				continue;
+
+			bmins[0] = bmins[1] = -x;
+			bmaxs[0] = bmaxs[1] = x;
+			bmins[2] = -zd;
+			bmaxs[2] = zu;
+
+			headnode = CM_HeadnodeForBox (bmins, bmaxs);
+			angles = vec3_origin;	// boxes don't rotate
+		}
+
+		if (tr->allsolid)
+			return;
+
+		trace = CM_TransformedBoxTrace (start, end,
+			mins, maxs, headnode,  MASK_PLAYERSOLID,
+			ent->origin, angles);
+
+		if (trace.allsolid || trace.startsolid ||
+		trace.fraction < tr->fraction)
+		{
+			trace.ent = (struct edict_s *)ent;
+		 	if (tr->startsolid)
+			{
+				*tr = trace;
+				tr->startsolid = true;
+			}
+			else
+				*tr = trace;
+		}
+		else if (trace.startsolid)
+			tr->startsolid = true;
+	}
+}
+
+
+/*
+================
+CL_PMTrace
+================
+*/
+extern int pm_trace_mask_extra;	/* set around some callers' traces; times 0x38 is OR-ed into the player trace mask */
+extern int pm_trace_clip_ents;	/* nonzero enables CL_ClipMoveToEntities in CL_PMTrace */
+
+trace_t		CL_PMTrace (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end)
+{
+	trace_t	t;
+
+	// check against world
+	t = CM_BoxTrace (start, end, mins, maxs, 0, MASK_PLAYERSOLID | (pm_trace_mask_extra * 0x38));
+	if (t.fraction < 1.0)
+		t.ent = (struct edict_s *)1;
+
+	// check all other solid models
+	if (pm_trace_clip_ents)
+
+	// check all other solid models
+	CL_ClipMoveToEntities (start, mins, maxs, end, &t);
+
+	return t;
+}
+
+int		CL_PMpointcontents (vec3_t point)
+{
+	int			i;
+	entity_state_t	*ent;
+	int			num;
+	cmodel_t		*cmodel;
+	int			contents;
+
+	contents = CM_PointContents (point, 0);
+
+	for (i=0 ; i<cl.frame.num_entities ; i++)
+	{
+		num = (cl.frame.parse_entities + i)&cl_parse_entities_mask;
+		ent = &cl_parse_entities[num];
+
+		if (ent->solid != 31) // special value for bmodel
+			continue;
+
+		if (cl_model_clip_gen != CM_MapGeneration ())
+			continue;
+
+		cmodel = cl.model_clip[ent->modelindex];
+		if (!cmodel)
+			continue;
+
+		contents |= CM_TransformedPointContents (point, cmodel->headnode, ent->origin, ent->angles);
+	}
+
+	return contents;
+}
+
+
+/*
+=================
+CL_PredictMovement
+
+Sets cl.predicted_origin and cl.predicted_angles
+=================
+*/
+extern void	CL_PendingCmd (usercmd_t *cmd, int msec);	/* cl_input.c */
+
+/*
+=================
+CL_StepSmooth
+
+A rise of step (in 1/8 units) on the ground by one command is a stair step: the view is lowered by it and brought up over
+the next frames. Returns whether it was one.
+=================
+*/
+// the vehicles' movement carries state from one Pmove to the next, so they are predicted from the commands sent only
+static qboolean CL_PmVehicle (int pm_type)
+{
+	return pm_type >= PM_HOVERCAR && pm_type <= PM_CAR;
+}
+
+static qboolean CL_StepSmooth (int step, const pmove_t *pm)
+{
+	if (step > 63 && step < 160 && (pm->s.pm_flags & PMF_ON_GROUND) )
+	{
+		cl.predicted_step = step * 0.125;
+		cl.predicted_step_time = cls.realtime - cls.frametime * 500;
+		return true;
+	}
+	return false;
+}
+
+void CL_PredictMovement (void)
+{
+	extern vec3_t pm_vehicle_vec;	/* pmove-owned vec3 copied to cl.kp_vehicle_vec */
+	int			ack, current;
+	int			frame;
+	usercmd_t	*cmd;
+	pmove_t		pm;
+	int			i;
+	int			oldz;
+	int			frame_ran = 0;		// a command was predicted (see the end)
+	extern int	cl_async_on, cl_pending_msec;	/* cl_main.c */
+	extern float	cl_move_frac;				/* cl_main.c */
+	static int	step_seq, pending_step_seq;	// the commands whose stair step has been taken (sent, pending)
+
+	int			cur_org[3];
+	int			cur_vel[3];
+
+	if (cls.state != ca_active)
+		return;
+
+	if (cl_paused->value)
+		return;
+
+	if (!cl_predict->value || (cl.frame.playerstate.pmove.pm_flags & PMF_NO_PREDICTION))
+	{	// just set angles
+		for (i=0 ; i<3 ; i++)
+		{
+			cl.predicted_angles[i] = cl.viewangles[i] + SHORT2ANGLE(cl.frame.playerstate.pmove.delta_angles[i]);
+		}
+		return;
+	}
+
+	ack = cls.netchan.incoming_acknowledged;
+	current = cls.netchan.outgoing_sequence;
+
+	// if we are too far out of date, just freeze
+	if (current - ack >= CMD_BACKUP)
+	{
+		if (cl_showmiss->value)
+			Com_Printf ("exceeded CMD_BACKUP\n");
+		return;	
+	}
+
+	// copy current state to pmove
+	memset (&pm, 0, sizeof(pm));
+	pm.trace = CL_PMTrace;
+	pm.pointcontents = CL_PMpointcontents;
+
+	pm.s = cl.frame.playerstate.pmove;
+	VectorCopy (cl.frame.kpx_pm_origin, cur_org);
+	VectorCopy (cl.frame.kpx_pm_velocity, cur_vel);
+
+//	SCR_DebugGraph (current - ack - 1, 0);
+
+	frame = 0;
+
+	pm_snap_nearest = cls.snapfix;	// the server rounds this client's position the same way (kpded2's "snp")
+
+	// run frames
+	while (++ack < current)
+	{
+		int	k;
+
+		frame = ack & (CMD_BACKUP-1);
+		cmd = &cl.cmds[frame];
+
+		pm.cmd = *cmd;
+		PmoveEx (&pm, cur_org, cur_vel);
+		frame_ran = 1;
+
+		// save for debug checking
+		VectorCopy (cur_org, cl.predicted_origins32[frame]);
+		for (k=0 ; k<3 ; k++)
+			cl.predicted_origins[frame][k] = (short)((cur_org[k] < -32768) ? -32768 : (cur_org[k] > 32767 ? 32767 : cur_org[k]));
+
+		if (pm.s.pm_type == PM_HOVERCAR_GROUND || pm.s.pm_type == PM_BIKE)
+		{
+			cl.kp_vehicle_vec[0] = pm_vehicle_vec[0];
+			cl.kp_vehicle_vec[1] = pm_vehicle_vec[1];
+			cl.kp_vehicle_vec[2] = pm_vehicle_vec[2];
+		}
+	}
+
+	// the stair step of the last command sent. With cl_async several frames are drawn per command: the step is taken once
+	// per command (it restarted the smoothing on each of those frames), and not again if it was taken while the command
+	// was pending
+	if (!cl_async_on || (step_seq != current - 1 && pending_step_seq != current - 1))
+	{
+		int		oldframe = (ack-2) & (CMD_BACKUP-1);
+
+		oldz = cl.predicted_origins32[oldframe][2];
+		CL_StepSmooth (cur_org[2] - oldz, &pm);
+	}
+	step_seq = current - 1;
+
+	// cl_async: the time since the last command, as the command that would be sent now. Without it the view only moved when
+	// a command went out (cl_maxfps, or about 20 a second while idle) however many frames were drawn. Vehicles keep the commands
+	// sent: their movement carries state from one Pmove to the next.
+	if (cl_pending_msec >= 1 && !CL_PmVehicle (pm.s.pm_type))
+	{
+		usercmd_t	pending;
+
+		CL_PendingCmd (&pending, cl_pending_msec);
+		oldz = cur_org[2];
+		pm.cmd = pending;
+		PmoveEx (&pm, cur_org, cur_vel);
+		frame_ran = 1;
+
+		if (pending_step_seq != current && CL_StepSmooth (cur_org[2] - oldz, &pm))
+			pending_step_seq = current;
+	}
+	pm_snap_nearest = false;
+
+
+	// copy results out for rendering
+	cl.predicted_origin[0] = cur_org[0]*0.125;
+	cl.predicted_origin[1] = cur_org[1]*0.125;
+	cl.predicted_origin[2] = cur_org[2]*0.125;
+
+	// the commands cover whole milliseconds; the rest of the frame's exact time (under a millisecond either way, cl_main.c)
+	// is covered by the velocity, so the view moves by the same distance in every frame of a steady run. The same movement
+	// types as the pending command (spectators too), except frozen: Pmove does not move it, but keeps the server's velocity
+	if (cl_move_frac && !CL_PmVehicle (pm.s.pm_type) && pm.s.pm_type != PM_FREEZE)
+	{
+		for (i=0 ; i<3 ; i++)
+			cl.predicted_origin[i] += cur_vel[i] * 0.125 * (cl_move_frac * 0.001);
+	}
+
+	if (frame_ran)
+		VectorCopy (pm.viewangles, cl.predicted_angles);
+	else
+	{
+		// every command sent has been acknowledged, so no Pmove ran and pm.viewangles is the memset's
+		// (0, 0, 0). Quake II sent a command every frame before this call, so one was always outstanding; with cl_async (N6) commands go
+		// out at cl_maxfps and frames are drawn in between, and those frames looked north (yaw 0) until the next command: the view
+		// alternated between two directions at a high frame rate. The angles are those of the last command sent, as PM_ClampAngles
+		// makes them (the origin above is the server's, which has run that command).
+		cmd = &cl.cmds[(current - 1) & (CMD_BACKUP-1)];
+		if (pm.s.pm_flags & PMF_TIME_TELEPORT)
+		{
+			cl.predicted_angles[YAW] = SHORT2ANGLE(cmd->angles[YAW] + pm.s.delta_angles[YAW]);
+			cl.predicted_angles[PITCH] = 0;
+			cl.predicted_angles[ROLL] = 0;
+		}
+		else
+		{
+			for (i=0 ; i<3 ; i++)
+				cl.predicted_angles[i] = SHORT2ANGLE((short)(cmd->angles[i] + pm.s.delta_angles[i]));
+			if (cl.predicted_angles[PITCH] >= 180)
+				cl.predicted_angles[PITCH] -= 360;
+			else if (cl.predicted_angles[PITCH] < -180)
+				cl.predicted_angles[PITCH] += 360;
+			if (cl.predicted_angles[PITCH] > 89)
+				cl.predicted_angles[PITCH] = 89;
+			else if (cl.predicted_angles[PITCH] < -89)
+				cl.predicted_angles[PITCH] = -89;
+		}
+	}
+}

@@ -1,9 +1,16 @@
-# Build output
-/build/
-
-
-# Release zips
-/dist/
-
-# Python bytecode (tests/replay run by hand)
+build/
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.dll
+*.exe
+build-nocd/
 __pycache__/
+build-p12/
+build-nocd-p12/
+build-opt/
+
+# Internal design logs, plans and research: kept locally, never committed (owner decision 2026-12-05)
+/docs/

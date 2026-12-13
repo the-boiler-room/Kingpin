@@ -1,0 +1,199 @@
+/*
+ * crash_test.c: offline test of the crash reports (src/engine/win32/sys_crash.c with kplog.c). No game.
+ * build-opt.cmd crashtest, then build-opt\crashtest\crash_test.exe. Exit 0 when every check passes.
+ *
+ * 1. an access violation caught here, reported through Sys_CrashReport (as the filter does): .log and .dmp written, the crash
+ *    line names the access, the module and the target;
+ * 2. the real thing: a child process installs the filter and writes through NULL with nothing to catch it (Windows' error box
+ *    turned off); the report must be there afterwards.
+ * Reports go to crash\ next to the exe, which this test empties first.
+ */
+#include "../../src/engine/qcommon/qcommon.h"
+#include <windows.h>
+
+static int	checks, failures;
+
+#define CHECK(c, ...)	do { checks++; if (!(c)) { failures++; printf ("FAIL %s:%i: ", __FILE__, __LINE__); printf (__VA_ARGS__); printf ("\n"); } } while (0)
+
+// ---- stubs of the engine (what kplog.c calls) ----
+cvar_t	*developer, *verbose;
+static cvar_t	cvars[16];
+static int		ncvars;
+
+cvar_t *Cvar_Get (char *name, char *value, int flags)
+{
+	int	i;
+
+	for (i = 0 ; i < ncvars ; i++)
+		if (!strcmp (cvars[i].name, name))
+			return &cvars[i];
+	cvars[ncvars].name = _strdup (name);
+	cvars[ncvars].string = _strdup (value);
+	cvars[ncvars].value = (float)atof (value);
+	cvars[ncvars].flags = flags;
+	return &cvars[ncvars++];
+}
+
+void Com_Printf (char *fmt, ...)						{ (void)fmt; }
+void Com_sprintf (char *dest, int size, char *fmt, ...)
+{
+	va_list	a;
+
+	va_start (a, fmt);
+	_vsnprintf (dest, size - 1, fmt, a);
+	va_end (a);
+	dest[size - 1] = 0;
+}
+int Q_stricmp (char *a, char *b)						{ return _stricmp (a, b); }
+int Q_strncasecmp (char *a, char *b, int n)			{ return _strnicmp (a, b, n); }
+char *FS_Gamedir (void)								{ return "."; }
+void FS_CreatePath (char *path)						{ (void)path; }
+int Sys_Milliseconds (void)							{ return (int)GetTickCount (); }
+void Con_LogLevelsChanged (void)					{ }
+
+static char	crashdir[MAX_PATH];
+
+static int CountReports (const char *ext, char *last, int lastsize)
+{
+	WIN32_FIND_DATAA	fd;
+	HANDLE				h;
+	char				pat[MAX_PATH];
+	int					n = 0;
+
+	sprintf (pat, "%s\\kingpin-*.%s", crashdir, ext);
+	h = FindFirstFileA (pat, &fd);
+	if (h == INVALID_HANDLE_VALUE)
+		return 0;
+	do
+	{
+		n++;
+		if (last)
+			_snprintf (last, lastsize, "%s\\%s", crashdir, fd.cFileName);
+	} while (FindNextFileA (h, &fd));
+	FindClose (h);
+	return n;
+}
+
+static void EmptyCrashDir (void)
+{
+	WIN32_FIND_DATAA	fd;
+	HANDLE				h;
+	char				pat[MAX_PATH], p[MAX_PATH];
+
+	sprintf (pat, "%s\\kingpin-*", crashdir);
+	h = FindFirstFileA (pat, &fd);
+	if (h == INVALID_HANDLE_VALUE)
+		return;
+	do
+	{
+		sprintf (p, "%s\\%s", crashdir, fd.cFileName);
+		DeleteFileA (p);
+	} while (FindNextFileA (h, &fd));
+	FindClose (h);
+}
+
+static char *ReadAll (const char *path)
+{
+	static char	buf[1 << 20];
+	FILE		*f = fopen (path, "rb");
+	size_t		n = 0;
+
+	buf[0] = 0;
+	if (f)
+	{
+		n = fread (buf, 1, sizeof(buf) - 1, f);
+		fclose (f);
+	}
+	buf[n] = 0;
+	return buf;
+}
+
+static LONGLONG FileSize (const char *path)
+{
+	WIN32_FILE_ATTRIBUTE_DATA	a;
+
+	if (!GetFileAttributesExA (path, GetFileExInfoStandard, &a))
+		return -1;
+	return ((LONGLONG)a.nFileSizeHigh << 32) | a.nFileSizeLow;
+}
+
+static volatile int	*null_target;
+
+static __declspec(noinline) void WriteThroughNull (void)
+{
+	*null_target = 1;
+}
+
+static int Filter (EXCEPTION_POINTERS *ep)
+{
+	Sys_CrashReport ("exception", ep);
+	return EXCEPTION_EXECUTE_HANDLER;
+}
+
+int main (int argc, char **argv)
+{
+	char	exe[MAX_PATH], log[MAX_PATH], dmp[MAX_PATH], cmd[MAX_PATH + 32], *text, *slash;
+	STARTUPINFOA		si;
+	PROCESS_INFORMATION	pi;
+	DWORD				code;
+
+	KPLog_Init ();
+	KPLog_Print (LA_CORE, LL_DEBUG, 0, "a debug line before the crash\n");
+
+	if (argc > 1 && !strcmp (argv[1], "--unhandled"))
+	{
+		SetErrorMode (SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+		Sys_InstallCrashHandler ();
+		WriteThroughNull ();
+		return 0;		// not reached
+	}
+
+	GetModuleFileNameA (NULL, exe, sizeof(exe));
+	strcpy (crashdir, exe);
+	slash = strrchr (crashdir, '\\');
+	*slash = 0;
+	strcat (crashdir, "\\crash");
+	EmptyCrashDir ();
+
+	// ---- 1. caught, reported by hand ----
+	__try
+	{
+		WriteThroughNull ();
+	}
+	__except (Filter (GetExceptionInformation ()))
+	{
+	}
+	CHECK (CountReports ("log", log, sizeof(log)) == 1, "one .log");
+	CHECK (CountReports ("dmp", dmp, sizeof(dmp)) == 1, "one .dmp");
+	text = ReadAll (log);
+	CHECK (!strncmp (text, "crash code=0xc0000005 kind=access_violation at=crash_test.exe+0x", 64), "crash line: %.120s", text);
+	CHECK (strstr (text, "access=write target=0x00000000") != NULL, "access and target");
+	CHECK (strstr (text, "\nregisters eax=") != NULL, "registers");
+	CHECK (strstr (text, "\nstack esp+0x") != NULL && strstr (text, "crash_test.exe+0x") != NULL, "stack candidates");
+	CHECK (strstr (text, "--- log ring, oldest first ---\n") != NULL, "ring header");
+	CHECK (strstr (text, "lvl=debug area=core ev=print msg=\"a debug line before the crash\"") != NULL, "the ring has the debug line");
+	CHECK (strstr (text, "lvl=error area=core ev=crash code=0xc0000005") != NULL, "the crash line is a record too");
+	CHECK (FileSize (dmp) > 4096 && !memcmp (ReadAll (dmp), "MDMP", 4), "minidump %lld bytes", FileSize (dmp));
+
+	// ---- 2. unhandled, in a child ----
+	EmptyCrashDir ();
+	Sleep (1100);		// report names have a one-second clock
+	_snprintf (cmd, sizeof(cmd), "\"%s\" --unhandled", exe);
+	memset (&si, 0, sizeof(si));
+	si.cb = sizeof(si);
+	CHECK (CreateProcessA (NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi), "child started");
+	WaitForSingleObject (pi.hProcess, 30000);
+	GetExitCodeProcess (pi.hProcess, &code);
+	CloseHandle (pi.hProcess);
+	CloseHandle (pi.hThread);
+	CHECK (code == 0xc0000005, "child died of the access violation: 0x%08x", (unsigned)code);
+	CHECK (CountReports ("log", log, sizeof(log)) == 1 && CountReports ("dmp", dmp, sizeof(dmp)) == 1, "the unhandled crash wrote its report");
+	text = ReadAll (log);
+	CHECK (!strncmp (text, "crash code=0xc0000005 kind=access_violation at=crash_test.exe+0x", 64), "child crash line: %.120s", text);
+	CHECK (strstr (text, "a debug line before the crash") != NULL, "child ring");
+
+	EmptyCrashDir ();
+	RemoveDirectoryA (crashdir);
+	printf ("%d checks, %d failures\n", checks, failures);
+	return failures ? 1 : 0;
+}

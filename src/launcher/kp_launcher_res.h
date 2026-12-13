@@ -1,0 +1,2 @@
+#define IDI_KPX_ICON 101
+#define IDB_KPX_LOGO 102

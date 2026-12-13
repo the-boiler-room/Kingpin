@@ -1,0 +1,59 @@
+site_name: Kingpin modern build, modding guide
+site_description: How to make textures, models, animation, properties, effects and mods for the modern Kingpin build.
+docs_dir: docs
+strict: true
+
+validation:
+  links:
+    anchors: warn
+    not_found: warn
+    absolute_links: warn
+
+theme:
+  name: material
+  language: en
+  features:
+    - navigation.sections
+    - navigation.top
+    - navigation.indexes
+    - content.code.copy
+    - search.highlight
+    - search.suggest
+    - toc.follow
+
+plugins:
+  - search
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - def_list
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.superfences
+
+nav:
+  - Home: index.md
+  - Getting started: getting-started.md
+  - How files are found: lookup.md
+  - Textures: textures.md
+  - Models (glTF): models.md
+  - Animation (.frames): animation.md
+  - Properties (.props): props.md
+  - Effects: effects.md
+  - Casings (.eject): casings.md
+  - Audio: audio.md
+  - Map overlays (planned): environment.md
+  - Console variables: cvars.md
+  - Online play: online.md
+  - Screenshots: screenshots.md
+  - Tools: tools.md
+  - The validator: validate.md
+  - Roadmap: roadmap.md
+  - Changelog: changelog.md
+  - Troubleshooting: troubleshooting.md

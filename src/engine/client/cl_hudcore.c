@@ -1,0 +1,726 @@
+/*
+Copyright (C) 2026 The KPX contributors
+
+This program is free software; you can redistribute it and/or
+modify it under the terms of the GNU General Public License
+as published by the Free Software Foundation; either version 2
+of the License, or (at your option) any later version.
+*/
+/*
+ * cl_hudcore.c: Pure core logic for smooth flashlight, hurt direction indicator,
+ * and player-relevant kill notifications. No engine dependencies.
+ */
+#include "cl_hudcore.h"
+
+#include <ctype.h>
+#include <math.h>
+#include <string.h>
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
+/* =========================================================================
+   1. SMOOTH FLASHLIGHT
+   ========================================================================= */
+
+static float Vec3Dist (const float a[3], const float b[3])
+{
+	float dx = a[0] - b[0];
+	float dy = a[1] - b[1];
+	float dz = a[2] - b[2];
+	return sqrtf (dx * dx + dy * dy + dz * dz);
+}
+
+float CL_FL_RayPointDist (const float ray_org[3], const float ray_fwd[3], const float pt[3], float *out_along)
+{
+	float vx = pt[0] - ray_org[0];
+	float vy = pt[1] - ray_org[1];
+	float vz = pt[2] - ray_org[2];
+	float t = vx * ray_fwd[0] + vy * ray_fwd[1] + vz * ray_fwd[2];
+	float cx, cy, cz;
+
+	if (out_along)
+		*out_along = t;
+
+	if (t < 0.0f)
+		return sqrtf (vx * vx + vy * vy + vz * vz);
+
+	cx = vx - t * ray_fwd[0];
+	cy = vy - t * ray_fwd[1];
+	cz = vz - t * ray_fwd[2];
+	return sqrtf (cx * cx + cy * cy + cz * cz);
+}
+
+int CL_FL_MatchLocalSpot (const cl_fl_pose_t *hist, int hist_count, int now_ms, int max_age_ms,
+	const float live_hit[3], int has_live_hit, const float spot[3],
+	float best_other_dist, int was_local_active)
+{
+	float	min_ray_dist = 1e9f;
+	float	hit_dist = 1e9f;
+	int		i;
+	float	ray_thresh;
+
+	if (has_live_hit && live_hit)
+		hit_dist = Vec3Dist (spot, live_hit);
+
+	for (i = 0; i < hist_count; i++)
+	{
+		float along = 0.0f;
+		float d;
+		int age = now_ms - hist[i].time_ms;
+
+		if (age < 0 || age > max_age_ms)
+			continue;
+		d = CL_FL_RayPointDist (hist[i].origin, hist[i].forward, spot, &along);
+		if (along < -24.0f)
+			continue;
+		if (d < min_ray_dist)
+			min_ray_dist = d;
+	}
+
+	/* Allow a bit more angular slack while already active to cover fast mouse flicks + ping. */
+	ray_thresh = was_local_active ? 88.0f : 48.0f;
+
+	if (hit_dist <= 96.0f || min_ray_dist <= ray_thresh)
+	{
+		float local_score = (hit_dist < min_ray_dist) ? hit_dist : min_ray_dist;
+		/* If another player's aim ray is clearly much closer, don't hijack their flashlight. */
+		if (best_other_dist < 1e8f && best_other_dist + 20.0f < local_score && !was_local_active)
+			return 0;
+		return 1;
+	}
+	return 0;
+}
+
+void CL_FL_SmoothStep (float smooth_pos[3], const float target_pos[3], float dt_sec, float tau_sec, float snap_dist)
+{
+	float dist;
+	float alpha;
+	int i;
+
+	if (dt_sec <= 0.0f || tau_sec <= 0.0f)
+	{
+		smooth_pos[0] = target_pos[0];
+		smooth_pos[1] = target_pos[1];
+		smooth_pos[2] = target_pos[2];
+		return;
+	}
+
+	dist = Vec3Dist (smooth_pos, target_pos);
+	if (snap_dist > 0.0f && dist > snap_dist)
+	{
+		smooth_pos[0] = target_pos[0];
+		smooth_pos[1] = target_pos[1];
+		smooth_pos[2] = target_pos[2];
+		return;
+	}
+
+	alpha = 1.0f - expf (-dt_sec / tau_sec);
+	if (alpha < 0.0f)
+		alpha = 0.0f;
+	else if (alpha > 1.0f)
+		alpha = 1.0f;
+
+	for (i = 0; i < 3; i++)
+		smooth_pos[i] += alpha * (target_pos[i] - smooth_pos[i]);
+}
+
+/* =========================================================================
+   2. HURT DIRECTION INDICATOR
+   ========================================================================= */
+
+float CL_Hurt_NormAngle180 (float deg)
+{
+	float a = fmodf (deg, 360.0f);
+	if (a > 180.0f)
+		a -= 360.0f;
+	if (a <= -180.0f)
+		a += 360.0f;
+	return a;
+}
+
+int CL_Hurt_YawFromKickDelta (float view_yaw, float d_pitch, float d_roll, float *out_attack_yaw)
+{
+	float fwd = -d_pitch;
+	float right = d_roll;
+	float mag = sqrtf (fwd * fwd + right * right);
+	float rel_deg;
+
+	if (mag < 0.08f)
+		return 0;
+
+	/* rel_deg: 0 = front, +90 = right, -90 = left, +/-180 = behind.
+	   In Quake/Kingpin world yaw, turning right DECREASES yaw, so attack_yaw = view_yaw - rel_deg. */
+	rel_deg = (float)(atan2 ((double)right, (double)fwd) * (180.0 / M_PI));
+	if (out_attack_yaw)
+		*out_attack_yaw = CL_Hurt_NormAngle180 (view_yaw - rel_deg);
+	return 1;
+}
+
+int CL_Hurt_YawFromKickClean (float view_yaw, float kick_pitch, float kick_roll,
+	const float vel[3], int recently_fired, float *out_attack_yaw)
+{
+	float vx = vel ? vel[0] : 0.0f;
+	float vy = vel ? vel[1] : 0.0f;
+	float xyspeed = sqrtf (vx * vx + vy * vy);
+	float rad = (float)((double)view_yaw * (M_PI / 180.0));
+	float cy = cosf (rad);
+	float sy = sinf (rad);
+	/* Kingpin horizontal forward = (cos, sin), right = (sin, -cos) */
+	float v_fwd = vx * cy + vy * sy;
+	float v_right = vx * sy - vy * cy;
+	float p_clean, r_clean, mag, thresh;
+
+	if (recently_fired)
+		return 0;
+
+	/* Subtract Kingpin's SV_CalcViewOffset run_pitch (0.002) and run_roll (0.005) */
+	p_clean = kick_pitch - v_fwd * 0.002f;
+	r_clean = kick_roll - v_right * 0.005f;
+	mag = sqrtf (p_clean * p_clean + r_clean * r_clean);
+
+	/* Reject walking bob (bob_pitch/bob_roll = 0.002 * xyspeed, up to ~0.7 deg at full run) */
+	if (xyspeed < 20.0f)
+		thresh = 0.18f;
+	else
+		thresh = 0.40f + xyspeed * 0.0032f;
+
+	if (mag < thresh)
+		return 0;
+
+	return CL_Hurt_YawFromKickDelta (view_yaw, p_clean, r_clean, out_attack_yaw);
+}
+
+float CL_Hurt_ScoreShooter (const float victim_org[3], const float shooter_org[3],
+	const float shooter_fwd[3], int has_fwd, int los_clear, int same_frame, int age_ms,
+	int is_melee, int is_projectile, int has_blood_yaw, float blood_yaw, float *out_yaw)
+{
+	float dx, dy, dz, hdist, dist, yaw;
+	float score = 0.0f;
+
+	if (!victim_org || !shooter_org || !los_clear || age_ms < 0 || age_ms > 280)
+		return 0.0f;
+
+	dx = shooter_org[0] - victim_org[0];
+	dy = shooter_org[1] - victim_org[1];
+	dz = shooter_org[2] - victim_org[2];
+	hdist = sqrtf (dx * dx + dy * dy);
+	dist = sqrtf (dx * dx + dy * dy + dz * dz);
+
+	if (hdist < 2.0f || dist > 3200.0f)
+		return 0.0f;
+	if (is_melee && dist > 160.0f)
+		return 0.0f;
+	if (is_projectile && dist > 180.0f)
+		return 0.0f;
+
+	yaw = CL_Hurt_NormAngle180 ((float)(atan2 ((double)dy, (double)dx) * (180.0 / M_PI)));
+
+	/* Check horizontal aim alignment of shooter toward victim */
+	if (has_fwd && shooter_fwd)
+	{
+		float flen = sqrtf (shooter_fwd[0] * shooter_fwd[0] + shooter_fwd[1] * shooter_fwd[1]);
+		if (flen > 0.05f)
+		{
+			/* Direction from shooter to victim is (-dx, -dy) */
+			float to_vx = -dx / hdist;
+			float to_vy = -dy / hdist;
+			float cos_yaw = (shooter_fwd[0] / flen) * to_vx + (shooter_fwd[1] / flen) * to_vy;
+			float min_cos = (dist < 110.0f) ? 0.15f : 0.50f;
+			if (cos_yaw < min_cos)
+				return 0.0f;
+			score += 55.0f * cos_yaw;
+		}
+		else
+		{
+			score += 20.0f;
+		}
+	}
+	else
+	{
+		score += 25.0f;
+	}
+
+	if (same_frame)
+		score += 110.0f;
+	else
+		score += 65.0f - (float)age_ms * 0.20f;
+
+	if (!is_projectile)
+		score += 20.0f;
+	if (is_melee && dist < 120.0f)
+		score += 18.0f;
+
+	/* Mild proximity preference so closer threats win ties */
+	score -= dist * 0.012f;
+
+	/* Bonus when shooter's world direction agrees with body blood impact point */
+	if (has_blood_yaw)
+	{
+		float diff = fabsf (CL_Hurt_NormAngle180 (yaw - blood_yaw));
+		score += 22.0f * cosf ((float)((double)diff * (M_PI / 180.0)));
+	}
+
+	if (score <= 1.0f)
+		score = 1.0f;
+	if (out_yaw)
+		*out_yaw = yaw;
+	return score;
+}
+
+int CL_Hurt_YawFromWorldPoints (const float victim_org[3], const float source_org[3], float *out_attack_yaw)
+{
+	float dx = source_org[0] - victim_org[0];
+	float dy = source_org[1] - victim_org[1];
+
+	if (dx * dx + dy * dy < 1.0f)
+		return 0;
+
+	if (out_attack_yaw)
+		*out_attack_yaw = CL_Hurt_NormAngle180 ((float)(atan2 ((double)dy, (double)dx) * (180.0 / M_PI)));
+	return 1;
+}
+
+float CL_Hurt_RelativeAngle (float view_yaw, float attack_yaw)
+{
+	return CL_Hurt_NormAngle180 (view_yaw - attack_yaw);
+}
+
+float CL_Hurt_EdgeWeight (float rel_deg, float sample_x, float sample_y)
+{
+	float rad = (float)((double)rel_deg * (M_PI / 180.0));
+	float tx = sinf (rad);
+	float ty = -cosf (rad);
+	float len = sqrtf (sample_x * sample_x + sample_y * sample_y);
+	float dot, w;
+
+	if (len < 1e-5f)
+		return 0.0f;
+
+	dot = (sample_x / len) * tx + (sample_y / len) * ty;
+	if (dot <= 0.18f)
+		return 0.0f;
+
+	w = (dot - 0.18f) / 0.82f;
+	if (w > 1.0f)
+		w = 1.0f;
+	/* Focused lobe with smooth falloff around corners */
+	return powf (w, 2.2f);
+}
+
+float CL_Hurt_FadeAlpha (int age_ms, int duration_ms, float peak_intensity)
+{
+	float t, fade;
+
+	if (age_ms < 0 || duration_ms <= 0 || age_ms >= duration_ms || peak_intensity <= 0.0f)
+		return 0.0f;
+
+	if (peak_intensity > 1.0f)
+		peak_intensity = 1.0f;
+
+	/* Crisp 35ms punch-in so hits feel immediate, then smooth ease-out decay */
+	if (age_ms < 35)
+		fade = 0.55f + 0.45f * ((float)age_ms / 35.0f);
+	else
+	{
+		t = (float)(age_ms - 35) / (float)(duration_ms - 35);
+		if (t < 0.0f)
+			t = 0.0f;
+		else if (t > 1.0f)
+			t = 1.0f;
+		fade = powf (1.0f - t, 1.65f);
+	}
+
+	return peak_intensity * fade;
+}
+
+/* =========================================================================
+   3. PLAYER-RELEVANT KILL NOTIFICATIONS
+   ========================================================================= */
+
+static void CleanLine (const char *src, char *dst, size_t dst_size)
+{
+	size_t n = 0;
+	const unsigned char *p = (const unsigned char *)src;
+
+	if (!dst || dst_size == 0)
+		return;
+	dst[0] = 0;
+	if (!src)
+		return;
+
+	/* Skip leading control bytes (\1, \2, whitespace) */
+	while (*p && ((*p & 0x7f) <= ' '))
+		p++;
+
+	while (*p && n + 1 < dst_size)
+	{
+		unsigned char c = (unsigned char)(*p & 0x7f);
+		if (c == '\r' || c == '\n')
+			break;
+		if (c >= 32)
+			dst[n++] = (char)c;
+		p++;
+	}
+	while (n > 0 && dst[n - 1] == ' ')
+		n--;
+	dst[n] = 0;
+}
+
+static int IsBoundaryAfter (char c)
+{
+	return (c == '\0' || c == ' ' || c == '\'' || c == '.' || c == '!' || c == ',' || c == ';' || c == ':');
+}
+
+static int HasSubstring (const char *hay, const char *needle)
+{
+	return (hay && needle && strstr (hay, needle) != NULL);
+}
+
+static int StartsWithWord (const char *s, const char *word)
+{
+	size_t n = strlen (word);
+	return (strncmp (s, word, n) == 0 && (s[n] == ' ' || s[n] == '\0' || s[n] == '.' || s[n] == '!'));
+}
+
+static int ParseIntToken (const char **pp, int *out_val)
+{
+	const char *p = *pp;
+	int neg = 0;
+	int val = 0;
+	int digits = 0;
+
+	while (*p == ' ')
+		p++;
+	if (*p == '-')
+	{
+		neg = 1;
+		p++;
+	}
+	while (*p >= '0' && *p <= '9')
+	{
+		if (digits < 7)
+			val = val * 10 + (*p - '0');
+		digits++;
+		p++;
+	}
+	if (digits == 0)
+		return 0;
+	if (*p != '\0' && *p != ' ' && *p != '.' && *p != '!')
+		return 0;
+	if (out_val)
+		*out_val = neg ? -val : val;
+	*pp = p;
+	return 1;
+}
+
+int CL_ParseKillerStats (const char *msg, cl_kill_stats_t *out)
+{
+	char			clean[512];
+	const char		*had = NULL;
+	const char		*scan;
+	const char		*p;
+	size_t			klen;
+	cl_kill_stats_t	tmp;
+	int				any_stat = 0;
+
+	if (!msg)
+		return 0;
+
+	CleanLine (msg, clean, sizeof(clean));
+	if (!clean[0])
+		return 0;
+
+	/* Find the LAST occurrence of " had " so player names containing "had" still parse cleanly */
+	scan = clean;
+	while ((scan = strstr (scan, " had ")) != NULL)
+	{
+		had = scan;
+		scan += 5;
+	}
+	if (!had || had == clean)
+		return 0;
+
+	memset (&tmp, 0, sizeof(tmp));
+	klen = (size_t)(had - clean);
+	while (klen > 0 && clean[klen - 1] == ' ')
+		klen--;
+	if (klen == 0)
+		return 0;
+	if (klen >= sizeof(tmp.killer_name))
+		klen = sizeof(tmp.killer_name) - 1;
+	memcpy (tmp.killer_name, clean, klen);
+	tmp.killer_name[klen] = 0;
+
+	p = had + 5;
+	while (*p == ' ')
+		p++;
+	if (!*p)
+		return 0;
+
+	/* Format 1: classic MonkeyMod "<killer> had <N> health" */
+	{
+		const char *p1 = p;
+		int hp = 0;
+		if (ParseIntToken (&p1, &hp))
+		{
+			while (*p1 == ' ')
+				p1++;
+			if (strncmp (p1, "health", 6) == 0)
+			{
+				p1 += 6;
+				while (*p1 == ' ' || *p1 == '.' || *p1 == '!')
+					p1++;
+				if (*p1 == '\0')
+				{
+					tmp.has_health = 1;
+					tmp.health = hp;
+					if (out)
+						*out = tmp;
+					return 1;
+				}
+			}
+		}
+	}
+
+	/* Format 2: compact KPX / vanilla merged line:
+	   "+ <hp>", "LH/HH <val>", "LB/HB <val>", "LL/HL <val>" in any subset */
+	while (*p)
+	{
+		int val = 0;
+		while (*p == ' ')
+			p++;
+		if (!*p)
+			break;
+
+		if (*p == '+' && (p[1] == ' ' || p[1] == '-' || (p[1] >= '0' && p[1] <= '9')))
+		{
+			p++;
+			if (!ParseIntToken (&p, &val))
+				return 0;
+			tmp.has_health = 1;
+			tmp.health = val;
+			any_stat = 1;
+		}
+		else if ((p[0] == 'L' || p[0] == 'H') && (p[1] == 'H' || p[1] == 'B' || p[1] == 'L')
+			&& (p[2] == ' ' || (p[2] >= '0' && p[2] <= '9')))
+		{
+			int tier = (p[0] == 'H') ? CL_ARMOR_HEAVY : CL_ARMOR_LIGHT;
+			char slot = p[1];
+			p += 2;
+			if (!ParseIntToken (&p, &val))
+				return 0;
+			if (val > 0)
+			{
+				if (slot == 'H')
+				{
+					tmp.head_type = tier;
+					tmp.head_val = val;
+				}
+				else if (slot == 'B')
+				{
+					tmp.body_type = tier;
+					tmp.body_val = val;
+				}
+				else
+				{
+					tmp.legs_type = tier;
+					tmp.legs_val = val;
+				}
+				any_stat = 1;
+			}
+		}
+		else
+		{
+			return 0;
+		}
+	}
+
+	if (!any_stat)
+		return 0;
+
+	if (out)
+		*out = tmp;
+	return 1;
+}
+
+static int IsNonObituaryStatus (const char *clean, size_t after_first_name)
+{
+	const char *rest;
+
+	/* Filter known non-kill PRINT_MEDIUM messages in Kingpin / MonkeyMod / KPX */
+	if (CL_ParseKillerStats (clean, NULL))
+		return 1;
+	if (clean[0] == '$')
+		return 1;
+	if (strcmp (clean, "You received a bonus hit") == 0)
+		return 1;
+	if (StartsWithWord (clean, "You") || StartsWithWord (clean, "Server")
+		|| StartsWithWord (clean, "Match") || StartsWithWord (clean, "Warmup")
+		|| StartsWithWord (clean, "Round") || StartsWithWord (clean, "Vote")
+		|| StartsWithWord (clean, "VOTE") || strncmp (clean, "[KPX]", 5) == 0)
+		return 1;
+	if (HasSubstring (clean, " deposited $") || HasSubstring (clean, " stole $")
+		|| HasSubstring (clean, " returned to ") || HasSubstring (clean, "'s safe")
+		|| HasSubstring (clean, " dropped ") || HasSubstring (clean, " picked up ")
+		|| HasSubstring (clean, " has requested ") || HasSubstring (clean, " vote ")
+		|| HasSubstring (clean, " voted ") || HasSubstring (clean, " became a spectator")
+		|| HasSubstring (clean, " entered the game") || HasSubstring (clean, " fled the scene")
+		|| HasSubstring (clean, " checked out") || HasSubstring (clean, " was kicked")
+		|| HasSubstring (clean, " timed out") || HasSubstring (clean, " changed name"))
+		return 1;
+
+	if (after_first_name > 0 && clean[after_first_name] == ' ')
+	{
+		rest = clean + after_first_name + 1;
+		if (StartsWithWord (rest, "connected")
+			|| StartsWithWord (rest, "disconnected")
+			|| StartsWithWord (rest, "entered")
+			|| StartsWithWord (rest, "left")
+			|| StartsWithWord (rest, "joined")
+			|| StartsWithWord (rest, "switched")
+			|| StartsWithWord (rest, "changed")
+			|| StartsWithWord (rest, "became")
+			|| StartsWithWord (rest, "fled")
+			|| StartsWithWord (rest, "checked")
+			|| StartsWithWord (rest, "is"))
+			return 1;
+	}
+	return 0;
+}
+
+int CL_IsDeathMessage (const char *msg, int is_print_medium)
+{
+	char clean[512];
+
+	if (!is_print_medium || !msg)
+		return 0;
+
+	CleanLine (msg, clean, sizeof(clean));
+	if (!clean[0])
+		return 0;
+
+	if (IsNonObituaryStatus (clean, 0))
+		return 0;
+
+	return 1;
+}
+
+int CL_ObitClassify (const char *msg, const char *player_name)
+{
+	char	clean[512];
+	char	name[128];
+	size_t	nlen, mlen;
+	const char *p;
+
+	CleanLine (msg, clean, sizeof(clean));
+	CleanLine (player_name, name, sizeof(name));
+
+	nlen = strlen (name);
+	mlen = strlen (clean);
+	if (nlen == 0 || mlen <= nlen + 1)
+		return CL_NOTIFY_NORMAL;
+
+	/* Check victim first: Kingpin obituaries always start with "<victim> <verb>..." */
+	if (strncmp (clean, name, nlen) == 0 && (clean[nlen] == ' ' || (clean[nlen] == '\'' && clean[nlen + 1] == 's' && clean[nlen + 2] == ' ')))
+	{
+		if (IsNonObituaryStatus (clean, nlen))
+			return CL_NOTIFY_NORMAL;
+		return CL_NOTIFY_VICTIM;
+	}
+
+	if (IsNonObituaryStatus (clean, 0))
+		return CL_NOTIFY_NORMAL;
+
+	/* Check killer: local player's name appears after victim + verb with clean token boundaries */
+	p = clean + 1;
+	while ((p = strstr (p, name)) != NULL)
+	{
+		char before = *(p - 1);
+		char after = p[nlen];
+		if (before == ' ' && IsBoundaryAfter (after))
+			return CL_NOTIFY_KILLER;
+		p++;
+	}
+
+	return CL_NOTIFY_NORMAL;
+}
+
+int CL_NotifySelectLines (const cl_notify_cand_t *cands, int count, int max_visible,
+	int normal_life_ms, int highlight_life_ms, int pin_min_ms, int *out_ids)
+{
+	int live_idx[256];
+	int live_count = 0;
+	int pinned_idx[64];
+	int pinned_count = 0;
+	int i, tail_start, pinned_take, pinned_skip, tail_slots, tail_begin, out_n = 0;
+
+	if (!cands || !out_ids || count <= 0 || max_visible <= 0)
+		return 0;
+	if (max_visible > 32)
+		max_visible = 32;
+
+	/* Collect all non-expired lines in chronological order (keep at most the newest 256) */
+	for (i = 0; i < count; i++)
+	{
+		int life = (cands[i].kind != CL_NOTIFY_NORMAL) ? highlight_life_ms : normal_life_ms;
+		if (cands[i].age_ms < 0 || cands[i].age_ms > life)
+			continue;
+		if (live_count < 256)
+			live_idx[live_count++] = i;
+		else
+		{
+			memmove (live_idx, live_idx + 1, sizeof(live_idx[0]) * 255);
+			live_idx[255] = i;
+		}
+	}
+
+	if (live_count <= max_visible)
+	{
+		for (i = 0; i < live_count; i++)
+			out_ids[out_n++] = cands[live_idx[i]].line_id;
+		return out_n;
+	}
+
+	/* Lines that would have scrolled past the top of the normal sliding window */
+	tail_start = live_count - max_visible;
+	for (i = 0; i < tail_start; i++)
+	{
+		const cl_notify_cand_t *c = &cands[live_idx[i]];
+		if (c->kind != CL_NOTIFY_NORMAL && c->age_ms < pin_min_ms)
+		{
+			if (pinned_count < 64)
+				pinned_idx[pinned_count++] = live_idx[i];
+			else
+			{
+				memmove (pinned_idx, pinned_idx + 1, sizeof(pinned_idx[0]) * 63);
+				pinned_idx[63] = live_idx[i];
+			}
+		}
+	}
+
+	/* Pin protected kill/death lines at the top (keep newest if more than max_visible) */
+	pinned_take = pinned_count;
+	pinned_skip = 0;
+	if (pinned_take > max_visible)
+	{
+		pinned_skip = pinned_take - max_visible;
+		pinned_take = max_visible;
+	}
+	for (i = 0; i < pinned_take; i++)
+		out_ids[out_n++] = cands[pinned_idx[pinned_skip + i]].line_id;
+
+	/* Fill remaining lower slots with the newest live lines */
+	tail_slots = max_visible - out_n;
+	if (tail_slots > 0)
+	{
+		tail_begin = live_count - tail_slots;
+		if (tail_begin < 0)
+			tail_begin = 0;
+		for (i = tail_begin; i < live_count; i++)
+			out_ids[out_n++] = cands[live_idx[i]].line_id;
+	}
+
+	return out_n;
+}

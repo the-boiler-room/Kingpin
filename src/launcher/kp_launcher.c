@@ -1,0 +1,2709 @@
+/*
+ * kp_launcher.c: Native Win32 launcher for Kingpin (joyeuse-kpx / kpded2:kpx / monkey-mod:kpx).
+ * Provides target selection, gameplay base selection, Skyrim-style feature checkboxes,
+ * ordered asset packs, presets, profile save/load, and direct launch.
+ */
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <commctrl.h>
+#include <commdlg.h>
+#include <shlobj.h>
+#include <direct.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../engine/qcommon/kp_features.h"
+#include "../engine/qcommon/kpx_version.h"
+#include "kpx_updater.h"
+#include "kp_launcher_res.h"
+
+#define ID_EDIT_GAMEDIR     101
+#define ID_BTN_BROWSE       102
+#define ID_CMB_TARGET       103
+#define ID_CMB_BASE         104
+#define ID_CMB_PRESET       105
+#define ID_LV_FEATURES      106
+#define ID_LV_PACKS         107
+#define ID_BTN_PACK_UP      108
+#define ID_BTN_PACK_DOWN    109
+#define ID_BTN_PACK_ADD     110
+#define ID_BTN_PACK_REFRESH 111
+#define ID_EDIT_MAP         112
+#define ID_EDIT_MAXCLIENTS  113
+#define ID_EDIT_PORT        114
+#define ID_EDIT_EXTRA       115
+#define ID_EDIT_DESC        116
+#define ID_EDIT_PREVIEW     117
+#define ID_BTN_LOAD_PROF    118
+#define ID_BTN_SAVE_PROF    119
+#define ID_BTN_LAUNCH       120
+#define ID_TAB_LISTS        121
+#define ID_BTN_UPDATE       122
+#define ID_BTN_UPDATE_MENU  123
+#define ID_STC_OPT_TITLE    130
+#define IDM_AUTO_UPDATE     4001
+#define ID_STC_OPT_MAP      131
+#define ID_STC_OPT_MAXC     132
+#define ID_STC_OPT_PORT     133
+#define ID_STC_OPT_EXTRA    134
+#define ID_STC_OPT_HINT     135
+#define ID_STC_FEAT_VAL     136
+#define ID_EDIT_FEAT_VAL    137
+#define ID_BTN_FEAT_SET     138
+#define ID_BTN_FEAT_DEFAULT 139
+
+#define WM_KPX_UPDATE_CHECK_DONE (WM_APP + 10)
+#define WM_KPX_UPDATE_PROGRESS   (WM_APP + 11)
+#define WM_KPX_UPDATE_DONE       (WM_APP + 12)
+#define WM_KPX_GAME_EXITED       (WM_APP + 13)
+
+#define KPX_EVENT_CHECK_COOLDOWN_MS (5ul * 60ul * 1000ul)
+
+static HWND g_hwnd;
+static HFONT g_font;
+static HFONT g_font_bold;
+static HFONT g_font_italic;
+static HFONT g_font_header;
+static HFONT g_font_byline;
+static HFONT g_font_sub;
+static HFONT g_font_btn;
+static HFONT g_font_arrow;
+static HBITMAP g_logo_bmp;
+static HBRUSH g_brush_panel;
+static int g_active_tab = 0;
+static char g_game_root[MAX_PATH];
+static char g_latest_ver[32];
+static kp_profile_t g_prof;
+static int g_updating = 0;
+static int g_prof_dirty = 0;
+static kpx_manifest_t g_upd_manifest;
+static int g_upd_available = 0;
+static int g_upd_busy = 0;
+static int g_upd_manual_check = 0;
+static int g_auto_update = 1;            /* default ON; persisted as auto_update=0|1 in kpx_launcher.ini */
+static char g_upd_etag[128];             /* HTTP ETag from last manifest fetch for 304 checks */
+static DWORD g_last_upd_check_tick = 0;  /* GetTickCount() of last manifest check */
+static int g_have_upd_check_tick = 0;
+static char g_auto_attempted_ver[32];    /* guards against infinite auto-update retry loops */
+static int g_upd_auto_mode = 0;          /* 1 if active apply was auto-triggered, 0 if manual click */
+static int g_upd_deferred_busy = 0;      /* 1 if auto-update waited because kingpin_kpx.exe was running */
+static int g_game_running = 0;           /* count of active launched client/listen processes */
+static int g_ignore_initial_activate = 1;/* skip initial WM_ACTIVATE during window creation */
+
+static int FileExists (const char *path)
+{
+    DWORD attr = GetFileAttributesA(path);
+    return (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY));
+}
+
+static int DirExists (const char *path)
+{
+    DWORD attr = GetFileAttributesA(path);
+    return (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY));
+}
+
+static void EnsureDirTree (const char *path)
+{
+    char tmp[MAX_PATH];
+    char *p;
+
+    lstrcpynA(tmp, path, sizeof(tmp));
+    for (p = tmp; *p; p++)
+    {
+        if (*p == '/' || *p == '\\')
+        {
+            char ch = *p;
+            if (p > tmp && p[-1] != ':')
+            {
+                *p = 0;
+                CreateDirectoryA(tmp, NULL);
+                *p = ch;
+            }
+        }
+    }
+    CreateDirectoryA(tmp, NULL);
+}
+
+static void GetLauncherDir (char *out, int out_size)
+{
+    char *slash;
+    GetModuleFileNameA(NULL, out, (DWORD)out_size);
+    out[out_size - 1] = 0;
+    slash = strrchr(out, '\\');
+    if (slash)
+        *slash = 0;
+}
+
+static void SaveLauncherGameRoot (void)
+{
+    char dir[MAX_PATH], ini[MAX_PATH], probe[MAX_PATH];
+    int valid_root = 0;
+    FILE *f;
+
+    if (g_game_root[0])
+    {
+        _snprintf(probe, sizeof(probe), "%s\\main", g_game_root);
+        probe[sizeof(probe) - 1] = 0;
+        if (DirExists(probe))
+            valid_root = 1;
+    }
+
+    GetLauncherDir(dir, sizeof(dir));
+    _snprintf(ini, sizeof(ini), "%s\\kpx_launcher.ini", dir);
+    ini[sizeof(ini) - 1] = 0;
+    f = fopen(ini, "w");
+    if (f)
+    {
+        fprintf(f, "%s\n", valid_root ? g_game_root : "");
+        if (g_latest_ver[0])
+            fprintf(f, "latest_version=%s\n", g_latest_ver);
+        fprintf(f, "auto_update=%d\n", g_auto_update ? 1 : 0);
+        fclose(f);
+    }
+}
+
+static int LoadLauncherGameRoot (char *out, int out_size)
+{
+    char dir[MAX_PATH], ini[MAX_PATH], line[MAX_PATH], line2[128], probe[MAX_PATH];
+    FILE *f;
+    size_t len;
+
+    GetLauncherDir(dir, sizeof(dir));
+    _snprintf(ini, sizeof(ini), "%s\\kpx_launcher.ini", dir);
+    ini[sizeof(ini) - 1] = 0;
+    f = fopen(ini, "r");
+    if (!f)
+    {
+        _snprintf(ini, sizeof(ini), "%s\\joyeuse_launcher.ini", dir);
+        ini[sizeof(ini) - 1] = 0;
+        f = fopen(ini, "r");
+    }
+    if (!f)
+        return 0;
+    if (!fgets(line, sizeof(line), f))
+    {
+        fclose(f);
+        return 0;
+    }
+    while (fgets(line2, sizeof(line2), f))
+    {
+        size_t l2 = strlen(line2);
+        while (l2 > 0 && (line2[l2 - 1] == '\n' || line2[l2 - 1] == '\r' || line2[l2 - 1] == ' ' || line2[l2 - 1] == '\t'))
+            line2[--l2] = 0;
+        if (_strnicmp(line2, "latest_version=", 15) == 0 &&
+            KPX_ParseSemVer(line2 + 15, NULL, NULL, NULL))
+            lstrcpynA(g_latest_ver, line2 + 15, sizeof(g_latest_ver));
+        else if (_strnicmp(line2, "auto_update=", 12) == 0)
+            g_auto_update = (atoi(line2 + 12) != 0) ? 1 : 0;
+    }
+    fclose(f);
+
+    len = strlen(line);
+    while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r' || line[len - 1] == ' ' || line[len - 1] == '\t'))
+        line[--len] = 0;
+    if (!line[0])
+        return 0;
+
+    _snprintf(probe, sizeof(probe), "%s\\main", line);
+    probe[sizeof(probe) - 1] = 0;
+    if (!DirExists(probe))
+        return 0;
+
+    lstrcpynA(out, line, out_size);
+    return 1;
+}
+
+static int ResolveTargetExePath (kp_target_t target, const char *fallback_exe, char *out_path, int out_size)
+{
+    char launcher_dir[MAX_PATH], cand[4][MAX_PATH];
+    const char *preferred = fallback_exe;
+    int i, n = 0;
+
+    GetLauncherDir(launcher_dir, sizeof(launcher_dir));
+
+    if (target == KP_TARGET_CLIENT || target == KP_TARGET_LISTEN)
+    {
+        preferred = "kingpin_kpx.exe";
+        _snprintf(cand[n++], MAX_PATH, "%s\\kingpin_kpx.exe", launcher_dir);
+        _snprintf(cand[n++], MAX_PATH, "%s\\kingpin_kpx.exe", g_game_root);
+    }
+    else if (target == KP_TARGET_KPDED2_KPX)
+    {
+        preferred = "kpded2_kpx.exe";
+        _snprintf(cand[n++], MAX_PATH, "%s\\kpded2_kpx.exe", launcher_dir);
+        _snprintf(cand[n++], MAX_PATH, "%s\\kpded2_kpx.exe", g_game_root);
+        _snprintf(cand[n++], MAX_PATH, "%s\\kpded2.exe", launcher_dir);
+        _snprintf(cand[n++], MAX_PATH, "%s\\kpded2.exe", g_game_root);
+    }
+    else
+    {
+        preferred = "kpded2.exe";
+        _snprintf(cand[n++], MAX_PATH, "%s\\kpded2.exe", g_game_root);
+        _snprintf(cand[n++], MAX_PATH, "%s\\kpded2.exe", launcher_dir);
+    }
+
+    for (i = 0; i < n; i++)
+    {
+        cand[i][MAX_PATH - 1] = 0;
+        if (FileExists(cand[i]))
+        {
+            lstrcpynA(out_path, cand[i], out_size);
+            return 1;
+        }
+    }
+
+    _snprintf(out_path, out_size, "%s\\%s", launcher_dir, preferred);
+    out_path[out_size - 1] = 0;
+    return 0;
+}
+
+static void DetectInitialGameRoot (void)
+{
+    char cwd[MAX_PATH], probe[MAX_PATH], exe_dir[MAX_PATH];
+    char *slash;
+
+    if (LoadLauncherGameRoot(g_game_root, sizeof(g_game_root)))
+        return;
+
+    GetCurrentDirectoryA(sizeof(cwd), cwd);
+    _snprintf(probe, sizeof(probe), "%s\\main", cwd);
+    probe[sizeof(probe) - 1] = 0;
+    if (DirExists(probe))
+    {
+        lstrcpynA(g_game_root, cwd, sizeof(g_game_root));
+        return;
+    }
+
+    GetLauncherDir(exe_dir, sizeof(exe_dir));
+    _snprintf(probe, sizeof(probe), "%s\\main", exe_dir);
+    probe[sizeof(probe) - 1] = 0;
+    if (DirExists(probe))
+    {
+        lstrcpynA(g_game_root, exe_dir, sizeof(g_game_root));
+        return;
+    }
+
+    slash = strrchr(exe_dir, '\\');
+    if (slash)
+    {
+        *slash = 0;
+        _snprintf(probe, sizeof(probe), "%s\\main", exe_dir);
+        probe[sizeof(probe) - 1] = 0;
+        if (DirExists(probe))
+        {
+            lstrcpynA(g_game_root, exe_dir, sizeof(g_game_root));
+            return;
+        }
+    }
+
+    {
+        static const char *std_roots[] = {
+            "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Kingpin",
+            "C:\\Program Files\\Steam\\steamapps\\common\\Kingpin",
+            "C:\\GOG Games\\Kingpin",
+            "C:\\Games\\Kingpin",
+            "C:\\Kingpin",
+            "D:\\Games\\Kingpin",
+            "D:\\SteamLibrary\\steamapps\\common\\Kingpin",
+            NULL
+        };
+        int i;
+        for (i = 0; std_roots[i]; i++)
+        {
+            _snprintf(probe, sizeof(probe), "%s\\main", std_roots[i]);
+            probe[sizeof(probe) - 1] = 0;
+            if (DirExists(probe))
+            {
+                lstrcpynA(g_game_root, std_roots[i], sizeof(g_game_root));
+                return;
+            }
+        }
+    }
+
+    lstrcpynA(g_game_root, cwd, sizeof(g_game_root));
+}
+
+static void ActiveProfilePath (char *out, int out_size, char *out_rel, int rel_size, int create_dirs)
+{
+    const char *base = (g_prof.gamedir[0]) ? g_prof.gamedir : "main";
+    char dir[MAX_PATH], main_probe[MAX_PATH];
+
+    _snprintf(dir, sizeof(dir), "%s\\%s\\profiles", g_game_root, base);
+    dir[sizeof(dir) - 1] = 0;
+    if (create_dirs)
+    {
+        _snprintf(main_probe, sizeof(main_probe), "%s\\main", g_game_root);
+        main_probe[sizeof(main_probe) - 1] = 0;
+        if (DirExists(main_probe))
+            EnsureDirTree(dir);
+    }
+
+    _snprintf(out, out_size, "%s\\active.cfg", dir);
+    out[out_size - 1] = 0;
+    if (out_rel && rel_size > 0)
+    {
+        _snprintf(out_rel, rel_size, "profiles/active.cfg");
+        out_rel[rel_size - 1] = 0;
+    }
+}
+
+static void SaveLauncherStateProfile (void)
+{
+    char main_dir[MAX_PATH], prof_dir[MAX_PATH], prof_file[MAX_PATH];
+    const char *base = (g_prof.gamedir[0]) ? g_prof.gamedir : "main";
+
+    if (!g_game_root[0])
+        return;
+    _snprintf(main_dir, sizeof(main_dir), "%s\\main", g_game_root);
+    main_dir[sizeof(main_dir) - 1] = 0;
+    if (!DirExists(main_dir))
+        return;
+
+    _snprintf(prof_dir, sizeof(prof_dir), "%s\\main\\profiles", g_game_root);
+    prof_dir[sizeof(prof_dir) - 1] = 0;
+    EnsureDirTree(prof_dir);
+    _snprintf(prof_file, sizeof(prof_file), "%s\\active.cfg", prof_dir);
+    prof_file[sizeof(prof_file) - 1] = 0;
+    KP_ProfileSave(&g_prof, prof_file);
+
+    if (lstrcmpiA(base, "main") != 0)
+    {
+        char mod_dir[MAX_PATH];
+        _snprintf(mod_dir, sizeof(mod_dir), "%s\\%s", g_game_root, base);
+        mod_dir[sizeof(mod_dir) - 1] = 0;
+        if (DirExists(mod_dir))
+        {
+            _snprintf(prof_dir, sizeof(prof_dir), "%s\\profiles", mod_dir);
+            prof_dir[sizeof(prof_dir) - 1] = 0;
+            EnsureDirTree(prof_dir);
+            _snprintf(prof_file, sizeof(prof_file), "%s\\active.cfg", prof_dir);
+            prof_file[sizeof(prof_file) - 1] = 0;
+            KP_ProfileSave(&g_prof, prof_file);
+        }
+    }
+    g_prof_dirty = 0;
+}
+
+static void LoadStartupProfile (void)
+{
+    char best_path[MAX_PATH], probe[MAX_PATH], pat[MAX_PATH];
+    FILETIME best_ft;
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+    WIN32_FIND_DATAA fd;
+    HANDLE h;
+    int have_best = 0;
+
+    KP_ProfileInitPreset(&g_prof, KP_PRESET_EXT_FULL, KP_TARGET_CLIENT);
+    best_path[0] = 0;
+    memset(&best_ft, 0, sizeof(best_ft));
+
+    if (g_game_root[0])
+    {
+        _snprintf(probe, sizeof(probe), "%s\\main\\profiles\\active.cfg", g_game_root);
+        probe[sizeof(probe) - 1] = 0;
+        if (GetFileAttributesExA(probe, GetFileExInfoStandard, &fad) &&
+            !(fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+        {
+            lstrcpynA(best_path, probe, sizeof(best_path));
+            best_ft = fad.ftLastWriteTime;
+            have_best = 1;
+        }
+
+        _snprintf(pat, sizeof(pat), "%s\\*", g_game_root);
+        pat[sizeof(pat) - 1] = 0;
+        h = FindFirstFileA(pat, &fd);
+        if (h != INVALID_HANDLE_VALUE)
+        {
+            do
+            {
+                if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+                    fd.cFileName[0] != '.' &&
+                    lstrcmpiA(fd.cFileName, "main") != 0)
+                {
+                    _snprintf(probe, sizeof(probe), "%s\\%s\\profiles\\active.cfg", g_game_root, fd.cFileName);
+                    probe[sizeof(probe) - 1] = 0;
+                    if (GetFileAttributesExA(probe, GetFileExInfoStandard, &fad) &&
+                        !(fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+                    {
+                        if (!have_best || CompareFileTime(&fad.ftLastWriteTime, &best_ft) > 0)
+                        {
+                            lstrcpynA(best_path, probe, sizeof(best_path));
+                            best_ft = fad.ftLastWriteTime;
+                            have_best = 1;
+                        }
+                    }
+                }
+            } while (FindNextFileA(h, &fd));
+            FindClose(h);
+        }
+    }
+
+    if (have_best)
+        KP_ProfileLoad(&g_prof, best_path);
+    if (g_prof.target == KP_TARGET_CLIENT && g_prof.maxclients <= 1)
+        g_prof.maxclients = 32;
+    g_prof_dirty = 0;
+}
+
+static void PopulateGameplayBases (void)
+{
+    HWND cmb = GetDlgItem(g_hwnd, ID_CMB_BASE);
+    WIN32_FIND_DATAA fd;
+    HANDLE h;
+    char pattern[MAX_PATH];
+    int sel = 0, idx;
+
+    SendMessageA(cmb, CB_RESETCONTENT, 0, 0);
+    SendMessageA(cmb, CB_ADDSTRING, 0, (LPARAM)"main");
+
+    _snprintf(pattern, sizeof(pattern), "%s\\*", g_game_root);
+    pattern[sizeof(pattern) - 1] = 0;
+    h = FindFirstFileA(pattern, &fd);
+    if (h != INVALID_HANDLE_VALUE)
+    {
+        do
+        {
+            if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+                fd.cFileName[0] != '.' &&
+                lstrcmpiA(fd.cFileName, "main") != 0)
+            {
+                char dll[MAX_PATH], kpxdll[MAX_PATH];
+                _snprintf(dll, sizeof(dll), "%s\\%s\\gamex86.dll", g_game_root, fd.cFileName);
+                dll[sizeof(dll) - 1] = 0;
+                _snprintf(kpxdll, sizeof(kpxdll), "%s\\%s\\gamex86_kpx.dll", g_game_root, fd.cFileName);
+                kpxdll[sizeof(kpxdll) - 1] = 0;
+                if (FileExists(dll) || FileExists(kpxdll) || lstrcmpiA(fd.cFileName, "mmod") == 0)
+                    SendMessageA(cmb, CB_ADDSTRING, 0, (LPARAM)fd.cFileName);
+            }
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+
+    if (g_prof.gamedir[0])
+    {
+        idx = (int)SendMessageA(cmb, CB_FINDSTRINGEXACT, (WPARAM)-1, (LPARAM)g_prof.gamedir);
+        if (idx != CB_ERR)
+            sel = idx;
+        else
+            sel = (int)SendMessageA(cmb, CB_ADDSTRING, 0, (LPARAM)g_prof.gamedir);
+    }
+    SendMessageA(cmb, CB_SETCURSEL, (WPARAM)sel, 0);
+}
+
+static int HasModAssetsInRoot (const char *root, const char *rel)
+{
+	char probe[MAX_PATH], pat[MAX_PATH];
+	WIN32_FIND_DATAA fd;
+	HANDLE h;
+	static const char *subdirs[] = { "maps", "models", "textures", "sound", "pics", "players", "env", "sprites", NULL };
+	int i;
+
+	_snprintf(probe, sizeof(probe), "%s\\%s\\ragdoll.rgt", root, rel);
+	probe[sizeof(probe) - 1] = 0;
+	if (FileExists(probe))
+		return 1;
+	_snprintf(probe, sizeof(probe), "%s\\%s\\clientfiles.txt", root, rel);
+	probe[sizeof(probe) - 1] = 0;
+	if (FileExists(probe))
+		return 1;
+	_snprintf(pat, sizeof(pat), "%s\\%s\\pak*.pak", root, rel);
+	pat[sizeof(pat) - 1] = 0;
+	h = FindFirstFileA(pat, &fd);
+	if (h != INVALID_HANDLE_VALUE)
+	{
+		FindClose(h);
+		return 1;
+	}
+	for (i = 0; subdirs[i]; i++)
+	{
+		_snprintf(probe, sizeof(probe), "%s\\%s\\%s", root, rel, subdirs[i]);
+		probe[sizeof(probe) - 1] = 0;
+		if (DirExists(probe))
+			return 1;
+	}
+	return 0;
+}
+
+static int RvaToFileOffset (const IMAGE_NT_HEADERS32 *nt, size_t file_size, DWORD rva, size_t *out_off)
+{
+	const IMAGE_SECTION_HEADER *sec;
+	WORD i;
+
+	if (!nt || !out_off)
+		return 0;
+	sec = IMAGE_FIRST_SECTION(nt);
+	if ((const unsigned char *)(sec + nt->FileHeader.NumberOfSections) > ((const unsigned char *)nt) + sizeof(IMAGE_NT_HEADERS32) + 4096)
+		return 0;
+	for (i = 0; i < nt->FileHeader.NumberOfSections; i++)
+	{
+		DWORD va = sec[i].VirtualAddress;
+		DWORD vsize = sec[i].Misc.VirtualSize;
+		DWORD rsize = sec[i].SizeOfRawData;
+		DWORD span = (vsize > rsize) ? vsize : rsize;
+		if (rva >= va && rva < va + span)
+		{
+			size_t off = (size_t)sec[i].PointerToRawData + (size_t)(rva - va);
+			if (off < file_size)
+			{
+				*out_off = off;
+				return 1;
+			}
+			return 0;
+		}
+	}
+	return 0;
+}
+
+static int PeDllExportsSymbol (const char *dll_path, const char *symbol)
+{
+	FILE *f;
+	long sz;
+	size_t file_size, exp_off, names_off;
+	unsigned char *buf;
+	const IMAGE_DOS_HEADER *dos;
+	const IMAGE_NT_HEADERS32 *nt;
+	const IMAGE_EXPORT_DIRECTORY *exp_dir;
+	const DWORD *name_rvas;
+	DWORD exp_rva, exp_sz, i;
+	int found = 0;
+
+	if (!dll_path || !symbol || !symbol[0])
+		return 0;
+	f = fopen(dll_path, "rb");
+	if (!f)
+		return 0;
+	if (fseek(f, 0, SEEK_END) != 0)
+	{
+		fclose(f);
+		return 0;
+	}
+	sz = ftell(f);
+	if (sz <= 0 || sz > 32 * 1024 * 1024)
+	{
+		fclose(f);
+		return 0;
+	}
+	file_size = (size_t)sz;
+	if (fseek(f, 0, SEEK_SET) != 0)
+	{
+		fclose(f);
+		return 0;
+	}
+	buf = (unsigned char *)malloc(file_size);
+	if (!buf)
+	{
+		fclose(f);
+		return 0;
+	}
+	if (fread(buf, 1, file_size, f) != file_size)
+	{
+		free(buf);
+		fclose(f);
+		return 0;
+	}
+	fclose(f);
+
+	if (file_size < sizeof(IMAGE_DOS_HEADER))
+		goto done;
+	dos = (const IMAGE_DOS_HEADER *)buf;
+	if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew < (LONG)sizeof(IMAGE_DOS_HEADER))
+		goto done;
+	if ((size_t)dos->e_lfanew + sizeof(IMAGE_NT_HEADERS32) > file_size)
+		goto done;
+
+	nt = (const IMAGE_NT_HEADERS32 *)(buf + dos->e_lfanew);
+	if (nt->Signature != IMAGE_NT_SIGNATURE ||
+		nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR32_MAGIC ||
+		nt->OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_EXPORT)
+		goto done;
+	if ((size_t)dos->e_lfanew + sizeof(DWORD) + sizeof(IMAGE_FILE_HEADER) +
+		nt->FileHeader.SizeOfOptionalHeader +
+		(size_t)nt->FileHeader.NumberOfSections * sizeof(IMAGE_SECTION_HEADER) > file_size)
+		goto done;
+
+	exp_rva = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT].VirtualAddress;
+	exp_sz = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT].Size;
+	if (!exp_rva || !exp_sz)
+		goto done;
+	if (!RvaToFileOffset(nt, file_size, exp_rva, &exp_off) ||
+		exp_off + sizeof(IMAGE_EXPORT_DIRECTORY) > file_size)
+		goto done;
+
+	exp_dir = (const IMAGE_EXPORT_DIRECTORY *)(buf + exp_off);
+	if (!exp_dir->NumberOfNames || !exp_dir->AddressOfNames)
+		goto done;
+	if (!RvaToFileOffset(nt, file_size, exp_dir->AddressOfNames, &names_off))
+		goto done;
+	if ((size_t)exp_dir->NumberOfNames > (file_size - names_off) / sizeof(DWORD))
+		goto done;
+
+	name_rvas = (const DWORD *)(buf + names_off);
+	for (i = 0; i < exp_dir->NumberOfNames; i++)
+	{
+		size_t name_off, k;
+		if (!RvaToFileOffset(nt, file_size, name_rvas[i], &name_off))
+			continue;
+		for (k = name_off; k < file_size && buf[k] != 0; k++)
+			;
+		if (k < file_size && strcmp((const char *)(buf + name_off), symbol) == 0)
+		{
+			found = 1;
+			break;
+		}
+	}
+
+done:
+	free(buf);
+	return found;
+}
+
+static int HasSideBySideKpxGameDll (void)
+{
+	char ldir[MAX_PATH], path[MAX_PATH];
+
+	GetLauncherDir(ldir, sizeof(ldir));
+	_snprintf(path, sizeof(path), "%s\\gamex86_kpx.dll", ldir);
+	path[sizeof(path) - 1] = 0;
+	if (PeDllExportsSymbol(path, "GetGameAPIEx"))
+		return 1;
+
+	if (g_game_root[0])
+	{
+		_snprintf(path, sizeof(path), "%s\\gamex86_kpx.dll", g_game_root);
+		path[sizeof(path) - 1] = 0;
+		if (PeDllExportsSymbol(path, "GetGameAPIEx"))
+			return 1;
+	}
+	return 0;
+}
+
+static int IsBaseKpxCompatible (const char *base, kp_target_t target, int *used_sidebyside)
+{
+	const char *b = (base && base[0]) ? base : "main";
+	int is_ded = (target == KP_TARGET_KPDED2_KPX || target == KP_TARGET_KPDED2_STOCK);
+	char gdll[MAX_PATH];
+
+	if (used_sidebyside)
+		*used_sidebyside = 0;
+
+	if (lstrcmpiA(b, "main") == 0 && !is_ded && HasSideBySideKpxGameDll())
+	{
+		if (used_sidebyside)
+			*used_sidebyside = 1;
+		return 1;
+	}
+
+	_snprintf(gdll, sizeof(gdll), "%s\\%s\\gamex86_kpx.dll", g_game_root, b);
+	gdll[sizeof(gdll) - 1] = 0;
+	if (FileExists(gdll) && PeDllExportsSymbol(gdll, "GetGameAPIEx"))
+	{
+		if (used_sidebyside)
+			*used_sidebyside = 1;
+		return 1;
+	}
+
+	_snprintf(gdll, sizeof(gdll), "%s\\%s\\gamex86.dll", g_game_root, b);
+	gdll[sizeof(gdll) - 1] = 0;
+	return FileExists(gdll) && PeDllExportsSymbol(gdll, "GetGameAPIEx");
+}
+
+static const char *ClassifyModLayer (const char *rel)
+{
+	char rel_win[64], plug[MAX_PATH], gdll[MAX_PATH], ldir[MAX_PATH];
+	char *slash;
+	int i, has_plug = 0, has_game = 0, has_assets = 0;
+
+	lstrcpynA(rel_win, rel, sizeof(rel_win));
+	for (i = 0; rel_win[i]; i++)
+		if (rel_win[i] == '/') rel_win[i] = '\\';
+
+	_snprintf(plug, sizeof(plug), "%s\\%s\\sv_plugin.dll", g_game_root, rel_win);
+	plug[sizeof(plug) - 1] = 0;
+	if (FileExists(plug))
+		has_plug = 1;
+	else
+	{
+		GetModuleFileNameA(NULL, ldir, sizeof(ldir));
+		slash = strrchr(ldir, '\\');
+		if (slash)
+		{
+			*slash = 0;
+			_snprintf(plug, sizeof(plug), "%s\\%s\\sv_plugin.dll", ldir, rel_win);
+			plug[sizeof(plug) - 1] = 0;
+			if (FileExists(plug))
+				has_plug = 1;
+		}
+	}
+
+	_snprintf(gdll, sizeof(gdll), "%s\\%s\\gamex86.dll", g_game_root, rel_win);
+	gdll[sizeof(gdll) - 1] = 0;
+	if (FileExists(gdll))
+		has_game = 1;
+
+	has_assets = HasModAssetsInRoot(g_game_root, rel_win);
+	if (has_plug && has_assets)
+		return "Assets + Plugin";
+	if (has_plug)
+		return "Plugin";
+	if (has_game)
+		return "Game Mod";
+	return "Assets";
+}
+
+static const char *ClassifyModKpx (const char *rel)
+{
+	char rel_win[64], gdll[MAX_PATH];
+	int i;
+
+	lstrcpynA(rel_win, rel, sizeof(rel_win));
+	for (i = 0; rel_win[i]; i++)
+		if (rel_win[i] == '/') rel_win[i] = '\\';
+
+	_snprintf(gdll, sizeof(gdll), "%s\\%s\\gamex86.dll", g_game_root, rel_win);
+	gdll[sizeof(gdll) - 1] = 0;
+	if (FileExists(gdll))
+		return PeDllExportsSymbol(gdll, "GetGameAPIEx") ? "Yes (KPX)" : "No (Retail DLL)";
+	return "Yes (Any)";
+}
+
+static int ReadModIniContributor (const char *path, char *out, int out_size)
+{
+	FILE *f;
+	char line[256];
+
+	f = fopen(path, "r");
+	if (!f)
+		return 0;
+	while (fgets(line, sizeof(line), f))
+	{
+		char *p = line;
+		char *val = NULL;
+		size_t len;
+
+		while (*p == ' ' || *p == '\t')
+			p++;
+		if (*p == '#' || *p == ';' || (*p == '/' && p[1] == '/'))
+			continue;
+		if (_strnicmp(p, "contributor", 11) == 0)
+			val = p + 11;
+		else if (_strnicmp(p, "author", 6) == 0)
+			val = p + 6;
+		else
+			continue;
+		while (*val == ' ' || *val == '\t')
+			val++;
+		if (*val != '=' && *val != ':')
+			continue;
+		val++;
+		while (*val == ' ' || *val == '\t')
+			val++;
+		len = strlen(val);
+		while (len > 0 && (val[len - 1] == '\r' || val[len - 1] == '\n' || val[len - 1] == ' ' || val[len - 1] == '\t'))
+			val[--len] = 0;
+		if (len >= 2 && val[0] == '"' && val[len - 1] == '"')
+		{
+			val[len - 1] = 0;
+			val++;
+		}
+		if (val[0])
+		{
+			lstrcpynA(out, val, out_size);
+			fclose(f);
+			return 1;
+		}
+	}
+	fclose(f);
+	return 0;
+}
+
+static const char *ClassifyModContributor (const char *rel, char *buf, int buf_size)
+{
+	static const struct {
+		const char *name;
+		const char *contributor;
+	} known_mods[] = {
+		{ "main",               "Xatrix Entertainment" },
+		{ "ragdoll",            "Joyeuse" },
+		{ "joy",                "Joyeuse" },
+		{ "joy-report",         "Joyeuse" },
+		{ "joytest00",          "Joyeuse" },
+		{ "compbots_39joy",     "Hypo_v8 / Joyeuse" },
+		{ "compbots_39joytest", "Hypo_v8 / Joyeuse" },
+		{ "botmatch",           "Hypo_v8" },
+		{ "mmod",               "Monkey Harris, Tical, Snap" },
+		{ "ec",                 "Monkey Harris, Tical, Snap" },
+		{ "ctf",                "Captain Death" },
+		{ "ctf_halloween",      "Captain Death / FREDZ" },
+		{ "ctf_xmas",           "Captain Death / FREDZ" },
+		{ "power2",             "Captain Death" },
+		{ "crash",              "TRAM Design / Monkey Harris" },
+		{ "crash_classic",      "TRAM Design / Monkey Harris" },
+		{ "crash_xmas",         "TRAM Design / Monkey Harris" },
+		{ "xmas",               "FREDZ / Monkey Harris" },
+		{ "easter",             "FREDZ" },
+		{ "halloween",          "FREDZ" },
+		{ "coop",               "FREDZ" },
+		{ "thugfloor",          "FREDZ & Hypo_v8" },
+		{ "thugfloorhw",        "FREDZ & Hypo_v8" },
+		{ "thugfloorxmas",      "FREDZ & Hypo_v8" },
+		{ "speedway",           "Frank Petersen & Hexed[AD]" },
+		{ "jackbots",           "AliasConradColdwood" },
+		{ "gunsnthugs",         "Shellcracker" },
+		{ "gunrace",            "Goat & Hypo_v8" },
+		{ "killapin",           "Monkey Harris" },
+		{ NULL, NULL }
+	};
+	char rel_win[64], ini_path[MAX_PATH];
+	const char *base, *sl1, *sl2;
+	int i;
+
+	if (!rel || !rel[0])
+		return "-";
+
+	lstrcpynA(rel_win, rel, sizeof(rel_win));
+	for (i = 0; rel_win[i]; i++)
+		if (rel_win[i] == '/') rel_win[i] = '\\';
+
+	if (buf && buf_size > 0)
+	{
+		_snprintf(ini_path, sizeof(ini_path), "%s\\%s\\kpx_mod.ini", g_game_root, rel_win);
+		ini_path[sizeof(ini_path) - 1] = 0;
+		if (ReadModIniContributor(ini_path, buf, buf_size))
+			return buf;
+		_snprintf(ini_path, sizeof(ini_path), "%s\\%s\\mod.ini", g_game_root, rel_win);
+		ini_path[sizeof(ini_path) - 1] = 0;
+		if (ReadModIniContributor(ini_path, buf, buf_size))
+			return buf;
+	}
+
+	base = rel;
+	sl1 = strrchr(rel, '/');
+	sl2 = strrchr(rel, '\\');
+	if (sl1 && (!sl2 || sl1 > sl2))
+		base = sl1 + 1;
+	else if (sl2)
+		base = sl2 + 1;
+
+	for (i = 0; known_mods[i].name; i++)
+	{
+		if (lstrcmpiA(base, known_mods[i].name) == 0)
+			return known_mods[i].contributor;
+	}
+	if (_strnicmp(base, "compbots", 8) == 0)
+		return "Hypo_v8";
+	return "-";
+}
+
+static void AddDiscoveredModLayer (const char *rel)
+{
+	int i;
+
+	for (i = 0; i < g_prof.num_packs; i++)
+	{
+		if (lstrcmpiA(g_prof.pack_dirs[i], rel) == 0)
+			return;
+	}
+	if (g_prof.num_packs < KP_MAX_PACKS)
+	{
+		lstrcpynA(g_prof.pack_dirs[g_prof.num_packs], rel, sizeof(g_prof.pack_dirs[0]));
+		g_prof.pack_enabled[g_prof.num_packs] = 0;
+		g_prof.num_packs++;
+	}
+}
+
+static void SortModLayers (void)
+{
+	int i, j, n, custom_enabled_order = 0;
+	const char *prev_enabled = NULL;
+
+	n = g_prof.num_packs;
+	if (n > KP_MAX_PACKS)
+		n = KP_MAX_PACKS;
+	if (n <= 1)
+		return;
+
+	for (i = 0; i < n; i++)
+	{
+		if (g_prof.pack_enabled[i])
+		{
+			if (prev_enabled && lstrcmpiA(prev_enabled, g_prof.pack_dirs[i]) > 0)
+			{
+				custom_enabled_order = 1;
+				break;
+			}
+			prev_enabled = g_prof.pack_dirs[i];
+		}
+	}
+
+	if (!custom_enabled_order)
+	{
+		for (i = 1; i < n; i++)
+		{
+			char dir[64];
+			unsigned char en = g_prof.pack_enabled[i];
+			lstrcpynA(dir, g_prof.pack_dirs[i], sizeof(dir));
+			j = i - 1;
+			while (j >= 0 && lstrcmpiA(g_prof.pack_dirs[j], dir) > 0)
+			{
+				lstrcpynA(g_prof.pack_dirs[j + 1], g_prof.pack_dirs[j], sizeof(g_prof.pack_dirs[0]));
+				g_prof.pack_enabled[j + 1] = g_prof.pack_enabled[j];
+				j--;
+			}
+			lstrcpynA(g_prof.pack_dirs[j + 1], dir, sizeof(g_prof.pack_dirs[0]));
+			g_prof.pack_enabled[j + 1] = en;
+		}
+	}
+	else
+	{
+		static char dirs[KP_MAX_PACKS][64];
+		static unsigned char en[KP_MAX_PACKS];
+		int n_en = 0, n_dis = 0;
+
+		for (i = 0; i < n; i++)
+		{
+			if (g_prof.pack_enabled[i])
+			{
+				lstrcpynA(dirs[n_en], g_prof.pack_dirs[i], sizeof(dirs[0]));
+				en[n_en] = 1;
+				n_en++;
+			}
+		}
+		for (i = 0; i < n; i++)
+		{
+			if (!g_prof.pack_enabled[i])
+			{
+				lstrcpynA(dirs[n_en + n_dis], g_prof.pack_dirs[i], sizeof(dirs[0]));
+				en[n_en + n_dis] = 0;
+				n_dis++;
+			}
+		}
+		for (i = n_en + 1; i < n_en + n_dis; i++)
+		{
+			char dir[64];
+			lstrcpynA(dir, dirs[i], sizeof(dir));
+			j = i - 1;
+			while (j >= n_en && lstrcmpiA(dirs[j], dir) > 0)
+			{
+				lstrcpynA(dirs[j + 1], dirs[j], sizeof(dirs[0]));
+				j--;
+			}
+			lstrcpynA(dirs[j + 1], dir, sizeof(dirs[0]));
+		}
+		for (i = 0; i < n; i++)
+		{
+			lstrcpynA(g_prof.pack_dirs[i], dirs[i], sizeof(g_prof.pack_dirs[0]));
+			g_prof.pack_enabled[i] = en[i];
+		}
+	}
+}
+
+static void ScanPackFolder (void)
+{
+	WIN32_FIND_DATAA fd;
+	HANDLE h;
+	char pattern[MAX_PATH];
+
+	_snprintf(pattern, sizeof(pattern), "%s\\packs\\*", g_game_root);
+	pattern[sizeof(pattern) - 1] = 0;
+	h = FindFirstFileA(pattern, &fd);
+	if (h != INVALID_HANDLE_VALUE)
+	{
+		do
+		{
+			if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && fd.cFileName[0] != '.')
+			{
+				char rel[64];
+				_snprintf(rel, sizeof(rel), "packs/%s", fd.cFileName);
+				rel[sizeof(rel) - 1] = 0;
+				AddDiscoveredModLayer(rel);
+			}
+		} while (FindNextFileA(h, &fd));
+		FindClose(h);
+	}
+
+	_snprintf(pattern, sizeof(pattern), "%s\\*", g_game_root);
+	pattern[sizeof(pattern) - 1] = 0;
+	h = FindFirstFileA(pattern, &fd);
+	if (h != INVALID_HANDLE_VALUE)
+	{
+		do
+		{
+			if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && fd.cFileName[0] != '.')
+			{
+				char plug[MAX_PATH], gdll[MAX_PATH];
+				if (lstrcmpiA(fd.cFileName, "main") == 0 ||
+					lstrcmpiA(fd.cFileName, "packs") == 0 ||
+					lstrcmpiA(fd.cFileName, "profiles") == 0 ||
+					lstrcmpiA(fd.cFileName, "save") == 0 ||
+					lstrcmpiA(fd.cFileName, "scrnshot") == 0 ||
+					lstrcmpiA(fd.cFileName, "demos") == 0 ||
+					_strnicmp(fd.cFileName, "build", 5) == 0 ||
+					(g_prof.gamedir[0] && lstrcmpiA(fd.cFileName, g_prof.gamedir) == 0))
+					continue;
+				_snprintf(plug, sizeof(plug), "%s\\%s\\sv_plugin.dll", g_game_root, fd.cFileName);
+				plug[sizeof(plug) - 1] = 0;
+				_snprintf(gdll, sizeof(gdll), "%s\\%s\\gamex86.dll", g_game_root, fd.cFileName);
+				gdll[sizeof(gdll) - 1] = 0;
+				if (FileExists(plug) || FileExists(gdll) || HasModAssetsInRoot(g_game_root, fd.cFileName))
+					AddDiscoveredModLayer(fd.cFileName);
+			}
+		} while (FindNextFileA(h, &fd));
+		FindClose(h);
+	}
+
+	SortModLayers();
+}
+
+static void UpdatePreview (void)
+{
+    char exe[64], args[1024], preview[1200], exe_path[MAX_PATH];
+    char prof_full[MAX_PATH], prof_rel[64];
+    const char *exe_base;
+
+    exe[0] = 0;
+    args[0] = 0;
+    exe_path[0] = 0;
+    ActiveProfilePath(prof_full, sizeof(prof_full), prof_rel, sizeof(prof_rel), 0);
+    KP_ProfileBuildArgs(&g_prof, prof_rel, exe, sizeof(exe), args, sizeof(args));
+    ResolveTargetExePath(g_prof.target, exe, exe_path, sizeof(exe_path));
+    if (!exe_path[0])
+        lstrcpynA(exe_path, exe, sizeof(exe_path));
+    exe_base = strrchr(exe_path, '\\');
+    exe_base = exe_base ? (exe_base + 1) : exe_path;
+    if (g_prof.target == KP_TARGET_KPDED2_KPX || g_prof.target == KP_TARGET_KPDED2_STOCK)
+        _snprintf(preview, sizeof(preview), "%s -nocwdcheck %s", exe_base, args);
+    else
+        _snprintf(preview, sizeof(preview), "%s %s", exe_base, args);
+    preview[sizeof(preview) - 1] = 0;
+    SetDlgItemTextA(g_hwnd, ID_EDIT_PREVIEW, preview);
+}
+
+static void FormatFeatureValueCell (int idx, char *out, int out_size)
+{
+    const kp_feature_t *f = KP_FeatureGet(idx);
+    char val[32];
+
+    if (!f || !out || out_size <= 0)
+        return;
+    if (KP_FeatureIsNumeric(f))
+    {
+        KP_ProfileGetValue(&g_prof, idx, val, sizeof(val));
+        if (!g_prof.has_custom[idx])
+        {
+            if (strcmp(val, "-1") == 0)
+                _snprintf(out, out_size, "-1 (Stock)");
+            else
+                _snprintf(out, out_size, "%s (Def)", val);
+        }
+        else
+        {
+            _snprintf(out, out_size, "%s", val);
+        }
+        out[out_size - 1] = 0;
+    }
+    else
+    {
+        lstrcpynA(out, g_prof.enabled[idx] ? "On" : "Off", out_size);
+    }
+}
+
+static void UpdateFeatureNumericBar (int sel)
+{
+    HWND stc = GetDlgItem(g_hwnd, ID_STC_FEAT_VAL);
+    HWND edt = GetDlgItem(g_hwnd, ID_EDIT_FEAT_VAL);
+    HWND bset = GetDlgItem(g_hwnd, ID_BTN_FEAT_SET);
+    HWND bdef = GetDlgItem(g_hwnd, ID_BTN_FEAT_DEFAULT);
+    const kp_feature_t *f = (sel >= 0 && sel < KP_FeatureCount()) ? KP_FeatureGet(sel) : NULL;
+
+    if (!stc || !edt || !bset || !bdef)
+        return;
+
+    if (f && KP_FeatureIsNumeric(f))
+    {
+        char lbl[160], val[32], min_s[24], max_s[24];
+        KP_ProfileGetValue(&g_prof, sel, val, sizeof(val));
+        KP_FormatFloat(f->min_val, min_s, sizeof(min_s));
+        KP_FormatFloat(f->max_val, max_s, sizeof(max_s));
+        _snprintf(lbl, sizeof(lbl), "%s [%s .. %s, def %s]:",
+                  f->cvar, min_s, max_s, f->val_default ? f->val_default : f->val_off);
+        lbl[sizeof(lbl) - 1] = 0;
+        SetWindowTextA(stc, lbl);
+        g_updating = 1;
+        SetWindowTextA(edt, val);
+        g_updating = 0;
+        EnableWindow(edt, TRUE);
+        EnableWindow(bset, TRUE);
+        EnableWindow(bdef, TRUE);
+    }
+    else
+    {
+        SetWindowTextA(stc, "Numeric server option value (select a timer/numeric row above to edit):");
+        g_updating = 1;
+        SetWindowTextA(edt, "");
+        g_updating = 0;
+        EnableWindow(edt, FALSE);
+        EnableWindow(bset, FALSE);
+        EnableWindow(bdef, FALSE);
+    }
+}
+
+static void RefreshControlsFromProfile (void)
+{
+    HWND lv_f = GetDlgItem(g_hwnd, ID_LV_FEATURES);
+    HWND lv_p = GetDlgItem(g_hwnd, ID_LV_PACKS);
+    HWND cmb_t = GetDlgItem(g_hwnd, ID_CMB_TARGET);
+    HWND cmb_p = GetDlgItem(g_hwnd, ID_CMB_PRESET);
+    HWND cmb_b = GetDlgItem(g_hwnd, ID_CMB_BASE);
+    HWND btn_l = GetDlgItem(g_hwnd, ID_BTN_LAUNCH);
+    char buf[32];
+    int i, count, mode_idx;
+
+    g_updating = 1;
+
+    if (g_prof.target == KP_TARGET_KPDED2_KPX || g_prof.target == KP_TARGET_KPDED2_STOCK)
+    {
+        g_prof.target = KP_TARGET_KPDED2_KPX;
+        mode_idx = 1;
+    }
+    else
+    {
+        mode_idx = 0;
+    }
+    SendMessageA(cmb_t, CB_SETCURSEL, (WPARAM)mode_idx, 0);
+    if (btn_l)
+    {
+        SetWindowTextA(btn_l, mode_idx ? "START SERVER" : "LAUNCH GAME");
+        InvalidateRect(btn_l, NULL, FALSE);
+    }
+    SendMessageA(cmb_p, CB_SETCURSEL, (WPARAM)KP_ProfileDetectPreset(&g_prof), 0);
+    {
+        int bidx = (int)SendMessageA(cmb_b, CB_FINDSTRINGEXACT, (WPARAM)-1,
+                                     (LPARAM)(g_prof.gamedir[0] ? g_prof.gamedir : "main"));
+        if (bidx != CB_ERR)
+            SendMessageA(cmb_b, CB_SETCURSEL, (WPARAM)bidx, 0);
+    }
+
+    SetDlgItemTextA(g_hwnd, ID_EDIT_MAP, g_prof.map);
+    _snprintf(buf, sizeof(buf), "%d", g_prof.maxclients);
+    SetDlgItemTextA(g_hwnd, ID_EDIT_MAXCLIENTS, buf);
+    _snprintf(buf, sizeof(buf), "%d", g_prof.port);
+    SetDlgItemTextA(g_hwnd, ID_EDIT_PORT, buf);
+    SetDlgItemTextA(g_hwnd, ID_EDIT_EXTRA, g_prof.extra_args);
+
+    count = KP_FeatureCount();
+    for (i = 0; i < count; i++)
+    {
+        char vcell[40];
+        FormatFeatureValueCell(i, vcell, sizeof(vcell));
+        ListView_SetItemText(lv_f, i, 1, vcell);
+        ListView_SetCheckState(lv_f, i, g_prof.enabled[i] ? TRUE : FALSE);
+    }
+    UpdateFeatureNumericBar(ListView_GetNextItem(lv_f, -1, LVNI_SELECTED));
+
+    ListView_DeleteAllItems(lv_p);
+    for (i = 0; i < g_prof.num_packs; i++)
+    {
+        LVITEMA lvi;
+        char cbuf[128];
+        memset(&lvi, 0, sizeof(lvi));
+        lvi.mask = LVIF_TEXT;
+        lvi.iItem = i;
+        lvi.pszText = g_prof.pack_dirs[i];
+        ListView_InsertItem(lv_p, &lvi);
+        ListView_SetItemText(lv_p, i, 1, (LPSTR)ClassifyModLayer(g_prof.pack_dirs[i]));
+        ListView_SetItemText(lv_p, i, 2, (LPSTR)ClassifyModKpx(g_prof.pack_dirs[i]));
+        ListView_SetItemText(lv_p, i, 3, (LPSTR)ClassifyModContributor(g_prof.pack_dirs[i], cbuf, sizeof(cbuf)));
+        ListView_SetCheckState(lv_p, i, g_prof.pack_enabled[i] ? TRUE : FALSE);
+    }
+
+    g_updating = 0;
+    UpdatePreview();
+}
+
+static void SyncOptionsFromEdits (void)
+{
+    char buf[64];
+    int sel, mode_idx;
+
+    GetDlgItemTextA(g_hwnd, ID_EDIT_MAP, g_prof.map, sizeof(g_prof.map));
+    GetDlgItemTextA(g_hwnd, ID_EDIT_MAXCLIENTS, buf, sizeof(buf));
+    g_prof.maxclients = atoi(buf);
+    GetDlgItemTextA(g_hwnd, ID_EDIT_PORT, buf, sizeof(buf));
+    g_prof.port = atoi(buf);
+    GetDlgItemTextA(g_hwnd, ID_EDIT_EXTRA, g_prof.extra_args, sizeof(g_prof.extra_args));
+
+    mode_idx = (int)SendDlgItemMessageA(g_hwnd, ID_CMB_TARGET, CB_GETCURSEL, 0, 0);
+    if (mode_idx == 1)
+        g_prof.target = KP_TARGET_KPDED2_KPX;
+    else
+        g_prof.target = (g_prof.map[0]) ? KP_TARGET_LISTEN : KP_TARGET_CLIENT;
+
+    sel = (int)SendDlgItemMessageA(g_hwnd, ID_CMB_BASE, CB_GETCURSEL, 0, 0);
+    if (sel != CB_ERR)
+        SendDlgItemMessageA(g_hwnd, ID_CMB_BASE, CB_GETLBTEXT, (WPARAM)sel, (LPARAM)g_prof.gamedir);
+
+    KP_ProfileNormalize(&g_prof);
+    UpdatePreview();
+}
+
+static void InitFeatureListView (HWND lv)
+{
+    LVCOLUMNA col;
+    int i, count;
+
+    ListView_SetExtendedListViewStyle(lv, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES);
+    memset(&col, 0, sizeof(col));
+    col.mask = LVCF_TEXT | LVCF_WIDTH;
+
+    col.pszText = "Feature";     col.cx = 212; ListView_InsertColumn(lv, 0, &col);
+    col.pszText = "Value";       col.cx = 76;  ListView_InsertColumn(lv, 1, &col);
+    col.pszText = "Category";    col.cx = 78;  ListView_InsertColumn(lv, 2, &col);
+    col.pszText = "Applies";     col.cx = 84;  ListView_InsertColumn(lv, 3, &col);
+    col.pszText = "Scope";       col.cx = 48;  ListView_InsertColumn(lv, 4, &col);
+    col.pszText = "Contributor"; col.cx = 145; ListView_InsertColumn(lv, 5, &col);
+
+    count = KP_FeatureCount();
+    for (i = 0; i < count; i++)
+    {
+        const kp_feature_t *f = KP_FeatureGet(i);
+        LVITEMA lvi;
+        char vcell[40];
+        memset(&lvi, 0, sizeof(lvi));
+        lvi.mask = LVIF_TEXT | LVIF_PARAM;
+        lvi.iItem = i;
+        lvi.pszText = (LPSTR)f->label;
+        lvi.lParam = (LPARAM)i;
+        ListView_InsertItem(lv, &lvi);
+        FormatFeatureValueCell(i, vcell, sizeof(vcell));
+        ListView_SetItemText(lv, i, 1, vcell);
+        ListView_SetItemText(lv, i, 2, (LPSTR)f->category);
+        ListView_SetItemText(lv, i, 3, (LPSTR)KP_ApplyLabel(f->apply));
+        ListView_SetItemText(lv, i, 4, (LPSTR)KP_ScopeLabel(f->scope));
+        ListView_SetItemText(lv, i, 5, (LPSTR)(f->contributor ? f->contributor : "-"));
+    }
+}
+
+static void ShowBaseKpxStatus (void)
+{
+    const char *base = (g_prof.gamedir[0]) ? g_prof.gamedir : "main";
+    char gdll[MAX_PATH], info[512], cbuf[128];
+    const char *contrib;
+    int used_sidebyside = 0;
+
+    contrib = ClassifyModContributor(base, cbuf, sizeof(cbuf));
+    if (IsBaseKpxCompatible(base, g_prof.target, &used_sidebyside))
+    {
+        if (used_sidebyside)
+            _snprintf(info, sizeof(info), "Base Mod '%s': KPX compatible via gamex86_kpx.dll (works in Vanilla, Patched, and Full KPX).", base);
+        else
+            _snprintf(info, sizeof(info), "Base Mod '%s': KPX compatible (works in Vanilla, Patched, and Full KPX).", base);
+    }
+    else
+    {
+        _snprintf(gdll, sizeof(gdll), "%s\\%s\\gamex86.dll", g_game_root, base);
+        gdll[sizeof(gdll) - 1] = 0;
+        if (!FileExists(gdll))
+            _snprintf(info, sizeof(info), "Base Mod '%s': Standard Kingpin game rules (works in all presets; Full KPX automatically falls back to standard mode locally).", base);
+        else
+            _snprintf(info, sizeof(info), "Base Mod '%s': Classic retail mod DLL (works in all presets; Full KPX automatically falls back to standard mode locally).", base);
+    }
+    info[sizeof(info) - 1] = 0;
+    if (contrib && contrib[0] && strcmp(contrib, "-") != 0)
+    {
+        size_t len = strlen(info);
+        if (len + 8 < sizeof(info))
+        {
+            _snprintf(info + len, sizeof(info) - len, " [By: %s]", contrib);
+            info[sizeof(info) - 1] = 0;
+        }
+    }
+    SetDlgItemTextA(g_hwnd, ID_EDIT_DESC, info);
+}
+
+static void ApplyPresetPreservingUserFields (kp_preset_t preset)
+{
+    char saved_base[64], saved_map[64], saved_extra[256];
+    kp_target_t t = g_prof.target;
+    int mc = g_prof.maxclients, port = g_prof.port, np = g_prof.num_packs;
+    static char pdirs[KP_MAX_PACKS][64];
+    static unsigned char pen[KP_MAX_PACKS];
+
+    lstrcpynA(saved_base, g_prof.gamedir, sizeof(saved_base));
+    lstrcpynA(saved_map, g_prof.map, sizeof(saved_map));
+    lstrcpynA(saved_extra, g_prof.extra_args, sizeof(saved_extra));
+    memcpy(pdirs, g_prof.pack_dirs, sizeof(pdirs));
+    memcpy(pen, g_prof.pack_enabled, sizeof(pen));
+
+    KP_ProfileInitPreset(&g_prof, preset, t);
+    if (saved_base[0]) lstrcpynA(g_prof.gamedir, saved_base, sizeof(g_prof.gamedir));
+    lstrcpynA(g_prof.map, saved_map, sizeof(g_prof.map));
+    lstrcpynA(g_prof.extra_args, saved_extra, sizeof(g_prof.extra_args));
+    g_prof.maxclients = mc;
+    g_prof.port = port;
+    g_prof.num_packs = np;
+    memcpy(g_prof.pack_dirs, pdirs, sizeof(pdirs));
+    memcpy(g_prof.pack_enabled, pen, sizeof(pen));
+    KP_ProfileNormalize(&g_prof);
+    RefreshControlsFromProfile();
+}
+
+static void InitPackListView (HWND lv)
+{
+    LVCOLUMNA col;
+
+    ListView_SetExtendedListViewStyle(lv, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES);
+    memset(&col, 0, sizeof(col));
+    col.mask = LVCF_TEXT | LVCF_WIDTH;
+    col.pszText = "Mod / Asset Layer (Bottom Wins)";
+    col.cx = 222;
+    ListView_InsertColumn(lv, 0, &col);
+    col.pszText = "Type";
+    col.cx = 100;
+    ListView_InsertColumn(lv, 1, &col);
+    col.pszText = "KPX";
+    col.cx = 104;
+    ListView_InsertColumn(lv, 2, &col);
+    col.pszText = "Contributor";
+    col.cx = 217;
+    ListView_InsertColumn(lv, 3, &col);
+}
+
+static void SwitchListTab (int tab)
+{
+    int show_mods = (tab == 0) ? SW_SHOW : SW_HIDE;
+    int show_feat = (tab == 1) ? SW_SHOW : SW_HIDE;
+    HWND tab_hw = GetDlgItem(g_hwnd, ID_TAB_LISTS);
+    HWND lv_p = GetDlgItem(g_hwnd, ID_LV_PACKS);
+    HWND lv_f = GetDlgItem(g_hwnd, ID_LV_FEATURES);
+    HWND b1 = GetDlgItem(g_hwnd, ID_BTN_PACK_UP);
+    HWND b2 = GetDlgItem(g_hwnd, ID_BTN_PACK_DOWN);
+    HWND b3 = GetDlgItem(g_hwnd, ID_BTN_PACK_ADD);
+    HWND b4 = GetDlgItem(g_hwnd, ID_BTN_PACK_REFRESH);
+    HWND fs = GetDlgItem(g_hwnd, ID_STC_FEAT_VAL);
+    HWND fe = GetDlgItem(g_hwnd, ID_EDIT_FEAT_VAL);
+    HWND fset = GetDlgItem(g_hwnd, ID_BTN_FEAT_SET);
+    HWND fdef = GetDlgItem(g_hwnd, ID_BTN_FEAT_DEFAULT);
+
+    g_active_tab = tab;
+    ShowWindow(lv_p, show_mods);
+    ShowWindow(b1, show_mods);
+    ShowWindow(b2, show_mods);
+    ShowWindow(b3, show_mods);
+    ShowWindow(b4, show_mods);
+    ShowWindow(lv_f, show_feat);
+    ShowWindow(fs, show_feat);
+    ShowWindow(fe, show_feat);
+    ShowWindow(fset, show_feat);
+    ShowWindow(fdef, show_feat);
+
+    if (tab_hw)
+        SetWindowPos(tab_hw, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    if (tab == 0)
+    {
+        SetWindowPos(lv_p, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        SetWindowPos(b1, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        SetWindowPos(b2, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        SetWindowPos(b3, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        SetWindowPos(b4, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+    else
+    {
+        SetWindowPos(lv_f, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        SetWindowPos(fs, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        SetWindowPos(fe, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        SetWindowPos(fset, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        SetWindowPos(fdef, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+}
+
+static void MoveSelectedPack (int dir)
+{
+    HWND lv = GetDlgItem(g_hwnd, ID_LV_PACKS);
+    int sel = ListView_GetNextItem(lv, -1, LVNI_SELECTED);
+    int dst = sel + dir;
+    char tmp[64];
+    unsigned char tmp_en;
+
+    if (sel < 0 || dst < 0 || dst >= g_prof.num_packs)
+        return;
+
+    lstrcpynA(tmp, g_prof.pack_dirs[sel], sizeof(tmp));
+    tmp_en = g_prof.pack_enabled[sel];
+    lstrcpynA(g_prof.pack_dirs[sel], g_prof.pack_dirs[dst], sizeof(g_prof.pack_dirs[sel]));
+    g_prof.pack_enabled[sel] = g_prof.pack_enabled[dst];
+    lstrcpynA(g_prof.pack_dirs[dst], tmp, sizeof(g_prof.pack_dirs[dst]));
+    g_prof.pack_enabled[dst] = tmp_en;
+
+    g_prof_dirty = 1;
+    RefreshControlsFromProfile();
+    ListView_SetItemState(lv, dst, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+}
+
+static void BrowseGameDir (void)
+{
+    BROWSEINFOA bi;
+    char chosen[MAX_PATH];
+    LPITEMIDLIST pidl;
+
+    memset(&bi, 0, sizeof(bi));
+    bi.hwndOwner = g_hwnd;
+    bi.lpszTitle = "Select Kingpin Root Folder (contains main\\)";
+    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+    pidl = SHBrowseForFolderA(&bi);
+    if (pidl)
+    {
+        if (SHGetPathFromIDListA(pidl, chosen))
+        {
+            lstrcpynA(g_game_root, chosen, sizeof(g_game_root));
+            SetDlgItemTextA(g_hwnd, ID_EDIT_GAMEDIR, g_game_root);
+            SaveLauncherGameRoot();
+            LoadStartupProfile();
+            PopulateGameplayBases();
+            ScanPackFolder();
+            RefreshControlsFromProfile();
+        }
+        CoTaskMemFree(pidl);
+    }
+}
+
+static void AddCustomPackFolder (void)
+{
+    BROWSEINFOA bi;
+    char chosen[MAX_PATH];
+    LPITEMIDLIST pidl;
+    size_t root_len;
+
+    memset(&bi, 0, sizeof(bi));
+    bi.hwndOwner = g_hwnd;
+    bi.lpszTitle = "Select Pack Folder Inside Kingpin Root";
+    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+    pidl = SHBrowseForFolderA(&bi);
+    if (!pidl)
+        return;
+
+    if (SHGetPathFromIDListA(pidl, chosen))
+    {
+        root_len = strlen(g_game_root);
+        if (_strnicmp(chosen, g_game_root, root_len) == 0 &&
+            (chosen[root_len] == '\\' || chosen[root_len] == '/'))
+        {
+            char rel[64];
+            int i, found = -1;
+            lstrcpynA(rel, chosen + root_len + 1, sizeof(rel));
+            for (i = 0; rel[i]; i++)
+                if (rel[i] == '\\') rel[i] = '/';
+            for (i = 0; i < g_prof.num_packs; i++)
+            {
+                if (lstrcmpiA(g_prof.pack_dirs[i], rel) == 0)
+                {
+                    found = i;
+                    break;
+                }
+            }
+            if (found >= 0)
+            {
+                g_prof.pack_enabled[found] = 1;
+                g_prof_dirty = 1;
+                SortModLayers();
+                RefreshControlsFromProfile();
+            }
+            else if (g_prof.num_packs < KP_MAX_PACKS)
+            {
+                lstrcpynA(g_prof.pack_dirs[g_prof.num_packs], rel, sizeof(g_prof.pack_dirs[0]));
+                g_prof.pack_enabled[g_prof.num_packs] = 1;
+                g_prof.num_packs++;
+                g_prof_dirty = 1;
+                SortModLayers();
+                RefreshControlsFromProfile();
+            }
+        }
+        else
+        {
+            MessageBoxA(g_hwnd, "Pack folder must be inside the selected Kingpin root folder.",
+                        "Kingpin Launcher", MB_OK | MB_ICONWARNING);
+        }
+    }
+    CoTaskMemFree(pidl);
+}
+
+static void SaveProfileDialog (void)
+{
+    OPENFILENAMEA ofn;
+    char file[MAX_PATH] = "custom_profile.cfg";
+    char initdir[MAX_PATH];
+
+    SyncOptionsFromEdits();
+    _snprintf(initdir, sizeof(initdir), "%s\\main\\profiles", g_game_root);
+    EnsureDirTree(initdir);
+
+    memset(&ofn, 0, sizeof(ofn));
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = g_hwnd;
+    ofn.lpstrFilter = "Kingpin Profile (*.cfg)\0*.cfg\0All Files\0*.*\0";
+    ofn.lpstrFile = file;
+    ofn.nMaxFile = sizeof(file);
+    ofn.lpstrInitialDir = initdir;
+    ofn.lpstrDefExt = "cfg";
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
+    if (GetSaveFileNameA(&ofn))
+    {
+        if (!KP_ProfileSave(&g_prof, file))
+            MessageBoxA(g_hwnd, "Failed to write profile file.", "Kingpin Launcher", MB_OK | MB_ICONERROR);
+    }
+}
+
+static void LoadProfileDialog (void)
+{
+    OPENFILENAMEA ofn;
+    char file[MAX_PATH] = "";
+    char initdir[MAX_PATH];
+
+    _snprintf(initdir, sizeof(initdir), "%s\\main\\profiles", g_game_root);
+    memset(&ofn, 0, sizeof(ofn));
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = g_hwnd;
+    ofn.lpstrFilter = "Kingpin Profile (*.cfg)\0*.cfg\0All Files\0*.*\0";
+    ofn.lpstrFile = file;
+    ofn.nMaxFile = sizeof(file);
+    ofn.lpstrInitialDir = initdir;
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+    if (GetOpenFileNameA(&ofn))
+    {
+        if (KP_ProfileLoad(&g_prof, file))
+        {
+            ScanPackFolder();
+            RefreshControlsFromProfile();
+            SaveLauncherStateProfile();
+        }
+        else
+        {
+            MessageBoxA(g_hwnd, "Failed to read profile file.", "Kingpin Launcher", MB_OK | MB_ICONERROR);
+        }
+    }
+}
+
+typedef struct {
+    char if_none_match[128];
+} upd_check_req_t;
+
+typedef struct {
+    int ok;
+    int not_modified;
+    int has_update;
+    char etag[128];
+    kpx_manifest_t manifest;
+    char err[256];
+} upd_check_res_t;
+
+typedef struct {
+    int ok;
+    char version[32];
+    char err[256];
+} upd_apply_res_t;
+
+static void ResolveUpdateInstallDir (char *out, int out_size)
+{
+    char ldir[MAX_PATH], probe[MAX_PATH];
+
+    GetLauncherDir(ldir, sizeof(ldir));
+    lstrcpynA(out, ldir, out_size);
+    _snprintf(probe, sizeof(probe), "%s\\kingpin_kpx.exe", ldir);
+    probe[sizeof(probe) - 1] = 0;
+    if (!FileExists(probe) && g_game_root[0])
+    {
+        _snprintf(probe, sizeof(probe), "%s\\kingpin_kpx.exe", g_game_root);
+        probe[sizeof(probe) - 1] = 0;
+        if (FileExists(probe))
+            lstrcpynA(out, g_game_root, out_size);
+    }
+}
+
+static DWORD WINAPI CheckUpdateThreadProc (LPVOID param)
+{
+    upd_check_req_t *req = (upd_check_req_t *)param;
+    upd_check_res_t *res = (upd_check_res_t *)calloc(1, sizeof(upd_check_res_t));
+    const char *if_none_match = (req && req->if_none_match[0]) ? req->if_none_match : NULL;
+    free(req);
+    if (!res)
+        return 1;
+    res->ok = KPX_CheckForUpdateConditional(if_none_match, res->etag, sizeof(res->etag),
+                                            &res->not_modified, &res->manifest,
+                                            &res->has_update, res->err, sizeof(res->err));
+    if (g_hwnd)
+        PostMessageA(g_hwnd, WM_KPX_UPDATE_CHECK_DONE, 0, (LPARAM)res);
+    else
+        free(res);
+    return 0;
+}
+
+static void OnUpdateProgress (unsigned long done, unsigned long total, const char *stage, void *ctx)
+{
+    char msg[256];
+    (void)ctx;
+    if (!g_hwnd)
+        return;
+    if (total > 0 && strcmp(stage, "Downloading") == 0)
+    {
+        unsigned long pct = (done * 100ul) / total;
+        if (pct > 100ul) pct = 100ul;
+        _snprintf(msg, sizeof(msg), "Downloading KPX v%s... %lu%% (%lu KB)",
+                  g_upd_manifest.version, pct, done / 1024ul);
+    }
+    else
+    {
+        _snprintf(msg, sizeof(msg), "%s KPX v%s...", stage, g_upd_manifest.version);
+    }
+    msg[sizeof(msg) - 1] = 0;
+    PostMessageA(g_hwnd, WM_KPX_UPDATE_PROGRESS, 0, (LPARAM)_strdup(msg));
+}
+
+static DWORD WINAPI ApplyUpdateThreadProc (LPVOID param)
+{
+    upd_apply_res_t *res = (upd_apply_res_t *)calloc(1, sizeof(upd_apply_res_t));
+    char install_dir[MAX_PATH], self_exe[MAX_PATH];
+    (void)param;
+    if (!res)
+        return 1;
+
+    lstrcpynA(res->version, g_upd_manifest.version, sizeof(res->version));
+    ResolveUpdateInstallDir(install_dir, sizeof(install_dir));
+    GetModuleFileNameA(NULL, self_exe, sizeof(self_exe));
+    self_exe[sizeof(self_exe) - 1] = 0;
+
+    res->ok = KPX_ApplyUpdateZip(&g_upd_manifest, install_dir, self_exe,
+                                 OnUpdateProgress, NULL, res->err, sizeof(res->err));
+    if (g_hwnd)
+        PostMessageA(g_hwnd, WM_KPX_UPDATE_DONE, 0, (LPARAM)res);
+    else
+        free(res);
+    return 0;
+}
+
+static void StartUpdateCheck (int manual)
+{
+    upd_check_req_t *req;
+    HANDLE th;
+
+    if (g_upd_busy)
+        return;
+    req = (upd_check_req_t *)calloc(1, sizeof(upd_check_req_t));
+    if (!req)
+        return;
+    if (manual)
+    {
+        g_auto_attempted_ver[0] = 0;
+        req->if_none_match[0] = 0;
+    }
+    else if (g_upd_etag[0])
+    {
+        lstrcpynA(req->if_none_match, g_upd_etag, sizeof(req->if_none_match));
+    }
+
+    g_upd_busy = 1;
+    g_upd_manual_check = manual;
+    g_last_upd_check_tick = GetTickCount();
+    g_have_upd_check_tick = 1;
+    EnableWindow(GetDlgItem(g_hwnd, ID_BTN_UPDATE), FALSE);
+    SetDlgItemTextA(g_hwnd, ID_BTN_UPDATE, "Checking updates...");
+
+    th = CreateThread(NULL, 0, CheckUpdateThreadProc, req, 0, NULL);
+    if (th)
+        CloseHandle(th);
+    else
+    {
+        free(req);
+        g_upd_busy = 0;
+        EnableWindow(GetDlgItem(g_hwnd, ID_BTN_UPDATE), TRUE);
+        SetDlgItemTextA(g_hwnd, ID_BTN_UPDATE, "Check Updates");
+    }
+}
+
+static void StartUpdateInstall (int auto_triggered)
+{
+    char install_dir[MAX_PATH], game_exe[MAX_PATH], ded_exe[MAX_PATH], msg[320];
+    HANDLE th;
+
+    if (g_upd_busy || !g_upd_available)
+        return;
+
+    if (auto_triggered)
+    {
+        ResolveUpdateInstallDir(install_dir, sizeof(install_dir));
+        _snprintf(game_exe, sizeof(game_exe), "%s\\kingpin_kpx.exe", install_dir);
+        game_exe[sizeof(game_exe) - 1] = 0;
+        _snprintf(ded_exe, sizeof(ded_exe), "%s\\kpded2_kpx.exe", install_dir);
+        ded_exe[sizeof(ded_exe) - 1] = 0;
+        if (g_game_running > 0 ||
+            KPX_IsFileLockedByRunningProcess(game_exe) ||
+            KPX_IsFileLockedByRunningProcess(ded_exe))
+        {
+            g_upd_deferred_busy = 1;
+            _snprintf(msg, sizeof(msg),
+                      "Update v%s is ready - close Kingpin to install automatically (or click 'Update to v%s').",
+                      g_upd_manifest.version, g_upd_manifest.version);
+            msg[sizeof(msg) - 1] = 0;
+            SetDlgItemTextA(g_hwnd, ID_EDIT_DESC, msg);
+            return;
+        }
+        lstrcpynA(g_auto_attempted_ver, g_upd_manifest.version, sizeof(g_auto_attempted_ver));
+        g_upd_deferred_busy = 0;
+    }
+
+    g_upd_busy = 1;
+    g_upd_auto_mode = auto_triggered ? 1 : 0;
+    EnableWindow(GetDlgItem(g_hwnd, ID_BTN_UPDATE), FALSE);
+    EnableWindow(GetDlgItem(g_hwnd, ID_BTN_LAUNCH), FALSE);
+    EnableWindow(GetDlgItem(g_hwnd, ID_BTN_UPDATE_MENU), FALSE);
+    SetDlgItemTextA(g_hwnd, ID_BTN_UPDATE, "Updating...");
+    if (auto_triggered)
+    {
+        _snprintf(msg, sizeof(msg), "Auto-updating to KPX v%s...", g_upd_manifest.version);
+        msg[sizeof(msg) - 1] = 0;
+        SetDlgItemTextA(g_hwnd, ID_EDIT_DESC, msg);
+    }
+    else
+    {
+        SetDlgItemTextA(g_hwnd, ID_EDIT_DESC, "Starting KPX update...");
+    }
+
+    th = CreateThread(NULL, 0, ApplyUpdateThreadProc, NULL, 0, NULL);
+    if (th)
+        CloseHandle(th);
+    else
+    {
+        g_upd_busy = 0;
+        g_upd_auto_mode = 0;
+        EnableWindow(GetDlgItem(g_hwnd, ID_BTN_UPDATE), TRUE);
+        EnableWindow(GetDlgItem(g_hwnd, ID_BTN_LAUNCH), TRUE);
+        EnableWindow(GetDlgItem(g_hwnd, ID_BTN_UPDATE_MENU), TRUE);
+        SetDlgItemTextA(g_hwnd, ID_BTN_UPDATE, "Check Updates");
+    }
+}
+
+static void HandleUpdateButton (void)
+{
+    if (g_upd_busy)
+        return;
+    if (!g_upd_available)
+    {
+        StartUpdateCheck(1);
+        return;
+    }
+    StartUpdateInstall(0);
+}
+
+static void ShowUpdateOptionsMenu (void)
+{
+    RECT rc;
+    HMENU hm;
+    int cmd;
+    HWND hw_arrow = GetDlgItem(g_hwnd, ID_BTN_UPDATE_MENU);
+
+    if (!hw_arrow)
+        return;
+    GetWindowRect(hw_arrow, &rc);
+    hm = CreatePopupMenu();
+    if (!hm)
+        return;
+    AppendMenuA(hm, MF_STRING | (g_auto_update ? MF_CHECKED : MF_UNCHECKED), IDM_AUTO_UPDATE, "Auto-update");
+    cmd = (int)TrackPopupMenu(hm, TPM_RIGHTALIGN | TPM_TOPALIGN | TPM_RETURNCMD | TPM_LEFTBUTTON,
+                              rc.right, rc.bottom, 0, g_hwnd, NULL);
+    DestroyMenu(hm);
+    if (cmd == IDM_AUTO_UPDATE)
+    {
+        g_auto_update = !g_auto_update;
+        SaveLauncherGameRoot();
+        SetDlgItemTextA(g_hwnd, ID_EDIT_DESC,
+                        g_auto_update
+                            ? "Auto-update enabled: KPX will automatically install updates when available."
+                            : "Auto-update disabled: KPX will notify you when updates are available.");
+        if (g_auto_update && g_upd_available && !g_upd_busy)
+        {
+            g_auto_attempted_ver[0] = 0;
+            StartUpdateInstall(1);
+        }
+    }
+}
+
+static void MaybeEventUpdateCheck (int ignore_cooldown)
+{
+    if (!g_hwnd || g_upd_busy || g_game_running > 0)
+        return;
+    if (!ignore_cooldown && g_have_upd_check_tick &&
+        (DWORD)(GetTickCount() - g_last_upd_check_tick) < KPX_EVENT_CHECK_COOLDOWN_MS)
+        return;
+    StartUpdateCheck(0);
+}
+
+/* Launcher now closes cleanly on "Launch Game" instead of waiting on a background thread. */
+
+static void LaunchGame (void)
+{
+    char prof_full[MAX_PATH], prof_rel[64];
+    char exe[64], args[1280], exe_path[MAX_PATH], cmdline[1600], msg[512];
+    const char *latest_arg = KPX_ParseSemVer(g_latest_ver, NULL, NULL, NULL) ? g_latest_ver : KPX_VERSION_STR;
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+
+    GetDlgItemTextA(g_hwnd, ID_EDIT_GAMEDIR, g_game_root, sizeof(g_game_root));
+    SaveLauncherGameRoot();
+    SyncOptionsFromEdits();
+    {
+        char main_dir[MAX_PATH], pak_path[MAX_PATH];
+        _snprintf(main_dir, sizeof(main_dir), "%s\\main", g_game_root);
+        main_dir[sizeof(main_dir) - 1] = 0;
+        _snprintf(pak_path, sizeof(pak_path), "%s\\main\\pak0.pak", g_game_root);
+        pak_path[sizeof(pak_path) - 1] = 0;
+        if (!DirExists(main_dir) || !FileExists(pak_path))
+        {
+            _snprintf(msg, sizeof(msg),
+                      "Kingpin game files (main\\pak0.pak) were not found in:\n%s\n\n"
+                      "Click 'Browse...' and select your Kingpin install folder (the folder that contains 'main\\pak0.pak'), "
+                      "or extract all files from KPX.zip directly into your Kingpin folder.",
+                      g_game_root);
+            msg[sizeof(msg) - 1] = 0;
+            MessageBoxA(g_hwnd, msg, "Kingpin Launcher", MB_OK | MB_ICONWARNING);
+            return;
+        }
+    }
+    ActiveProfilePath(prof_full, sizeof(prof_full), prof_rel, sizeof(prof_rel), 1);
+
+    if (!KP_ProfileSave(&g_prof, prof_full))
+    {
+        _snprintf(msg, sizeof(msg),
+                  "Could not save active profile:\n%s\n\n"
+                  "Make sure your Game Folder points to a valid Kingpin install and Windows Defender Controlled Folder Access / folder permissions allow writes (avoid running from Desktop, Documents, or Downloads).",
+                  prof_full);
+        msg[sizeof(msg) - 1] = 0;
+        MessageBoxA(g_hwnd, msg, "Kingpin Launcher", MB_OK | MB_ICONERROR);
+        return;
+    }
+    if (g_prof.gamedir[0] && lstrcmpiA(g_prof.gamedir, "main") != 0)
+    {
+        char main_prof_dir[MAX_PATH], main_prof_file[MAX_PATH];
+        _snprintf(main_prof_dir, sizeof(main_prof_dir), "%s\\main\\profiles", g_game_root);
+        main_prof_dir[sizeof(main_prof_dir) - 1] = 0;
+        EnsureDirTree(main_prof_dir);
+        _snprintf(main_prof_file, sizeof(main_prof_file), "%s\\active.cfg", main_prof_dir);
+        main_prof_file[sizeof(main_prof_file) - 1] = 0;
+        KP_ProfileSave(&g_prof, main_prof_file);
+    }
+    g_prof_dirty = 0;
+
+    KP_ProfileBuildArgs(&g_prof, prof_rel, exe, sizeof(exe), args, sizeof(args));
+
+    if (!ResolveTargetExePath(g_prof.target, exe, exe_path, sizeof(exe_path)))
+    {
+        if (g_prof.target == KP_TARGET_CLIENT || g_prof.target == KP_TARGET_LISTEN)
+        {
+            _snprintf(msg, sizeof(msg),
+                      "Could not find kingpin_kpx.exe next to kpx_launcher.exe or in your Game Folder.\n\n"
+                      "Make sure you extracted ALL files from KPX.zip into a folder (do not run kpx_launcher.exe from inside the zip), and check that Windows Defender / antivirus did not quarantine kingpin_kpx.exe.");
+        }
+        else
+        {
+            _snprintf(msg, sizeof(msg), "Executable not found:\n%s\n\nCopy your built binary there or select the correct Game Folder.", exe_path);
+        }
+        msg[sizeof(msg) - 1] = 0;
+        MessageBoxA(g_hwnd, msg, "Kingpin Launcher", MB_OK | MB_ICONWARNING);
+        return;
+    }
+
+    if (g_prof.target == KP_TARGET_CLIENT || g_prof.target == KP_TARGET_LISTEN)
+    {
+        char exe_dir[MAX_PATH], ref_probe[MAX_PATH], *sl;
+        lstrcpynA(exe_dir, exe_path, sizeof(exe_dir));
+        sl = strrchr(exe_dir, '\\');
+        if (sl)
+            *sl = 0;
+        _snprintf(ref_probe, sizeof(ref_probe), "%s\\ref_kpx.dll", exe_dir);
+        ref_probe[sizeof(ref_probe) - 1] = 0;
+        if (!FileExists(ref_probe))
+        {
+            _snprintf(msg, sizeof(msg),
+                      "Missing ref_kpx.dll next to %s.\n\n"
+                      "Extract all files from KPX.zip into the same folder and check that Windows Defender / antivirus did not quarantine ref_kpx.dll.",
+                      exe_path);
+            msg[sizeof(msg) - 1] = 0;
+            MessageBoxA(g_hwnd, msg, "Kingpin Launcher", MB_OK | MB_ICONWARNING);
+            return;
+        }
+    }
+
+    if (g_prof.target == KP_TARGET_KPDED2_KPX || g_prof.target == KP_TARGET_KPDED2_STOCK)
+        _snprintf(cmdline, sizeof(cmdline), "\"%s\" -nocwdcheck %s", exe_path, args);
+    else
+        _snprintf(cmdline, sizeof(cmdline), "\"%s\" %s +set kpx_latest_version \"%s\"", exe_path, args, latest_arg);
+    cmdline[sizeof(cmdline) - 1] = 0;
+
+    memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    memset(&pi, 0, sizeof(pi));
+    if (!CreateProcessA(exe_path, cmdline, NULL, NULL, FALSE, 0, NULL, g_game_root, &si, &pi))
+    {
+        _snprintf(msg, sizeof(msg), "Failed to launch %s (Win32 error %lu).", exe_path, GetLastError());
+        msg[sizeof(msg) - 1] = 0;
+        MessageBoxA(g_hwnd, msg, "Kingpin Launcher", MB_OK | MB_ICONERROR);
+        return;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    if (g_prof.target == KP_TARGET_CLIENT || g_prof.target == KP_TARGET_LISTEN)
+    {
+        /* Close the launcher cleanly once the game launches */
+        PostMessageA(g_hwnd, WM_CLOSE, 0, 0);
+    }
+}
+
+static HWND MakeCtrl (const char *cls, const char *txt, DWORD style, DWORD ex_style,
+                      int x, int y, int w, int h, int id)
+{
+    HWND hw = CreateWindowExA(ex_style, cls, txt, WS_CHILD | WS_VISIBLE | style,
+                              x, y, w, h, g_hwnd, (HMENU)(INT_PTR)id, GetModuleHandle(NULL), NULL);
+    SendMessageA(hw, WM_SETFONT, (WPARAM)g_font, TRUE);
+    return hw;
+}
+
+static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
+{
+    switch (msg)
+    {
+    case WM_CREATE:
+    {
+        HWND cmb, tab_hw;
+        TCITEMA tie;
+        HICON hico;
+        int i;
+        g_hwnd = hwnd;
+        g_font = CreateFontA(-13, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
+        g_font_bold = CreateFontA(-13, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
+        g_font_italic = CreateFontA(-13, 0, 0, 0, FW_NORMAL, TRUE, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
+        g_font_header = CreateFontA(-17, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
+        g_font_byline = CreateFontA(-11, 0, 0, 0, FW_NORMAL, TRUE, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
+        g_font_sub = CreateFontA(-12, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
+        g_font_btn = CreateFontA(-15, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
+        g_font_arrow = CreateFontA(-12, 0, 0, 0, FW_NORMAL, 0, 0, 0, SYMBOL_CHARSET, 0, 0, DEFAULT_QUALITY, 0, "Marlett");
+
+        hico = LoadIconA(GetModuleHandle(NULL), MAKEINTRESOURCEA(IDI_KPX_ICON));
+        if (hico)
+        {
+            SendMessageA(hwnd, WM_SETICON, ICON_BIG, (LPARAM)hico);
+            SendMessageA(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)hico);
+        }
+        g_logo_bmp = (HBITMAP)LoadImageA(GetModuleHandle(NULL), MAKEINTRESOURCEA(IDB_KPX_LOGO), IMAGE_BITMAP, 0, 0, LR_DEFAULTCOLOR);
+        g_brush_panel = CreateSolidBrush(RGB(224, 224, 224));
+
+        /* Header actions (right side of dark gold banner) */
+        MakeCtrl("BUTTON", "Check Updates", BS_PUSHBUTTON | WS_TABSTOP, 0, 654, 19, 130, 26, ID_BTN_UPDATE);
+        SendMessageA(MakeCtrl("BUTTON", "6", BS_PUSHBUTTON | WS_TABSTOP, 0, 784, 19, 20, 26, ID_BTN_UPDATE_MENU),
+                     WM_SETFONT, (WPARAM)g_font_arrow, TRUE);
+        MakeCtrl("BUTTON", "Load Profile...", BS_PUSHBUTTON | WS_TABSTOP, 0, 810, 19, 98, 26, ID_BTN_LOAD_PROF);
+        MakeCtrl("BUTTON", "Save Profile...", BS_PUSHBUTTON | WS_TABSTOP, 0, 914, 19, 98, 26, ID_BTN_SAVE_PROF);
+
+        /* Left column: essentials */
+        MakeCtrl("STATIC", "Mode:", 0, 0, 14, 80, 294, 18, 0);
+        cmb = MakeCtrl("COMBOBOX", "", CBS_DROPDOWNLIST | WS_TABSTOP, 0, 14, 99, 294, 120, ID_CMB_TARGET);
+        SendMessageA(cmb, CB_ADDSTRING, 0, (LPARAM)"Play Game");
+        SendMessageA(cmb, CB_ADDSTRING, 0, (LPARAM)"Host Dedicated Server");
+
+        MakeCtrl("STATIC", "Preset:", 0, 0, 14, 132, 294, 18, 0);
+        cmb = MakeCtrl("COMBOBOX", "", CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_TABSTOP, 0, 14, 151, 294, 180, ID_CMB_PRESET);
+        SendMessageA(cmb, CB_SETDROPPEDWIDTH, 450, 0);
+        SendMessageA(cmb, CB_SETITEMHEIGHT, (WPARAM)-1, 18);
+        SendMessageA(cmb, CB_SETITEMHEIGHT, 0, 20);
+        for (i = 0; i <= KP_PRESET_CUSTOM; i++)
+            SendMessageA(cmb, CB_ADDSTRING, 0, (LPARAM)KP_PresetName((kp_preset_t)i));
+
+        MakeCtrl("STATIC", "Base Mod (Game Rules):", 0, 0, 14, 184, 294, 18, 0);
+        MakeCtrl("COMBOBOX", "", CBS_DROPDOWNLIST | CBS_SORT | WS_TABSTOP, 0, 14, 203, 294, 180, ID_CMB_BASE);
+
+        MakeCtrl("STATIC", "Kingpin Folder:", 0, 0, 14, 236, 294, 18, 0);
+        SendMessageA(MakeCtrl("EDIT", g_game_root, ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 14, 255, 212, 22, ID_EDIT_GAMEDIR),
+                     EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(1, 3));
+        MakeCtrl("BUTTON", "Browse...", BS_PUSHBUTTON | WS_TABSTOP, 0, 232, 254, 76, 24, ID_BTN_BROWSE);
+
+        SendMessageA(MakeCtrl("STATIC", "Match / Server Options", 0, 0, 18, 294, 286, 18, ID_STC_OPT_TITLE),
+                     WM_SETFONT, (WPARAM)g_font_bold, TRUE);
+        MakeCtrl("STATIC", "Map:", 0, 0, 18, 320, 76, 18, ID_STC_OPT_MAP);
+        SendMessageA(MakeCtrl("EDIT", "", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 98, 317, 206, 22, ID_EDIT_MAP),
+                     EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(3, 3));
+        MakeCtrl("STATIC", "Max Players:", SS_LEFTNOWORDWRAP, 0, 18, 350, 78, 18, ID_STC_OPT_MAXC);
+        SendMessageA(MakeCtrl("EDIT", "32", ES_NUMBER | WS_TABSTOP, WS_EX_CLIENTEDGE, 98, 347, 56, 22, ID_EDIT_MAXCLIENTS),
+                     EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(3, 3));
+        MakeCtrl("STATIC", "Port:", 0, 0, 164, 350, 34, 18, ID_STC_OPT_PORT);
+        SendMessageA(MakeCtrl("EDIT", "31510", ES_NUMBER | WS_TABSTOP, WS_EX_CLIENTEDGE, 200, 347, 104, 22, ID_EDIT_PORT),
+                     EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(3, 3));
+        MakeCtrl("STATIC", "Extra Args:", 0, 0, 18, 380, 76, 18, ID_STC_OPT_EXTRA);
+        SendMessageA(MakeCtrl("EDIT", "", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 98, 377, 206, 22, ID_EDIT_EXTRA),
+                     EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(3, 3));
+        MakeCtrl("STATIC", "Leave Map blank to open the main menu. Pick a Map to jump right in or host.", 0, 0, 18, 412, 286, 40, ID_STC_OPT_HINT);
+
+        /* Right column: single tabbed list */
+        tab_hw = MakeCtrl(WC_TABCONTROLA, "", WS_CLIPSIBLINGS | WS_TABSTOP, 0, 324, 80, 688, 382, ID_TAB_LISTS);
+        memset(&tie, 0, sizeof(tie));
+        tie.mask = TCIF_TEXT;
+        tie.pszText = "Mods && Stack";
+        TabCtrl_InsertItem(tab_hw, 0, &tie);
+        tie.pszText = "Features && Settings";
+        TabCtrl_InsertItem(tab_hw, 1, &tie);
+
+        InitPackListView(MakeCtrl(WC_LISTVIEWA, "", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_CLIPSIBLINGS | WS_TABSTOP,
+                                  WS_EX_CLIENTEDGE, 336, 114, 664, 304, ID_LV_PACKS));
+        MakeCtrl("BUTTON", "Move Up", BS_PUSHBUTTON | WS_CLIPSIBLINGS | WS_TABSTOP, 0, 336, 424, 162, 26, ID_BTN_PACK_UP);
+        MakeCtrl("BUTTON", "Move Down", BS_PUSHBUTTON | WS_CLIPSIBLINGS | WS_TABSTOP, 0, 504, 424, 161, 26, ID_BTN_PACK_DOWN);
+        MakeCtrl("BUTTON", "Add Folder", BS_PUSHBUTTON | WS_CLIPSIBLINGS | WS_TABSTOP, 0, 671, 424, 161, 26, ID_BTN_PACK_ADD);
+        MakeCtrl("BUTTON", "Refresh", BS_PUSHBUTTON | WS_CLIPSIBLINGS | WS_TABSTOP, 0, 838, 424, 162, 26, ID_BTN_PACK_REFRESH);
+
+        InitFeatureListView(MakeCtrl(WC_LISTVIEWA, "", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_CLIPSIBLINGS | WS_TABSTOP,
+                                     WS_EX_CLIENTEDGE, 336, 114, 664, 304, ID_LV_FEATURES));
+        MakeCtrl("STATIC", "Numeric server option value (select a timer/numeric row above to edit):",
+                 SS_LEFTNOWORDWRAP | WS_CLIPSIBLINGS, 0, 336, 428, 344, 20, ID_STC_FEAT_VAL);
+        SendMessageA(MakeCtrl("EDIT", "", ES_AUTOHSCROLL | WS_CLIPSIBLINGS | WS_TABSTOP,
+                              WS_EX_CLIENTEDGE, 686, 425, 110, 24, ID_EDIT_FEAT_VAL),
+                     EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(3, 3));
+        MakeCtrl("BUTTON", "Set", BS_PUSHBUTTON | WS_CLIPSIBLINGS | WS_TABSTOP, 0, 804, 424, 92, 26, ID_BTN_FEAT_SET);
+        MakeCtrl("BUTTON", "Default", BS_PUSHBUTTON | WS_CLIPSIBLINGS | WS_TABSTOP, 0, 902, 424, 98, 26, ID_BTN_FEAT_DEFAULT);
+
+        /* Bottom bar: item description, launch command preview, Kingpin Gold action button */
+        SendMessageA(MakeCtrl("EDIT", "Select any mod layer or feature above to inspect what it does and whether it is KPX-compatible.",
+                              ES_MULTILINE | ES_READONLY, WS_EX_CLIENTEDGE, 14, 472, 998, 44, ID_EDIT_DESC),
+                     EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(3, 3));
+        SendMessageA(MakeCtrl("EDIT", "", ES_AUTOHSCROLL | ES_READONLY, WS_EX_CLIENTEDGE, 14, 524, 802, 34, ID_EDIT_PREVIEW),
+                     EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(3, 3));
+        MakeCtrl("BUTTON", "LAUNCH GAME", BS_OWNERDRAW | WS_TABSTOP, 0, 826, 520, 186, 40, ID_BTN_LAUNCH);
+
+        SwitchListTab(0);
+        {
+            LoadStartupProfile();
+            PopulateGameplayBases();
+            ScanPackFolder();
+            RefreshControlsFromProfile();
+            StartUpdateCheck(0);
+        }
+        return 0;
+    }
+
+    case WM_PAINT:
+    {
+        PAINTSTRUCT ps;
+        HDC hdc = BeginPaint(hwnd, &ps);
+        RECT cr, hdr, bar, panel, rt;
+        HBRUSH b_dark = CreateSolidBrush(RGB(20, 18, 16));
+        HBRUSH b_gold = CreateSolidBrush(RGB(221, 161, 62));
+        HBRUSH b_border = CreateSolidBrush(RGB(196, 196, 196));
+        HFONT oldf;
+
+        GetClientRect(hwnd, &cr);
+        hdr.left = 0; hdr.top = 0; hdr.right = cr.right; hdr.bottom = 64;
+        bar.left = 0; bar.top = 64; bar.right = cr.right; bar.bottom = 66;
+        FillRect(hdc, &hdr, b_dark);
+        FillRect(hdc, &bar, b_gold);
+        DeleteObject(b_dark);
+        DeleteObject(b_gold);
+
+        panel.left = 8; panel.top = 286; panel.right = 314; panel.bottom = 462;
+        if (g_brush_panel)
+            FillRect(hdc, &panel, g_brush_panel);
+        FrameRect(hdc, &panel, b_border);
+        DeleteObject(b_border);
+
+        if (g_logo_bmp)
+        {
+            HDC mem = CreateCompatibleDC(hdc);
+            BITMAP bm;
+            HBITMAP oldb = (HBITMAP)SelectObject(mem, g_logo_bmp);
+            GetObjectA(g_logo_bmp, sizeof(bm), &bm);
+            BitBlt(hdc, 12, (64 - bm.bmHeight) / 2, bm.bmWidth, bm.bmHeight, mem, 0, 0, SRCCOPY);
+            SelectObject(mem, oldb);
+            DeleteDC(mem);
+        }
+
+        SetBkMode(hdc, TRANSPARENT);
+        oldf = (HFONT)SelectObject(hdc, g_font_header);
+        SetTextColor(hdc, RGB(239, 223, 154));
+        rt.left = 198; rt.top = 11; rt.right = 620; rt.bottom = 34;
+        DrawTextA(hdc, "KINGPIN KPX LAUNCHER", -1, &rt, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        {
+            SIZE sz_title;
+            GetTextExtentPoint32A(hdc, "KINGPIN KPX LAUNCHER", 20, &sz_title);
+            SelectObject(hdc, g_font_byline);
+            SetTextColor(hdc, RGB(172, 158, 130));
+            rt.left = 198 + sz_title.cx + 8; rt.top = 15; rt.right = 620; rt.bottom = 34;
+            DrawTextA(hdc, "(by Joyeuse)", -1, &rt, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        }
+
+        SelectObject(hdc, g_font_sub);
+        SetTextColor(hdc, RGB(178, 170, 158));
+        rt.left = 198; rt.top = 34; rt.right = 472; rt.bottom = 53;
+        DrawTextA(hdc, "Multi-Mod Stacking & Extended Engine  -  v" KPX_VERSION_STR, -1, &rt,
+                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        SelectObject(hdc, oldf);
+
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+
+    case WM_NOTIFY:
+    {
+        LPNMHDR hdr = (LPNMHDR)lparam;
+        if (!g_updating && hdr->idFrom == ID_LV_FEATURES && hdr->code == LVN_ITEMCHANGED)
+        {
+            LPNMLISTVIEW pnm = (LPNMLISTVIEW)lparam;
+            if (pnm->iItem >= 0 && pnm->iItem < KP_FeatureCount())
+            {
+                if ((pnm->uChanged & LVIF_STATE) && ((pnm->uNewState ^ pnm->uOldState) & LVIS_STATEIMAGEMASK))
+                {
+                    const kp_feature_t *f = KP_FeatureGet(pnm->iItem);
+                    int checked = ((pnm->uNewState & LVIS_STATEIMAGEMASK) >> 12) == 2;
+                    if (KP_FeatureIsNumeric(f))
+                    {
+                        if (!checked)
+                            KP_ProfileResetFeature(&g_prof, pnm->iItem);
+                        else
+                            g_prof.enabled[pnm->iItem] = 1;
+                    }
+                    else
+                    {
+                        g_prof.enabled[pnm->iItem] = checked ? 1 : 0;
+                    }
+                    g_prof_dirty = 1;
+                    KP_ProfileNormalize(&g_prof);
+                    RefreshControlsFromProfile();
+                }
+                if ((pnm->uNewState & LVIS_SELECTED) && !(pnm->uOldState & LVIS_SELECTED))
+                {
+                    const kp_feature_t *f = KP_FeatureGet(pnm->iItem);
+                    char info[512];
+                    _snprintf(info, sizeof(info), "%s (%s) - %s [%s | %s | %s | By: %s]",
+                              f->label, f->cvar, f->description, KP_ApplyLabel(f->apply),
+                              KP_FeatureIsServerOpt(f) ? "Server Option" : "Client Feature",
+                              (f->compat_flags & KP_COMPAT_STOCK_NET) ? "Stock/kpded2 Net Safe" : "KPX Protocol Required",
+                              (f->contributor && f->contributor[0]) ? f->contributor : "-");
+                    info[sizeof(info) - 1] = 0;
+                    SetDlgItemTextA(g_hwnd, ID_EDIT_DESC, info);
+                    UpdateFeatureNumericBar(pnm->iItem);
+                }
+            }
+        }
+        else if (!g_updating && hdr->idFrom == ID_LV_PACKS && hdr->code == LVN_ITEMCHANGED)
+        {
+            LPNMLISTVIEW pnm = (LPNMLISTVIEW)lparam;
+            if (pnm->iItem >= 0 && pnm->iItem < g_prof.num_packs)
+            {
+                if ((pnm->uChanged & LVIF_STATE) && ((pnm->uNewState ^ pnm->uOldState) & LVIS_STATEIMAGEMASK))
+                {
+                    int checked = ((pnm->uNewState & LVIS_STATEIMAGEMASK) >> 12) == 2;
+                    g_prof.pack_enabled[pnm->iItem] = checked ? 1 : 0;
+                    g_prof_dirty = 1;
+                    UpdatePreview();
+                }
+                if ((pnm->uNewState & LVIS_SELECTED) && !(pnm->uOldState & LVIS_SELECTED))
+                {
+                    char info[512], cbuf[128];
+                    const char *name = g_prof.pack_dirs[pnm->iItem];
+                    const char *mtype = ClassifyModLayer(name);
+                    const char *kpx_s = ClassifyModKpx(name);
+                    const char *contrib = ClassifyModContributor(name, cbuf, sizeof(cbuf));
+                    if (contrib && contrib[0] && strcmp(contrib, "-") != 0)
+                        _snprintf(info, sizeof(info), "%s - %s | KPX: %s | By: %s", name, mtype, kpx_s, contrib);
+                    else
+                        _snprintf(info, sizeof(info), "%s - %s | KPX: %s", name, mtype, kpx_s);
+                    info[sizeof(info) - 1] = 0;
+                    SetDlgItemTextA(g_hwnd, ID_EDIT_DESC, info);
+                }
+            }
+        }
+        else if (hdr->idFrom == ID_TAB_LISTS && hdr->code == TCN_SELCHANGE)
+        {
+            int cur = TabCtrl_GetCurSel(hdr->hwndFrom);
+            SwitchListTab((cur == 1) ? 1 : 0);
+        }
+        break;
+    }
+
+    case WM_COMMAND:
+    {
+        int id = LOWORD(wparam);
+        int code = HIWORD(wparam);
+        if (g_updating)
+            break;
+
+        if (id == ID_BTN_BROWSE)
+            BrowseGameDir();
+        else if (id == ID_BTN_PACK_UP)
+            MoveSelectedPack(-1);
+        else if (id == ID_BTN_PACK_DOWN)
+            MoveSelectedPack(1);
+        else if (id == ID_BTN_PACK_ADD)
+            AddCustomPackFolder();
+        else if (id == ID_BTN_PACK_REFRESH)
+        {
+            ScanPackFolder();
+            RefreshControlsFromProfile();
+        }
+        else if (id == ID_BTN_FEAT_SET && code == BN_CLICKED)
+        {
+            HWND lv_f = GetDlgItem(g_hwnd, ID_LV_FEATURES);
+            int sel = ListView_GetNextItem(lv_f, -1, LVNI_SELECTED);
+            const kp_feature_t *f = (sel >= 0 && sel < KP_FeatureCount()) ? KP_FeatureGet(sel) : NULL;
+            if (f && KP_FeatureIsNumeric(f))
+            {
+                char buf[64];
+                GetDlgItemTextA(g_hwnd, ID_EDIT_FEAT_VAL, buf, sizeof(buf));
+                KP_ProfileSetFloat(&g_prof, sel, (float)atof(buf));
+                g_prof_dirty = 1;
+                KP_ProfileNormalize(&g_prof);
+                RefreshControlsFromProfile();
+            }
+        }
+        else if (id == ID_BTN_FEAT_DEFAULT && code == BN_CLICKED)
+        {
+            HWND lv_f = GetDlgItem(g_hwnd, ID_LV_FEATURES);
+            int sel = ListView_GetNextItem(lv_f, -1, LVNI_SELECTED);
+            const kp_feature_t *f = (sel >= 0 && sel < KP_FeatureCount()) ? KP_FeatureGet(sel) : NULL;
+            if (f && KP_FeatureIsNumeric(f))
+            {
+                KP_ProfileResetFeature(&g_prof, sel);
+                g_prof_dirty = 1;
+                KP_ProfileNormalize(&g_prof);
+                RefreshControlsFromProfile();
+            }
+        }
+        else if (id == ID_BTN_UPDATE && code == BN_CLICKED)
+            HandleUpdateButton();
+        else if (id == ID_BTN_UPDATE_MENU && code == BN_CLICKED)
+            ShowUpdateOptionsMenu();
+        else if (id == ID_BTN_LOAD_PROF)
+            LoadProfileDialog();
+        else if (id == ID_BTN_SAVE_PROF)
+            SaveProfileDialog();
+        else if (id == ID_BTN_LAUNCH)
+            LaunchGame();
+        else if (id == ID_CMB_TARGET && code == CBN_SELCHANGE)
+        {
+            int sel = (int)SendDlgItemMessageA(g_hwnd, ID_CMB_TARGET, CB_GETCURSEL, 0, 0);
+            if (sel == 1)
+                g_prof.target = KP_TARGET_KPDED2_KPX;
+            else
+                g_prof.target = (g_prof.map[0]) ? KP_TARGET_LISTEN : KP_TARGET_CLIENT;
+            KP_ProfileNormalize(&g_prof);
+            RefreshControlsFromProfile();
+            ShowBaseKpxStatus();
+            SaveLauncherStateProfile();
+        }
+        else if (id == ID_CMB_PRESET && code == CBN_SELCHANGE)
+        {
+            int sel = (int)SendDlgItemMessageA(g_hwnd, ID_CMB_PRESET, CB_GETCURSEL, 0, 0);
+            if (sel >= 0 && sel < KP_PRESET_CUSTOM)
+            {
+                ApplyPresetPreservingUserFields((kp_preset_t)sel);
+                ShowBaseKpxStatus();
+                SaveLauncherStateProfile();
+            }
+        }
+        else if (id == ID_CMB_BASE && code == CBN_SELCHANGE)
+        {
+            SyncOptionsFromEdits();
+            g_prof_dirty = 1;
+            ShowBaseKpxStatus();
+        }
+        else if ((id == ID_EDIT_MAP || id == ID_EDIT_MAXCLIENTS || id == ID_EDIT_PORT || id == ID_EDIT_EXTRA) &&
+                 code == EN_CHANGE)
+        {
+            SyncOptionsFromEdits();
+            g_prof_dirty = 1;
+        }
+        break;
+    }
+
+    case WM_ACTIVATE:
+        if (LOWORD(wparam) != WA_INACTIVE)
+        {
+            if (g_ignore_initial_activate)
+                g_ignore_initial_activate = 0;
+            else
+                MaybeEventUpdateCheck(0);
+        }
+        break;
+
+    case WM_KPX_GAME_EXITED:
+        if (g_game_running > 0)
+            g_game_running--;
+        if (g_game_running == 0)
+        {
+            if (g_upd_deferred_busy && g_upd_available && g_auto_update && !g_upd_busy)
+            {
+                g_upd_deferred_busy = 0;
+                g_auto_attempted_ver[0] = 0;
+                StartUpdateInstall(1);
+            }
+            else
+            {
+                MaybeEventUpdateCheck(0);
+            }
+        }
+        return 0;
+
+    case WM_KPX_UPDATE_CHECK_DONE:
+    {
+        upd_check_res_t *res = (upd_check_res_t *)lparam;
+        HWND btn = GetDlgItem(g_hwnd, ID_BTN_UPDATE);
+        g_upd_busy = 0;
+        EnableWindow(btn, TRUE);
+        if (res && res->ok && res->not_modified)
+        {
+            if (g_upd_available)
+            {
+                char btxt[64];
+                _snprintf(btxt, sizeof(btxt), "Update to v%s", g_upd_manifest.version);
+                btxt[sizeof(btxt) - 1] = 0;
+                SendMessageA(btn, WM_SETFONT, (WPARAM)g_font_bold, TRUE);
+                SetWindowTextA(btn, btxt);
+                if (g_auto_update && strcmp(g_auto_attempted_ver, g_upd_manifest.version) != 0)
+                    StartUpdateInstall(1);
+            }
+            else
+            {
+                SendMessageA(btn, WM_SETFONT, (WPARAM)g_font, TRUE);
+                SetWindowTextA(btn, "Up to date (v" KPX_VERSION_STR ")");
+            }
+        }
+        else if (res && res->ok)
+        {
+            if (res->etag[0])
+                lstrcpynA(g_upd_etag, res->etag, sizeof(g_upd_etag));
+            g_upd_manifest = res->manifest;
+            g_upd_available = res->has_update;
+            if (KPX_ParseSemVer(res->manifest.version, NULL, NULL, NULL))
+            {
+                lstrcpynA(g_latest_ver, res->manifest.version, sizeof(g_latest_ver));
+                SaveLauncherGameRoot();
+            }
+            if (res->has_update)
+            {
+                char btxt[64], dtxt[640];
+                _snprintf(btxt, sizeof(btxt), "Update to v%s", res->manifest.version);
+                btxt[sizeof(btxt) - 1] = 0;
+                SendMessageA(btn, WM_SETFONT, (WPARAM)g_font_bold, TRUE);
+                SetWindowTextA(btn, btxt);
+                _snprintf(dtxt, sizeof(dtxt),
+                          "Update available: KPX v%s%s%s (%s)",
+                          res->manifest.version,
+                          res->manifest.notes[0] ? " - " : "",
+                          res->manifest.notes,
+                          g_auto_update ? "Auto-updating..." : "Click 'Update to v...' above to install.");
+                dtxt[sizeof(dtxt) - 1] = 0;
+                SetDlgItemTextA(g_hwnd, ID_EDIT_DESC, dtxt);
+                if (g_auto_update && strcmp(g_auto_attempted_ver, res->manifest.version) != 0)
+                    StartUpdateInstall(1);
+            }
+            else
+            {
+                g_upd_deferred_busy = 0;
+                SendMessageA(btn, WM_SETFONT, (WPARAM)g_font, TRUE);
+                SetWindowTextA(btn, "Up to date (v" KPX_VERSION_STR ")");
+                if (g_upd_manual_check)
+                    SetDlgItemTextA(g_hwnd, ID_EDIT_DESC, "You are running the latest KPX release (v" KPX_VERSION_STR ").");
+            }
+        }
+        else
+        {
+            if (g_upd_manual_check || !g_upd_available)
+            {
+                g_upd_available = 0;
+                SendMessageA(btn, WM_SETFONT, (WPARAM)g_font, TRUE);
+                SetWindowTextA(btn, "Check Updates");
+            }
+            else
+            {
+                char btxt[64];
+                _snprintf(btxt, sizeof(btxt), "Update to v%s", g_upd_manifest.version);
+                btxt[sizeof(btxt) - 1] = 0;
+                SendMessageA(btn, WM_SETFONT, (WPARAM)g_font_bold, TRUE);
+                SetWindowTextA(btn, btxt);
+            }
+            if (g_upd_manual_check)
+            {
+                char msg[320];
+                _snprintf(msg, sizeof(msg), "Could not check for updates: %s",
+                          (res && res->err[0]) ? res->err : "Unknown error");
+                msg[sizeof(msg) - 1] = 0;
+                SetDlgItemTextA(g_hwnd, ID_EDIT_DESC, msg);
+            }
+        }
+        g_upd_manual_check = 0;
+        free(res);
+        return 0;
+    }
+
+    case WM_KPX_UPDATE_PROGRESS:
+    {
+        char *txt = (char *)lparam;
+        if (txt)
+        {
+            SetDlgItemTextA(g_hwnd, ID_EDIT_DESC, txt);
+            free(txt);
+        }
+        return 0;
+    }
+
+    case WM_KPX_UPDATE_DONE:
+    {
+        upd_apply_res_t *res = (upd_apply_res_t *)lparam;
+        int was_auto = g_upd_auto_mode;
+        g_upd_busy = 0;
+        g_upd_auto_mode = 0;
+        EnableWindow(GetDlgItem(g_hwnd, ID_BTN_LAUNCH), TRUE);
+        EnableWindow(GetDlgItem(g_hwnd, ID_BTN_UPDATE), TRUE);
+        EnableWindow(GetDlgItem(g_hwnd, ID_BTN_UPDATE_MENU), TRUE);
+        if (res && res->ok)
+        {
+            char msg[256], self_exe[MAX_PATH];
+            STARTUPINFOA si;
+            PROCESS_INFORMATION pi;
+
+            if (!was_auto)
+            {
+                _snprintf(msg, sizeof(msg), "KPX has been updated to v%s!\nThe launcher will now restart.", res->version);
+                msg[sizeof(msg) - 1] = 0;
+                MessageBoxA(g_hwnd, msg, "Kingpin KPX Update", MB_OK | MB_ICONINFORMATION);
+            }
+
+            if (g_prof_dirty)
+            {
+                SyncOptionsFromEdits();
+                SaveLauncherStateProfile();
+            }
+
+            GetModuleFileNameA(NULL, self_exe, sizeof(self_exe));
+            self_exe[sizeof(self_exe) - 1] = 0;
+            memset(&si, 0, sizeof(si));
+            si.cb = sizeof(si);
+            memset(&pi, 0, sizeof(pi));
+            if (CreateProcessA(self_exe, NULL, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi))
+            {
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+            }
+            free(res);
+            PostQuitMessage(0);
+            return 0;
+        }
+        else
+        {
+            char msg[320];
+            _snprintf(msg, sizeof(msg), "Update failed: %s", (res && res->err[0]) ? res->err : "Unknown error");
+            msg[sizeof(msg) - 1] = 0;
+            SetDlgItemTextA(g_hwnd, ID_EDIT_DESC, msg);
+            if (!was_auto)
+                MessageBoxA(g_hwnd, msg, "Kingpin KPX Update", MB_OK | MB_ICONERROR);
+            SetDlgItemTextA(g_hwnd, ID_BTN_UPDATE, g_upd_available ? "Retry Update" : "Check Updates");
+            free(res);
+        }
+        return 0;
+    }
+
+    case WM_DRAWITEM:
+    {
+        LPDRAWITEMSTRUCT dis = (LPDRAWITEMSTRUCT)lparam;
+        if (dis->CtlID == ID_BTN_LAUNCH)
+        {
+            char caption[64];
+            HDC hdc = dis->hDC;
+            RECT rc = dis->rcItem, hi, lo, r_focus;
+            int pressed = (dis->itemState & ODS_SELECTED) != 0;
+            int focused = (dis->itemState & ODS_FOCUS) != 0;
+            HBRUSH b_edge = CreateSolidBrush(RGB(122, 81, 16));
+            HBRUSH b_fill = CreateSolidBrush(pressed ? RGB(181, 124, 34) : RGB(221, 161, 62));
+            HBRUSH b_hi = CreateSolidBrush(pressed ? RGB(160, 108, 28) : RGB(239, 223, 154));
+            HBRUSH b_lo = CreateSolidBrush(RGB(150, 102, 24));
+            HFONT oldf;
+
+            FillRect(hdc, &rc, b_edge);
+            InflateRect(&rc, -1, -1);
+            FillRect(hdc, &rc, b_fill);
+
+            hi = rc; hi.bottom = hi.top + 2;
+            FillRect(hdc, &hi, b_hi);
+            lo = rc; lo.top = lo.bottom - 1;
+            FillRect(hdc, &lo, b_lo);
+
+            DeleteObject(b_edge);
+            DeleteObject(b_fill);
+            DeleteObject(b_hi);
+            DeleteObject(b_lo);
+
+            caption[0] = 0;
+            GetWindowTextA(dis->hwndItem, caption, sizeof(caption));
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, RGB(24, 20, 14));
+            oldf = (HFONT)SelectObject(hdc, g_font_btn);
+            if (pressed)
+                OffsetRect(&rc, 1, 1);
+            DrawTextA(hdc, caption, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            SelectObject(hdc, oldf);
+
+            if (focused && !(dis->itemState & ODS_NOFOCUSRECT))
+            {
+                r_focus = dis->rcItem;
+                InflateRect(&r_focus, -4, -4);
+                DrawFocusRect(hdc, &r_focus);
+            }
+            return TRUE;
+        }
+        if (dis->CtlID == ID_CMB_PRESET && dis->itemID != (UINT)-1)
+        {
+            char text[256], title[128], desc[160];
+            const char *p;
+            HDC hdc = dis->hDC;
+            RECT rc = dis->rcItem, r_title, r_desc;
+            int sel = (dis->itemState & ODS_SELECTED) != 0;
+            HBRUSH br = GetSysColorBrush(sel ? COLOR_HIGHLIGHT : COLOR_WINDOW);
+            HFONT oldf;
+            SIZE sz;
+            int desc_x;
+
+            text[0] = 0;
+            SendMessageA(dis->hwndItem, CB_GETLBTEXT, (WPARAM)dis->itemID, (LPARAM)text);
+            text[sizeof(text) - 1] = 0;
+
+            desc[0] = 0;
+            p = strstr(text, " (");
+            if (p)
+            {
+                size_t tlen = (size_t)(p - text);
+                if (tlen >= sizeof(title)) tlen = sizeof(title) - 1;
+                memcpy(title, text, tlen);
+                title[tlen] = 0;
+                lstrcpynA(desc, p + 2, sizeof(desc));
+                tlen = strlen(desc);
+                if (tlen > 0 && desc[tlen - 1] == ')')
+                    desc[tlen - 1] = 0;
+            }
+            else
+            {
+                lstrcpynA(title, text, sizeof(title));
+            }
+
+            FillRect(hdc, &rc, br);
+            SetBkMode(hdc, TRANSPARENT);
+
+            oldf = (HFONT)SelectObject(hdc, g_font);
+            GetTextExtentPoint32A(hdc, "Vanilla 1.21", 12, &sz);
+            {
+                int pad = (dis->itemState & ODS_COMBOBOXEDIT) ? 1 : 5;
+                desc_x = rc.left + pad + sz.cx + 18;
+
+                r_title = rc;
+                r_title.left += pad;
+                r_title.right = desc[0] ? (desc_x - 6) : (rc.right - 4);
+            }
+            SetTextColor(hdc, GetSysColor(sel ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT));
+            DrawTextA(hdc, title, -1, &r_title, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+            if (desc[0])
+            {
+                SelectObject(hdc, g_font_italic);
+                SetTextColor(hdc, sel ? RGB(215, 228, 245) : RGB(115, 115, 115));
+                r_desc = rc;
+                r_desc.left = desc_x;
+                r_desc.right -= 4;
+                DrawTextA(hdc, desc, -1, &r_desc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            }
+
+            SelectObject(hdc, oldf);
+            if ((dis->itemState & ODS_FOCUS) && !(dis->itemState & ODS_NOFOCUSRECT))
+                DrawFocusRect(hdc, &rc);
+            return TRUE;
+        }
+        break;
+    }
+
+    case WM_CTLCOLORSTATIC:
+    {
+        int cid = GetDlgCtrlID((HWND)lparam);
+        if (cid >= ID_STC_OPT_TITLE && cid <= ID_STC_OPT_HINT && g_brush_panel)
+        {
+            SetBkColor((HDC)wparam, RGB(224, 224, 224));
+            SetTextColor((HDC)wparam, (cid == ID_STC_OPT_HINT) ? RGB(80, 80, 80) : GetSysColor(COLOR_WINDOWTEXT));
+            return (LRESULT)g_brush_panel;
+        }
+        break;
+    }
+
+    case WM_CLOSE:
+        if (g_prof_dirty)
+        {
+            SyncOptionsFromEdits();
+            SaveLauncherStateProfile();
+        }
+        DestroyWindow(hwnd);
+        return 0;
+
+    case WM_DESTROY:
+        g_hwnd = NULL;
+        if (g_font) DeleteObject(g_font);
+        if (g_font_bold) DeleteObject(g_font_bold);
+        if (g_font_italic) DeleteObject(g_font_italic);
+        if (g_font_header) DeleteObject(g_font_header);
+        if (g_font_byline) DeleteObject(g_font_byline);
+        if (g_font_sub) DeleteObject(g_font_sub);
+        if (g_font_btn) DeleteObject(g_font_btn);
+        if (g_font_arrow) DeleteObject(g_font_arrow);
+        if (g_logo_bmp) DeleteObject(g_logo_bmp);
+        if (g_brush_panel) DeleteObject(g_brush_panel);
+        PostQuitMessage(0);
+        return 0;
+    }
+
+    return DefWindowProcA(hwnd, msg, wparam, lparam);
+}
+
+int WINAPI WinMain (HINSTANCE hinst, HINSTANCE hprev, LPSTR cmdline, int show)
+{
+    INITCOMMONCONTROLSEX icc;
+    WNDCLASSA wc;
+    MSG msg;
+    char self_exe[MAX_PATH];
+
+    (void)hprev;
+    (void)cmdline;
+
+    GetModuleFileNameA(NULL, self_exe, sizeof(self_exe));
+    self_exe[sizeof(self_exe) - 1] = 0;
+    KPX_CleanupOldLauncher(self_exe);
+
+    DetectInitialGameRoot();
+
+    icc.dwSize = sizeof(icc);
+    icc.dwICC = ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES | ICC_TAB_CLASSES;
+    InitCommonControlsEx(&icc);
+    CoInitialize(NULL);
+
+    memset(&wc, 0, sizeof(wc));
+    wc.lpfnWndProc = LauncherWndProc;
+    wc.hInstance = hinst;
+    wc.hIcon = LoadIconA(hinst, MAKEINTRESOURCEA(IDI_KPX_ICON));
+    wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+    wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+    wc.lpszClassName = "KPLauncherWnd";
+    RegisterClassA(&wc);
+
+    CreateWindowExA(0, "KPLauncherWnd", "Kingpin KPX Launcher",
+                    WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE,
+                    CW_USEDEFAULT, CW_USEDEFAULT, 1036, 610,
+                    NULL, NULL, hinst, NULL);
+
+    while (GetMessageA(&msg, NULL, 0, 0) > 0)
+    {
+        if (!IsDialogMessageA(g_hwnd, &msg))
+        {
+            TranslateMessage(&msg);
+            DispatchMessageA(&msg);
+        }
+    }
+
+    CoUninitialize();
+    return (int)msg.wParam;
+}

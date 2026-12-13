@@ -1,0 +1,141 @@
+/*
+Copyright (C) 2026 The KPX contributors
+
+This program is free software; you can redistribute it and/or
+modify it under the terms of the GNU General Public License
+as published by the Free Software Foundation; either version 2
+of the License, or (at your option) any later version.
+*/
+/*
+ * cl_hudcore.h: Pure, engine-independent math and logic for:
+ *   1. Smooth flashlight target matching & exponential smoothing
+ *   2. Hurt direction indicator world-yaw extraction & edge gradient weights
+ *   3. Player-relevant kill notification classification & 3-second top-pinning
+ */
+#ifndef CL_HUDCORE_H
+#define CL_HUDCORE_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ---- 1. Smooth Flashlight ---- */
+
+typedef struct
+{
+	int		time_ms;
+	float	origin[3];
+	float	forward[3];
+} cl_fl_pose_t;
+
+/* Perpendicular distance from pt to forward ray (ray_org, ray_fwd).
+   Writes projection distance along ray to *out_along if non-NULL. */
+float CL_FL_RayPointDist (const float ray_org[3], const float ray_fwd[3], const float pt[3], float *out_along);
+
+/* Returns 1 if server EF_FLASHLIGHT spot belongs to the local player, else 0. */
+int CL_FL_MatchLocalSpot (const cl_fl_pose_t *hist, int hist_count, int now_ms, int max_age_ms,
+	const float live_hit[3], int has_live_hit, const float spot[3],
+	float best_other_dist, int was_local_active);
+
+/* Exponentially smooths smooth_pos toward target_pos; snaps if farther than snap_dist. */
+void CL_FL_SmoothStep (float smooth_pos[3], const float target_pos[3], float dt_sec, float tau_sec, float snap_dist);
+
+/* ---- 2. Hurt Direction Indicator ---- */
+
+/* Wraps angle in degrees to (-180, +180]. */
+float CL_Hurt_NormAngle180 (float deg);
+
+/* Extracts world-space attack yaw from Kingpin's damage kick
+   (d_roll > 0 = attacker right, d_pitch < 0 = attacker front).
+   Returns 1 on success, 0 if kick is too small to determine direction. */
+int CL_Hurt_YawFromKickDelta (float view_yaw, float d_pitch, float d_roll, float *out_attack_yaw);
+
+/* Extracts world-space attack yaw from raw player_state_t.kick_angles after
+   subtracting Kingpin's run_pitch/run_roll movement tilt and rejecting walking bob
+   and local weapon recoil. Returns 1 on success, 0 if kick is noise/absent. */
+int CL_Hurt_YawFromKickClean (float view_yaw, float kick_pitch, float kick_roll,
+	const float vel[3], int recently_fired, float *out_attack_yaw);
+
+/* Scores a world-space shooter/attacker candidate (muzzle flash, attack sound,
+   flamethrower, or nearby hostile) relative to the victim.
+   Returns > 0.0f if valid (higher = better match) and writes world attack yaw to *out_yaw.
+   Returns <= 0.0f if candidate should be rejected (occluded, out of range, facing away). */
+float CL_Hurt_ScoreShooter (const float victim_org[3], const float shooter_org[3],
+	const float shooter_fwd[3], int has_fwd, int los_clear, int same_frame, int age_ms,
+	int is_melee, int is_projectile, int has_blood_yaw, float blood_yaw, float *out_yaw);
+
+/* Extracts world-space attack yaw pointing from victim_org toward source_org.
+   Returns 1 on success, 0 if points coincide horizontally. */
+int CL_Hurt_YawFromWorldPoints (const float victim_org[3], const float source_org[3], float *out_attack_yaw);
+
+/* Computes relative screen angle in (-180, +180]:
+   0 = front (top), +90 = right, -90 = left, +/-180 = behind (bottom). */
+float CL_Hurt_RelativeAngle (float view_yaw, float attack_yaw);
+
+/* Directional edge gradient weight in [0, 1] at a normalized screen border point
+   (sample_x in [-1, 1] left..right, sample_y in [-1, 1] top..bottom). */
+float CL_Hurt_EdgeWeight (float rel_deg, float sample_x, float sample_y);
+
+/* Fade envelope alpha in [0, 1] for an indicator of age_ms out of duration_ms. */
+float CL_Hurt_FadeAlpha (int age_ms, int duration_ms, float peak_intensity);
+
+/* ---- 3. Player-Relevant Kill Notifications, Killer Stats & Server Feed ---- */
+
+#define CL_NOTIFY_NORMAL		0
+#define CL_NOTIFY_KILLER		1	/* local player scored the kill (yellow pill, dark text) */
+#define CL_NOTIFY_VICTIM		2	/* local player was killed (pink pill, dark text) */
+#define CL_NOTIFY_SERVER		3	/* non-death server message (routed to feed above chat) */
+#define CL_NOTIFY_SUPPRESSED	4	/* folded inline into a death line (console scrollback only) */
+
+#define CL_NOTIFY_PIN_MIN_MS	3000
+
+#define CL_ARMOR_NONE			0
+#define CL_ARMOR_LIGHT			1
+#define CL_ARMOR_HEAVY			2
+
+typedef struct
+{
+	char	killer_name[64];
+	int		has_health;
+	int		health;
+	int		head_type;		/* CL_ARMOR_NONE / LIGHT (LH) / HEAVY (HH) */
+	int		head_val;
+	int		body_type;		/* CL_ARMOR_NONE / LIGHT (LB) / HEAVY (HB) */
+	int		body_val;
+	int		legs_type;		/* CL_ARMOR_NONE / LIGHT (LL) / HEAVY (HL) */
+	int		legs_val;
+} cl_kill_stats_t;
+
+/* Parses a killer health and/or armor status line from MonkeyMod or KPX servers:
+   - "<killer> had <N> health"
+   - "<killer> had + <N>  LH <h>  HB <b>  HL <l>" (any subset)
+   - "<killer> had LH <h>  LB <b>  LL <l>" (armor only)
+   Returns 1 if valid (at least health or one positive armor piece), else 0. */
+int CL_ParseKillerStats (const char *msg, cl_kill_stats_t *out);
+
+/* Returns 1 if a server LA_GAME print is a death/obituary message belonging in the
+   upper-left kill feed, or 0 if it is a non-death server message for the feed above chat. */
+int CL_IsDeathMessage (const char *msg, int is_print_medium);
+
+/* Classifies a PRINT_MEDIUM obituary line against the local player's name.
+   Returns CL_NOTIFY_KILLER, CL_NOTIFY_VICTIM, or CL_NOTIFY_NORMAL. */
+int CL_ObitClassify (const char *msg, const char *player_name);
+
+typedef struct
+{
+	int		line_id;
+	int		age_ms;
+	int		kind;		/* CL_NOTIFY_NORMAL / KILLER / VICTIM */
+} cl_notify_cand_t;
+
+/* Selects up to max_visible lines (chronological order) from chronological candidates,
+   pinning player-relevant lines (kind != 0) at the top until age_ms >= pin_min_ms and
+   extending their lifetime to highlight_life_ms. Returns count written to out_ids. */
+int CL_NotifySelectLines (const cl_notify_cand_t *cands, int count, int max_visible,
+	int normal_life_ms, int highlight_life_ms, int pin_min_ms, int *out_ids);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* CL_HUDCORE_H */

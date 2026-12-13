@@ -1,0 +1,371 @@
+{
+  "schema_version": 1,
+  "retail": {
+    "path": "ref bin/kingpin/main/gamex86.dll",
+    "bytes": 1355821,
+    "sha256": "6810369b76d7b5d91d80899f09f2ced1ef226d06c6cfc420a2d5215bc27bb383"
+  },
+  "evidence": "evidence/retail-gib-sources-20261119.json",
+  "reason": "Original F_FUNCTION stores may serialize these callbacks. Link their maintained SDK C for the retail save interface; do not spawn dormant entities or admit unproved pointer translations.",
+  "limits": "Source availability and linked addresses only. Retail-to-source semantic identity and saved-target admission remain separate evidence requirements.",
+  "callbacks": [
+    {
+      "symbol": "_misc_cp_afraid_think",
+      "owner": "ep_crystalpalace.obj",
+      "retail_rva": "0x19f57",
+      "link_root": "_misc_cp_afraid_think",
+      "stores": [
+        {
+          "store_rva": "0x19f0d",
+          "operand_rva": "0x19f13",
+          "field": "think",
+          "field_offset": "0x4b4",
+          "kind": 9,
+          "sib_addressing": false,
+          "target_rva": "0x19f57",
+          "linear_decode_agrees": true,
+          "owners": [],
+          "mapped_target": null,
+          "disposition": "unmapped_target_candidate"
+        }
+      ]
+    },
+    {
+      "symbol": "_rosie_think",
+      "owner": "G_MISC.obj",
+      "retail_rva": "0x750cd",
+      "link_root": "_rosie_think",
+      "stores": [
+        {
+          "store_rva": "0x75285",
+          "operand_rva": "0x7528b",
+          "field": "think",
+          "field_offset": "0x4b4",
+          "kind": 9,
+          "sib_addressing": false,
+          "target_rva": "0x750cd",
+          "linear_decode_agrees": true,
+          "owners": [],
+          "mapped_target": null,
+          "disposition": "unmapped_target_candidate"
+        }
+      ]
+    },
+    {
+      "symbol": "_bfg_explode",
+      "owner": "G_WEAPON.obj",
+      "retail_rva": "0x8be26",
+      "link_root": "_bfg_explode",
+      "stores": [
+        {
+          "store_rva": "0x8c1ea",
+          "operand_rva": "0x8c1f0",
+          "field": "think",
+          "field_offset": "0x4b4",
+          "kind": 9,
+          "sib_addressing": false,
+          "target_rva": "0x8be26",
+          "linear_decode_agrees": true,
+          "owners": [],
+          "mapped_target": null,
+          "disposition": "unmapped_target_candidate"
+        }
+      ]
+    },
+    {
+      "symbol": "_bfg_touch",
+      "owner": "G_WEAPON.obj",
+      "retail_rva": "0x8c04d",
+      "link_root": "_bfg_touch",
+      "stores": [
+        {
+          "store_rva": "0x8c675",
+          "operand_rva": "0x8c67b",
+          "field": "touch",
+          "field_offset": "0x4bc",
+          "kind": 9,
+          "sib_addressing": false,
+          "target_rva": "0x8c04d",
+          "linear_decode_agrees": true,
+          "owners": [],
+          "mapped_target": null,
+          "disposition": "unmapped_target_candidate"
+        }
+      ]
+    },
+    {
+      "symbol": "_bfg_think",
+      "owner": "G_WEAPON.obj",
+      "retail_rva": "0x8c24f",
+      "link_root": "_bfg_think",
+      "stores": [
+        {
+          "store_rva": "0x8c6e6",
+          "operand_rva": "0x8c6ec",
+          "field": "think",
+          "field_offset": "0x4b4",
+          "kind": 9,
+          "sib_addressing": false,
+          "target_rva": "0x8c24f",
+          "linear_decode_agrees": true,
+          "owners": [],
+          "mapped_target": null,
+          "disposition": "unmapped_target_candidate"
+        }
+      ]
+    },
+    {
+      "symbol": "_Trap_Think",
+      "owner": "G_WEAPON.obj",
+      "retail_rva": "0x8d1e6",
+      "link_root": "_fire_trap",
+      "stores": [
+        {
+          "store_rva": "0x8d13d",
+          "operand_rva": "0x8d143",
+          "field": "think",
+          "field_offset": "0x4b4",
+          "kind": 9,
+          "sib_addressing": false,
+          "target_rva": "0x8d1e6",
+          "linear_decode_agrees": true,
+          "owners": [],
+          "mapped_target": null,
+          "disposition": "unmapped_target_candidate"
+        }
+      ]
+    },
+    {
+      "symbol": "_plasma_touch",
+      "owner": "G_WEAPON.obj",
+      "retail_rva": "0x8cc43",
+      "link_root": "_plasma_touch",
+      "stores": [
+        {
+          "store_rva": "0x8cea2",
+          "operand_rva": "0x8cea8",
+          "field": "touch",
+          "field_offset": "0x4bc",
+          "kind": 9,
+          "sib_addressing": false,
+          "target_rva": "0x8cc43",
+          "linear_decode_agrees": true,
+          "owners": [],
+          "mapped_target": null,
+          "disposition": "unmapped_target_candidate"
+        }
+      ]
+    },
+    {
+      "symbol": "_misc_barry_cube_mdx_think",
+      "owner": "G_MISC.obj",
+      "retail_rva": "0x75e5e",
+      "link_root": "_misc_barry_cube_mdx_think",
+      "stores": [
+        {
+          "store_rva": "0x75f34",
+          "operand_rva": "0x75f3a",
+          "field": "think",
+          "field_offset": "0x4b4",
+          "kind": 9,
+          "sib_addressing": false,
+          "target_rva": "0x75e5e",
+          "linear_decode_agrees": true,
+          "owners": [],
+          "mapped_target": null,
+          "disposition": "unmapped_target_candidate"
+        }
+      ]
+    },
+    {
+      "symbol": "_heat_think",
+      "owner": "G_WEAPON.obj",
+      "retail_rva": "0x8c892",
+      "link_root": "_heat_think",
+      "stores": [
+        {
+          "store_rva": "0x8cbdd",
+          "operand_rva": "0x8cbe3",
+          "field": "think",
+          "field_offset": "0x4b4",
+          "kind": 9,
+          "sib_addressing": false,
+          "target_rva": "0x8c892",
+          "linear_decode_agrees": true,
+          "owners": [],
+          "mapped_target": null,
+          "disposition": "unmapped_target_candidate"
+        }
+      ]
+    },
+    {
+      "symbol": "_M_FliesOff",
+      "link_root": "_M_FlyCheck",
+      "dependency_path": [
+        "_M_FlyCheck",
+        "_M_FliesOn",
+        "_M_FliesOff"
+      ],
+      "owner": "G_CAST.obj",
+      "retail_rva": "0x3707f",
+      "stores": [
+        {
+          "store_rva": "0x3705e",
+          "operand_rva": "0x37064",
+          "field": "think",
+          "field_offset": "0x4b4",
+          "kind": 9,
+          "sib_addressing": false,
+          "target_rva": "0x3707f",
+          "linear_decode_agrees": true,
+          "owners": [],
+          "mapped_target": null,
+          "disposition": "unmapped_target_candidate"
+        }
+      ]
+    },
+    {
+      "symbol": "_M_FliesOn",
+      "link_root": "_M_FlyCheck",
+      "dependency_path": [
+        "_M_FlyCheck",
+        "_M_FliesOn"
+      ],
+      "owner": "G_CAST.obj",
+      "retail_rva": "0x37027",
+      "stores": [
+        {
+          "store_rva": "0x36fe2",
+          "operand_rva": "0x36fe8",
+          "field": "think",
+          "field_offset": "0x4b4",
+          "kind": 9,
+          "sib_addressing": false,
+          "target_rva": "0x37027",
+          "linear_decode_agrees": true,
+          "owners": [],
+          "mapped_target": null,
+          "disposition": "unmapped_target_candidate"
+        }
+      ]
+    },
+    {
+      "symbol": "_flying_cast_start_go",
+      "link_root": "_flying_cast_start_go",
+      "owner": "G_CAST.obj",
+      "retail_rva": "0x393b5",
+      "stores": [
+        {
+          "store_rva": "0x39479",
+          "operand_rva": "0x3947f",
+          "field": "think",
+          "field_offset": "0x4b4",
+          "kind": 9,
+          "sib_addressing": false,
+          "target_rva": "0x393b5",
+          "linear_decode_agrees": true,
+          "owners": [],
+          "mapped_target": null,
+          "disposition": "unmapped_target_candidate"
+        }
+      ]
+    },
+    {
+      "symbol": "_swimming_cast_start_go",
+      "link_root": "_swimming_cast_start_go",
+      "owner": "G_CAST.obj",
+      "retail_rva": "0x39491",
+      "stores": [
+        {
+          "store_rva": "0x39509",
+          "operand_rva": "0x3950f",
+          "field": "think",
+          "field_offset": "0x4b4",
+          "kind": 9,
+          "sib_addressing": false,
+          "target_rva": "0x39491",
+          "linear_decode_agrees": true,
+          "owners": [],
+          "mapped_target": null,
+          "disposition": "unmapped_target_candidate"
+        }
+      ]
+    },
+    {
+      "symbol": "_Pull_Alarm_Ring",
+      "link_root": "_Pull_Alarm_Ring",
+      "owner": "ep_skidrow.obj",
+      "retail_rva": "0x24e2f",
+      "stores": [
+        {
+          "store_rva": "0x24f9f",
+          "operand_rva": "0x24fa5",
+          "field": "think",
+          "field_offset": "0x4b4",
+          "kind": 9,
+          "sib_addressing": false,
+          "target_rva": "0x24e2f",
+          "linear_decode_agrees": true,
+          "owners": [],
+          "mapped_target": null,
+          "disposition": "unmapped_target_candidate"
+        }
+      ]
+    },
+    {
+      "symbol": "_gib_touch",
+      "owner": "G_MISC.obj",
+      "retail_rva": "0x6f495",
+      "link_root": "_gib_touch",
+      "stores": [
+        {
+          "store_rva": "0x6f6b0",
+          "operand_rva": "0x6f6b6",
+          "field": "touch",
+          "field_offset": "0x4bc",
+          "kind": 9,
+          "sib_addressing": false,
+          "target_rva": "0x6f495",
+          "linear_decode_agrees": true,
+          "owners": [],
+          "mapped_target": null,
+          "disposition": "unmapped_target_candidate"
+        },
+        {
+          "store_rva": "0x6f8e3",
+          "operand_rva": "0x6f8e9",
+          "field": "touch",
+          "field_offset": "0x4bc",
+          "kind": 9,
+          "sib_addressing": false,
+          "target_rva": "0x6f495",
+          "linear_decode_agrees": true,
+          "owners": [],
+          "mapped_target": null,
+          "disposition": "unmapped_target_candidate"
+        }
+      ]
+    },
+    {
+      "symbol": "_gib_think",
+      "owner": "G_MISC.obj",
+      "retail_rva": "0x6f41a",
+      "link_root": "_gib_think",
+      "stores": [
+        {
+          "store_rva": "0x6f516",
+          "operand_rva": "0x6f51c",
+          "field": "think",
+          "field_offset": "0x4b4",
+          "kind": 9,
+          "sib_addressing": false,
+          "target_rva": "0x6f41a",
+          "linear_decode_agrees": true,
+          "owners": [],
+          "mapped_target": null,
+          "disposition": "unmapped_target_candidate"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="560" viewBox="0 0 760 560" font-family="Segoe UI, Arial, sans-serif">
+<rect width="100%" height="100%" fill="#fbfaf6"/>
+<line x1="100.0" y1="60.0" x2="100.0" y2="550.0" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="156.0" y1="60.0" x2="156.0" y2="550.0" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="212.0" y1="60.0" x2="212.0" y2="550.0" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="268.0" y1="60.0" x2="268.0" y2="550.0" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="324.0" y1="60.0" x2="324.0" y2="550.0" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="380.0" y1="60.0" x2="380.0" y2="550.0" stroke="#e6e2d8" stroke-width="1.5"/>
+<line x1="436.0" y1="60.0" x2="436.0" y2="550.0" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="492.0" y1="60.0" x2="492.0" y2="550.0" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="548.0" y1="60.0" x2="548.0" y2="550.0" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="604.0" y1="60.0" x2="604.0" y2="550.0" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="100.0" y1="529.0" x2="660.0" y2="529.0" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="100.0" y1="473.0" x2="660.0" y2="473.0" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="100.0" y1="417.0" x2="660.0" y2="417.0" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="100.0" y1="361.0" x2="660.0" y2="361.0" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="100.0" y1="305.0" x2="660.0" y2="305.0" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="100.0" y1="249.0" x2="660.0" y2="249.0" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="100.0" y1="193.0" x2="660.0" y2="193.0" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="100.0" y1="137.0" x2="660.0" y2="137.0" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="100.0" y1="81.0" x2="660.0" y2="81.0" stroke="#e6e2d8" stroke-width="0.6"/>
+<line x1="100.0" y1="473.0" x2="660.0" y2="473.0" stroke="#777" stroke-width="2"/>
+<rect x="324.0" y="221.0" width="112.0" height="252.0" fill="#888" fill-opacity="0.28" stroke="#555" stroke-width="1"/>
+<line x1="324.0" y1="249.0" x2="436.0" y2="249.0" stroke="#333" stroke-width="1.5"/><text x="439.0" y="253.0" font-size="11" fill="#333">eye 64</text>
+<line x1="100.0" y1="60.0" x2="660.0" y2="60.0" stroke="#a23" stroke-width="1" stroke-dasharray="2,4"/><text x="103.0" y="57.0" font-size="11" fill="#a23">reach 72 + jump 46 = 118</text>
+<path d="M604.00,473.00 L604.00,137.00 L156.00,137.00 L156.00,473.00" fill="none" stroke="#1d4e89" stroke-width="3"/>
+<text x="10" y="20" font-size="15" font-weight="600" fill="#111">Section: box</text>
+<text x="10" y="38" font-size="12" fill="#444">profile 128 x 96 u (3.05 x 2.28 m)</text>
+<text x="10" y="554" font-size="10" fill="#666">Brooklyn 10 ft x 6 ft 8 in box sewer (Folwell Fig 134e), KIT-SHEET R1 128 x 96.</text>
+<rect x="535" y="14" width="14" height="6" fill="#222"/><text x="555" y="20" font-size="10" fill="#333">old 1999 section (dashed)</text>
+<rect x="535" y="27" width="14" height="6" fill="#2a9d3f"/><text x="555" y="33" font-size="10" fill="#333">new: on the old plane</text>
+<rect x="535" y="40" width="14" height="6" fill="#e09b0a"/><text x="555" y="46" font-size="10" fill="#333">new: behind, up to 8 u</text>
+<rect x="535" y="53" width="14" height="6" fill="#d62828"/><text x="555" y="59" font-size="10" fill="#333">RULE BROKEN</text>
+<rect x="535" y="66" width="14" height="6" fill="#1d4e89"/><text x="555" y="72" font-size="10" fill="#333">new: out of reach (free)</text>
+<rect x="535" y="79" width="14" height="6" fill="#8e44ad"/><text x="555" y="85" font-size="10" fill="#333">breaks the rule only for a jump</text>
+<rect x="535" y="92" width="14" height="6" fill="#f2c14e"/><text x="555" y="98" font-size="10" fill="#333">8-unit band behind old walls</text>
+<line x1="10" y1="536" x2="234" y2="536" stroke="#111" stroke-width="2"/>
+<line x1="10" y1="532" x2="10" y2="540" stroke="#111" stroke-width="2"/>
+<line x1="122" y1="532" x2="122" y2="540" stroke="#111" stroke-width="2"/>
+<line x1="234" y1="532" x2="234" y2="540" stroke="#111" stroke-width="2"/>
+<text x="240" y="540" font-size="10" fill="#111">0 - 32 - 64 u  (64 u = 1.52 m)</text>
+</svg>

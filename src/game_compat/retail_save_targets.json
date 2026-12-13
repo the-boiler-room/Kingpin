@@ -1,0 +1,6325 @@
+{
+  "schema_version": 1,
+  "retail": {
+    "path": "ref bin/kingpin/main/gamex86.dll",
+    "bytes": 1355821,
+    "sha256": "6810369b76d7b5d91d80899f09f2ced1ef226d06c6cfc420a2d5215bc27bb383"
+  },
+  "sdk_archive_sha256": "c9006c752be96121f0b20f16b380261ee201b20c05b1088abb75b84de9fb026d",
+  "anchors": {
+    "9": "0x2007db80",
+    "10": "0x2013e410"
+  },
+  "source_evidence": "evidence/retail-final-literal-sources-20261119.json",
+  "scope": "Checked source counterpart identities only. Remaining literal/computed/unlinked targets are not silently admitted; original stripped symbol spellings are unverified.",
+  "targets": [
+    {
+      "kind": 9,
+      "retail_offset": -510848,
+      "symbol": "_bitch_backoff",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -510820,
+      "symbol": "_bitch_catch_fire",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -510789,
+      "symbol": "_bitch_evade_amb",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -510543,
+      "symbol": "_bitch_talk_think",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -510524,
+      "symbol": "_bitch_talk",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -510116,
+      "symbol": "_bitch_avoid",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -509642,
+      "symbol": "_bitch_end_stand",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -509406,
+      "symbol": "_bitch_long_attack",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -509291,
+      "symbol": "_bitch_attack",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -505725,
+      "symbol": "_think_playthud_bitch",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -505222,
+      "symbol": "_bitch_die",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -502456,
+      "symbol": "_bitch_pain",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -499611,
+      "symbol": "_bum_talk_think",
+      "owner": "ai_bum_sit.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -499592,
+      "symbol": "_bum_sit_end_sit",
+      "owner": "ai_bum_sit.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -499420,
+      "symbol": "_bum_sit_pain",
+      "owner": "ai_bum_sit.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -499246,
+      "symbol": "_bum_sit_die",
+      "owner": "ai_bum_sit.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -499044,
+      "symbol": "_bum_avoid",
+      "owner": "ai_bum_sit.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -499026,
+      "symbol": "_bum_backoff",
+      "owner": "ai_bum_sit.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -498998,
+      "symbol": "_bum_catch_on_fire",
+      "owner": "ai_bum_sit.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -496846,
+      "symbol": "_dog_growl",
+      "owner": "AI_DOG.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -496762,
+      "symbol": "_dog_talk_think",
+      "owner": "AI_DOG.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -495995,
+      "symbol": "_dog_end_stand",
+      "owner": "AI_DOG.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -495810,
+      "symbol": "_dog_backoff",
+      "owner": "AI_DOG.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -495805,
+      "symbol": "_dog_pain",
+      "owner": "AI_DOG.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -495403,
+      "symbol": "_dog_die",
+      "owner": "AI_DOG.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -495194,
+      "symbol": "_dog_attack",
+      "owner": "AI_DOG.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -493979,
+      "symbol": "_dog_long_attack",
+      "owner": "AI_DOG.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -493810,
+      "symbol": "_dog_avoid",
+      "owner": "AI_DOG.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -493541,
+      "symbol": "_dog_catch_fire",
+      "owner": "AI_DOG.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -492471,
+      "symbol": "_punk_catch_fire",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -492440,
+      "symbol": "_punk_talk_think",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -492421,
+      "symbol": "_punk_talk",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -491845,
+      "symbol": "_punk_avoid",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -491342,
+      "symbol": "_punk_end_stand",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -491156,
+      "symbol": "_punk_long_attack",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -490898,
+      "symbol": "_punk_attack",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -483714,
+      "symbol": "_punk_pain",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -482930,
+      "symbol": "_punk_die",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -477392,
+      "symbol": "_runt_backoff",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -477278,
+      "symbol": "_runt_catch_fire",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -477247,
+      "symbol": "_runt_evade_amb",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -476887,
+      "symbol": "_runt_talk_think",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -476868,
+      "symbol": "_runt_talk",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -476584,
+      "symbol": "_runt_avoid",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -476100,
+      "symbol": "_runt_end_stand",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -475958,
+      "symbol": "_runt_long_attack",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -475883,
+      "symbol": "_runt_attack",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -471305,
+      "symbol": "_think_playthud_runt",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -470802,
+      "symbol": "_runt_die",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -467863,
+      "symbol": "_runt_pain",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -463863,
+      "symbol": "_shorty_catch_fire",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -463832,
+      "symbol": "_shorty_talk_think",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -463813,
+      "symbol": "_shorty_talk",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -463470,
+      "symbol": "_shorty_avoid",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -462907,
+      "symbol": "_shorty_end_stand",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -462721,
+      "symbol": "_shorty_long_attack",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -462463,
+      "symbol": "_shorty_attack",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -455667,
+      "symbol": "_shorty_pain",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -454969,
+      "symbol": "_shorty_die",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -450048,
+      "symbol": "_thug_backoff",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -450020,
+      "symbol": "_thug_catch_fire",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -449989,
+      "symbol": "_thug_evade_amb",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -449668,
+      "symbol": "_thug_talk_think",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -449649,
+      "symbol": "_thug_talk",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -449458,
+      "symbol": "_thug_avoid",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -448984,
+      "symbol": "_thug_end_stand",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -448842,
+      "symbol": "_thug_long_attack",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -448767,
+      "symbol": "_thug_attack",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -444526,
+      "symbol": "_think_playthud",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -444023,
+      "symbol": "_thug_die",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -441470,
+      "symbol": "_thug_pain",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -437998,
+      "symbol": "_thug2_catch_fire",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -437967,
+      "symbol": "_thug2_evade_amb",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -437721,
+      "symbol": "_thug2_talk_think",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -437702,
+      "symbol": "_thug2_talk",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -437028,
+      "symbol": "_thug2_avoid",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -436529,
+      "symbol": "_thug2_end_stand",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -436086,
+      "symbol": "_thug2_long_attack",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -436011,
+      "symbol": "_thug2_attack",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -432416,
+      "symbol": "_think_killedict2",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -432399,
+      "symbol": "_think_playthud2",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -431896,
+      "symbol": "_thug2_die",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -429756,
+      "symbol": "_thug2_pain",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -426487,
+      "symbol": "_whore_catch_fire",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -426456,
+      "symbol": "_whore_talk_think",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -426437,
+      "symbol": "_whore_talk",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -425904,
+      "symbol": "_whore_avoid",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -425401,
+      "symbol": "_whore_end_stand",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -425215,
+      "symbol": "_whore_long_attack",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -424957,
+      "symbol": "_whore_attack",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -417862,
+      "symbol": "_whore_pain",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -417170,
+      "symbol": "_whore_die",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -409702,
+      "symbol": "_Think_Help",
+      "owner": "ep_all.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -408617,
+      "symbol": "_misc_cp_afraid_think",
+      "owner": "ep_crystalpalace.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -400288,
+      "symbol": "_misc_pv_afraid_think",
+      "owner": "ep_posionville.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -399475,
+      "symbol": "_ai_fuseblown_touch1",
+      "owner": "ep_posionville.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -399038,
+      "symbol": "_ai_fuseblown_touch2",
+      "owner": "ep_posionville.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -398601,
+      "symbol": "_ai_louiedead_touch",
+      "owner": "ep_posionville.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -395245,
+      "symbol": "_Resp_Scalper_GotTicket",
+      "owner": "ep_radiocity.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -389993,
+      "symbol": "_rc_observer_think",
+      "owner": "ep_radiocity.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -389492,
+      "symbol": "_rc_initiation_touch",
+      "owner": "ep_radiocity.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -381230,
+      "symbol": "_ai_sy_boundry_touch",
+      "owner": "ep_shipyards.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -380952,
+      "symbol": "_misc_sy_afraid_think",
+      "owner": "ep_shipyards.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -380353,
+      "symbol": "_larry_say",
+      "owner": "EP_SHIPYARDS.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -380127,
+      "symbol": "_ai_sy_oilcan_touch",
+      "owner": "ep_shipyards.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -379949,
+      "symbol": "_ai_sy_blefty_touch",
+      "owner": "ep_shipyards.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -368031,
+      "symbol": "_intro_player_standup",
+      "owner": "ep_skidrow.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -367884,
+      "symbol": "_intro_player_turnaround",
+      "owner": "ep_skidrow.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -366434,
+      "symbol": "_radio_snd_think",
+      "owner": "ep_skidrow.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -366086,
+      "symbol": "_radio_loop_think",
+      "owner": "ep_skidrow.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -365968,
+      "symbol": "_EP_skidrow_radio_stop_discuss",
+      "owner": "ep_skidrow.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -365899,
+      "symbol": "_EP_skidrow_radio_off",
+      "owner": "ep_skidrow.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -365640,
+      "symbol": "_EP_skidrow_radio_on",
+      "owner": "ep_skidrow.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -365282,
+      "symbol": "_EP_Radio_On_First_Time",
+      "owner": "ep_skidrow.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -363857,
+      "symbol": "_Pull_Alarm_Ring",
+      "owner": "ep_skidrow.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -361031,
+      "symbol": "_ep_skidrow_flag_touch",
+      "owner": "ep_skidrow.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -352718,
+      "symbol": "_ai_moker_touch",
+      "owner": "ep_steeltown.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -350819,
+      "symbol": "_ai_mo_boundry_touch",
+      "owner": "ep_trainyard.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -350691,
+      "symbol": "_ai_ty_fuseblown_touch",
+      "owner": "ep_trainyard.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -350477,
+      "symbol": "_ai_ty_valvehandle_touch",
+      "owner": "ep_trainyard.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -343516,
+      "symbol": "_CheckStillHiding",
+      "owner": "G_AI.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -337841,
+      "symbol": "_AI_End_CrouchStand_Down",
+      "owner": "G_AI.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -337818,
+      "symbol": "_AI_End_CrouchStand_Up",
+      "owner": "G_AI.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -337795,
+      "symbol": "_AI_EndAttack",
+      "owner": "G_AI.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -337341,
+      "symbol": "_AI_CheckStillInair",
+      "owner": "G_AI.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -337155,
+      "symbol": "_AI_EndJump",
+      "owner": "G_AI.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -334704,
+      "symbol": "_AI_CheckStillClimbingLadder",
+      "owner": "G_AI.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -334669,
+      "symbol": "_AI_EndRun",
+      "owner": "G_AI.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -334020,
+      "symbol": "_AI_FreeAndClearGoalEnt",
+      "owner": "G_AI.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -333964,
+      "symbol": "_ai_stand",
+      "owner": "G_AI.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -328633,
+      "symbol": "_ai_turn",
+      "owner": "G_AI.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -327797,
+      "symbol": "_ai_sidestep",
+      "owner": "G_AI.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -323074,
+      "symbol": "_ai_runFLASHLIGHT",
+      "owner": "G_AI.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -322465,
+      "symbol": "_ai_run",
+      "owner": "G_AI.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -309254,
+      "symbol": "_boundary_takecover_think",
+      "owner": "g_ai_ents.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -309099,
+      "symbol": "_ai_boundary_touch",
+      "owner": "g_ai_ents.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -308237,
+      "symbol": "_ai_event_hostile_touch",
+      "owner": "g_ai_ents.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -307660,
+      "symbol": "_ai_event_follow_touch",
+      "owner": "g_ai_ents.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -307091,
+      "symbol": "_ai_territory_touch",
+      "owner": "g_ai_ents.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -306287,
+      "symbol": "_ai_reset_touch",
+      "owner": "g_ai_ents.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -305839,
+      "symbol": "_ai_trigger_character_touch",
+      "owner": "g_ai_ents.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -305751,
+      "symbol": "_locked_door_think",
+      "owner": "g_ai_ents.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -305443,
+      "symbol": "_ai_locked_door_touch",
+      "owner": "g_ai_ents.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -302996,
+      "symbol": "_AI_CheckAttack",
+      "owner": "g_ai_fight.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -301945,
+      "symbol": "_GotoCombatTargetThink",
+      "owner": "G_AI_FIGHT.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -298845,
+      "symbol": "_AI_Think_MakeEnemy_Timer",
+      "owner": "g_ai_memory.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -292367,
+      "symbol": "_AI_ReactDelayThink",
+      "owner": "G_AI_MEMORY.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -289625,
+      "symbol": "_M_FliesOn",
+      "owner": "G_CAST.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -289537,
+      "symbol": "_M_FliesOff",
+      "owner": "G_CAST.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -285688,
+      "symbol": "_M_droptofloor",
+      "owner": "G_CAST.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -284772,
+      "symbol": "_cast_think",
+      "owner": "G_CAST.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -283664,
+      "symbol": "_cast_use",
+      "owner": "G_CAST.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -283455,
+      "symbol": "_cast_triggered_spawn",
+      "owner": "G_CAST.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -283328,
+      "symbol": "_cast_triggered_spawn_use",
+      "owner": "G_CAST.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -280931,
+      "symbol": "_walking_cast_start_go",
+      "owner": "G_CAST.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -280523,
+      "symbol": "_flying_cast_start_go",
+      "owner": "G_CAST.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -280303,
+      "symbol": "_swimming_cast_start_go",
+      "owner": "G_CAST.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -278305,
+      "symbol": "_BanThink",
+      "owner": "G_cmds.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -272878,
+      "symbol": "_P_ClearProfanity",
+      "owner": "G_cmds.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -240072,
+      "symbol": "_Think_gib_fade",
+      "owner": "G_combat.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -239866,
+      "symbol": "_gib_end_life",
+      "owner": "G_combat.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -235938,
+      "symbol": "_Think_Shard",
+      "owner": "g_combat.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -235765,
+      "symbol": "_shard_die",
+      "owner": "g_combat.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -228208,
+      "symbol": "_Move_Done",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -227204,
+      "symbol": "_Move_Final",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -227076,
+      "symbol": "_Move_Begin",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -226521,
+      "symbol": "_AngleMove_Done",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -226461,
+      "symbol": "_AngleMove_Final",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -226234,
+      "symbol": "_AngleMove_Begin",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -224999,
+      "symbol": "_Think_AccelMove",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -224790,
+      "symbol": "_plat_hit_top",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -224660,
+      "symbol": "_plat_hit_bottom",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -224564,
+      "symbol": "_plat_go_down",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -224308,
+      "symbol": "_plat_blocked",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -224061,
+      "symbol": "_Use_Plat",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -224030,
+      "symbol": "_Touch_Plat_Center",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -222443,
+      "symbol": "_rotating_blocked",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -222392,
+      "symbol": "_rotating_touch",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -222275,
+      "symbol": "_rotating_use",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -221613,
+      "symbol": "_button_done",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -221565,
+      "symbol": "_button_return",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -220903,
+      "symbol": "_button_wait",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -220096,
+      "symbol": "_button_use",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -219969,
+      "symbol": "_button_touch",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -219828,
+      "symbol": "_button_killed",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -217789,
+      "symbol": "_door_hit_top",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -217616,
+      "symbol": "_door_hit_bottom",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -217455,
+      "symbol": "_door_go_down",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -216120,
+      "symbol": "_door_use",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -215438,
+      "symbol": "_Touch_DoorTrigger",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -215232,
+      "symbol": "_Think_CalcMoveSpeed",
+      "owner": "g_func.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -214870,
+      "symbol": "_Think_SpawnDoorTrigger",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -214444,
+      "symbol": "_door_blocked",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -213984,
+      "symbol": "_door_killed",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -213885,
+      "symbol": "_door_touch",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -210906,
+      "symbol": "_door_use_subdoor",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -210760,
+      "symbol": "_Think_stop_handle",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -210538,
+      "symbol": "_Touch_DoorTrigger_subdoor",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -209912,
+      "symbol": "_door_touch_subdoor",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -209820,
+      "symbol": "_Think_SpawnDoorTrigger_subdoor",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -206761,
+      "symbol": "_think_none",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -205431,
+      "symbol": "_train_blocked",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -205172,
+      "symbol": "_train_wait",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -204772,
+      "symbol": "_train_next",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -203751,
+      "symbol": "_func_train_find",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -203310,
+      "symbol": "_train_use",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -203083,
+      "symbol": "_Think_train_sound_B",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -202609,
+      "symbol": "_Think_train_sound2_B",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -201663,
+      "symbol": "_Move_Begin_rotating",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -200963,
+      "symbol": "_train_blocked_rotating",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -200704,
+      "symbol": "_train_wait_rotating",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -200184,
+      "symbol": "_train_next_rotating",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -196869,
+      "symbol": "_func_train_find_rotating",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -196332,
+      "symbol": "_train_use_rotating",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -196168,
+      "symbol": "_Think_train_sound",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -195792,
+      "symbol": "_Think_train_sound2",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -195481,
+      "symbol": "_touch_train_die",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -194658,
+      "symbol": "_trigger_elevator_use",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -194503,
+      "symbol": "_trigger_elevator_init",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -194278,
+      "symbol": "_func_timer_think",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -194177,
+      "symbol": "_func_timer_use",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -193782,
+      "symbol": "_func_conveyor_use",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -193504,
+      "symbol": "_door_secret_use",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -193432,
+      "symbol": "_door_secret_move1",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -193393,
+      "symbol": "_door_secret_move2",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -193362,
+      "symbol": "_door_secret_move3",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -193296,
+      "symbol": "_door_secret_move4",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -193265,
+      "symbol": "_door_secret_move5",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -193226,
+      "symbol": "_door_secret_move6",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -193199,
+      "symbol": "_door_secret_done",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -193126,
+      "symbol": "_door_secret_blocked",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -192883,
+      "symbol": "_door_secret_die",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -192055,
+      "symbol": "_use_killbox",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -191984,
+      "symbol": "_rotating_light_alarm",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -191877,
+      "symbol": "_rotating_light_killed",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -191374,
+      "symbol": "_rotating_light_use",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -191225,
+      "symbol": "_object_repair_fx",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -191057,
+      "symbol": "_object_repair_dead",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -191002,
+      "symbol": "_object_repair_sparks",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -190614,
+      "symbol": "_lift_blocked",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -190355,
+      "symbol": "_lift_wait",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -189955,
+      "symbol": "_lift_next",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -189126,
+      "symbol": "_func_lift_find",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -188630,
+      "symbol": "_lift_use",
+      "owner": "G_FUNC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -187785,
+      "symbol": "_DoRespawn",
+      "owner": "G_items.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -181362,
+      "symbol": "_MegaHealth_think",
+      "owner": "G_items.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -176742,
+      "symbol": "_Touch_Item",
+      "owner": "G_items.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -175417,
+      "symbol": "_drop_temp_touch",
+      "owner": "G_items.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -175372,
+      "symbol": "_drop_make_touchable",
+      "owner": "G_items.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -175277,
+      "symbol": "_Use_Item",
+      "owner": "G_items.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -174469,
+      "symbol": "_droptofloor",
+      "owner": "g_items.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -170544,
+      "symbol": "_metal_explode",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -167801,
+      "symbol": "_metal_die",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -164403,
+      "symbol": "_think_fan",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -164049,
+      "symbol": "_think_aircon",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -163102,
+      "symbol": "_radio_explode",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -160469,
+      "symbol": "_radio_die",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -159956,
+      "symbol": "_think_new_first_raincloud",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -159388,
+      "symbol": "_think_new_first_snowcloud",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -158839,
+      "symbol": "_trashcanA_check_sound",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -158768,
+      "symbol": "_trashcanA_touch",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -158115,
+      "symbol": "_breakittrash_sound",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -158034,
+      "symbol": "_trashcanA_explode",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -150720,
+      "symbol": "_crate_bust_final_32",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -150440,
+      "symbol": "_crate_bust_die_32",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -149881,
+      "symbol": "_crate_touch_32",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -148100,
+      "symbol": "_crate_bust_final_48",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -147820,
+      "symbol": "_crate_bust_die_48",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -147261,
+      "symbol": "_crate_touch_48",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -145480,
+      "symbol": "_crate_bust_final_64",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -145200,
+      "symbol": "_crate_bust_die_64",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -143694,
+      "symbol": "_ammocrate_bust_finalA",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -143484,
+      "symbol": "_ammocrate_bust_finalB",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -143227,
+      "symbol": "_ammocrate_bust_die",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -142021,
+      "symbol": "_trashcanA_delay",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -141301,
+      "symbol": "_trashcan_fall_final",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -141064,
+      "symbol": "_trashcan_fall_touch",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -140336,
+      "symbol": "_light_fire_think",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -140176,
+      "symbol": "_smoke_think",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -138856,
+      "symbol": "_think_bum1a",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -138691,
+      "symbol": "_think_bum1b",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -138601,
+      "symbol": "_think_bum2a",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -138436,
+      "symbol": "_think_bum2b",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -136971,
+      "symbol": "_chair_touch",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -135725,
+      "symbol": "_exting_delay",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -134333,
+      "symbol": "_think_motorcycle_run",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -133481,
+      "symbol": "_think_motorcycle_runaway",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -131051,
+      "symbol": "_steam_think",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -130258,
+      "symbol": "_wall_fall_final",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -130023,
+      "symbol": "_wall_fall_trigger",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -128782,
+      "symbol": "_shelf_fall_final",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -128705,
+      "symbol": "_shelf_fall_die",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -126675,
+      "symbol": "_shelfB_fall_final",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -126571,
+      "symbol": "_shelfB_fall_die",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -123895,
+      "symbol": "_rat_die",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -123053,
+      "symbol": "_rat_touch",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -122915,
+      "symbol": "_rat_go",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -121530,
+      "symbol": "_rat_trigger_use",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -120800,
+      "symbol": "_rat_spawn_think",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -120190,
+      "symbol": "_rat_spawn_first_think",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -119563,
+      "symbol": "_blimp_use",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -119118,
+      "symbol": "_vent_explode",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -116497,
+      "symbol": "_vent_die",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -116385,
+      "symbol": "_think_roof_vent",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -115991,
+      "symbol": "_truck_die_final",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -115861,
+      "symbol": "_truck_die_use",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -113571,
+      "symbol": "_barrels_fallA",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -113491,
+      "symbol": "_barrelsfallA_trigger",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -112964,
+      "symbol": "_barrels_fallB",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -112884,
+      "symbol": "_barrelsfallB_trigger",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -110705,
+      "symbol": "_shelfA_fall_final_mb",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -110588,
+      "symbol": "_shelfA_fall_die_mb",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -108219,
+      "symbol": "_shelfB_fall_final_mb",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -108102,
+      "symbol": "_shelfB_fall_die_mb",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -105636,
+      "symbol": "_body_gib",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -104409,
+      "symbol": "_think_deadguy_underwater",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -102752,
+      "symbol": "_think_flag",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -102229,
+      "symbol": "_fish_die",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -101493,
+      "symbol": "_fish_touch",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -101355,
+      "symbol": "_fish_go",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -99830,
+      "symbol": "_fish_trigger_use",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -99066,
+      "symbol": "_fish_spawn_think",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -98493,
+      "symbol": "_fish_spawn_first_think",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -97501,
+      "symbol": "_barrels_fallST",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -97421,
+      "symbol": "_barrelsfallST_trigger",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -96788,
+      "symbol": "_think_sign",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -96108,
+      "symbol": "_think_lighthouse_beam",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -93631,
+      "symbol": "_think_buoya",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -92821,
+      "symbol": "_think_clothesline",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -90932,
+      "symbol": "_think_boat_a",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -90034,
+      "symbol": "_helicopter_a_final",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -89951,
+      "symbol": "_helicopter_a_trigger",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -89000,
+      "symbol": "_car_a_final",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -88920,
+      "symbol": "_car_a_trigger",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -86880,
+      "symbol": "_pinball_go",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -86751,
+      "symbol": "_pinball_trigger",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -85554,
+      "symbol": "_barrels_fallPV",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -85105,
+      "symbol": "_barrels_fallPV_BlackSheep",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -84945,
+      "symbol": "_barrelsfallPV_trigger",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -84906,
+      "symbol": "_barrelsfallPV_trigger_BlackSheep",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -80864,
+      "symbol": "_air_train_go",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -80781,
+      "symbol": "_air_train_trigger",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -78896,
+      "symbol": "_cutbossplayer_final",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -78799,
+      "symbol": "_cutbossplayer_trigger",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -77502,
+      "symbol": "_cutbosschick_final",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -77405,
+      "symbol": "_cutbosschick_trigger",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -76348,
+      "symbol": "_cuttrainrun_final",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -76254,
+      "symbol": "_cuttrainrun_trigger",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -75621,
+      "symbol": "_cutA_A_final",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -75524,
+      "symbol": "_cutB_A_final",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -75427,
+      "symbol": "_cutC_A_final",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -75330,
+      "symbol": "_cutD_A_final",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -75233,
+      "symbol": "_cutA_A_trigger",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -75194,
+      "symbol": "_cutB_A_trigger",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -75155,
+      "symbol": "_cutC_A_trigger",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -75116,
+      "symbol": "_cutD_A_trigger",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -72701,
+      "symbol": "_cashcounter_final",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -72651,
+      "symbol": "_cashcounter_trigger",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -70583,
+      "symbol": "_barrels_fall_nikki_A",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -70503,
+      "symbol": "_barrelsfall_nikkiA_trigger",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -69976,
+      "symbol": "_barrels_fall_nikki_B",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -69896,
+      "symbol": "_barrelsfall_nikkiB_trigger",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -69369,
+      "symbol": "_cut_carrun_final",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -69275,
+      "symbol": "_cut_carrun_trigger",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -68642,
+      "symbol": "_cut_final_final",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -68545,
+      "symbol": "_cut_final_trigger",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -67460,
+      "symbol": "_cut_truckdriver_final",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -67369,
+      "symbol": "_cut_truckdriver_trigger",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -66630,
+      "symbol": "_cut_pinballguy_final",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -66533,
+      "symbol": "_cut_pinballguy_trigger",
+      "owner": "g_joe_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -59728,
+      "symbol": "_Use_Areaportal",
+      "owner": "G_MISC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -59238,
+      "symbol": "_gib_think",
+      "owner": "G_MISC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -59115,
+      "symbol": "_gib_touch",
+      "owner": "G_MISC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -58951,
+      "symbol": "_gib_die",
+      "owner": "G_MISC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -56569,
+      "symbol": "_debris_die",
+      "owner": "g_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -56552,
+      "symbol": "_Think_Debris",
+      "owner": "g_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -54732,
+      "symbol": "_path_corner_cast_touch",
+      "owner": "G_MISC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -53563,
+      "symbol": "_path_corner_touch",
+      "owner": "G_MISC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -52886,
+      "symbol": "_TH_viewthing",
+      "owner": "G_MISC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -50608,
+      "symbol": "_junior_use",
+      "owner": "G_MISC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -50297,
+      "symbol": "_light_use",
+      "owner": "G_MISC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -47957,
+      "symbol": "_func_wall_use",
+      "owner": "G_MISC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -47442,
+      "symbol": "_func_object_touch",
+      "owner": "G_MISC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -47341,
+      "symbol": "_func_object_release",
+      "owner": "G_MISC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -47310,
+      "symbol": "_func_object_use",
+      "owner": "G_MISC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -46815,
+      "symbol": "_func_explosive_explode",
+      "owner": "G_MISC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -44744,
+      "symbol": "_func_explosive_use",
+      "owner": "G_MISC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -44700,
+      "symbol": "_func_explosive_touch",
+      "owner": "G_MISC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -44622,
+      "symbol": "_func_explosive_spawn",
+      "owner": "G_MISC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -44000,
+      "symbol": "_barrel_explode",
+      "owner": "g_misc.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -40133,
+      "symbol": "_target_string_use",
+      "owner": "G_MISC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -39866,
+      "symbol": "_func_clock_think",
+      "owner": "G_MISC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -38755,
+      "symbol": "_func_clock_use",
+      "owner": "G_MISC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -38377,
+      "symbol": "_teleporter_touch",
+      "owner": "G_MISC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -37292,
+      "symbol": "_amb4_think",
+      "owner": "G_MISC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -37060,
+      "symbol": "_dodgeviper_think",
+      "owner": "G_MISC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -36721,
+      "symbol": "_usewindow",
+      "owner": "G_MISC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -36686,
+      "symbol": "_thinkdeadwindow",
+      "owner": "G_MISC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -36633,
+      "symbol": "_window_die",
+      "owner": "G_MISC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -36559,
+      "symbol": "_thinkwindow",
+      "owner": "G_MISC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -36183,
+      "symbol": "_elpsthink",
+      "owner": "G_MISC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -35507,
+      "symbol": "_rosie_think",
+      "owner": "G_MISC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -35032,
+      "symbol": "_fidelA_think",
+      "owner": "G_MISC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -34539,
+      "symbol": "_Think_Alarm",
+      "owner": "G_MISC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -34423,
+      "symbol": "_Use_Alarm",
+      "owner": "G_MISC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -32596,
+      "symbol": "_misc_barry_fidelc_maya_think",
+      "owner": "G_MISC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -32034,
+      "symbol": "_misc_barry_cube_mdx_think",
+      "owner": "G_MISC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -31616,
+      "symbol": "_CutSceneThink",
+      "owner": "G_MISC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -29528,
+      "symbol": "_Touch_CutScene",
+      "owner": "G_MISC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -29511,
+      "symbol": "_Use_CutScene",
+      "owner": "G_MISC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -28460,
+      "symbol": "_beacon_think",
+      "owner": "G_MISC.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -28032,
+      "symbol": "_Generic_Pawn_Think",
+      "owner": "G_PAWN.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -26632,
+      "symbol": "_Think_Showgun",
+      "owner": "G_PAWN.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -26491,
+      "symbol": "_generic_coil_think_pv",
+      "owner": "G_PAWN.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -26266,
+      "symbol": "_generic_coil_think_skidrow",
+      "owner": "G_PAWN.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -24460,
+      "symbol": "_generic_coil_think",
+      "owner": "G_PAWN.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": -14316,
+      "symbol": "_ThinkerPawnLevelPrevious",
+      "owner": "G_PAWN.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 14688,
+      "symbol": "_Use_Target_Tent",
+      "owner": "G_TARGET.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 14775,
+      "symbol": "_Use_Target_Speaker",
+      "owner": "G_TARGET.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 15238,
+      "symbol": "_use_target_secret",
+      "owner": "G_TARGET.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 15538,
+      "symbol": "_use_target_goal",
+      "owner": "G_TARGET.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 15773,
+      "symbol": "_target_explosion_explode",
+      "owner": "G_TARGET.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 16180,
+      "symbol": "_use_target_explosion",
+      "owner": "G_TARGET.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 16301,
+      "symbol": "_FlameJunc_think__target_flamethrower",
+      "owner": "g_target.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 18046,
+      "symbol": "_target_flamethrower",
+      "owner": "G_TARGET.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 18391,
+      "symbol": "_use_target_flamethrower",
+      "owner": "G_TARGET.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 18715,
+      "symbol": "_t_fire_think",
+      "owner": "G_TARGET.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 19164,
+      "symbol": "_t_start_fire",
+      "owner": "G_TARGET.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 19611,
+      "symbol": "_use_target_changelevel",
+      "owner": "G_TARGET.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 20937,
+      "symbol": "_use_target_splash",
+      "owner": "G_TARGET.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 22175,
+      "symbol": "_use_target_spawner",
+      "owner": "G_TARGET.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 22540,
+      "symbol": "_use_target_blaster",
+      "owner": "G_TARGET.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 22839,
+      "symbol": "_trigger_crosslevel_trigger_use",
+      "owner": "G_TARGET.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 22908,
+      "symbol": "_target_crosslevel_target_think",
+      "owner": "G_TARGET.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 23061,
+      "symbol": "_target_laser_think",
+      "owner": "G_TARGET.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 23959,
+      "symbol": "_target_laser_use",
+      "owner": "G_TARGET.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 24018,
+      "symbol": "_target_laser_start",
+      "owner": "G_TARGET.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 24792,
+      "symbol": "_target_mal_laser_use",
+      "owner": "G_TARGET.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 24851,
+      "symbol": "_mal_laser_think",
+      "owner": "G_TARGET.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 25456,
+      "symbol": "_target_lightramp_think",
+      "owner": "G_TARGET.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 25733,
+      "symbol": "_target_lightramp_use",
+      "owner": "G_TARGET.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 26518,
+      "symbol": "_target_earthquake_think",
+      "owner": "G_TARGET.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 26934,
+      "symbol": "_target_earthquake_use",
+      "owner": "G_TARGET.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 27200,
+      "symbol": "_cash_touch",
+      "owner": "g_teamplay.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 28079,
+      "symbol": "_cash_kill",
+      "owner": "g_teamplay.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 28109,
+      "symbol": "_cashroll_animate",
+      "owner": "g_teamplay.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 28480,
+      "symbol": "_cashspawn_think",
+      "owner": "g_teamplay.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 30063,
+      "symbol": "_safebag_touch",
+      "owner": "g_teamplay.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 31383,
+      "symbol": "_safebag_think",
+      "owner": "g_teamplay.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 33508,
+      "symbol": "_multi_wait",
+      "owner": "g_trigger.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 33688,
+      "symbol": "_Use_Multi",
+      "owner": "g_trigger.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 33717,
+      "symbol": "_Touch_Multi",
+      "owner": "g_trigger.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 33911,
+      "symbol": "_Touch_Multi2",
+      "owner": "g_trigger.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 34126,
+      "symbol": "_trigger_enable",
+      "owner": "g_trigger.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 35066,
+      "symbol": "_trigger_relay_use",
+      "owner": "g_trigger.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 35105,
+      "symbol": "_trigger_key_use",
+      "owner": "g_trigger.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 36067,
+      "symbol": "_trigger_counter_use",
+      "owner": "g_trigger.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 36382,
+      "symbol": "_trigger_push_touch",
+      "owner": "g_trigger.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 36817,
+      "symbol": "_hurt_use",
+      "owner": "g_trigger.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 36904,
+      "symbol": "_hurt_touch",
+      "owner": "g_trigger.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 37322,
+      "symbol": "_hurt_use_fire",
+      "owner": "g_trigger.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 37409,
+      "symbol": "_hurt_touch_fire",
+      "owner": "g_trigger.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 37810,
+      "symbol": "_trigger_gravity_touch",
+      "owner": "g_trigger.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 37948,
+      "symbol": "_trigger_monsterjump_touch",
+      "owner": "g_trigger.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 38237,
+      "symbol": "_unlock_sound",
+      "owner": "g_trigger.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 38318,
+      "symbol": "_Touch_unlock",
+      "owner": "g_trigger.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 38702,
+      "symbol": "_Use_unlock",
+      "owner": "g_trigger.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 39156,
+      "symbol": "_Touch_motorcycle",
+      "owner": "g_trigger.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 39322,
+      "symbol": "_hurt_use_electric",
+      "owner": "g_trigger.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 39367,
+      "symbol": "_hurt_touch_electric",
+      "owner": "g_trigger.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 40789,
+      "symbol": "_Think_Delay",
+      "owner": "G_UTILS.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 42668,
+      "symbol": "_G_FreeEdict",
+      "owner": "G_UTILS.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 51483,
+      "symbol": "_blaster_touch",
+      "owner": "G_WEAPON.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 54039,
+      "symbol": "_Grenade_Explode",
+      "owner": "G_WEAPON.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 54642,
+      "symbol": "_Grenade_Touch",
+      "owner": "G_WEAPON.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 56523,
+      "symbol": "_rocket_touch",
+      "owner": "G_WEAPON.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 57033,
+      "symbol": "_rocket_die",
+      "owner": "G_WEAPON.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 58022,
+      "symbol": "_bfg_explode",
+      "owner": "G_WEAPON.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 58573,
+      "symbol": "_bfg_touch",
+      "owner": "G_WEAPON.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 59087,
+      "symbol": "_bfg_think",
+      "owner": "G_WEAPON.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 60690,
+      "symbol": "_heat_think",
+      "owner": "G_WEAPON.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 61635,
+      "symbol": "_plasma_touch",
+      "owner": "G_WEAPON.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 63078,
+      "symbol": "_Trap_Think",
+      "owner": "G_WEAPON.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 65161,
+      "symbol": "_FlameJunc_Think",
+      "owner": "G_WEAPON.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 85095,
+      "symbol": "_SP_CreateCoopSpots",
+      "owner": "P_client.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 85399,
+      "symbol": "_player_pain",
+      "owner": "P_client.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 88197,
+      "symbol": "_player_die",
+      "owner": "P_client.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 93055,
+      "symbol": "_body_die",
+      "owner": "P_client.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 93257,
+      "symbol": "_Body_Animate",
+      "owner": "P_client.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 100077,
+      "symbol": "_maxrate_think",
+      "owner": "P_client.obj"
+    },
+    {
+      "kind": 9,
+      "retail_offset": 156706,
+      "symbol": "_Think_Eject_Shell",
+      "owner": "P_WEAPON.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -434592,
+      "symbol": "_bitch_move_boredA",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -434104,
+      "symbol": "_bitch_move_leanlook",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -433344,
+      "symbol": "_bitch_move_whatsup",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -433088,
+      "symbol": "_bitch_move_talkme",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -432760,
+      "symbol": "_bitch_move_nonono",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -432504,
+      "symbol": "_bitch_move_comeon",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -432224,
+      "symbol": "_bitch_move_getdown",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -431920,
+      "symbol": "_bitch_move_whomw",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -431496,
+      "symbol": "_bitch_move_lookself",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -431080,
+      "symbol": "_bitch_move_flirt",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -430928,
+      "symbol": "_bitch_move_walk_shoot",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -430776,
+      "symbol": "_bitch_move_walk_guns_dn",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -430672,
+      "symbol": "_bitch_move_run_shoot",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -430568,
+      "symbol": "_bitch_move_reverse_run_shoot",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -430464,
+      "symbol": "_bitch_move_run_guns_dn",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -430360,
+      "symbol": "_bitch_move_lside_run",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -430256,
+      "symbol": "_bitch_move_rside_run",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -430080,
+      "symbol": "_bitch_move_run_on_fire",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -429976,
+      "symbol": "_bitch_move_evd_walk",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -429912,
+      "symbol": "_bitch_move_evade_adjust",
+      "owner": "ai_bitch.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -429760,
+      "symbol": "_bitch_move_evd_amb",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -429608,
+      "symbol": "_bitch_move_evd_stand",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -429496,
+      "symbol": "_bitch_move_pull_gun",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -429416,
+      "symbol": "_bitch_move_shoot_stand",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -429400,
+      "symbol": "_bitch_move_reload",
+      "owner": "ai_bitch.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -429312,
+      "symbol": "_bitch_move_p_pain_chst",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -429208,
+      "symbol": "_bitch_move_p_pain_rshd",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -429120,
+      "symbol": "_bitch_move_p_pain_lshd",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -429040,
+      "symbol": "_bitch_move_p_pain_rshd2",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -428928,
+      "symbol": "_bitch_move_p_pain_rleg",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -428824,
+      "symbol": "_bitch_move_p_pain_lleg",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -428720,
+      "symbol": "_bitch_move_p_pain_crch",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -428544,
+      "symbol": "_bitch_move_p_pain_butt",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -428416,
+      "symbol": "_bitch_move_p_pain_lshd2",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -428280,
+      "symbol": "_bitch_move_p_pain_rleg2",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -428176,
+      "symbol": "_bitch_move_p_pain_lleg2",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -428088,
+      "symbol": "_bitch_move_p_pain_crch2",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -427976,
+      "symbol": "_bitch_move_p_pain_butt2",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -427912,
+      "symbol": "_bitch_move_p_pain_head2",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -427712,
+      "symbol": "_bitch_move_death1",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -427504,
+      "symbol": "_bitch_move_death2",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -427296,
+      "symbol": "_bitch_move_death3",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -427016,
+      "symbol": "_bitch_move_death4",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -426600,
+      "symbol": "_bitch_move_death5",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -426448,
+      "symbol": "_bitch_move_avoid_walk",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -426296,
+      "symbol": "_bitch_move_avoid_reverse_walk",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -426192,
+      "symbol": "_bitch_move_crch_avoid_walk",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -426088,
+      "symbol": "_bitch_move_avoid_run",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -425984,
+      "symbol": "_bitch_move_avoid_reverse_run",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -425640,
+      "symbol": "_bitch4_move_low_melee1",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -425528,
+      "symbol": "_bitch4_move_melee1",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -425416,
+      "symbol": "_bitch4_move_melee3",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -425312,
+      "symbol": "_bitch4_move_run_melee",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -425232,
+      "symbol": "_bitch4_move_jump",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -425144,
+      "symbol": "_bitch4_move_lside_step",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -425080,
+      "symbol": "_bitch4_move_rside_step",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -425048,
+      "symbol": "_bitch4_move_clmb_loop",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -424984,
+      "symbol": "_bitch4_move_clmb_jmp",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -424752,
+      "symbol": "_bitch4_move_crch_dth1",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -424496,
+      "symbol": "_bitch4_move_crch_dth2",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -423920,
+      "symbol": "_bitch4_move_crch_dth4",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -423904,
+      "symbol": "_bitch4_move_crch_knl_dn",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -423888,
+      "symbol": "_bitch4_move_stand_up",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -423464,
+      "symbol": "_bitch4_move_crch_amb_std",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -423408,
+      "symbol": "_bitch4_move_crch_shoot",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -423288,
+      "symbol": "_bitch4_move_crch_walk",
+      "owner": "AI_BITCH.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -423184,
+      "symbol": "_bitch_move_walk_dokey",
+      "owner": "ai_bitch.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -421952,
+      "symbol": "_bum_sit_move_amb_sit",
+      "owner": "ai_bum_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -421536,
+      "symbol": "_bum_sit_move_leg_shuf",
+      "owner": "ai_bum_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -420856,
+      "symbol": "_bum_sit_move_swat_fly",
+      "owner": "ai_bum_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -420176,
+      "symbol": "_bum_sit_move_swat_fly_onfire",
+      "owner": "ai_bum_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -420160,
+      "symbol": "_bum_sit_move_cough_l",
+      "owner": "ai_bum_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -420144,
+      "symbol": "_bum_sit_move_pain_r",
+      "owner": "ai_bum_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -420128,
+      "symbol": "_bum_sit_move_pain_l",
+      "owner": "ai_bum_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -420112,
+      "symbol": "_bum_sit_move_death_r",
+      "owner": "ai_bum_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -420096,
+      "symbol": "_bum_sit_move_death_l",
+      "owner": "ai_bum_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -419416,
+      "symbol": "_dog_move_amb",
+      "owner": "AI_DOG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -419232,
+      "symbol": "_dog_move_pant",
+      "owner": "AI_DOG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -418976,
+      "symbol": "_dog_move_sniff",
+      "owner": "AI_DOG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -418848,
+      "symbol": "_dog_move_bark",
+      "owner": "AI_DOG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -418768,
+      "symbol": "_dog_move_growl",
+      "owner": "AI_DOG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -418640,
+      "symbol": "_dog_move_low_atk",
+      "owner": "AI_DOG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -418536,
+      "symbol": "_dog_move_med_atk",
+      "owner": "AI_DOG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -418400,
+      "symbol": "_dog_move_upr_atk",
+      "owner": "AI_DOG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -418320,
+      "symbol": "_dog_move_pain1",
+      "owner": "AI_DOG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -418216,
+      "symbol": "_dog_move_pain2",
+      "owner": "AI_DOG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -418136,
+      "symbol": "_dog_move_pain3",
+      "owner": "AI_DOG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -417912,
+      "symbol": "_dog_move_death1",
+      "owner": "AI_DOG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -417784,
+      "symbol": "_dog_move_death2",
+      "owner": "AI_DOG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -417496,
+      "symbol": "_dog_move_trot",
+      "owner": "AI_DOG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -417432,
+      "symbol": "_dog_move_run",
+      "owner": "AI_DOG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -417368,
+      "symbol": "_dog_move_run_on_fire",
+      "owner": "AI_DOG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -417256,
+      "symbol": "_dog_move_avoid_walk",
+      "owner": "AI_DOG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -417144,
+      "symbol": "_dog_move_avoid_reverse_walk",
+      "owner": "AI_DOG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -417080,
+      "symbol": "_dog_move_avoid_run",
+      "owner": "AI_DOG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -417016,
+      "symbol": "_dog_move_avoid_reverse_run",
+      "owner": "AI_DOG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -416344,
+      "symbol": "_punk_move_stand",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -416264,
+      "symbol": "_punk_move_tg_shoot",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -416184,
+      "symbol": "_punk_move_hmg_shoot",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -416104,
+      "symbol": "_punk_move_bazooka_shoot",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -416024,
+      "symbol": "_punk_move_grenade_shoot",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -415944,
+      "symbol": "_punk_move_flamegun_shoot",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -415768,
+      "symbol": "_punk_move_shg_shoot",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -415560,
+      "symbol": "_punk_move_tg_reload",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -415232,
+      "symbol": "_punk_move_talk1",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -414976,
+      "symbol": "_punk_move_talk2",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -414704,
+      "symbol": "_punk_move_talk3",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -414288,
+      "symbol": "_punk_move_talk4",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -413920,
+      "symbol": "_punk_move_talk5",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -413336,
+      "symbol": "_punk_move_talk6",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -412984,
+      "symbol": "_punk_move_head_wipe",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -412856,
+      "symbol": "_punk_move_pain_Rarm",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -412744,
+      "symbol": "_punk_move_pain_Larm",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -412608,
+      "symbol": "_punk_move_pain_chest",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -412496,
+      "symbol": "_punk_move_pain_head",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -412344,
+      "symbol": "_punk_move_pain_Rleg",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -412216,
+      "symbol": "_punk_move_pain_Lleg",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -412040,
+      "symbol": "_punk_move_pain_crch",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -411856,
+      "symbol": "_punk_move_pain_butt",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -411792,
+      "symbol": "_punk_move_jump",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -411544,
+      "symbol": "_punk_move_death1",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -411336,
+      "symbol": "_punk_move_death2",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -410984,
+      "symbol": "_punk_move_death3",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -410808,
+      "symbol": "_punk_move_death4",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -410728,
+      "symbol": "_punk_move_crh_shuf",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -410520,
+      "symbol": "_punk_move_crouch_painC",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -410408,
+      "symbol": "_punk_move_crouch_painL",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -410304,
+      "symbol": "_punk_move_crouch_painR",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -410216,
+      "symbol": "_punk_move_crouch_shoot",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -410024,
+      "symbol": "_punk_move_crouch_stand_down",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -410008,
+      "symbol": "_punk_move_crouch_stand_up",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -409752,
+      "symbol": "_punk_move_crch_astand",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -409592,
+      "symbol": "_punk_move_crouch_death",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -409576,
+      "symbol": "_punk_move_clmb_loop",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -409560,
+      "symbol": "_punk_move_clmb_over",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -409456,
+      "symbol": "_punk_move_lside_step",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -409352,
+      "symbol": "_punk_move_rside_step",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -409080,
+      "symbol": "_punk_move_walk_tg_sht",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -408944,
+      "symbol": "_punk_move_walk_hmg_sht",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -408808,
+      "symbol": "_punk_move_walk_bazooka_sht",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -408672,
+      "symbol": "_punk_move_walk_grenade_sht",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -408536,
+      "symbol": "_punk_move_walk_flamegun_sht",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -408400,
+      "symbol": "_punk_move_walk_shg_sht",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -408264,
+      "symbol": "_punk_move_walk_gdown",
+      "owner": "ai_punk.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -408088,
+      "symbol": "_punk_move_run_tg_sht",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -408000,
+      "symbol": "_punk_move_run_reverse_tg_sht",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -407912,
+      "symbol": "_punk_move_run_hmg_sht",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -407736,
+      "symbol": "_punk_move_run_bazooka_sht",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -407560,
+      "symbol": "_punk_move_run_grenade_sht",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -407384,
+      "symbol": "_punk_move_run_flamegun_sht",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -407208,
+      "symbol": "_punk_move_run_shg_sht",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -407120,
+      "symbol": "_punk_move_run_gun_down",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -407032,
+      "symbol": "_punk_move_run_on_fire",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -406944,
+      "symbol": "_punk_move_lsd_tg_run",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -406856,
+      "symbol": "_punk_move_rsd_tg_run",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -406592,
+      "symbol": "_punk_move_lsd_bazooka_run",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -406504,
+      "symbol": "_punk_move_rsd_bazooka_run",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -406416,
+      "symbol": "_punk_move_lsd_grenade_run",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -406328,
+      "symbol": "_punk_move_rsd_grenade_run",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -406240,
+      "symbol": "_punk_move_lsd_flamegun_run",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -406152,
+      "symbol": "_punk_move_rsd_flamegun_run",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -406064,
+      "symbol": "_punk_move_lsd_shg_run",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -405976,
+      "symbol": "_punk_move_rsd_shg_run",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -405888,
+      "symbol": "_punk_move_avoid_walk",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -405784,
+      "symbol": "_punk_move_avoid_crouch_walk",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -405648,
+      "symbol": "_punk_move_walk_gdownFLASHLIGHT",
+      "owner": "ai_punk.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -405560,
+      "symbol": "_punk_move_avoid_run",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -405472,
+      "symbol": "_punk_move_avoid_reverse_walk",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -405384,
+      "symbol": "_punk_move_avoid_reverse_run",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -404992,
+      "symbol": "_punk_move_sg_stand",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -404664,
+      "symbol": "_punk_move_sg_talk1",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -404408,
+      "symbol": "_punk_move_sg_talk2",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -404136,
+      "symbol": "_punk_move_sg_talk3",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -403720,
+      "symbol": "_punk_move_sg_talk4",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -403352,
+      "symbol": "_punk_move_sg_talk5",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -402768,
+      "symbol": "_punk_move_sg_talk6",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -402632,
+      "symbol": "_punk_move_walk_dokey",
+      "owner": "ai_punk.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -402376,
+      "symbol": "_punk_move_crch_dokey",
+      "owner": "ai_punk.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -402320,
+      "symbol": "_punk_move_hmg_shoot2",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -402184,
+      "symbol": "_punk_move_walk_hmg_sht2",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -402096,
+      "symbol": "_punk_move_run_hmg_sht2",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -402008,
+      "symbol": "_punk_move_bazooka_shoot2",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -401872,
+      "symbol": "_punk_move_walk_bazooka_shoot2",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -401784,
+      "symbol": "_punk_move_run_bazooka_shoot2",
+      "owner": "AI_PUNK.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -399640,
+      "symbol": "_runt_move_amb_stand",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -399456,
+      "symbol": "_runt_move_talk1",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -399176,
+      "symbol": "_runt_move_talk2",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -398992,
+      "symbol": "_runt_move_talk3",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -398696,
+      "symbol": "_runt_move_talk4",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -398400,
+      "symbol": "_runt_move_talk5",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -398120,
+      "symbol": "_runt_move_talk6",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -397672,
+      "symbol": "_runt_move_talk7",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -397248,
+      "symbol": "_runt_move_talk8",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -397136,
+      "symbol": "_runt_move_pull_guns",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -397024,
+      "symbol": "_runt_move_shoot",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -396800,
+      "symbol": "_runt_move_reload",
+      "owner": "ai_runt.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -396688,
+      "symbol": "_runt_move_kneel",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -396672,
+      "symbol": "_runt_move_kneel_up",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -396536,
+      "symbol": "_runt_move_knl_shoot",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -396360,
+      "symbol": "_runt_move_melee1",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -396128,
+      "symbol": "_runt_move_melee2",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -395880,
+      "symbol": "_runt_move_melee3",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -395768,
+      "symbol": "_runt_move_melee4",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -395592,
+      "symbol": "_runt_move_melee5",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -395240,
+      "symbol": "_runt_move_melee_amb1",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -395112,
+      "symbol": "_runt_move_low_melee1",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -395024,
+      "symbol": "_runt_move_low_melee2",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -394936,
+      "symbol": "_runt_move_low_melee3",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -394824,
+      "symbol": "_runt_move_low_melee4",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -394624,
+      "symbol": "_runt_move_low_melee5",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -394376,
+      "symbol": "_runt_move_jump",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -394224,
+      "symbol": "_runt_move_pain_Rarm",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -394096,
+      "symbol": "_runt_move_pain_Larm",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -393968,
+      "symbol": "_runt_move_pain_chst",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -393840,
+      "symbol": "_runt_move_pain_head",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -393688,
+      "symbol": "_runt_move_pain_Rleg",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -393560,
+      "symbol": "_runt_move_pain_Lleg",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -393432,
+      "symbol": "_runt_move_pain_crch",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -393320,
+      "symbol": "_runt_move_pain_butt",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -392000,
+      "symbol": "_runt_move_death1",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -391816,
+      "symbol": "_runt_move_death2",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -391568,
+      "symbol": "_runt_move_death3",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -391344,
+      "symbol": "_runt_move_death4",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -391096,
+      "symbol": "_runt_move_death5",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -390520,
+      "symbol": "_runt_move_crch_amb_sdt",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -390392,
+      "symbol": "_runt_move_crch_shoot",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -390280,
+      "symbol": "_runt_move_crouch_walk",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -390120,
+      "symbol": "_runt_move_c_pain_Rarm",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -389944,
+      "symbol": "_runt_move_c_pain_Larm",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -389792,
+      "symbol": "_runt_move_c_pain_chst",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -389584,
+      "symbol": "_runt_move_c_pain_head",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -389448,
+      "symbol": "_runt_move_evade",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -389288,
+      "symbol": "_runt_move_evade_amb",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -389128,
+      "symbol": "_runt_move_evade_stand",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -388992,
+      "symbol": "_runt_move_lside_step",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -388864,
+      "symbol": "_runt_move_rside_step",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -388728,
+      "symbol": "_runt_move_walk_guns_dn",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -388504,
+      "symbol": "_runt_move_run_guns_dn",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -388416,
+      "symbol": "_runt_move_run_shoot",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -388328,
+      "symbol": "_runt_move_reverse_run_shoot",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -388240,
+      "symbol": "_runt_move_run_on_fire",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -388152,
+      "symbol": "_runt_move_run_melee",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -388064,
+      "symbol": "_runt_move_lside_run",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -387976,
+      "symbol": "_runt_move_rside_run",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -387728,
+      "symbol": "_runt_move_crch_death1",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -387576,
+      "symbol": "_runt_move_crch_death2",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -387328,
+      "symbol": "_runt_move_clmb_loop",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -387152,
+      "symbol": "_runt_move_clmb_jmp",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -387088,
+      "symbol": "_runt_move_evade_adjust",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -386984,
+      "symbol": "_runt_move_avoid_walk",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -386896,
+      "symbol": "_runt_move_avoid_reverse_walk",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -386808,
+      "symbol": "_runt_move_crouch_avoid_walk",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -386672,
+      "symbol": "_runt_move_reverse_walk_shoot",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -386584,
+      "symbol": "_runt_move_avoid_run",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -386496,
+      "symbol": "_runt_move_avoid_reverse_run",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -386480,
+      "symbol": "_runt_move_stand_up",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -386464,
+      "symbol": "_runt_move_crouch_dn",
+      "owner": "AI_RUNT.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -386240,
+      "symbol": "_runt_move_evade_stand2",
+      "owner": "ai_runt.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -386104,
+      "symbol": "_runt_move_walk_dokey",
+      "owner": "ai_runt.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -385760,
+      "symbol": "_runt_move_crch_dokey",
+      "owner": "ai_runt.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -384496,
+      "symbol": "_shorty_move_stand",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -384392,
+      "symbol": "_shorty_move_tg_shoot",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -384288,
+      "symbol": "_shorty_move_hmg_shoot",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -384184,
+      "symbol": "_shorty_move_bazooka_shoot",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -384080,
+      "symbol": "_shorty_move_grenade_shoot",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -383976,
+      "symbol": "_shorty_move_flamegun_shoot",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -383800,
+      "symbol": "_shorty_move_shg_shoot",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -383672,
+      "symbol": "_shorty_move_tg_reload",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -383448,
+      "symbol": "_shorty_move_talk1",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -383224,
+      "symbol": "_shorty_move_talk2",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -382976,
+      "symbol": "_shorty_move_talk3",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -382720,
+      "symbol": "_shorty_move_talk4",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -382472,
+      "symbol": "_shorty_move_talk5",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -382080,
+      "symbol": "_shorty_move_talk6",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -381856,
+      "symbol": "_shorty_move_talk7",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -381728,
+      "symbol": "_shorty_move_pain_Rarm",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -381616,
+      "symbol": "_shorty_move_pain_Larm",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -381480,
+      "symbol": "_shorty_move_pain_chest",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -381368,
+      "symbol": "_shorty_move_pain_head",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -381256,
+      "symbol": "_shorty_move_pain_Rleg",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -381120,
+      "symbol": "_shorty_move_pain_Lleg",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -380992,
+      "symbol": "_shorty_move_pain_crch",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -380880,
+      "symbol": "_shorty_move_pain_butt",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -380816,
+      "symbol": "_shorty_move_jump",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -380536,
+      "symbol": "_shorty_move_death1",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -380288,
+      "symbol": "_shorty_move_death2",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -380064,
+      "symbol": "_shorty_move_death3",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -379856,
+      "symbol": "_shorty_move_death4",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -379064,
+      "symbol": "_shorty_move_crh_shuf",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -378832,
+      "symbol": "_shorty_move_crouch_painC",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -378720,
+      "symbol": "_shorty_move_crouch_painL",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -378616,
+      "symbol": "_shorty_move_crouch_painR",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -378528,
+      "symbol": "_shorty_move_crouch_shoot",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -378336,
+      "symbol": "_shorty_move_crouch_stand_down",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -378320,
+      "symbol": "_shorty_move_crouch_stand_up",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -378112,
+      "symbol": "_shorty_move_crch_astand",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -377864,
+      "symbol": "_shorty_move_crouch_death1",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -377664,
+      "symbol": "_shorty_move_crouch_death2",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -377648,
+      "symbol": "_shorty_move_clmb_loop",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -377632,
+      "symbol": "_shorty_move_clmb_over",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -377504,
+      "symbol": "_shorty_move_lside_step",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -377376,
+      "symbol": "_shorty_move_rside_step",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -377104,
+      "symbol": "_shorty_move_walk_tg_sht",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -376968,
+      "symbol": "_shorty_move_walk_hmg_sht",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -376832,
+      "symbol": "_shorty_move_walk_bazooka_sht",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -376696,
+      "symbol": "_shorty_move_walk_grenade_sht",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -376560,
+      "symbol": "_shorty_move_walk_flamegun_sht",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -376424,
+      "symbol": "_shorty_move_walk_shg_sht",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -376288,
+      "symbol": "_shorty_move_walk_gdown",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -376112,
+      "symbol": "_shorty_move_run_tg_sht",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -376024,
+      "symbol": "_shorty_move_run_reverse_tg_sht",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -375936,
+      "symbol": "_shorty_move_run_hmg_sht",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -375760,
+      "symbol": "_shorty_move_run_bazooka_sht",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -375584,
+      "symbol": "_shorty_move_run_grenade_sht",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -375408,
+      "symbol": "_shorty_move_run_flamegun_sht",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -375232,
+      "symbol": "_shorty_move_run_shg_sht",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -375144,
+      "symbol": "_shorty_move_run_gun_down",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -375056,
+      "symbol": "_shorty_move_run_on_fire",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -374968,
+      "symbol": "_shorty_move_lsd_tg_run",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -374880,
+      "symbol": "_shorty_move_rsd_tg_run",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -374616,
+      "symbol": "_shorty_move_lsd_bazooka_run",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -374528,
+      "symbol": "_shorty_move_rsd_bazooka_run",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -374440,
+      "symbol": "_shorty_move_lsd_grenade_run",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -374352,
+      "symbol": "_shorty_move_rsd_grenade_run",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -374264,
+      "symbol": "_shorty_move_lsd_flamegun_run",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -374176,
+      "symbol": "_shorty_move_rsd_flamegun_run",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -374088,
+      "symbol": "_shorty_move_rsd_shg_run",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -374000,
+      "symbol": "_shorty_move_lsd_shg_run",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -373864,
+      "symbol": "_shorty_move_avoid_walk",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -373760,
+      "symbol": "_shorty_move_avoid_crouch_walk",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -373624,
+      "symbol": "_shorty_move_walk_gdownFLASHLIGHT",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -373536,
+      "symbol": "_shorty_move_avoid_run",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -373448,
+      "symbol": "_shorty_move_avoid_reverse_walk",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -373360,
+      "symbol": "_shorty_move_avoid_reverse_run",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -372936,
+      "symbol": "_shorty_move_hmg_shoot2",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -372800,
+      "symbol": "_shorty_move_walk_hmg_sht2",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -372712,
+      "symbol": "_shorty_move_run_hmg_sht2",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -372632,
+      "symbol": "_shorty_move_bazooka_shoot2",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -372496,
+      "symbol": "_shorty_move_walk_bazooka_shoot2",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -372408,
+      "symbol": "_shorty_move_run_bazooka_shoot2",
+      "owner": "ai_shorty.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -370184,
+      "symbol": "_thug_move_amb_stand",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -369960,
+      "symbol": "_thug_move_talk1",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -369776,
+      "symbol": "_thug_move_handwave",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -369392,
+      "symbol": "_thug_move_whoa",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -369088,
+      "symbol": "_thug_move_crch_grab",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -368400,
+      "symbol": "_thug_move_pull_guns",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -368336,
+      "symbol": "_thug_move_shoot",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -368160,
+      "symbol": "_thug_move_reload",
+      "owner": "ai_thug.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -368056,
+      "symbol": "_thug_move_kneel",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -368040,
+      "symbol": "_thug_move_kneel_up",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -367952,
+      "symbol": "_thug_move_knl_shoot",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -367840,
+      "symbol": "_thug_move_melee1",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -367712,
+      "symbol": "_thug_move_melee2",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -367608,
+      "symbol": "_thug_move_melee3",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -367520,
+      "symbol": "_thug_move_melee4",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -367416,
+      "symbol": "_thug_move_melee5",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -367328,
+      "symbol": "_thug_move_run_melee",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -367264,
+      "symbol": "_thug_move_jump",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -366992,
+      "symbol": "_thug_move_reverse_walk_shoot",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -366856,
+      "symbol": "_thug_move_walk_guns_dn",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -366768,
+      "symbol": "_thug_move_avoid_walk",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -366680,
+      "symbol": "_thug_move_avoid_reverse_walk",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -366592,
+      "symbol": "_thug_move_avoid_run",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -366504,
+      "symbol": "_thug_move_avoid_reverse_run",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -366416,
+      "symbol": "_thug_move_run_shoot",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -366328,
+      "symbol": "_thug_move_reverse_run_shoot",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -366240,
+      "symbol": "_thug_move_run_guns_dn",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -366152,
+      "symbol": "_thug_move_run_on_fire",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -366064,
+      "symbol": "_thug_move_lside_run",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -365976,
+      "symbol": "_thug_move_rside_run",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -365872,
+      "symbol": "_thug_move_lside_step",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -365768,
+      "symbol": "_thug_move_rside_step",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -365592,
+      "symbol": "_thug_move_evade",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -365488,
+      "symbol": "_thug_move_evade_amb",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -365384,
+      "symbol": "_thug_move_evade_stand",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -365320,
+      "symbol": "_thug_move_evade_adjust",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -365304,
+      "symbol": "_thug_move_clmb_loop",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -365176,
+      "symbol": "_thug_move_clmb_jmp",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -364728,
+      "symbol": "_thug_move_crch_dth",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -364712,
+      "symbol": "_thug_move_crch_knl_dn",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -364696,
+      "symbol": "_thug_move_stand_up",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -364392,
+      "symbol": "_thug_move_crch_amb_sdt",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -364312,
+      "symbol": "_thug_move_crch_shoot",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -364224,
+      "symbol": "_thug_move_crouch_avoid_walk",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -364048,
+      "symbol": "_thug_move_crouch_walk",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -363936,
+      "symbol": "_thug_move_crouch_pain1",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -363848,
+      "symbol": "_thug_move_crouch_pain2",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -363760,
+      "symbol": "_thug_move_crouch_pain3",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -363624,
+      "symbol": "_thug_move_low_melee1",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -363488,
+      "symbol": "_thug_move_pain_Rarm",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -363360,
+      "symbol": "_thug_move_pain_Larm",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -363232,
+      "symbol": "_thug_move_pain_chest",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -363096,
+      "symbol": "_thug_move_pain_head",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -362960,
+      "symbol": "_thug_move_pain_Rleg",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -362848,
+      "symbol": "_thug_move_pain_Lleg",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -362696,
+      "symbol": "_thug_move_pain_crch",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -362568,
+      "symbol": "_thug_move_pain_butt",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -361088,
+      "symbol": "_thug_move_death1",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -360840,
+      "symbol": "_thug_move_death2",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -360656,
+      "symbol": "_thug_move_death3",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -360456,
+      "symbol": "_thug_move_death4",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -360224,
+      "symbol": "_thug_move_death5",
+      "owner": "AI_THUG.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -360088,
+      "symbol": "_thug_move_walk_dokey",
+      "owner": "ai_thug.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -359784,
+      "symbol": "_thug_move_crch_dokey",
+      "owner": "ai_thug.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -357928,
+      "symbol": "_thug2_move_ambsit1",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -357792,
+      "symbol": "_thug2_move_ambsit2",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -357632,
+      "symbol": "_thug2_move_ambsit3",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -357456,
+      "symbol": "_thug2_move_ambsit4",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -357080,
+      "symbol": "_thug2_move_ambsit5",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -356784,
+      "symbol": "_thug2_move_ambsit6",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -356360,
+      "symbol": "_thug2_move_ambsit7",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -356152,
+      "symbol": "_thug2_move_ambsit8",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -355832,
+      "symbol": "_thug2_move_ambsit9",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -355552,
+      "symbol": "_thug2_move_cards1",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -355344,
+      "symbol": "_thug2_move_cards2",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -354896,
+      "symbol": "_thug2_move_cards3",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -354432,
+      "symbol": "_thug2_move_cards4",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -354248,
+      "symbol": "_thug2_move_cards5",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -353992,
+      "symbol": "_thug2_move_cards6",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -353760,
+      "symbol": "_thug2_move_cards7",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -353480,
+      "symbol": "_thug2_move_jumpup_g",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -353304,
+      "symbol": "_thug2_move_ambstand1",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -352936,
+      "symbol": "_thug2_move_pull_guns",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -352872,
+      "symbol": "_thug2_move_shoot",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -352696,
+      "symbol": "_thug2_move_reload",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -352592,
+      "symbol": "_thug2_move_kneel",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -352576,
+      "symbol": "_thug2_move_kneel_up",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -352488,
+      "symbol": "_thug2_move_knl_shoot",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -352376,
+      "symbol": "_thug2_move_melee1",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -352248,
+      "symbol": "_thug2_move_melee2",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -352144,
+      "symbol": "_thug2_move_melee3",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -352056,
+      "symbol": "_thug2_move_melee4",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -351952,
+      "symbol": "_thug2_move_melee5",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -351864,
+      "symbol": "_thug2_move_run_melee",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -351800,
+      "symbol": "_thug2_move_jump",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -351528,
+      "symbol": "_thug2_move_reverse_walk_shoot",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -351392,
+      "symbol": "_thug2_move_walk_guns_dn",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -351256,
+      "symbol": "_thug2_move_avoid_walk",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -351120,
+      "symbol": "_thug2_move_avoid_reverse_walk",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -351032,
+      "symbol": "_thug2_move_avoid_run",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -350944,
+      "symbol": "_thug2_move_avoid_reverse_run",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -350856,
+      "symbol": "_thug2_move_run_shoot",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -350768,
+      "symbol": "_thug2_move_run_guns_dn",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -350680,
+      "symbol": "_thug2_move_run_on_fire",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -350592,
+      "symbol": "_thug2_move_lside_run",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -350504,
+      "symbol": "_thug2_move_rside_run",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -350400,
+      "symbol": "_thug2_move_lside_step",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -350296,
+      "symbol": "_thug2_move_rside_step",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -350120,
+      "symbol": "_thug2_move_evade",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -350016,
+      "symbol": "_thug2_move_evade_amb",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -349912,
+      "symbol": "_thug2_move_evade_stand",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -349848,
+      "symbol": "_thug2_move_evade_adjust",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -349832,
+      "symbol": "_thug2_move_clmb_loop",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -349704,
+      "symbol": "_thug2_move_clmb_jmp",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -349256,
+      "symbol": "_thug2_move_crch_dth",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -349240,
+      "symbol": "_thug2_move_crch_knl_dn",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -349224,
+      "symbol": "_thug2_move_stand_up",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -348920,
+      "symbol": "_thug2_move_crch_amb_sdt",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -348840,
+      "symbol": "_thug2_move_crch_shoot",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -348752,
+      "symbol": "_thug2_move_crouch_avoid_walk",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -348576,
+      "symbol": "_thug2_move_crouch_walk",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -348464,
+      "symbol": "_thug2_move_crouch_pain1",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -348376,
+      "symbol": "_thug2_move_crouch_pain2",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -348288,
+      "symbol": "_thug2_move_crouch_pain3",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -348152,
+      "symbol": "_thug2_move_low_melee1",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -348016,
+      "symbol": "_thug2_move_pain_Rarm",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -347888,
+      "symbol": "_thug2_move_pain_Larm",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -347760,
+      "symbol": "_thug2_move_pain_chest",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -345616,
+      "symbol": "_thug2_move_death1",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -345368,
+      "symbol": "_thug2_move_death2",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -345184,
+      "symbol": "_thug2_move_death3",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -344984,
+      "symbol": "_thug2_move_death4",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -344752,
+      "symbol": "_thug2_move_death5",
+      "owner": "ai_thug_sit.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -343392,
+      "symbol": "_whore_move_stand",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -343208,
+      "symbol": "_whore_move_tg_shoot",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -343024,
+      "symbol": "_whore_move_hmg_shoot",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -342840,
+      "symbol": "_whore_move_bazooka_shoot",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -342656,
+      "symbol": "_whore_move_grenade_shoot",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -342472,
+      "symbol": "_whore_move_flamegun_shoot",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -342344,
+      "symbol": "_whore_move_shg_shoot",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -342120,
+      "symbol": "_whore_move_tg_reload",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -341896,
+      "symbol": "_whore_move_talk1",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -341552,
+      "symbol": "_whore_move_talk2",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -341440,
+      "symbol": "_whore_move_talk3",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -341136,
+      "symbol": "_whore_move_talk4",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -340864,
+      "symbol": "_whore_move_talk5",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -340760,
+      "symbol": "_whore_move_pain_Rarm",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -340672,
+      "symbol": "_whore_move_pain_Larm",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -340584,
+      "symbol": "_whore_move_pain_chest",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -340496,
+      "symbol": "_whore_move_pain_head",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -340368,
+      "symbol": "_whore_move_pain_Rleg",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -340240,
+      "symbol": "_whore_move_pain_Lleg",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -340128,
+      "symbol": "_whore_move_pain_crch",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -339992,
+      "symbol": "_whore_move_pain_butt",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -339928,
+      "symbol": "_whore_move_jump",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -339728,
+      "symbol": "_whore_move_death1",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -339520,
+      "symbol": "_whore_move_death2",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -339312,
+      "symbol": "_whore_move_death3",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -339032,
+      "symbol": "_whore_move_death4",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -338432,
+      "symbol": "_whore_move_crh_shuf",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -338112,
+      "symbol": "_whore_move_crouch_painC",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -337960,
+      "symbol": "_whore_move_crouch_painL",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -337808,
+      "symbol": "_whore_move_crouch_painR",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -337584,
+      "symbol": "_whore_move_crouch_shoot",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -337416,
+      "symbol": "_whore_move_crouch_stand_down",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -337400,
+      "symbol": "_whore_move_crouch_stand_up",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -337024,
+      "symbol": "_whore_move_crch_astand",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -336816,
+      "symbol": "_whore_move_crouch_death1",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -336520,
+      "symbol": "_whore_move_crouch_death2",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -336504,
+      "symbol": "_whore_move_clmb_loop",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -336488,
+      "symbol": "_whore_move_clmb_over",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -336384,
+      "symbol": "_whore_move_lside_step",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -336096,
+      "symbol": "_whore_move_walk_tg_sht",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -335960,
+      "symbol": "_whore_move_walk_hmg_sht",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -335824,
+      "symbol": "_whore_move_walk_bazooka_sht",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -335688,
+      "symbol": "_whore_move_walk_grenade_sht",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -335552,
+      "symbol": "_whore_move_walk_flamegun_sht",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -335416,
+      "symbol": "_whore_move_walk_shg_sht",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -335280,
+      "symbol": "_whore_move_walk_gdown",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -335072,
+      "symbol": "_whore_move_run_tg_sht",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -334968,
+      "symbol": "_whore_move_run_reverse_tg_sht",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -334864,
+      "symbol": "_whore_move_run_hmg_sht",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -334656,
+      "symbol": "_whore_move_run_bazooka_sht",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -334448,
+      "symbol": "_whore_move_run_grenade_sht",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -334256,
+      "symbol": "_whore_move_run_flamegun_sht",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -334064,
+      "symbol": "_whore_move_run_shg_sht",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -333960,
+      "symbol": "_whore_move_run_gun_down",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -333784,
+      "symbol": "_whore_move_run_on_fire",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -333680,
+      "symbol": "_whore_move_lsd_tg_run",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -333576,
+      "symbol": "_whore_move_rsd_tg_run",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -333472,
+      "symbol": "_whore_move_lsd_bazooka_run",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -333368,
+      "symbol": "_whore_move_rsd_bazooka_run",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -333264,
+      "symbol": "_whore_move_lsd_grenade_run",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -333160,
+      "symbol": "_whore_move_rsd_grenade_run",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -333056,
+      "symbol": "_whore_move_lsd_flamegun_run",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -332952,
+      "symbol": "_whore_move_rsd_flamegun_run",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -332848,
+      "symbol": "_whore_move_lsd_shg_run",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -332744,
+      "symbol": "_whore_move_rsd_shg_run",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -332656,
+      "symbol": "_whore_move_avoid_walk",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -332552,
+      "symbol": "_whore_move_avoid_crouch_walk",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -332416,
+      "symbol": "_whore_move_walk_gdownFLASHLIGHT",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -332328,
+      "symbol": "_whore_move_avoid_run",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -332240,
+      "symbol": "_whore_move_avoid_reverse_walk",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -332152,
+      "symbol": "_whore_move_avoid_reverse_run",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -331928,
+      "symbol": "_whore_move_sg_stand",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -331456,
+      "symbol": "_whore_move_sg_talk1",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -330984,
+      "symbol": "_whore_move_sg_talk2",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -330688,
+      "symbol": "_whore_move_sg_talk3",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -330480,
+      "symbol": "_whore_move_sg_talk5",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -329952,
+      "symbol": "_whore_move_sg_talk7",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -329680,
+      "symbol": "_whore_move_sg_talk8",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -329232,
+      "symbol": "_whore_move_hmg_shoot2",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -329080,
+      "symbol": "_whore_move_walk_hmg_sht2",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -328976,
+      "symbol": "_whore_move_run_hmg_sht2",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -328920,
+      "symbol": "_whore_move_bazooka_shoot2",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -328768,
+      "symbol": "_whore_move_walk_bazooka_shoot2",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -328664,
+      "symbol": "_whore_move_run_bazooka_shoot2",
+      "owner": "AI_WHORE.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -319112,
+      "symbol": "?move@?M@??EP_Skidrow_Script@@9@9",
+      "owner": "ep_skidrow.obj"
+    },
+    {
+      "kind": 10,
+      "retail_offset": -319096,
+      "symbol": "?move@?BA@??EP_Skidrow_Script@@9@9",
+      "owner": "ep_skidrow.obj"
+    }
+  ],
+  "legacy_importer_evidence": "evidence/retail-allocation-targets-20261119.json",
+  "retained_only_evidence": "evidence/retail-save-source-closure-20261119.json",
+  "last_full_source_build": {
+    "evidence": "evidence/retail-gib-rounding-build-20261119.json",
+    "bindings": 1050,
+    "writer_marker": "Nov 26 2026",
+    "scope": "Fresh build/audit/staging plus isolated gib component comparison; no full game/DLL run or promotion."
+  }
+}

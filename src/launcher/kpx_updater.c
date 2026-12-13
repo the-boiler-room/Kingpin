@@ -1,0 +1,1336 @@
+/*
+ * kpx_updater.c: Native WinHTTP + BCrypt SHA-256 1-click updater for KPX.
+ */
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <winhttp.h>
+#include <bcrypt.h>
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "kpx_updater.h"
+#include "../engine/qcommon/kpx_version.h"
+#include "../engine/client/cl_inflate.h"
+
+#ifndef WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
+#define WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY 4
+#endif
+
+static void set_err (char *err, int err_size, const char *fmt, ...)
+{
+    va_list ap;
+    if (!err || err_size <= 0)
+        return;
+    va_start(ap, fmt);
+    _vsnprintf(err, (size_t)err_size, fmt, ap);
+    va_end(ap);
+    err[err_size - 1] = 0;
+}
+
+static int file_exists (const char *path)
+{
+    DWORD attr = GetFileAttributesA(path);
+    return (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY));
+}
+
+static int dir_exists (const char *path)
+{
+    DWORD attr = GetFileAttributesA(path);
+    return (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY));
+}
+
+static void ensure_dir_tree (const char *path)
+{
+    char tmp[MAX_PATH];
+    char *p;
+    lstrcpynA(tmp, path, sizeof(tmp));
+    for (p = tmp; *p; p++)
+    {
+        if (*p == '/' || *p == '\\')
+        {
+            char ch = *p;
+            if (p > tmp && p[-1] != ':')
+            {
+                *p = 0;
+                CreateDirectoryA(tmp, NULL);
+                *p = ch;
+            }
+        }
+    }
+    CreateDirectoryA(tmp, NULL);
+}
+
+static void delete_tree (const char *dir)
+{
+    char pattern[MAX_PATH], sub[MAX_PATH];
+    WIN32_FIND_DATAA fd;
+    HANDLE h;
+
+    _snprintf(pattern, sizeof(pattern), "%s\\*", dir);
+    pattern[sizeof(pattern) - 1] = 0;
+    h = FindFirstFileA(pattern, &fd);
+    if (h != INVALID_HANDLE_VALUE)
+    {
+        do
+        {
+            if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0)
+                continue;
+            _snprintf(sub, sizeof(sub), "%s\\%s", dir, fd.cFileName);
+            sub[sizeof(sub) - 1] = 0;
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+                delete_tree(sub);
+            else
+            {
+                SetFileAttributesA(sub, FILE_ATTRIBUTE_NORMAL);
+                DeleteFileA(sub);
+            }
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+    RemoveDirectoryA(dir);
+}
+
+const char *KPX_GetManifestUrl (void)
+{
+    const char *env = getenv("KPX_MANIFEST_URL");
+    if (env && env[0])
+        return env;
+    return KPX_UPDATE_MANIFEST_URL;
+}
+
+static const char *find_json_key (const char *json, const char *key)
+{
+    char pat[96];
+    const char *p = json;
+    size_t klen = strlen(key);
+
+    if (klen + 3 >= sizeof(pat))
+        return NULL;
+    _snprintf(pat, sizeof(pat), "\"%s\"", key);
+    while ((p = strstr(p, pat)) != NULL)
+    {
+        const char *q = p + strlen(pat);
+        while (*q && isspace((unsigned char)*q))
+            q++;
+        if (*q == ':')
+        {
+            q++;
+            while (*q && isspace((unsigned char)*q))
+                q++;
+            return q;
+        }
+        p += strlen(pat);
+    }
+    return NULL;
+}
+
+static int parse_json_string (const char *val, char *out, int out_size)
+{
+    int n = 0;
+    const char *p;
+    if (!val || *val != '"')
+        return 0;
+    p = val + 1;
+    while (*p && *p != '"')
+    {
+        char ch = *p++;
+        if (ch == '\\' && *p)
+        {
+            char esc = *p++;
+            if (esc == 'n') ch = ' ';
+            else if (esc == 'r') continue;
+            else if (esc == 't') ch = ' ';
+            else ch = esc;
+        }
+        if (n + 1 < out_size)
+            out[n++] = ch;
+    }
+    if (*p != '"')
+        return 0;
+    out[n] = 0;
+    return 1;
+}
+
+static int parse_json_ulong (const char *val, unsigned long *out_val)
+{
+    const char *p = val;
+    unsigned long v = 0;
+    int digits = 0;
+    if (!val)
+        return 0;
+    while (*p && isdigit((unsigned char)*p))
+    {
+        v = v * 10ul + (unsigned long)(*p - '0');
+        p++;
+        digits++;
+    }
+    if (digits == 0)
+        return 0;
+    *out_val = v;
+    return 1;
+}
+
+int KPX_ParseManifestJSON (const char *json, kpx_manifest_t *out, char *err, int err_size)
+{
+    const char *v;
+    int i;
+
+    if (!json || !out)
+    {
+        set_err(err, err_size, "Invalid manifest arguments.");
+        return 0;
+    }
+    memset(out, 0, sizeof(*out));
+
+    v = find_json_key(json, "version");
+    if (!parse_json_string(v, out->version, sizeof(out->version)) ||
+        !KPX_ParseSemVer(out->version, NULL, NULL, NULL))
+    {
+        set_err(err, err_size, "Manifest missing valid 'version'.");
+        return 0;
+    }
+
+    v = find_json_key(json, "package_url");
+    if (!parse_json_string(v, out->package_url, sizeof(out->package_url)) ||
+        (_strnicmp(out->package_url, "https://", 8) != 0 &&
+         _strnicmp(out->package_url, "http://", 7) != 0))
+    {
+        set_err(err, err_size, "Manifest missing valid 'package_url'.");
+        return 0;
+    }
+
+    v = find_json_key(json, "package_sha256");
+    if (!parse_json_string(v, out->package_sha256, sizeof(out->package_sha256)) ||
+        strlen(out->package_sha256) != 64)
+    {
+        set_err(err, err_size, "Manifest missing valid 64-char 'package_sha256'.");
+        return 0;
+    }
+    for (i = 0; i < 64; i++)
+    {
+        if (!isxdigit((unsigned char)out->package_sha256[i]))
+        {
+            set_err(err, err_size, "Manifest 'package_sha256' contains non-hex characters.");
+            return 0;
+        }
+        out->package_sha256[i] = (char)tolower((unsigned char)out->package_sha256[i]);
+    }
+
+    v = find_json_key(json, "released");
+    if (v)
+        parse_json_string(v, out->released, sizeof(out->released));
+
+    v = find_json_key(json, "notes");
+    if (v)
+        parse_json_string(v, out->notes, sizeof(out->notes));
+
+    v = find_json_key(json, "package_bytes");
+    if (v)
+        parse_json_ulong(v, &out->package_bytes);
+
+    return 1;
+}
+
+static int http_fetch_internal (const char *url, char *out_buf, int buf_size, int *out_len,
+                                const char *dest_path, kpx_progress_fn cb, void *ctx,
+                                const char *if_none_match, char *out_etag, int etag_size, int *out_not_modified,
+                                char *err, int err_size)
+{
+    wchar_t wurl[1024], whost[256], wpath[768], wtag[192], whdr[256], wetag[192];
+    URL_COMPONENTSW uc;
+    HINTERNET hSession = NULL, hConnect = NULL, hRequest = NULL;
+    DWORD flags = 0, status = 0, status_sz = sizeof(status);
+    DWORD content_len = 0, content_len_sz = sizeof(content_len);
+    DWORD hdr_len = 0, wetag_bytes = 0;
+    LPCWSTR add_hdrs = WINHTTP_NO_ADDITIONAL_HEADERS;
+    HANDLE hFile = INVALID_HANDLE_VALUE;
+    int total_written = 0;
+    int ok = 0;
+    char chunk[32768];
+
+    if (out_not_modified)
+        *out_not_modified = 0;
+    if (out_etag && etag_size > 0)
+        out_etag[0] = 0;
+
+    if (!MultiByteToWideChar(CP_UTF8, 0, url, -1, wurl, (int)(sizeof(wurl) / sizeof(wurl[0]))))
+    {
+        set_err(err, err_size, "Invalid URL encoding.");
+        return 0;
+    }
+
+    memset(&uc, 0, sizeof(uc));
+    uc.dwStructSize = sizeof(uc);
+    uc.lpszHostName = whost;
+    uc.dwHostNameLength = (DWORD)(sizeof(whost) / sizeof(whost[0]));
+    uc.lpszUrlPath = wpath;
+    uc.dwUrlPathLength = (DWORD)(sizeof(wpath) / sizeof(wpath[0]));
+    if (!WinHttpCrackUrl(wurl, 0, 0, &uc))
+    {
+        set_err(err, err_size, "Invalid URL: %s", url);
+        return 0;
+    }
+
+    hSession = WinHttpOpen(L"KPX-Launcher/" L"" KPX_VERSION_STR,
+                           WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                           WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!hSession)
+    {
+        hSession = WinHttpOpen(L"KPX-Launcher/" L"" KPX_VERSION_STR,
+                               WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                               WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    }
+    if (!hSession)
+    {
+        set_err(err, err_size, "WinHttpOpen failed (%lu).", GetLastError());
+        goto cleanup;
+    }
+
+    WinHttpSetTimeouts(hSession, 5000, 5000, 15000, 30000);
+
+    hConnect = WinHttpConnect(hSession, whost, uc.nPort, 0);
+    if (!hConnect)
+    {
+        set_err(err, err_size, "Could not connect to update server (%lu).", GetLastError());
+        goto cleanup;
+    }
+
+    if (uc.nScheme == INTERNET_SCHEME_HTTPS)
+        flags = WINHTTP_FLAG_SECURE;
+
+    hRequest = WinHttpOpenRequest(hConnect, L"GET", wpath[0] ? wpath : L"/", NULL,
+                                  WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+    if (!hRequest)
+    {
+        set_err(err, err_size, "WinHttpOpenRequest failed (%lu).", GetLastError());
+        goto cleanup;
+    }
+
+    if (if_none_match && if_none_match[0])
+    {
+        if (MultiByteToWideChar(CP_UTF8, 0, if_none_match, -1, wtag, (int)(sizeof(wtag) / sizeof(wtag[0]))))
+        {
+            wcscpy(whdr, L"If-None-Match: ");
+            wcsncat(whdr, wtag, (sizeof(whdr) / sizeof(whdr[0])) - 18);
+            wcscat(whdr, L"\r\n");
+            whdr[(sizeof(whdr) / sizeof(whdr[0])) - 1] = 0;
+            add_hdrs = whdr;
+            hdr_len = (DWORD)-1L;
+        }
+    }
+
+    if (!WinHttpSendRequest(hRequest, add_hdrs, hdr_len,
+                            WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+        !WinHttpReceiveResponse(hRequest, NULL))
+    {
+        set_err(err, err_size, "Network request failed (%lu).", GetLastError());
+        goto cleanup;
+    }
+
+    if (!WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                             WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_sz, WINHTTP_NO_HEADER_INDEX))
+    {
+        set_err(err, err_size, "Server returned invalid HTTP status.");
+        goto cleanup;
+    }
+    if (status == 304 && out_not_modified)
+    {
+        *out_not_modified = 1;
+        ok = 1;
+        goto cleanup;
+    }
+    if (status != 200)
+    {
+        set_err(err, err_size, "Server returned HTTP %lu.", status);
+        goto cleanup;
+    }
+
+    if (out_etag && etag_size > 1)
+    {
+        wetag_bytes = sizeof(wetag);
+        if (WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_ETAG, WINHTTP_HEADER_NAME_BY_INDEX,
+                                wetag, &wetag_bytes, WINHTTP_NO_HEADER_INDEX))
+        {
+            WideCharToMultiByte(CP_UTF8, 0, wetag, -1, out_etag, etag_size, NULL, NULL);
+            out_etag[etag_size - 1] = 0;
+        }
+    }
+
+    WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+                        WINHTTP_HEADER_NAME_BY_INDEX, &content_len, &content_len_sz, WINHTTP_NO_HEADER_INDEX);
+
+    if (dest_path)
+    {
+        hFile = CreateFileA(dest_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (hFile == INVALID_HANDLE_VALUE)
+        {
+            set_err(err, err_size, "Cannot write temporary download file (%lu).", GetLastError());
+            goto cleanup;
+        }
+    }
+
+    for (;;)
+    {
+        DWORD avail = 0, got = 0;
+        if (!WinHttpQueryDataAvailable(hRequest, &avail))
+        {
+            set_err(err, err_size, "Download interrupted (%lu).", GetLastError());
+            goto cleanup;
+        }
+        if (avail == 0)
+            break;
+        while (avail > 0)
+        {
+            DWORD want = (avail > sizeof(chunk)) ? (DWORD)sizeof(chunk) : avail;
+            if (!WinHttpReadData(hRequest, chunk, want, &got) || got == 0)
+            {
+                if (GetLastError() != ERROR_SUCCESS)
+                {
+                    set_err(err, err_size, "Read failed (%lu).", GetLastError());
+                    goto cleanup;
+                }
+                break;
+            }
+            if (dest_path)
+            {
+                DWORD wr = 0;
+                if (!WriteFile(hFile, chunk, got, &wr, NULL) || wr != got)
+                {
+                    set_err(err, err_size, "Disk write error (%lu).", GetLastError());
+                    goto cleanup;
+                }
+            }
+            else if (out_buf)
+            {
+                if (total_written + (int)got >= buf_size)
+                {
+                    set_err(err, err_size, "Response exceeds buffer size.");
+                    goto cleanup;
+                }
+                memcpy(out_buf + total_written, chunk, got);
+            }
+            total_written += (int)got;
+            avail -= got;
+            if (cb)
+                cb((unsigned long)total_written, (unsigned long)content_len, "Downloading", ctx);
+        }
+    }
+
+    if (out_buf && total_written < buf_size)
+        out_buf[total_written] = 0;
+    if (out_len)
+        *out_len = total_written;
+    ok = 1;
+
+cleanup:
+    if (hFile != INVALID_HANDLE_VALUE)
+    {
+        CloseHandle(hFile);
+        if (!ok && dest_path)
+            DeleteFileA(dest_path);
+    }
+    if (hRequest) WinHttpCloseHandle(hRequest);
+    if (hConnect) WinHttpCloseHandle(hConnect);
+    if (hSession) WinHttpCloseHandle(hSession);
+    return ok;
+}
+
+int KPX_HttpGetToBuffer (const char *url, char *out_buf, int buf_size, int *out_len, char *err, int err_size)
+{
+    if (!url || !out_buf || buf_size < 2)
+    {
+        set_err(err, err_size, "Invalid HTTP buffer arguments.");
+        return 0;
+    }
+    return http_fetch_internal(url, out_buf, buf_size, out_len, NULL, NULL, NULL, NULL, NULL, 0, NULL, err, err_size);
+}
+
+int KPX_HttpDownloadToFile (const char *url, const char *dest_path, kpx_progress_fn cb, void *ctx, char *err, int err_size)
+{
+    if (!url || !dest_path)
+    {
+        set_err(err, err_size, "Invalid HTTP download arguments.");
+        return 0;
+    }
+    return http_fetch_internal(url, NULL, 0, NULL, dest_path, cb, ctx, NULL, NULL, 0, NULL, err, err_size);
+}
+
+int KPX_Sha256FileHex (const char *path, char out_hex[65], char *err, int err_size)
+{
+    BCRYPT_ALG_HANDLE hAlg = NULL;
+    BCRYPT_HASH_HANDLE hHash = NULL;
+    HANDLE hFile = INVALID_HANDLE_VALUE;
+    DWORD hash_len = 0, cb_data = 0;
+    unsigned char digest[64];
+    unsigned char buf[32768];
+    NTSTATUS st;
+    int ok = 0;
+    static const char hex[] = "0123456789abcdef";
+    DWORD i;
+
+    st = BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_SHA256_ALGORITHM, NULL, 0);
+    if (st < 0)
+    {
+        set_err(err, err_size, "BCryptOpenAlgorithmProvider failed (0x%08lx).", (unsigned long)st);
+        goto cleanup;
+    }
+    st = BCryptGetProperty(hAlg, BCRYPT_HASH_LENGTH, (PUCHAR)&hash_len, sizeof(hash_len), &cb_data, 0);
+    if (st < 0 || hash_len != 32)
+    {
+        set_err(err, err_size, "Unexpected SHA-256 digest length.");
+        goto cleanup;
+    }
+    st = BCryptCreateHash(hAlg, &hHash, NULL, 0, NULL, 0, 0);
+    if (st < 0)
+    {
+        set_err(err, err_size, "BCryptCreateHash failed (0x%08lx).", (unsigned long)st);
+        goto cleanup;
+    }
+
+    hFile = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hFile == INVALID_HANDLE_VALUE)
+    {
+        set_err(err, err_size, "Cannot open file for hashing (%lu).", GetLastError());
+        goto cleanup;
+    }
+
+    for (;;)
+    {
+        DWORD rd = 0;
+        if (!ReadFile(hFile, buf, sizeof(buf), &rd, NULL))
+        {
+            set_err(err, err_size, "Read error while hashing (%lu).", GetLastError());
+            goto cleanup;
+        }
+        if (rd == 0)
+            break;
+        st = BCryptHashData(hHash, buf, rd, 0);
+        if (st < 0)
+        {
+            set_err(err, err_size, "BCryptHashData failed (0x%08lx).", (unsigned long)st);
+            goto cleanup;
+        }
+    }
+
+    st = BCryptFinishHash(hHash, digest, hash_len, 0);
+    if (st < 0)
+    {
+        set_err(err, err_size, "BCryptFinishHash failed (0x%08lx).", (unsigned long)st);
+        goto cleanup;
+    }
+
+    for (i = 0; i < 32; i++)
+    {
+        out_hex[i * 2] = hex[(digest[i] >> 4) & 0xf];
+        out_hex[i * 2 + 1] = hex[digest[i] & 0xf];
+    }
+    out_hex[64] = 0;
+    ok = 1;
+
+cleanup:
+    if (hFile != INVALID_HANDLE_VALUE) CloseHandle(hFile);
+    if (hHash) BCryptDestroyHash(hHash);
+    if (hAlg) BCryptCloseAlgorithmProvider(hAlg, 0);
+    return ok;
+}
+
+static int probe_target_write_access (const char *path, DWORD *out_err)
+{
+    int attempt;
+    if (out_err)
+        *out_err = ERROR_SUCCESS;
+    if (!path || !file_exists(path))
+        return 1;
+    for (attempt = 0; attempt < 6; attempt++)
+    {
+        HANDLE h = CreateFileA(path, GENERIC_WRITE,
+                               FILE_SHARE_READ | FILE_SHARE_DELETE,
+                               NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        DWORD err;
+        if (h != INVALID_HANDLE_VALUE)
+        {
+            CloseHandle(h);
+            return 1;
+        }
+        err = GetLastError();
+        if (out_err)
+            *out_err = err;
+        if (err != ERROR_SHARING_VIOLATION)
+            return 0;
+        if (attempt < 5)
+            Sleep(120);
+    }
+    return 0;
+}
+
+int KPX_IsFileLockedByRunningProcess (const char *path)
+{
+    DWORD err = ERROR_SUCCESS;
+    if (probe_target_write_access(path, &err))
+        return 0;
+    return (err == ERROR_SHARING_VIOLATION) ? 1 : 0;
+}
+
+int KPX_CheckForUpdateConditional (const char *if_none_match,
+                                   char *out_etag, int etag_size,
+                                   int *out_not_modified,
+                                   kpx_manifest_t *out_manifest,
+                                   int *out_has_update,
+                                   char *err, int err_size)
+{
+    char buf[16384];
+    int len = 0;
+    int not_mod = 0;
+    kpx_manifest_t m;
+
+    if (out_not_modified)
+        *out_not_modified = 0;
+    if (out_has_update)
+        *out_has_update = 0;
+    if (!out_manifest)
+    {
+        set_err(err, err_size, "Invalid manifest output pointer.");
+        return 0;
+    }
+
+    if (!http_fetch_internal(KPX_GetManifestUrl(), buf, sizeof(buf), &len,
+                             NULL, NULL, NULL,
+                             if_none_match, out_etag, etag_size, &not_mod,
+                             err, err_size))
+        return 0;
+
+    if (not_mod)
+    {
+        if (out_not_modified)
+            *out_not_modified = 1;
+        return 1;
+    }
+
+    memset(out_manifest, 0, sizeof(*out_manifest));
+    if (!KPX_ParseManifestJSON(buf, &m, err, err_size))
+        return 0;
+
+    *out_manifest = m;
+    if (out_has_update)
+        *out_has_update = (KPX_CompareSemVer(KPX_VERSION_STR, m.version) < 0) ? 1 : 0;
+    return 1;
+}
+
+int KPX_CheckForUpdate (kpx_manifest_t *out_manifest, int *out_has_update, char *err, int err_size)
+{
+    return KPX_CheckForUpdateConditional(NULL, NULL, 0, NULL, out_manifest, out_has_update, err, err_size);
+}
+
+static unsigned int g_crc32_tab[256];
+static int g_crc32_ready = 0;
+
+static void crc32_init_table (void)
+{
+    unsigned int i, j;
+    if (g_crc32_ready)
+        return;
+    for (i = 0; i < 256; i++)
+    {
+        unsigned int c = i;
+        for (j = 0; j < 8; j++)
+            c = (c & 1u) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+        g_crc32_tab[i] = c;
+    }
+    g_crc32_ready = 1;
+}
+
+static unsigned int crc32_update (unsigned int crc, const unsigned char *buf, int len)
+{
+    int i;
+    crc32_init_table();
+    for (i = 0; i < len; i++)
+        crc = g_crc32_tab[(crc ^ buf[i]) & 0xFFu] ^ (crc >> 8);
+    return crc;
+}
+
+static unsigned short zip_rd16 (const unsigned char *p)
+{
+    return (unsigned short)((unsigned int)p[0] | ((unsigned int)p[1] << 8));
+}
+
+static unsigned int zip_rd32 (const unsigned char *p)
+{
+    return (unsigned int)p[0] | ((unsigned int)p[1] << 8) |
+           ((unsigned int)p[2] << 16) | ((unsigned int)p[3] << 24);
+}
+
+typedef struct
+{
+    FILE          *f;
+    unsigned int   crc;
+    unsigned int   written;
+    int            write_err;
+} zip_sink_ctx_t;
+
+static int zip_file_sink (void *ctx, const unsigned char *data, int len)
+{
+    zip_sink_ctx_t *s = (zip_sink_ctx_t *)ctx;
+    if (!s || !s->f || len < 0)
+        return 0;
+    if (len == 0)
+        return 1;
+    if (fwrite(data, 1, (size_t)len, s->f) != (size_t)len)
+    {
+        s->write_err = 1;
+        return 0;
+    }
+    s->crc = crc32_update(s->crc, data, len);
+    s->written += (unsigned int)len;
+    return 1;
+}
+
+static int zip_safe_rel_path (const char *raw, int raw_len, char *out, int out_size, int *out_is_dir)
+{
+    int i;
+    const char *p, *seg;
+
+    if (out_is_dir)
+        *out_is_dir = 0;
+    if (!raw || raw_len <= 0 || raw_len >= out_size)
+        return 0;
+
+    for (i = 0; i < raw_len; i++)
+    {
+        char ch = raw[i];
+        if (ch == 0 || ch == ':')
+            return 0;
+        out[i] = (ch == '/') ? '\\' : ch;
+    }
+    out[raw_len] = 0;
+
+    if (out[0] == '\\')
+        return 0;
+
+    if (out[raw_len - 1] == '\\')
+    {
+        if (out_is_dir)
+            *out_is_dir = 1;
+        out[raw_len - 1] = 0;
+        if (!out[0])
+            return 0;
+    }
+
+    p = out;
+    while (*p)
+    {
+        size_t slen;
+        seg = p;
+        while (*p && *p != '\\')
+            p++;
+        slen = (size_t)(p - seg);
+        if (slen == 0)
+            return 0;
+        if (slen == 2 && seg[0] == '.' && seg[1] == '.')
+            return 0;
+        if (*p == '\\')
+            p++;
+    }
+    return 1;
+}
+
+static int extract_zip_archive (const char *zip_path, const char *stage_dir, char *err, int err_size)
+{
+    FILE *zf = NULL;
+    unsigned char *zbuf = NULL;
+    inf_t *inf = NULL;
+    long zlen_long = 0;
+    unsigned int zsize, pos, min_pos;
+    unsigned int cd_entries, cd_size, cd_offset, cd_end, off, idx;
+    int found_eocd = 0, ok = 0;
+
+    ensure_dir_tree(stage_dir);
+
+    zf = fopen(zip_path, "rb");
+    if (!zf)
+    {
+        set_err(err, err_size, "Could not open downloaded update archive.");
+        return 0;
+    }
+    if (fseek(zf, 0, SEEK_END) != 0 || (zlen_long = ftell(zf)) <= 22 || zlen_long > 128 * 1024 * 1024L)
+    {
+        fclose(zf);
+        set_err(err, err_size, "Update archive has invalid size.");
+        return 0;
+    }
+    zsize = (unsigned int)zlen_long;
+    if (fseek(zf, 0, SEEK_SET) != 0)
+    {
+        fclose(zf);
+        set_err(err, err_size, "Could not seek update archive.");
+        return 0;
+    }
+    zbuf = (unsigned char *)malloc(zsize);
+    if (!zbuf)
+    {
+        fclose(zf);
+        set_err(err, err_size, "Out of memory reading update archive.");
+        return 0;
+    }
+    if (fread(zbuf, 1, zsize, zf) != zsize)
+    {
+        fclose(zf);
+        free(zbuf);
+        set_err(err, err_size, "Failed to read update archive.");
+        return 0;
+    }
+    fclose(zf);
+    zf = NULL;
+
+    min_pos = (zsize > 22u + 65535u) ? (zsize - 22u - 65535u) : 0u;
+    pos = zsize - 22u;
+    for (;;)
+    {
+        if (zip_rd32(zbuf + pos) == 0x06054b50u)
+        {
+            unsigned int clen = zip_rd16(zbuf + pos + 20);
+            if (pos + 22u + clen == zsize)
+            {
+                found_eocd = 1;
+                break;
+            }
+        }
+        if (pos == min_pos)
+            break;
+        pos--;
+    }
+    if (!found_eocd)
+    {
+        set_err(err, err_size, "Invalid ZIP directory footer.");
+        goto done;
+    }
+
+    if (zip_rd16(zbuf + pos + 4) != 0 || zip_rd16(zbuf + pos + 6) != 0)
+    {
+        set_err(err, err_size, "Multi-disk ZIP archives are not supported.");
+        goto done;
+    }
+    cd_entries = zip_rd16(zbuf + pos + 10);
+    if (zip_rd16(zbuf + pos + 8) != cd_entries || cd_entries == 0)
+    {
+        set_err(err, err_size, "Update archive contains no entries.");
+        goto done;
+    }
+    cd_size = zip_rd32(zbuf + pos + 12);
+    cd_offset = zip_rd32(zbuf + pos + 16);
+    if (cd_offset > pos || cd_size > pos - cd_offset)
+    {
+        set_err(err, err_size, "Corrupt ZIP central directory bounds.");
+        goto done;
+    }
+    cd_end = cd_offset + cd_size;
+
+    off = cd_offset;
+    for (idx = 0; idx < cd_entries; idx++)
+    {
+        unsigned short flags, method, name_len, extra_len, comment_len, lh_nlen, lh_elen;
+        unsigned int crc_exp, comp_size, uncomp_size, lh_off, data_off, crc_got;
+        char rel[MAX_PATH], dst_path[MAX_PATH], *slash;
+        int is_dir = 0, used = 0, inf_rc;
+        FILE *out_f;
+        zip_sink_ctx_t sctx;
+
+        if (off > cd_end || cd_end - off < 46u || zip_rd32(zbuf + off) != 0x02014b50u)
+        {
+            set_err(err, err_size, "Corrupt ZIP central directory entry.");
+            goto done;
+        }
+        flags       = zip_rd16(zbuf + off + 8);
+        method      = zip_rd16(zbuf + off + 10);
+        crc_exp     = zip_rd32(zbuf + off + 16);
+        comp_size   = zip_rd32(zbuf + off + 20);
+        uncomp_size = zip_rd32(zbuf + off + 24);
+        name_len    = zip_rd16(zbuf + off + 28);
+        extra_len   = zip_rd16(zbuf + off + 30);
+        comment_len = zip_rd16(zbuf + off + 32);
+        lh_off      = zip_rd32(zbuf + off + 42);
+
+        if ((unsigned int)name_len + extra_len + comment_len > cd_end - (off + 46u))
+        {
+            set_err(err, err_size, "Corrupt ZIP entry header length.");
+            goto done;
+        }
+        if (flags & 1u)
+        {
+            set_err(err, err_size, "Encrypted ZIP entries are not supported.");
+            goto done;
+        }
+        if (!zip_safe_rel_path((const char *)(zbuf + off + 46u), name_len, rel, sizeof(rel), &is_dir))
+        {
+            set_err(err, err_size, "Unsafe or invalid path in update archive.");
+            goto done;
+        }
+        off += 46u + name_len + extra_len + comment_len;
+
+        if ((int)(strlen(stage_dir) + 1 + strlen(rel)) >= MAX_PATH)
+        {
+            set_err(err, err_size, "Archive path exceeds MAX_PATH.");
+            goto done;
+        }
+        _snprintf(dst_path, sizeof(dst_path), "%s\\%s", stage_dir, rel);
+        dst_path[sizeof(dst_path) - 1] = 0;
+
+        if (is_dir)
+        {
+            ensure_dir_tree(dst_path);
+            continue;
+        }
+
+        if (lh_off > cd_offset || cd_offset - lh_off < 30u || zip_rd32(zbuf + lh_off) != 0x04034b50u)
+        {
+            set_err(err, err_size, "Corrupt ZIP local file header.");
+            goto done;
+        }
+        lh_nlen = zip_rd16(zbuf + lh_off + 26);
+        lh_elen = zip_rd16(zbuf + lh_off + 28);
+        if ((unsigned int)lh_nlen + lh_elen > cd_offset - (lh_off + 30u))
+        {
+            set_err(err, err_size, "ZIP local header extends past directory.");
+            goto done;
+        }
+        data_off = lh_off + 30u + lh_nlen + lh_elen;
+        if (comp_size > cd_offset - data_off)
+        {
+            set_err(err, err_size, "ZIP compressed entry extends past archive.");
+            goto done;
+        }
+
+        slash = strrchr(dst_path, '\\');
+        if (slash)
+        {
+            *slash = 0;
+            ensure_dir_tree(dst_path);
+            *slash = '\\';
+        }
+
+        out_f = fopen(dst_path, "wb");
+        if (!out_f)
+        {
+            set_err(err, err_size, "Could not create staged file %s.", rel);
+            goto done;
+        }
+
+        sctx.f = out_f;
+        sctx.crc = 0xFFFFFFFFu;
+        sctx.written = 0;
+        sctx.write_err = 0;
+
+        if (method == 0u)
+        {
+            if (comp_size != uncomp_size)
+            {
+                fclose(out_f);
+                set_err(err, err_size, "Corrupt stored entry size for %s.", rel);
+                goto done;
+            }
+            if (comp_size > 0u)
+                zip_file_sink(&sctx, zbuf + data_off, (int)comp_size);
+        }
+        else if (method == 8u)
+        {
+            if (!inf)
+            {
+                inf = (inf_t *)malloc(sizeof(inf_t));
+                if (!inf)
+                {
+                    fclose(out_f);
+                    set_err(err, err_size, "Out of memory initializing ZIP inflater.");
+                    goto done;
+                }
+            }
+            Inf_Init(inf);
+            inf_rc = Inf_Run(inf, zbuf + data_off, (int)comp_size, &used, 1, zip_file_sink, &sctx);
+            if (inf_rc != INF_END)
+            {
+                fclose(out_f);
+                set_err(err, err_size, "ZIP inflate failed for %s (%s).", rel, Inf_ErrorString(inf_rc));
+                goto done;
+            }
+        }
+        else
+        {
+            fclose(out_f);
+            set_err(err, err_size, "Unsupported ZIP compression method %u for %s.", (unsigned)method, rel);
+            goto done;
+        }
+
+        if (fclose(out_f) != 0 || sctx.write_err)
+        {
+            set_err(err, err_size, "Disk write error extracting %s.", rel);
+            goto done;
+        }
+
+        crc_got = sctx.crc ^ 0xFFFFFFFFu;
+        if (sctx.written != uncomp_size || crc_got != crc_exp)
+        {
+            set_err(err, err_size, "CRC/size mismatch extracting %s.", rel);
+            goto done;
+        }
+    }
+
+    ok = 1;
+
+done:
+    if (inf)
+        free(inf);
+    if (zbuf)
+        free(zbuf);
+    return ok;
+}
+
+static int stage_tree_to_install (const char *src_dir, const char *dst_dir, const char *skip_root_file,
+                                  char *err, int err_size)
+{
+    char pattern[MAX_PATH], src_item[MAX_PATH], dst_item[MAX_PATH], tmp_item[MAX_PATH];
+    WIN32_FIND_DATAA fd;
+    HANDLE h;
+
+    ensure_dir_tree(dst_dir);
+    _snprintf(pattern, sizeof(pattern), "%s\\*", src_dir);
+    pattern[sizeof(pattern) - 1] = 0;
+    h = FindFirstFileA(pattern, &fd);
+    if (h == INVALID_HANDLE_VALUE)
+    {
+        set_err(err, err_size, "Staged update directory is empty.");
+        return 0;
+    }
+
+    do
+    {
+        if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0)
+            continue;
+        _snprintf(src_item, sizeof(src_item), "%s\\%s", src_dir, fd.cFileName);
+        src_item[sizeof(src_item) - 1] = 0;
+        _snprintf(dst_item, sizeof(dst_item), "%s\\%s", dst_dir, fd.cFileName);
+        dst_item[sizeof(dst_item) - 1] = 0;
+
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+        {
+            if (!stage_tree_to_install(src_item, dst_item, NULL, err, err_size))
+            {
+                FindClose(h);
+                return 0;
+            }
+            continue;
+        }
+
+        if (_stricmp(fd.cFileName, "kpx_launcher.ini") == 0 ||
+            _stricmp(fd.cFileName, "joyeuse_launcher.ini") == 0)
+            continue;
+        if (skip_root_file && _stricmp(fd.cFileName, skip_root_file) == 0)
+            continue;
+
+        _snprintf(tmp_item, sizeof(tmp_item), "%s.new", dst_item);
+        tmp_item[sizeof(tmp_item) - 1] = 0;
+        if (!CopyFileA(src_item, tmp_item, FALSE))
+        {
+            set_err(err, err_size, "Failed to stage %s (%lu).", fd.cFileName, GetLastError());
+            FindClose(h);
+            return 0;
+        }
+        {
+            DWORD attr = GetFileAttributesA(dst_item);
+            if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_READONLY))
+                SetFileAttributesA(dst_item, attr & ~FILE_ATTRIBUTE_READONLY);
+        }
+        {
+            int attempt;
+            int moved = 0;
+            DWORD move_err = ERROR_SUCCESS;
+            for (attempt = 0; attempt < 8; attempt++)
+            {
+                if (MoveFileExA(tmp_item, dst_item, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+                {
+                    moved = 1;
+                    break;
+                }
+                move_err = GetLastError();
+                if (move_err != ERROR_SHARING_VIOLATION && move_err != ERROR_ACCESS_DENIED)
+                    break;
+                if (attempt < 7)
+                    Sleep(150);
+            }
+            if (!moved)
+            {
+                DeleteFileA(tmp_item);
+                if (move_err == ERROR_ACCESS_DENIED)
+                    set_err(err, err_size, "Permission denied replacing %s (%lu). Check folder permissions or Controlled Folder Access.", fd.cFileName, move_err);
+                else if (move_err == ERROR_SHARING_VIOLATION)
+                    set_err(err, err_size, "Could not replace %s (%lu): file in use. Check Task Manager (Details) or antivirus scan.", fd.cFileName, move_err);
+                else
+                    set_err(err, err_size, "Could not replace %s (%lu).", fd.cFileName, move_err);
+                FindClose(h);
+                return 0;
+            }
+        }
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+    return 1;
+}
+
+int KPX_ApplyUpdateZip (const kpx_manifest_t *m, const char *install_dir, const char *current_launcher_exe,
+                        kpx_progress_fn cb, void *ctx, char *err, int err_size)
+{
+    char tmp_base[MAX_PATH], work_dir[MAX_PATH], zip_path[MAX_PATH], stage_dir[MAX_PATH];
+    char payload_root[MAX_PATH], probe_exe[MAX_PATH], probe_dll[MAX_PATH], game_exe[MAX_PATH], ded_exe[MAX_PATH];
+    char sha_got[65];
+    const char *launcher_base = NULL;
+    int ok = 0;
+
+    if (!m || !install_dir || !install_dir[0])
+    {
+        set_err(err, err_size, "Invalid update target directory.");
+        return 0;
+    }
+
+    _snprintf(game_exe, sizeof(game_exe), "%s\\kingpin_kpx.exe", install_dir);
+    game_exe[sizeof(game_exe) - 1] = 0;
+    {
+        DWORD lock_err = ERROR_SUCCESS;
+        if (!probe_target_write_access(game_exe, &lock_err))
+        {
+            if (lock_err == ERROR_ACCESS_DENIED)
+                set_err(err, err_size, "Cannot write to kingpin_kpx.exe (access denied). Check folder permissions or move KPX out of Program Files / Desktop.");
+            else if (lock_err == ERROR_SHARING_VIOLATION)
+                set_err(err, err_size, "Please close Kingpin before updating (if no window is visible, end kingpin_kpx.exe in Task Manager Details).");
+            else
+                set_err(err, err_size, "Cannot access kingpin_kpx.exe (%lu).", lock_err);
+            return 0;
+        }
+    }
+
+    _snprintf(ded_exe, sizeof(ded_exe), "%s\\kpded2_kpx.exe", install_dir);
+    ded_exe[sizeof(ded_exe) - 1] = 0;
+    {
+        DWORD lock_err = ERROR_SUCCESS;
+        if (!probe_target_write_access(ded_exe, &lock_err))
+        {
+            if (lock_err == ERROR_ACCESS_DENIED)
+                set_err(err, err_size, "Cannot write to kpded2_kpx.exe (access denied). Check folder permissions or Controlled Folder Access.");
+            else if (lock_err == ERROR_SHARING_VIOLATION)
+                set_err(err, err_size, "Please close the running dedicated server before updating.");
+            else
+                set_err(err, err_size, "Cannot access kpded2_kpx.exe (%lu).", lock_err);
+            return 0;
+        }
+    }
+
+    if (!GetTempPathA(sizeof(tmp_base), tmp_base))
+    {
+        set_err(err, err_size, "Could not locate temporary folder.");
+        return 0;
+    }
+    _snprintf(work_dir, sizeof(work_dir), "%skpx_update_%lu_%lu",
+              tmp_base, (unsigned long)GetCurrentProcessId(), (unsigned long)GetTickCount());
+    work_dir[sizeof(work_dir) - 1] = 0;
+    ensure_dir_tree(work_dir);
+
+    _snprintf(zip_path, sizeof(zip_path), "%s\\update.zip", work_dir);
+    zip_path[sizeof(zip_path) - 1] = 0;
+    _snprintf(stage_dir, sizeof(stage_dir), "%s\\stage", work_dir);
+    stage_dir[sizeof(stage_dir) - 1] = 0;
+
+    if (!KPX_HttpDownloadToFile(m->package_url, zip_path, cb, ctx, err, err_size))
+        goto cleanup;
+
+    if (cb)
+        cb(1, 1, "Verifying SHA-256", ctx);
+    if (!KPX_Sha256FileHex(zip_path, sha_got, err, err_size))
+        goto cleanup;
+    if (_stricmp(sha_got, m->package_sha256) != 0)
+    {
+        set_err(err, err_size, "Download verification failed (SHA-256 mismatch).");
+        goto cleanup;
+    }
+
+    if (cb)
+        cb(1, 1, "Extracting update", ctx);
+    if (!extract_zip_archive(zip_path, stage_dir, err, err_size))
+        goto cleanup;
+
+    lstrcpynA(payload_root, stage_dir, sizeof(payload_root));
+    _snprintf(probe_exe, sizeof(probe_exe), "%s\\kingpin_kpx.exe", payload_root);
+    probe_exe[sizeof(probe_exe) - 1] = 0;
+    _snprintf(probe_dll, sizeof(probe_dll), "%s\\ref_kpx.dll", payload_root);
+    probe_dll[sizeof(probe_dll) - 1] = 0;
+    if (!file_exists(probe_exe) || !file_exists(probe_dll))
+    {
+        set_err(err, err_size, "Update archive is missing kingpin_kpx.exe or ref_kpx.dll.");
+        goto cleanup;
+    }
+
+    if (current_launcher_exe && current_launcher_exe[0])
+    {
+        const char *slash = strrchr(current_launcher_exe, '\\');
+        launcher_base = slash ? (slash + 1) : current_launcher_exe;
+    }
+
+    if (cb)
+        cb(1, 1, "Installing files", ctx);
+    if (!stage_tree_to_install(payload_root, install_dir, launcher_base, err, err_size))
+        goto cleanup;
+
+    if (current_launcher_exe && current_launcher_exe[0])
+    {
+        char staged_launcher[MAX_PATH], old_exe[MAX_PATH];
+        char staged_sha[65], cur_sha[65], sha_err[128];
+        int already_current = 0;
+
+        _snprintf(staged_launcher, sizeof(staged_launcher), "%s\\%s", payload_root, launcher_base);
+        staged_launcher[sizeof(staged_launcher) - 1] = 0;
+        if (!file_exists(staged_launcher))
+        {
+            _snprintf(staged_launcher, sizeof(staged_launcher), "%s\\kpx_launcher.exe", payload_root);
+            staged_launcher[sizeof(staged_launcher) - 1] = 0;
+        }
+        if (file_exists(staged_launcher))
+        {
+            if (file_exists(current_launcher_exe) &&
+                KPX_Sha256FileHex(staged_launcher, staged_sha, sha_err, sizeof(sha_err)) &&
+                KPX_Sha256FileHex(current_launcher_exe, cur_sha, sha_err, sizeof(sha_err)) &&
+                _stricmp(staged_sha, cur_sha) == 0)
+            {
+                already_current = 1;
+            }
+            if (!already_current)
+            {
+                int attempt, slot;
+                int moved = 0;
+                DWORD move_err = ERROR_SUCCESS;
+                unsigned long pid = (unsigned long)GetCurrentProcessId();
+
+                _snprintf(old_exe, sizeof(old_exe), "%s.old", current_launcher_exe);
+                old_exe[sizeof(old_exe) - 1] = 0;
+                DeleteFileA(old_exe);
+                for (attempt = 0; attempt < 5; attempt++)
+                {
+                    if (MoveFileExA(current_launcher_exe, old_exe, MOVEFILE_REPLACE_EXISTING))
+                    {
+                        moved = 1;
+                        break;
+                    }
+                    move_err = GetLastError();
+                    if (move_err != ERROR_SHARING_VIOLATION && move_err != ERROR_ACCESS_DENIED)
+                        break;
+                    if (file_exists(old_exe))
+                        break;
+                    if (attempt < 4)
+                        Sleep(120);
+                }
+                if (!moved && (move_err == ERROR_ACCESS_DENIED || move_err == ERROR_SHARING_VIOLATION))
+                {
+                    for (slot = 0; slot < 8 && !moved; slot++)
+                    {
+                        if (slot == 0)
+                            _snprintf(old_exe, sizeof(old_exe), "%s.old.%lu", current_launcher_exe, pid);
+                        else
+                            _snprintf(old_exe, sizeof(old_exe), "%s.old.%lu.%d", current_launcher_exe, pid, slot);
+                        old_exe[sizeof(old_exe) - 1] = 0;
+                        DeleteFileA(old_exe);
+                        if (MoveFileExA(current_launcher_exe, old_exe, MOVEFILE_REPLACE_EXISTING))
+                        {
+                            moved = 1;
+                            break;
+                        }
+                        move_err = GetLastError();
+                    }
+                }
+                if (!moved)
+                {
+                    set_err(err, err_size, "Could not rename running launcher for update (%lu).", move_err);
+                    goto cleanup;
+                }
+                if (!CopyFileA(staged_launcher, current_launcher_exe, FALSE))
+                {
+                    MoveFileExA(old_exe, current_launcher_exe, MOVEFILE_REPLACE_EXISTING);
+                    set_err(err, err_size, "Could not install updated launcher (%lu).", GetLastError());
+                    goto cleanup;
+                }
+            }
+        }
+    }
+
+    ok = 1;
+
+cleanup:
+    if (dir_exists(work_dir))
+        delete_tree(work_dir);
+    return ok;
+}
+
+void KPX_CleanupOldLauncher (const char *current_launcher_exe)
+{
+    char dir[MAX_PATH], pattern[MAX_PATH], item[MAX_PATH];
+    const char *slash, *base;
+    size_t base_len;
+    int pass;
+
+    if (!current_launcher_exe || !current_launcher_exe[0])
+        return;
+
+    slash = strrchr(current_launcher_exe, '\\');
+    if (slash)
+    {
+        size_t dlen = (size_t)(slash - current_launcher_exe);
+        if (dlen >= sizeof(dir))
+            return;
+        memcpy(dir, current_launcher_exe, dlen);
+        dir[dlen] = 0;
+        base = slash + 1;
+    }
+    else
+    {
+        dir[0] = 0;
+        base = current_launcher_exe;
+    }
+    base_len = strlen(base);
+
+    _snprintf(pattern, sizeof(pattern), "%s.old*", current_launcher_exe);
+    pattern[sizeof(pattern) - 1] = 0;
+
+    for (pass = 0; pass < 5; pass++)
+    {
+        WIN32_FIND_DATAA fd;
+        HANDLE h = FindFirstFileA(pattern, &fd);
+        int any_locked = 0;
+
+        if (h == INVALID_HANDLE_VALUE)
+            return;
+        do
+        {
+            const char *suf;
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+                continue;
+            if (_strnicmp(fd.cFileName, base, base_len) != 0)
+                continue;
+            suf = fd.cFileName + base_len;
+            if (_stricmp(suf, ".old") != 0 && _strnicmp(suf, ".old.", 5) != 0)
+                continue;
+
+            if (dir[0])
+                _snprintf(item, sizeof(item), "%s\\%s", dir, fd.cFileName);
+            else
+                lstrcpynA(item, fd.cFileName, sizeof(item));
+            item[sizeof(item) - 1] = 0;
+
+            if (!DeleteFileA(item))
+            {
+                DWORD err = GetLastError();
+                if (err == ERROR_ACCESS_DENIED || err == ERROR_SHARING_VIOLATION)
+                    any_locked = 1;
+            }
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+
+        if (!any_locked)
+            return;
+        if (pass < 4)
+            Sleep(60);
+    }
+}
