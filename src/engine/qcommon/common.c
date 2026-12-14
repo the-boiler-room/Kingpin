@@ -2024,6 +2024,7 @@ void Qcommon_Init (int argc, char **argv)
 		FILE	*chk;
 		const char *main_cfg = "config.cfg";
 		char	*vs_inline_cfg = NULL;
+		qboolean loaded_existing_kpx_cfg = false;
 
 		Com_sprintf (kpx_cfg_path, sizeof(kpx_cfg_path), "%s/kpx_config.cfg", FS_Gamedir());
 		chk = fopen (kpx_cfg_path, "rb");
@@ -2073,6 +2074,9 @@ void Qcommon_Init (int argc, char **argv)
 			}
 		}
 
+		if (kpx_cfg_sz > 64)
+			loaded_existing_kpx_cfg = true;
+
 #ifdef _WIN32
 		if (kpx_cfg_sz <= 64)
 		{
@@ -2120,6 +2124,29 @@ void Qcommon_Init (int argc, char **argv)
 		else
 		{
 			Cbuf_AddText (va ("exec %s\n", main_cfg));
+		}
+		Cbuf_Execute ();
+
+		/* One-time migration for pre-fix KPX kpx_config.cfg where gl_dynamic 1 (partial)
+		 * and 2 (full) were swapped relative to MH Community Patch v12 (1=full, 2=partial). */
+		{
+			cvar_t *gldyn_mh = Cvar_Get ("kpx_gldyn_mh", "0", CVAR_ARCHIVE);
+			if (!gldyn_mh->value)
+			{
+				if (loaded_existing_kpx_cfg)
+				{
+					cvar_t *gldyn = Cvar_FindVar ("gl_dynamic");
+					if (gldyn)
+					{
+						int iv = (int)gldyn->value;
+						if (iv == 2)
+							Cvar_Set ("gl_dynamic", "1");
+						else if (iv == 1)
+							Cvar_Set ("gl_dynamic", "2");
+					}
+				}
+				Cvar_Set ("kpx_gldyn_mh", "1");
+			}
 		}
 	}
 

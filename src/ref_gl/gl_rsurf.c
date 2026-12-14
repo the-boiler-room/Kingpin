@@ -1212,7 +1212,7 @@ static void R_DrawIdentityStaticBModels (void)
 		currententity = ent;
 		currentmodel = mod;
 
-		if (!gl_flashblend->value && gl_dynamic->value >= 2 && r_newrefdef.num_dlights > 0)
+		if (!gl_flashblend->value && R_GLDynamicFull () && r_newrefdef.num_dlights > 0)
 		{
 			int nd = r_newrefdef.num_dlights > MAX_DLIGHTS ? MAX_DLIGHTS : r_newrefdef.num_dlights;
 
@@ -1286,7 +1286,7 @@ void R_DrawInlineBModel (void)
 	int			saved_dlights = 0;
 
 	// dynamic lights on the model (transformed into bmodel local space, then restored below)
-	if (!gl_flashblend->value && gl_dynamic->value >= 2 && r_newrefdef.num_dlights > 0)
+	if (!gl_flashblend->value && R_GLDynamicFull () && r_newrefdef.num_dlights > 0)
 	{
 		qboolean rotated = (currententity->angles[0] || currententity->angles[1] || currententity->angles[2]);
 		vec3_t fwd, right, up, tmp;

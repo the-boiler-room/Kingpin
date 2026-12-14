@@ -257,6 +257,14 @@ extern	cvar_t	*gl_log;
 extern	cvar_t	*gl_lightmap;
 extern	cvar_t	*gl_shadows;
 extern	cvar_t	*gl_dynamic;
+/*
+ * MH Community Patch v12 gl_dynamic semantics (backwards-compatible with 1999 Kingpin):
+ *   0 = none    (no dynamic lightstyles, charring/lightpaint, or dlights)
+ *   1 = full    (default — map lightstyles, charring, AND all dynamic lights)
+ *   2 = partial (map lightstyles and charring only — no flashlight/muzzle/explosion dlights)
+ */
+#define R_GLDynamicActive()  (gl_dynamic && gl_dynamic->value != 0.0f)
+#define R_GLDynamicFull()    (gl_dynamic && gl_dynamic->value > 0.0f && gl_dynamic->value < 2.0f)
 extern	cvar_t	*gl_generatemipmap;
 extern  cvar_t  *gl_monolightmap;
 extern  cvar_t  *r_worldshader;		// 1: world lighting per pixel (gl_rworld.c); a map overlay turns it on for its map

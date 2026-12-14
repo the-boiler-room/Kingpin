@@ -183,7 +183,7 @@ void LP_ApplyFrame (void)
 {
 	int		paintNum;
 
-	if (!gl_dynamic || gl_dynamic->value < 1)
+	if (!R_GLDynamicActive ())
 		return;
 
 	for (paintNum = 0; paintNum < r_newrefdef.num_lightpaints; paintNum++)

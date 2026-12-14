@@ -256,7 +256,7 @@ void R_PushDlights (void)
 	int			lightNum;
 	dlight_t	*dlight;
 
-	if (gl_flashblend->value || gl_dynamic->value < 2)
+	if (gl_flashblend->value || !R_GLDynamicFull ())
 		return;
 
 	// the frame count is advanced only after this, so mark for the next one
@@ -422,7 +422,7 @@ void R_LightPoint (vec3_t p, vec3_t color)
 	//
 	light = 0;
 	dl = r_newrefdef.dlights;
-	for (lnum=0 ; lnum<((r_lp_dlights && gl_dynamic->value >= 2) ? r_newrefdef.num_dlights : 0) ; lnum++, dl++)
+	for (lnum=0 ; lnum<((r_lp_dlights && R_GLDynamicFull ()) ? r_newrefdef.num_dlights : 0) ; lnum++, dl++)
 	{
 		const float *light_org = currententity ? currententity->origin : p;
 		VectorSubtract (light_org,
@@ -578,7 +578,7 @@ void R_LightPointFXDynamic (const vec3_t pos, const vec3_t normal, vec3_t inout_
 	if (r_newrefdef.rdflags & RDF_NOWORLDMODEL)
 		return;
 
-	if (gl_dynamic->value && r_newrefdef.dlights)
+	if (R_GLDynamicFull () && r_newrefdef.dlights)
 	{
 		dlight_t	*dl = r_newrefdef.dlights;
 
@@ -904,7 +904,7 @@ void R_BuildLightMap (msurface_t *surf, byte *dest, int stride)
 	}
 
 // add all the dynamic lights
-	if (surf->dlightframe == r_framecount && gl_dynamic->value >= 2)
+	if (surf->dlightframe == r_framecount && R_GLDynamicFull ())
 		R_AddDynamicLights (surf);
 
 // put into texture format

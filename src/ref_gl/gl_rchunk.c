@@ -1753,7 +1753,7 @@ qboolean RC_DrawWorld (void)
 	rc_num_vis_chunks = 0;
 	rc_num_dl_opaque = 0;
 	rc_num_dl_alpha = 0;
-	check_dlights = (!gl_flashblend->value && gl_dynamic->value >= 2 && r_newrefdef.num_dlights > 0);
+	check_dlights = (!gl_flashblend->value && R_GLDynamicFull () && r_newrefdef.num_dlights > 0);
 
 	/* Resolve PVS if enabled */
 	if (!r_novis->value && r_viewcluster != -1 && r_worldmodel->vis)

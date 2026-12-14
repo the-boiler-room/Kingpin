@@ -177,7 +177,7 @@ void ML_Gather (vec3_t sample_origin)
 	}
 
 	// dynamic lights (unless the shader adds them per vertex)
-	if (ml_count < max_lights && !rm_bml_nodl && gl_dynamic->value >= 2)
+	if (ml_count < max_lights && !rm_bml_nodl && R_GLDynamicFull ())
 	{
 		dlight_t		*dlight = r_newrefdef.dlights;
 

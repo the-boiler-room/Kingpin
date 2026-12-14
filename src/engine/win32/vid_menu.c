@@ -225,7 +225,14 @@ static void ApplyChanges( void *unused )
 	if ( s_brightteam_box.curvalue != s_vid_init.brightteam )
 		Cvar_SetValue( "r_brightteam", s_brightteam_box.curvalue );
 	if ( s_dynamic_box.curvalue != s_vid_init.dynamic )
-		Cvar_SetValue( "gl_dynamic", s_dynamic_box.curvalue );
+	{
+		/* MH Community Patch v12 mapping: menu {none, partial, full} -> gl_dynamic {0, 2, 1} */
+		static const int dynamic_cvar_vals[3] = { 0, 2, 1 };
+		int idx = s_dynamic_box.curvalue;
+		if ( idx < 0 ) idx = 0;
+		else if ( idx > 2 ) idx = 2;
+		Cvar_SetValue( "gl_dynamic", dynamic_cvar_vals[idx] );
+	}
 	if ( s_flares_box.curvalue != s_vid_init.flares )
 		Cvar_SetValue( "r_lightflares", s_flares_box.curvalue );
 	if ( s_fireworks_slider.curvalue != s_vid_init.fireworks )
@@ -533,8 +540,9 @@ void VID_MenuInit( void )
 	s_vid_init.dirlight = v <= 0 ? 0 : v >= 2 ? 2 : (int)( v + 0.5f );		// 0 off, 1 on (the original game), 2 hybrid (the community patch's)
 	v = Cvar_Get( "r_brightteam", "0", CVAR_ARCHIVE )->value;
 	s_vid_init.brightteam = v <= 0 ? 0 : v >= 2 ? 2 : 1;
-	v = Cvar_Get( "gl_dynamic", "2", CVAR_ARCHIVE )->value;
-	s_vid_init.dynamic = v <= 0 ? 0 : v >= 2 ? 2 : 1;	// archived from here on: a menu setting persists
+	/* MH Community Patch v12 mapping: gl_dynamic 0=none, 1=full (default), 2=partial -> menu {0, 2, 1} */
+	v = Cvar_Get( "gl_dynamic", "1", CVAR_ARCHIVE )->value;
+	s_vid_init.dynamic = v <= 0 ? 0 : v >= 2 ? 1 : 2;	// archived from here on: a menu setting persists
 	s_vid_init.flares = Cvar_Get( "r_lightflares", "1", CVAR_ARCHIVE )->value != 0;
 	s_vid_init.fireworks = Cvar_Get( "cl_fireworks", "1", CVAR_ARCHIVE )->value;
 	if ( s_vid_init.fireworks > 3 )

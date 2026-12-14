@@ -1464,7 +1464,7 @@ static const struct
 	{ &gl_mode,						"gl_mode",					"3",		CVAR_ARCHIVE },
 	{ &gl_lightmap,					"gl_lightmap",				"0",		0 },
 	{ &gl_shadows,					"gl_shadows",				"2",		CVAR_ARCHIVE },
-	{ &gl_dynamic,					"gl_dynamic",				"2",		CVAR_ARCHIVE },
+	{ &gl_dynamic,					"gl_dynamic",				"1",		CVAR_ARCHIVE },
 	{ &gl_generatemipmap,			"gl_generatemipmap",		"1",		CVAR_ARCHIVE },
 	{ &gl_nobind,					"gl_nobind",				"0",		0 },
 	{ &gl_round_down,				"gl_round_down",			"0",		0 },
