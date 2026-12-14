@@ -25,7 +25,8 @@ typedef enum
 	VMENU_MAIN = 0,
 	VMENU_MAP = 1,
 	VMENU_KICK = 2,
-	VMENU_SERVER = 3
+	VMENU_SERVER = 3,
+	VMENU_BOTS = 4
 } vote_menu_screen_t;
 
 typedef struct
@@ -45,7 +46,7 @@ typedef struct
 	int				legacy_ml_time;		/* realtime when cmd maplist was sent */
 	int				legacy_ml_last_ms;	/* realtime of last received maplist row */
 	int				legacy_ml_mode;		/* cached gamemode for local fallback (0=SP,1=DM,2=Bagman) */
-	qboolean		bots_voted_off;		/* true when bots are currently voted off -> show "Add Bots" instead of "Remove Bots" */
+	int				bot_mode;			/* 0 = On (auto-fill), 1 = Off, 2 = Level Teams only */
 
 	/* Active / recently ended vote HUD state */
 	int				status;				/* KP_VSTAT_* */
@@ -702,9 +703,10 @@ static void CL_Vote_CallRestart (void)
 	CL_Vote_CloseMenu ();
 }
 
-static qboolean CL_Vote_BotsAreOff (void)
+static int CL_Vote_GetBotMode (void)
 {
-	if (cl_vote.bots_voted_off)
+	/* Only auto-clear Off (1) if a '+' bot actually appears; Level Teams (2) legitimately spawns bots on uneven teams. */
+	if (cl_vote.bot_mode == 1)
 	{
 		int i, max_c = CL_MAX_CLIENTS ();
 		if (max_c > MAX_CLIENTS)
@@ -713,20 +715,22 @@ static qboolean CL_Vote_BotsAreOff (void)
 		{
 			if (cl.clientinfo[i].name[0] && (cl.clientinfo[i].name[0] & 0x7f) == '+')
 			{
-				cl_vote.bots_voted_off = false;
+				cl_vote.bot_mode = 0;
 				break;
 			}
 		}
 	}
-	return cl_vote.bots_voted_off;
+	return cl_vote.bot_mode;
 }
 
-static void CL_Vote_CallBotsToggle (void)
+static void CL_Vote_CallBotMode (int mode_wire)
 {
-	if (CL_Vote_BotsAreOff ())
-		Cbuf_AddText ("cmd vote bots\n");
-	else
+	if (mode_wire == 1)
 		Cbuf_AddText ("cmd vote nobots\n");
+	else if (mode_wire == 2)
+		Cbuf_AddText ("cmd vote levelbots\n");
+	else
+		Cbuf_AddText ("cmd vote bots\n");
 	CL_Vote_CloseMenu ();
 }
 
@@ -1020,6 +1024,11 @@ static void CL_Vote_GetLayout (vote_layout_t *L)
 		L->list_y = L->my + L->header_h + 14;
 		L->row_h = 18;
 	}
+	else if (cl_vote.screen == VMENU_BOTS)
+	{
+		L->list_y = L->my + L->header_h + 18;
+		L->row_h = 34;
+	}
 	else
 	{
 		L->list_y = L->my + L->header_h + (cl_vote.status == KP_VSTAT_ACTIVE ? 66 : 16);
@@ -1098,6 +1107,11 @@ static void CL_Vote_UpdateHover (void)
 			int idx = cl_vote.scroll + row;
 			if (idx >= 0 && idx < cl_vote.kick_count)
 				cl_vote.sel = idx;
+		}
+		else if (cl_vote.screen == VMENU_BOTS)
+		{
+			if (row >= 0 && row < 3)
+				cl_vote.sel = row;
 		}
 	}
 }
@@ -1188,7 +1202,9 @@ static void CL_Vote_ActivateCurrent (void)
 		}
 		else if (cl_vote.sel == 4)
 		{
-			CL_Vote_CallBotsToggle ();
+			cl_vote.screen = VMENU_BOTS;
+			cl_vote.sel = 0;
+			cl_vote.scroll = 0;
 		}
 	}
 	else if (cl_vote.screen == VMENU_MAP)
@@ -1212,6 +1228,17 @@ static void CL_Vote_ActivateCurrent (void)
 	{
 		if (cl_vote.kick_count > 0 && cl_vote.sel >= 0 && cl_vote.sel < cl_vote.kick_count)
 			CL_Vote_CallKick (cl_vote.kick_slots[cl_vote.sel]);
+	}
+	else if (cl_vote.screen == VMENU_BOTS)
+	{
+		/* Row 0 = Off (wire 1), Row 1 = On (wire 0), Row 2 = Level Teams (wire 2) */
+		static const int row_to_wire[3] = { 1, 0, 2 };
+		if (cl_vote.sel >= 0 && cl_vote.sel < 3)
+		{
+			int target = row_to_wire[cl_vote.sel];
+			if (target != CL_Vote_GetBotMode ())
+				CL_Vote_CallBotMode (target);
+		}
 	}
 }
 
@@ -1367,7 +1394,8 @@ qboolean CL_Vote_KeyEvent (int key, qboolean down)
 	CL_Vote_GetLayout (&L);
 	total_items = (cl_vote.screen == VMENU_MAIN) ? 6
 		: (cl_vote.screen == VMENU_MAP ? cl_vote.filtered_count
-			: (cl_vote.screen == VMENU_SERVER ? cl_vote.srv_filtered_count : cl_vote.kick_count));
+			: (cl_vote.screen == VMENU_SERVER ? cl_vote.srv_filtered_count
+				: (cl_vote.screen == VMENU_BOTS ? 3 : cl_vote.kick_count)));
 
 	switch (key)
 	{
@@ -1585,7 +1613,8 @@ qboolean CL_Vote_HandlePatchCmd (const char *s)
 
 	if (strncmp (w, "vbots ", 6) == 0)
 	{
-		cl_vote.bots_voted_off = (atoi (w + 6) != 0) ? true : false;
+		int m = atoi (w + 6);
+		cl_vote.bot_mode = (m == 1 || m == 2) ? m : 0;
 		return true;
 	}
 
@@ -1700,17 +1729,23 @@ qboolean CL_Vote_ObservePrint (int print_level, const char *msg)
 	if (!msg)
 		return false;
 
-	/* Track bot vote-off state from server broadcasts even on servers without vbots sync */
+	/* Track bot mode state from server broadcasts even on servers without vbots sync */
 	if (strstr (msg, "All bots have been removed by vote")
 		|| strstr (msg, "Bots have already been voted off"))
 	{
-		cl_vote.bots_voted_off = true;
+		cl_vote.bot_mode = 1;
+	}
+	else if (strstr (msg, "Bots set to level teams only by vote")
+		|| strstr (msg, "Bots are already set to level teams only"))
+	{
+		cl_vote.bot_mode = 2;
 	}
 	else if (strstr (msg, "Bots have been re-enabled by vote")
 		|| strstr (msg, "Bots are already enabled")
-		|| strstr (msg, "all human players left; re-enabling bots"))
+		|| strstr (msg, "all human players left; re-enabling bots")
+		|| strstr (msg, "all human players left; restoring default bot mode"))
 	{
-		cl_vote.bots_voted_off = false;
+		cl_vote.bot_mode = 0;
 	}
 
 	/* Capture silent "cmd maplist" reply from legacy MonkeyMod / CompBots servers
@@ -2179,7 +2214,8 @@ void CL_Vote_DrawMenu (void)
 		else
 		{
 			title = (cl_vote.screen == VMENU_MAP) ? "VOTE: CHANGE MAP"
-				: (cl_vote.screen == VMENU_KICK) ? "VOTE: KICK PLAYER" : "CALL A VOTE";
+				: (cl_vote.screen == VMENU_KICK) ? "VOTE: KICK PLAYER"
+				: (cl_vote.screen == VMENU_BOTS) ? "VOTE: BOT MODE" : "CALL A VOTE";
 		}
 		VoteDrawText (L.mx + 10, L.my + 7, title, 0, col_gold);
 	}
@@ -2191,7 +2227,7 @@ void CL_Vote_DrawMenu (void)
 
 	if (cl_vote.screen == VMENU_MAIN)
 	{
-		qboolean bots_off = CL_Vote_BotsAreOff ();
+		int bmode = CL_Vote_GetBotMode ();
 		const char *labels[6];
 		const char *subs[6];
 		qboolean can_call = cl_vote.server_allow_vote && (cl_vote.status != KP_VSTAT_ACTIVE);
@@ -2200,7 +2236,8 @@ void CL_Vote_DrawMenu (void)
 		labels[1] = "Move to Server";
 		labels[2] = "Kick Player";
 		labels[3] = "Restart Map";
-		labels[4] = bots_off ? "Add Bots" : "Remove Bots";
+		labels[4] = (bmode == 1) ? "Bot Mode  [Off]"
+			: ((bmode == 2) ? "Bot Mode  [Level Teams]" : "Bot Mode  [On]");
 		labels[5] = "Close";
 
 		subs[0] = "Search and vote for a map allowed in this gamemode";
@@ -2211,9 +2248,7 @@ void CL_Vote_DrawMenu (void)
 				: "Search live public servers and vote to move everyone");
 		subs[2] = "Vote to remove a disruptive player from the server";
 		subs[3] = "Restart the current map immediately";
-		subs[4] = bots_off
-			? "Vote to re-enable bots on this server"
-			: "Vote to remove all bots until all humans leave";
+		subs[4] = "Vote to set bots Off, On (auto-fill), or Level Teams only";
 		subs[5] = "Return to game";
 
 		if (!cl_vote.server_allow_vote)
@@ -2548,6 +2583,45 @@ void CL_Vote_DrawMenu (void)
 			0.14f, 0.18f, 0.26f, 0.90f, 0.38f, 0.52f, 0.68f, 0.85f);
 		VoteDrawText (L.back_x + 8, L.back_y + 4, "< Back", 0, col_white);
 		VoteDrawText (L.back_x + L.back_w + 10, L.back_y + 4, "Enter/Click: Start Kick Vote", 0, col_muted);
+	}
+	else if (cl_vote.screen == VMENU_BOTS)
+	{
+		static const char *blabels[3] = { "Off", "On (Auto-Fill)", "Level Teams" };
+		static const char *bsubs[3] = {
+			"Remove all bots until all human players leave",
+			"Auto-fill maps up to minimum-viable player counts",
+			"Only spawn bots to balance uneven teams (0 bots when even)"
+		};
+		static const int row_to_wire[3] = { 1, 0, 2 };
+		int cur_mode = CL_Vote_GetBotMode ();
+
+		for (i = 0; i < 3; i++)
+		{
+			int ry = L.list_y + i * L.row_h;
+			qboolean selected = (cl_vote.sel == i);
+			qboolean is_cur = (row_to_wire[i] == cur_mode);
+			char lbuf[64];
+
+			if (is_cur)
+				Com_sprintf (lbuf, sizeof(lbuf), "%s  (Current)", blabels[i]);
+			else
+				VoteCopyStr (lbuf, blabels[i], sizeof(lbuf));
+
+			if (selected)
+				VoteDrawBox (L.list_x, ry, L.list_w, L.row_h - 4, 0.16f, 0.28f, 0.44f, 0.92f, 0.46f, 0.72f, 0.96f, 0.95f);
+			else
+				VoteDrawBox (L.list_x, ry, L.list_w, L.row_h - 4, 0.10f, 0.13f, 0.18f, 0.72f, 0.22f, 0.28f, 0.36f, 0.65f);
+
+			VoteDrawText (L.list_x + 10, ry + 5, lbuf, 0,
+				is_cur ? col_dim : (selected ? col_gold : col_white));
+			VoteDrawTextEllipsis (L.list_x + 10, ry + 17, bsubs[i], (L.list_w - 18) / step,
+				is_cur ? col_dim : col_muted);
+		}
+
+		VoteDrawBox (L.back_x, L.back_y, L.back_w, L.back_h,
+			0.14f, 0.18f, 0.26f, 0.90f, 0.38f, 0.52f, 0.68f, 0.85f);
+		VoteDrawText (L.back_x + 8, L.back_y + 4, "< Back", 0, col_white);
+		VoteDrawText (L.back_x + L.back_w + 10, L.back_y + 4, "Enter/Click: Call Bot Mode Vote", 0, col_muted);
 	}
 
 	/* Draw custom cursor when OS cursor is hidden (fullscreen) */

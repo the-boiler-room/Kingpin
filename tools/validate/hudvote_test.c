@@ -592,6 +592,16 @@ static void Test_Voting (void)
 			"caller matched on changemap");
 		CHECK (KP_Vote_IsLegacyCaller ("Joyeuse has called a vote to remove all bots. Please vote YES or NO\n", "joyeuse") == 1,
 			"caller matched case-insensitively on nobots");
+		CHECK (KP_Vote_IsLegacyCaller ("Joyeuse has called a vote to set bots to level teams only. Please vote YES or NO\n", "Joyeuse") == 1,
+			"caller matched on levelbots");
+		{
+			char ldesc[KP_VOTE_DESC_LEN];
+			CHECK (KP_Vote_ParseLegacyPrint ("Joyeuse has called a vote to set bots to level teams only. Please vote YES or NO\n", ldesc, sizeof(ldesc), NULL, NULL) == KP_VLEG_START_MAP
+				&& strcmp (ldesc, "Bots: Level Teams") == 0,
+				"levelbots vote start parsed: '%s'", ldesc);
+			CHECK (KP_Vote_ParseLegacyPrint ("Bots set to level teams only by vote (until all humans leave)\n", ldesc, sizeof(ldesc), NULL, NULL) == KP_VLEG_PASSED,
+				"levelbots vote passed parsed");
+		}
 		CHECK (KP_Vote_IsLegacyCaller ("TainT has requested a map change to team_fucked_2018. Please vote YES or NO\n", "Joyeuse") == 0,
 			"other player not matched as caller");
 		CHECK (KP_Vote_IsLegacyCaller ("Joyeuse2 has requested a map change to team_fucked_2018. Please vote YES or NO\n", "Joyeuse") == 0,

@@ -505,6 +505,16 @@ int KP_Vote_ParseLegacyPrint (const char *msg, char *out_desc, int desc_size, in
 		return KP_VLEG_START_MAP;
 	}
 
+	if (strstr (clean, " has called a vote to set bots to level teams"))
+	{
+		if (out_desc && desc_size > 0)
+		{
+			strncpy (out_desc, "Bots: Level Teams", (size_t)(desc_size - 1));
+			out_desc[desc_size - 1] = 0;
+		}
+		return KP_VLEG_START_MAP;
+	}
+
 	/* "%d out of %d have voted YES" */
 	if (sscanf (clean, "%d out of %d have voted YES", &y, &tot) == 2 && tot > 0)
 	{
@@ -516,7 +526,8 @@ int KP_Vote_ParseLegacyPrint (const char *msg, char *out_desc, int desc_size, in
 	}
 
 	if (strstr (clean, "vote has passed") || strstr (clean, "has been elected admin")
-		|| strstr (clean, "removed by vote") || strstr (clean, "re-enabled by vote"))
+		|| strstr (clean, "removed by vote") || strstr (clean, "re-enabled by vote")
+		|| strstr (clean, "level teams only by vote"))
 		return KP_VLEG_PASSED;
 
 	if (strstr (clean, "has been voted down") || strstr (clean, "vote failed")
