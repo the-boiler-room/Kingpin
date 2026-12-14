@@ -659,7 +659,7 @@ void CL_SendConnectPacket (void)
 	Netchan_OutOfBandPrint (NS_CLIENT, adr, "connect %i %i %i \"%s\"%s%s%s%s modstack=1 vote=1 kpxopts=1\n",
 		PROTOCOL_VERSION, port, cls.challenge, Cvar_Userinfo(),
 		XDL_CONNECT_FPS, XDL_CONNECT_SNP,
-		net_compress && net_compress->value ? XDL_CONNECT_CAP : "",
+		net_compress && net_compress->value ? XDL_CONNECT_CAP : " cmp=0",
 		kp_extlimits_game && kp_extlimits_game->value ? " kpx=1" : "" );
 }
 
@@ -2691,7 +2691,7 @@ void CL_InitLocal (void)
 	hand = Cvar_Get ("hand", "0", CVAR_USERINFO | CVAR_ARCHIVE);
 	fov = Cvar_Get ("fov", "90", CVAR_USERINFO | CVAR_ARCHIVE);	// the 4:3 angle; Hor+ makes it 106 x 74 at 16:9. The game DLL sees it
 #ifdef KP_OPTIONAL_RAGDOLL
-	Cvar_Get ("ver", "121p12", CVAR_USERINFO | CVAR_NOSET); // advertise kpded2 p12 parity (RF2_MONEYBAG, xdownload, hires, snapfix, varfps)
+	Cvar_Get ("ver", "122kpx" KPX_VERSION_STR, CVAR_USERINFO | CVAR_NOSET); // KPX native ver (atoi=122 for kpded2 >121 features & 1.22 status/players; full ver in userdump)
 #else
 	{	// the client's version for servers and game DLLs: major * 100 + minor of this release (KP_RELEASE "1.22.x": 122)
 		const char	*dot = strchr (KP_RELEASE, '.');

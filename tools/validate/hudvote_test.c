@@ -544,6 +544,70 @@ static void Test_Voting (void)
 		CHECK (KP_Vote_HudWantVisible (KP_VSTAT_IDLE, KP_VOTE_NONE, 25000, 0, 0, 20000, 2200) == 0,
 			"idle state stays hidden");
 	}
+
+	/* Multi-line legacy maplist capture + interleaved PRINT_HIGH resilience */
+	{
+		char maps[16][KP_VOTE_BSP_LEN];
+		int state = 1;
+		int saw_hdr = 0, saw_any = 0, consume = 0;
+		int n;
+
+		/* Chunk 1: header + multiple rows packed in one svc_print */
+		n = KP_Vote_ParseLegacyMapChunk (
+			"Valid maps for this server:\n"
+			"   bm_marbles               curse_x_urb\n"
+			"   easter_4shades           stigmabm1\n",
+			&state, maps, 16, &saw_hdr, &saw_any, &consume);
+		CHECK (state == 2 && saw_hdr == 1 && saw_any == 0 && consume == 1 && n == 4
+			&& strcmp (maps[0], "bm_marbles") == 0 && strcmp (maps[3], "stigmabm1") == 0,
+			"header+rows multi-line chunk parsed all 4 maps: n=%d state=%d", n, state);
+
+		/* Interleaved live Bagman PRINT_HIGH deposit MUST NOT abort capture and MUST NOT be swallowed */
+		n = KP_Vote_ParseLegacyMapChunk ("Joyeuse deposited $100\n",
+			&state, maps, 16, &saw_hdr, &saw_any, &consume);
+		CHECK (state == 2 && n == 0 && consume == 0,
+			"interleaved deposit preserved capture state=%d consume=%d", state, consume);
+
+		/* Chunk 2: remaining rows including team_fucked_2018 still captured cleanly */
+		n = KP_Vote_ParseLegacyMapChunk (
+			"   team_fucked_2018         team_waste_beta1\n"
+			"   team_japan\n",
+			&state, maps, 16, &saw_hdr, &saw_any, &consume);
+		CHECK (state == 2 && consume == 1 && n == 3
+			&& strcmp (maps[0], "team_fucked_2018") == 0
+			&& strcmp (maps[1], "team_waste_beta1") == 0
+			&& strcmp (maps[2], "team_japan") == 0,
+			"chunk 2 after interleaved deposit captured team_fucked_2018: n=%d", n);
+
+		/* Any-map server reply */
+		state = 1;
+		n = KP_Vote_ParseLegacyMapChunk ("Any map on this server may be loaded\n",
+			&state, maps, 16, &saw_hdr, &saw_any, &consume);
+		CHECK (saw_any == 1 && n == 0, "anymap reply detected");
+	}
+
+	/* Legacy vote caller detection + F1 key unlock once voted */
+	{
+		CHECK (KP_Vote_IsLegacyCaller ("Joyeuse has requested a map change to team_fucked_2018. Please vote YES or NO\n", "Joyeuse") == 1,
+			"caller matched on changemap");
+		CHECK (KP_Vote_IsLegacyCaller ("Joyeuse has called a vote to remove all bots. Please vote YES or NO\n", "joyeuse") == 1,
+			"caller matched case-insensitively on nobots");
+		CHECK (KP_Vote_IsLegacyCaller ("TainT has requested a map change to team_fucked_2018. Please vote YES or NO\n", "Joyeuse") == 0,
+			"other player not matched as caller");
+		CHECK (KP_Vote_IsLegacyCaller ("Joyeuse2 has requested a map change to team_fucked_2018. Please vote YES or NO\n", "Joyeuse") == 0,
+			"prefix collision not matched as caller");
+
+		CHECK (KP_Vote_ShouldInterceptVoteKey (KP_VSTAT_ACTIVE, KP_VOTE_NONE) == 1,
+			"F1/F2/F3 intercepted while active and unvoted");
+		CHECK (KP_Vote_ShouldInterceptVoteKey (KP_VSTAT_ACTIVE, KP_VOTE_YES) == 0,
+			"F1 unlocked immediately after voting YES");
+		CHECK (KP_Vote_ShouldInterceptVoteKey (KP_VSTAT_ACTIVE, KP_VOTE_NO) == 0,
+			"F1 unlocked immediately after voting NO");
+		CHECK (KP_Vote_ShouldInterceptVoteKey (KP_VSTAT_ACTIVE, KP_VOTE_ABSTAIN) == 0,
+			"F1 unlocked immediately after abstaining");
+		CHECK (KP_Vote_ShouldInterceptVoteKey (KP_VSTAT_PASSED, KP_VOTE_NONE) == 0,
+			"F1 unlocked once vote ended");
+	}
 }
 
 int main (void)

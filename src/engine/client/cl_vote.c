@@ -40,10 +40,12 @@ typedef struct
 	int				map_count;
 	qboolean		maps_ready;
 	qboolean		maps_requested;
+	qboolean		maps_from_fallback;	/* true if populated from local disk timeout -> retry server on next open */
 	int				legacy_ml_state;	/* 0 = idle, 1 = waiting for header, 2 = collecting rows */
 	int				legacy_ml_time;		/* realtime when cmd maplist was sent */
 	int				legacy_ml_last_ms;	/* realtime of last received maplist row */
 	int				legacy_ml_mode;		/* cached gamemode for local fallback (0=SP,1=DM,2=Bagman) */
+	qboolean		bots_voted_off;		/* true when bots are currently voted off -> show "Add Bots" instead of "Remove Bots" */
 
 	/* Active / recently ended vote HUD state */
 	int				status;				/* KP_VSTAT_* */
@@ -498,6 +500,7 @@ static void CL_Vote_PopulateLocalFallbackMaps (void)
 		qsort (cl_vote.maps, (size_t)cl_vote.map_count, sizeof(cl_vote.maps[0]), VoteMapCmp);
 	cl_vote.maps_ready = true;
 	cl_vote.maps_requested = false;
+	cl_vote.maps_from_fallback = true;
 	cl_vote.legacy_ml_state = 0;
 	CL_Vote_RebuildFilteredMaps ();
 }
@@ -509,8 +512,8 @@ static void CL_Vote_TickLegacyMapList (void)
 
 	if (cl_vote.legacy_ml_state == 2)
 	{
-		/* Finalize after brief quiet period once all server maplist rows have arrived */
-		if (cls.realtime - cl_vote.legacy_ml_last_ms >= 300)
+		/* Finalize after quiet period once all server maplist chunks have arrived */
+		if (cls.realtime - cl_vote.legacy_ml_last_ms >= 650)
 		{
 			cl_vote.legacy_ml_state = 0;
 			cl_vote.maps_requested = false;
@@ -520,6 +523,7 @@ static void CL_Vote_TickLegacyMapList (void)
 			if (cl_vote.map_count > 0)
 			{
 				cl_vote.maps_ready = true;
+				cl_vote.maps_from_fallback = false;
 				CL_Vote_RebuildFilteredMaps ();
 			}
 			else
@@ -531,7 +535,7 @@ static void CL_Vote_TickLegacyMapList (void)
 	else if (cl_vote.legacy_ml_state == 1)
 	{
 		/* Server did not respond to "maplist" -> fall back to gamemode-filtered local maps */
-		if (cls.realtime - cl_vote.legacy_ml_time >= 750)
+		if (cls.realtime - cl_vote.legacy_ml_time >= 2000)
 			CL_Vote_PopulateLocalFallbackMaps ();
 	}
 }
@@ -698,9 +702,31 @@ static void CL_Vote_CallRestart (void)
 	CL_Vote_CloseMenu ();
 }
 
-static void CL_Vote_CallNoBots (void)
+static qboolean CL_Vote_BotsAreOff (void)
 {
-	Cbuf_AddText ("cmd vote nobots\n");
+	if (cl_vote.bots_voted_off)
+	{
+		int i, max_c = CL_MAX_CLIENTS ();
+		if (max_c > MAX_CLIENTS)
+			max_c = MAX_CLIENTS;
+		for (i = 0; i < max_c; i++)
+		{
+			if (cl.clientinfo[i].name[0] && (cl.clientinfo[i].name[0] & 0x7f) == '+')
+			{
+				cl_vote.bots_voted_off = false;
+				break;
+			}
+		}
+	}
+	return cl_vote.bots_voted_off;
+}
+
+static void CL_Vote_CallBotsToggle (void)
+{
+	if (CL_Vote_BotsAreOff ())
+		Cbuf_AddText ("cmd vote bots\n");
+	else
+		Cbuf_AddText ("cmd vote nobots\n");
 	CL_Vote_CloseMenu ();
 }
 
@@ -885,10 +911,12 @@ void CL_Vote_OpenMenu (void)
 			CL_Vote_SendStringCmd ("\x7fp vmaps");
 		}
 	}
-	else if ((!cl_vote.maps_ready || cl_vote.legacy_ml_mode != CL_Vote_DetectClientMode ()) && !cl_vote.maps_requested)
+	else if ((!cl_vote.maps_ready || cl_vote.maps_from_fallback
+		|| cl_vote.legacy_ml_mode != CL_Vote_DetectClientMode ()) && !cl_vote.maps_requested)
 	{
 		/* Query MonkeyMod / CompBots servers for their authoritative gamemode map list first */
 		cl_vote.maps_ready = false;
+		cl_vote.maps_from_fallback = false;
 		if (!Com_ServerState () || (int)Cvar_VariableValue ("deathmatch") != 0)
 		{
 			cl_vote.maps_requested = true;
@@ -1160,7 +1188,7 @@ static void CL_Vote_ActivateCurrent (void)
 		}
 		else if (cl_vote.sel == 4)
 		{
-			CL_Vote_CallNoBots ();
+			CL_Vote_CallBotsToggle ();
 		}
 	}
 	else if (cl_vote.screen == VMENU_MAP)
@@ -1281,7 +1309,7 @@ qboolean CL_Vote_KeyEvent (int key, qboolean down)
 			CL_Vote_OpenMenu ();
 			return true;
 		}
-		if (cl_vote.status == KP_VSTAT_ACTIVE)
+		if (KP_Vote_ShouldInterceptVoteKey (cl_vote.status, cl_vote.my_vote))
 		{
 			if (key == K_F1)
 			{
@@ -1328,7 +1356,8 @@ qboolean CL_Vote_KeyEvent (int key, qboolean down)
 		return true;
 	}
 
-	if (cl_vote.status == KP_VSTAT_ACTIVE && (key == K_F1 || key == K_F2 || key == K_F3))
+	if (KP_Vote_ShouldInterceptVoteKey (cl_vote.status, cl_vote.my_vote)
+		&& (key == K_F1 || key == K_F2 || key == K_F3))
 	{
 		CL_Vote_CastChoice (key == K_F1 ? KP_VOTE_YES : (key == K_F2 ? KP_VOTE_NO : KP_VOTE_ABSTAIN));
 		CL_Vote_CloseMenu ();
@@ -1554,6 +1583,12 @@ qboolean CL_Vote_HandlePatchCmd (const char *s)
 	while (*w == ' ')
 		w++;
 
+	if (strncmp (w, "vbots ", 6) == 0)
+	{
+		cl_vote.bots_voted_off = (atoi (w + 6) != 0) ? true : false;
+		return true;
+	}
+
 	if (strncmp (w, "vcfg", 4) == 0 && (w[4] == ' ' || w[4] == 0 || w[4] == '\n'))
 	{
 		int allow = 1, allow_srv = 1;
@@ -1665,59 +1700,65 @@ qboolean CL_Vote_ObservePrint (int print_level, const char *msg)
 	if (!msg)
 		return false;
 
-	/* Capture silent "cmd maplist" reply from legacy MonkeyMod / CompBots servers */
+	/* Track bot vote-off state from server broadcasts even on servers without vbots sync */
+	if (strstr (msg, "All bots have been removed by vote")
+		|| strstr (msg, "Bots have already been voted off"))
+	{
+		cl_vote.bots_voted_off = true;
+	}
+	else if (strstr (msg, "Bots have been re-enabled by vote")
+		|| strstr (msg, "Bots are already enabled")
+		|| strstr (msg, "all human players left; re-enabling bots"))
+	{
+		cl_vote.bots_voted_off = false;
+	}
+
+	/* Capture silent "cmd maplist" reply from legacy MonkeyMod / CompBots servers
+	   (handles multi-line chunks and interleaved PRINT_HIGH deposits/kills cleanly) */
 	if (!cl_vote.server_kpx && cl_vote.legacy_ml_state != 0 && print_level == PRINT_HIGH)
 	{
-		if (cl_vote.legacy_ml_state == 1)
+		static char parsed[64][KP_VOTE_BSP_LEN];
+		int saw_header = 0, saw_anymap = 0, consume = 0;
+		int prev_state = cl_vote.legacy_ml_state;
+		int n = KP_Vote_ParseLegacyMapChunk (msg, &cl_vote.legacy_ml_state,
+			parsed, 64, &saw_header, &saw_anymap, &consume);
+
+		if (saw_anymap)
 		{
-			if (strstr (msg, "Valid maps for this server") || strstr (msg, "valid maps for this server"))
-			{
-				cl_vote.legacy_ml_state = 2;
-				cl_vote.legacy_ml_last_ms = cls.realtime;
-				cl_vote.map_count = 0;
-				cl_vote.maps_ready = false;
-				return true;
-			}
-			if (strstr (msg, "Any map on this server may be loaded")
-				|| strstr (msg, "Unknown command"))
-			{
-				CL_Vote_PopulateLocalFallbackMaps ();
-				return true;
-			}
+			CL_Vote_PopulateLocalFallbackMaps ();
+			return consume ? true : false;
 		}
-		else if (cl_vote.legacy_ml_state == 2)
+		if (saw_header)
 		{
-			char toks[4][KP_VOTE_BSP_LEN];
-			int n = KP_Vote_ParseLegacyMapLine (msg, toks);
-			if (n > 0)
-			{
-				int k;
-				for (k = 0; k < n; k++)
-					CL_Vote_AddLegacyMap (toks[k]);
-				cl_vote.legacy_ml_last_ms = cls.realtime;
-				CL_Vote_RebuildFilteredMaps ();
-				return true;
-			}
-			/* Non-maplist line ends the capture cleanly */
-			cl_vote.legacy_ml_state = 0;
-			cl_vote.maps_requested = false;
-			cl_vote.legacy_ml_mode = CL_Vote_DetectClientMode ();
-			if (cl_vote.map_count > 1)
-				qsort (cl_vote.maps, (size_t)cl_vote.map_count, sizeof(cl_vote.maps[0]), VoteMapCmp);
-			if (cl_vote.map_count > 0)
-			{
-				cl_vote.maps_ready = true;
-				CL_Vote_RebuildFilteredMaps ();
-			}
-			else
-			{
-				CL_Vote_PopulateLocalFallbackMaps ();
-			}
+			cl_vote.map_count = 0;
+			cl_vote.maps_ready = false;
+			cl_vote.maps_from_fallback = false;
+			cl_vote.legacy_ml_last_ms = cls.realtime;
 		}
+		if (n > 0)
+		{
+			int k;
+			for (k = 0; k < n; k++)
+				CL_Vote_AddLegacyMap (parsed[k]);
+			cl_vote.legacy_ml_last_ms = cls.realtime;
+			CL_Vote_RebuildFilteredMaps ();
+		}
+		if (consume || (prev_state == 1 && saw_header))
+			return true;
 	}
 
 	if (cl_vote.local_sim)
 		return false;
+
+	/* Unlock F1 immediately if server says we already voted or spectators are excluded */
+	if (cl_vote.status == KP_VSTAT_ACTIVE && cl_vote.legacy_vote && cl_vote.my_vote == KP_VOTE_NONE
+		&& (strstr (msg, "You have already voted")
+			|| strstr (msg, "Spectators are excluded from active-game votes")))
+	{
+		cl_vote.my_vote = KP_VOTE_ABSTAIN;
+		cl_vote.my_vote_realtime = cls.realtime;
+		cl_vote.my_vote_hold_ms = CL_VOTE_POST_CAST_HOLD_MS;
+	}
 
 	/* Do not let MonkeyMod chat parsing clobber an active authoritative KPX server vote */
 	if (cl_vote.status == KP_VSTAT_ACTIVE && !cl_vote.legacy_vote)
@@ -1730,6 +1771,7 @@ qboolean CL_Vote_ObservePrint (int print_level, const char *msg)
 	if (ev == KP_VLEG_START_MAP || ev == KP_VLEG_START_ADMIN)
 	{
 		int players = 0, i, max_c = CL_MAX_CLIENTS ();
+		qboolean is_caller = false;
 		if (max_c > MAX_CLIENTS)
 			max_c = MAX_CLIENTS;
 		for (i = 0; i < max_c; i++)
@@ -1737,6 +1779,9 @@ qboolean CL_Vote_ObservePrint (int print_level, const char *msg)
 				players++;
 		if (players < 2)
 			players = 2;
+
+		if (cl.playernum >= 0 && cl.playernum < MAX_CLIENTS && cl.clientinfo[cl.playernum].name[0])
+			is_caller = KP_Vote_IsLegacyCaller (msg, cl.clientinfo[cl.playernum].name) ? true : false;
 
 		cl_vote.legacy_vote = true;
 		cl_vote.status = KP_VSTAT_ACTIVE;
@@ -1748,9 +1793,18 @@ qboolean CL_Vote_ObservePrint (int print_level, const char *msg)
 		cl_vote.unvoted_count = players - 1;
 		cl_vote.total_msec = 30000;
 		cl_vote.msec_left = 30000;
-		cl_vote.my_vote = KP_VOTE_NONE;
-		cl_vote.my_vote_realtime = 0;
-		cl_vote.my_vote_hold_ms = 0;
+		if (is_caller)
+		{
+			cl_vote.my_vote = KP_VOTE_YES;
+			cl_vote.my_vote_realtime = cls.realtime;
+			cl_vote.my_vote_hold_ms = CL_VOTE_CALLER_HOLD_MS;
+		}
+		else
+		{
+			cl_vote.my_vote = KP_VOTE_NONE;
+			cl_vote.my_vote_realtime = 0;
+			cl_vote.my_vote_hold_ms = 0;
+		}
 		cl_vote.update_realtime = cls.realtime;
 		VoteCopyStr (cl_vote.desc, desc, sizeof(cl_vote.desc));
 	}
@@ -2137,9 +2191,17 @@ void CL_Vote_DrawMenu (void)
 
 	if (cl_vote.screen == VMENU_MAIN)
 	{
-		static const char *labels[6] = { "Change Map", "Move to Server", "Kick Player", "Restart Map", "Remove Bots", "Close" };
+		qboolean bots_off = CL_Vote_BotsAreOff ();
+		const char *labels[6];
 		const char *subs[6];
 		qboolean can_call = cl_vote.server_allow_vote && (cl_vote.status != KP_VSTAT_ACTIVE);
+
+		labels[0] = "Change Map";
+		labels[1] = "Move to Server";
+		labels[2] = "Kick Player";
+		labels[3] = "Restart Map";
+		labels[4] = bots_off ? "Add Bots" : "Remove Bots";
+		labels[5] = "Close";
 
 		subs[0] = "Search and vote for a map allowed in this gamemode";
 		subs[1] = (cl_vote.server_kpx && !cl_vote.server_allow_vote_server)
@@ -2149,7 +2211,9 @@ void CL_Vote_DrawMenu (void)
 				: "Search live public servers and vote to move everyone");
 		subs[2] = "Vote to remove a disruptive player from the server";
 		subs[3] = "Restart the current map immediately";
-		subs[4] = "Vote to remove all bots until all humans leave";
+		subs[4] = bots_off
+			? "Vote to re-enable bots on this server"
+			: "Vote to remove all bots until all humans leave";
 		subs[5] = "Return to game";
 
 		if (!cl_vote.server_allow_vote)

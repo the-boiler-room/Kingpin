@@ -595,6 +595,154 @@ int KP_Vote_ParseLegacyMapLine (const char *line, char out_maps[4][KP_VOTE_BSP_L
 	return count;
 }
 
+int KP_Vote_ParseLegacyMapChunk (const char *msg, int *in_out_state,
+	char (*out_maps)[KP_VOTE_BSP_LEN], int max_out,
+	int *out_saw_header, int *out_saw_anymap, int *out_consume)
+{
+	const char *p;
+	int total_added = 0;
+	int saw_header = 0;
+	int saw_anymap = 0;
+	int matched_lines = 0;
+	int nonblank_lines = 0;
+	int state;
+
+	if (out_saw_header) *out_saw_header = 0;
+	if (out_saw_anymap) *out_saw_anymap = 0;
+	if (out_consume) *out_consume = 0;
+	if (!msg || !in_out_state)
+		return 0;
+
+	state = *in_out_state;
+	if (state != 1 && state != 2)
+		return 0;
+
+	p = msg;
+	while (*p)
+	{
+		char line[256];
+		int ln = 0;
+		const char *nl = p;
+
+		while (*nl && *nl != '\n')
+		{
+			unsigned char c = (unsigned char)(*nl & 0x7f);
+			if (c != '\r' && ln + 1 < (int)sizeof(line))
+				line[ln++] = (char)c;
+			nl++;
+		}
+		line[ln] = 0;
+		p = (*nl == '\n') ? (nl + 1) : nl;
+
+		{
+			const char *t = line;
+			while (*t == ' ' || *t == '\t')
+				t++;
+			if (!*t)
+				continue;
+		}
+		nonblank_lines++;
+
+		if (state == 1)
+		{
+			if (strstr (line, "Valid maps for this server") || strstr (line, "valid maps for this server"))
+			{
+				state = 2;
+				saw_header = 1;
+				matched_lines++;
+				continue;
+			}
+			if (strstr (line, "Any map on this server may be loaded") || strstr (line, "Unknown command"))
+			{
+				saw_anymap = 1;
+				matched_lines++;
+				break;
+			}
+		}
+		else if (state == 2)
+		{
+			char toks[4][KP_VOTE_BSP_LEN];
+			int n = KP_Vote_ParseLegacyMapLine (line, toks);
+			if (n > 0)
+			{
+				int k;
+				matched_lines++;
+				for (k = 0; k < n && total_added < max_out; k++)
+				{
+					if (out_maps)
+					{
+						strncpy (out_maps[total_added], toks[k], KP_VOTE_BSP_LEN - 1);
+						out_maps[total_added][KP_VOTE_BSP_LEN - 1] = 0;
+					}
+					total_added++;
+				}
+			}
+			/* Interleaved non-maplist lines (deposits, kills, team joins) do NOT abort capture */
+		}
+	}
+
+	*in_out_state = state;
+	if (out_saw_header) *out_saw_header = saw_header;
+	if (out_saw_anymap) *out_saw_anymap = saw_anymap;
+	if (out_consume) *out_consume = (matched_lines > 0 && matched_lines == nonblank_lines) ? 1 : 0;
+	return total_added;
+}
+
+int KP_Vote_IsLegacyCaller (const char *msg, const char *local_name)
+{
+	char clean[256];
+	char loc[64];
+	const char *p;
+	size_t n = 0, ln = 0, prefix_len;
+
+	if (!msg || !local_name || !local_name[0])
+		return 0;
+
+	while (*msg && n + 1 < sizeof(clean))
+	{
+		unsigned char c = (unsigned char)(*msg++ & 0x7f);
+		if (c == '\r' || c == '\n')
+			break;
+		if (c >= 32)
+			clean[n++] = (char)c;
+	}
+	clean[n] = 0;
+
+	while (*local_name && ln + 1 < sizeof(loc))
+	{
+		unsigned char c = (unsigned char)(*local_name++ & 0x7f);
+		if (c >= 32)
+			loc[ln++] = (char)c;
+	}
+	loc[ln] = 0;
+	if (ln == 0)
+		return 0;
+
+	p = strstr (clean, " has requested ");
+	if (!p)
+		p = strstr (clean, " has called a vote ");
+	if (!p)
+		return 0;
+
+	prefix_len = (size_t)(p - clean);
+	if (prefix_len != ln)
+		return 0;
+	{
+		size_t i;
+		for (i = 0; i < ln; i++)
+		{
+			if (tolower ((unsigned char)clean[i]) != tolower ((unsigned char)loc[i]))
+				return 0;
+		}
+	}
+	return 1;
+}
+
+int KP_Vote_ShouldInterceptVoteKey (int status, int my_vote)
+{
+	return (status == KP_VSTAT_ACTIVE && my_vote == KP_VOTE_NONE) ? 1 : 0;
+}
+
 float KP_Vote_SlideEase (float t)
 {
 	float inv;

@@ -134,6 +134,22 @@ int KP_Vote_ParseLegacyPrint (const char *msg, char *out_desc, int desc_size, in
    into 0..4 map BSP tokens. Returns number of tokens parsed (0 if line is not a maplist entry). */
 int KP_Vote_ParseLegacyMapLine (const char *line, char out_maps[4][KP_VOTE_BSP_LEN]);
 
+/* Parses a possibly multi-line MonkeyMod/CompBots "maplist" svc_print chunk while tolerating
+   interleaved non-maplist PRINT_HIGH game messages (deposits, steals, joins).
+   in_out_state: 1 = waiting for header, 2 = collecting rows.
+   Returns number of map tokens appended to out_maps (up to max_out).
+   Sets *out_consume = 1 when the chunk belonged to the maplist response (suppress console spam). */
+int KP_Vote_ParseLegacyMapChunk (const char *msg, int *in_out_state,
+	char (*out_maps)[KP_VOTE_BSP_LEN], int max_out,
+	int *out_saw_header, int *out_saw_anymap, int *out_consume);
+
+/* Returns 1 if the local player called the legacy MonkeyMod vote announced by msg. */
+int KP_Vote_IsLegacyCaller (const char *msg, const char *local_name);
+
+/* Returns 1 if F1/F2/F3 should be intercepted for quick-voting outside the F4 menu:
+   only while a vote is active AND the local player has not voted yet (unlocking F1 scoreboard immediately once voted). */
+int KP_Vote_ShouldInterceptVoteKey (int status, int my_vote);
+
 /* Smooth ease-out curve in [0, 1] for lower-left panel slide animation. */
 float KP_Vote_SlideEase (float t);
 
