@@ -2520,13 +2520,14 @@ qboolean CL_Vote_ObservePrint (int print_level, const char *msg)
 
 void CL_Vote_DrawHud (void)
 {
-	static const float col_white[3]   = { 0.96f, 0.97f, 0.99f };
-	static const float col_muted[3]   = { 0.65f, 0.70f, 0.76f };
-	static const float col_dim[3]     = { 0.44f, 0.48f, 0.54f };
-	static const float col_green[3]   = { 0.42f, 0.95f, 0.52f };
-	static const float col_red[3]     = { 0.98f, 0.42f, 0.42f };
-	static const float col_gold[3]    = { 1.00f, 0.86f, 0.42f };
-	static const float col_cyan[3]    = { 0.52f, 0.86f, 0.98f };
+	/* Kingpin noir charcoal & weathered brass/gold HUD palette */
+	static const float col_white[3]   = { 0.94f, 0.90f, 0.82f };
+	static const float col_muted[3]   = { 0.66f, 0.60f, 0.52f };
+	static const float col_dim[3]     = { 0.44f, 0.39f, 0.34f };
+	static const float col_green[3]   = { 0.42f, 0.84f, 0.38f };
+	static const float col_red[3]     = { 0.92f, 0.28f, 0.22f };
+	static const float col_gold[3]    = { 0.96f, 0.76f, 0.30f };
+	static const float col_amber[3]   = { 0.88f, 0.64f, 0.30f };
 
 	qboolean want_visible = false;
 	qboolean is_server_move_countdown = false;
@@ -2645,20 +2646,20 @@ void CL_Vote_DrawHud (void)
 
 	if (cl_vote.status == KP_VSTAT_PASSED)
 	{
-		ar = 0.24f; ag = 0.88f; ab = 0.42f;
+		ar = 0.32f; ag = 0.78f; ab = 0.32f;
 	}
 	else if (cl_vote.status == KP_VSTAT_FAILED || cl_vote.status == KP_VSTAT_TIMEOUT)
 	{
-		ar = 0.92f; ag = 0.26f; ab = 0.28f;
+		ar = 0.86f; ag = 0.22f; ab = 0.18f;
 	}
 	else
 	{
-		ar = 0.95f; ag = 0.74f; ab = 0.22f;
+		ar = 0.90f; ag = 0.66f; ab = 0.20f;
 	}
 
-	/* Small semi-transparent card */
-	VoteDrawBox (px, py, pw, ph, 0.05f, 0.07f, 0.10f, 0.72f, 0.36f, 0.46f, 0.58f, 0.68f);
-	re.DrawFillRGBAlpha (px + 1, py + 1, 3, ph - 2, ar, ag, ab, 0.92f);
+	/* Small semi-transparent Kingpin charcoal & antique brass card */
+	VoteDrawBox (px, py, pw, ph, 0.07f, 0.055f, 0.045f, 0.84f, 0.58f, 0.43f, 0.21f, 0.82f);
+	re.DrawFillRGBAlpha (px + 1, py + 1, 3, ph - 2, ar, ag, ab, 0.94f);
 
 	/* Top countdown timer bar */
 	if ((cl_vote.status == KP_VSTAT_ACTIVE || is_server_move_countdown)
@@ -2746,7 +2747,7 @@ void CL_Vote_DrawHud (void)
 		else
 			Com_sprintf (notice, sizeof(notice), "Connecting to new server...");
 
-		VoteDrawBox (px + 8, by, pw - 16, bh, 0.12f, 0.34f, 0.18f, 0.90f, 0.36f, 0.90f, 0.48f, 0.95f);
+		VoteDrawBox (px + 8, by, pw - 16, bh, 0.11f, 0.26f, 0.12f, 0.90f, 0.38f, 0.80f, 0.38f, 0.92f);
 		VoteDrawTextEllipsis (px + 14, by + 2, notice, (pw - 26) / step, col_green);
 	}
 	else
@@ -2764,27 +2765,27 @@ void CL_Vote_DrawHud (void)
 
 		/* F1 Yes */
 		if (cl_vote.my_vote == KP_VOTE_YES)
-			VoteDrawBox (x1, by, bw1, bh, 0.14f, 0.42f, 0.20f, 0.88f, 0.36f, 0.92f, 0.48f, 0.95f);
+			VoteDrawBox (x1, by, bw1, bh, 0.14f, 0.34f, 0.14f, 0.90f, 0.40f, 0.84f, 0.38f, 0.95f);
 		else
-			VoteDrawBox (x1, by, bw1, bh, 0.10f, 0.13f, 0.17f, 0.65f, 0.26f, 0.34f, 0.42f, 0.55f);
+			VoteDrawBox (x1, by, bw1, bh, 0.11f, 0.09f, 0.075f, 0.76f, 0.36f, 0.28f, 0.18f, 0.68f);
 		VoteDrawText (x1 + 4, by + 2, "F1 Yes", (bw1 - 6) / step,
 			cl_vote.my_vote == KP_VOTE_YES ? col_green : (cl_vote.my_vote ? col_dim : col_white));
 
 		/* F2 No */
 		if (cl_vote.my_vote == KP_VOTE_NO)
-			VoteDrawBox (x2, by, bw2, bh, 0.44f, 0.14f, 0.16f, 0.88f, 0.95f, 0.36f, 0.38f, 0.95f);
+			VoteDrawBox (x2, by, bw2, bh, 0.40f, 0.11f, 0.10f, 0.90f, 0.90f, 0.28f, 0.22f, 0.95f);
 		else
-			VoteDrawBox (x2, by, bw2, bh, 0.10f, 0.13f, 0.17f, 0.65f, 0.26f, 0.34f, 0.42f, 0.55f);
+			VoteDrawBox (x2, by, bw2, bh, 0.11f, 0.09f, 0.075f, 0.76f, 0.36f, 0.28f, 0.18f, 0.68f);
 		VoteDrawText (x2 + 4, by + 2, "F2 No", (bw2 - 6) / step,
 			cl_vote.my_vote == KP_VOTE_NO ? col_red : (cl_vote.my_vote ? col_dim : col_white));
 
 		/* F3 Abstain */
 		if (cl_vote.my_vote == KP_VOTE_ABSTAIN)
-			VoteDrawBox (x3, by, bw3, bh, 0.16f, 0.30f, 0.42f, 0.88f, 0.46f, 0.80f, 0.96f, 0.95f);
+			VoteDrawBox (x3, by, bw3, bh, 0.34f, 0.23f, 0.10f, 0.90f, 0.88f, 0.64f, 0.28f, 0.95f);
 		else
-			VoteDrawBox (x3, by, bw3, bh, 0.10f, 0.13f, 0.17f, 0.65f, 0.26f, 0.34f, 0.42f, 0.55f);
+			VoteDrawBox (x3, by, bw3, bh, 0.11f, 0.09f, 0.075f, 0.76f, 0.36f, 0.28f, 0.18f, 0.68f);
 		VoteDrawText (x3 + 4, by + 2, "F3 Abstain", (bw3 - 6) / step,
-			cl_vote.my_vote == KP_VOTE_ABSTAIN ? col_cyan : (cl_vote.my_vote ? col_dim : col_white));
+			cl_vote.my_vote == KP_VOTE_ABSTAIN ? col_amber : (cl_vote.my_vote ? col_dim : col_white));
 	}
 
 	if (con_s > 1.0f)
@@ -2805,19 +2806,20 @@ static void VoteDrawCursor (int cx, int cy)
 	for (i = 0; i < 9; i++)
 	{
 		int w = (i < 6) ? (i + 1) : (9 - i);
-		re.DrawFillRGBAlpha (cx, cy + i, w, 1, 0.98f, 0.98f, 0.98f, 1.0f);
+		re.DrawFillRGBAlpha (cx, cy + i, w, 1, 0.95f, 0.91f, 0.82f, 1.0f);
 	}
 }
 
 void CL_Vote_DrawMenu (void)
 {
-	static const float col_white[3]   = { 0.96f, 0.97f, 0.99f };
-	static const float col_gold[3]    = { 1.00f, 0.86f, 0.42f };
-	static const float col_muted[3]   = { 0.66f, 0.71f, 0.78f };
-	static const float col_dim[3]     = { 0.46f, 0.50f, 0.56f };
-	static const float col_green[3]   = { 0.42f, 0.95f, 0.52f };
-	static const float col_red[3]     = { 0.98f, 0.42f, 0.42f };
-	static const float col_cyan[3]    = { 0.55f, 0.88f, 1.00f };
+	/* Kingpin noir charcoal, weathered brass/gold, bankroll green & crimson palette */
+	static const float col_white[3]   = { 0.94f, 0.90f, 0.82f };
+	static const float col_gold[3]    = { 0.96f, 0.76f, 0.30f };
+	static const float col_muted[3]   = { 0.66f, 0.60f, 0.52f };
+	static const float col_dim[3]     = { 0.44f, 0.39f, 0.34f };
+	static const float col_green[3]   = { 0.42f, 0.84f, 0.38f };
+	static const float col_red[3]     = { 0.92f, 0.28f, 0.22f };
+	static const float col_amber[3]   = { 0.88f, 0.64f, 0.30f };
 
 	vote_layout_t L;
 	float con_s;
@@ -2839,15 +2841,15 @@ void CL_Vote_DrawMenu (void)
 	CL_Vote_GetLayout (&L);
 	step = VoteCharStep ();
 
-	/* Subtle full-screen dim */
-	re.DrawFillRGBAlpha (0, 0, L.vw, L.vh, 0.0f, 0.0f, 0.0f, 0.35f);
+	/* Subtle full-screen noir dim */
+	re.DrawFillRGBAlpha (0, 0, L.vw, L.vh, 0.0f, 0.0f, 0.0f, 0.42f);
 
-	/* Main modal panel */
-	VoteDrawBox (L.mx, L.my, L.mw, L.mh, 0.07f, 0.09f, 0.13f, 0.92f, 0.36f, 0.48f, 0.62f, 0.90f);
+	/* Main modal panel (smoked Kingpin charcoal with weathered antique brass frame) */
+	VoteDrawBox (L.mx, L.my, L.mw, L.mh, 0.075f, 0.062f, 0.050f, 0.94f, 0.64f, 0.47f, 0.22f, 0.92f);
 
-	/* Header bar */
-	re.DrawFillRGBAlpha (L.mx + 1, L.my + 1, L.mw - 2, L.header_h, 0.11f, 0.15f, 0.22f, 0.96f);
-	re.DrawFillRGBAlpha (L.mx + 1, L.my + L.header_h, L.mw - 2, 1, 0.34f, 0.48f, 0.65f, 0.85f);
+	/* Header bar with warm espresso fill and Kingpin antique gold divider */
+	re.DrawFillRGBAlpha (L.mx + 1, L.my + 1, L.mw - 2, L.header_h, 0.135f, 0.105f, 0.075f, 0.98f);
+	re.DrawFillRGBAlpha (L.mx + 1, L.my + L.header_h, L.mw - 2, 1, 0.86f, 0.63f, 0.24f, 0.92f);
 
 	{
 		char title_buf[64];
@@ -2926,7 +2928,7 @@ void CL_Vote_DrawMenu (void)
 		if (!cl_vote.server_allow_vote)
 		{
 			VoteDrawBox (L.mx + 12, L.my + L.header_h + 6, L.mw - 24, 16,
-				0.34f, 0.14f, 0.10f, 0.85f, 0.86f, 0.42f, 0.26f, 0.85f);
+				0.30f, 0.11f, 0.08f, 0.88f, 0.84f, 0.34f, 0.22f, 0.88f);
 			VoteDrawText (L.mx + 18, L.my + L.header_h + 10, "Voting is disabled on this server.", 0, col_gold);
 		}
 		else if (cl_vote.status == KP_VSTAT_ACTIVE)
@@ -2934,7 +2936,7 @@ void CL_Vote_DrawMenu (void)
 			int bx = L.mx + 12;
 			int by = L.my + L.header_h + 8;
 			int bw = (L.mw - 40) / 3;
-			VoteDrawBox (bx, by, L.mw - 24, 52, 0.10f, 0.14f, 0.20f, 0.88f, 0.48f, 0.62f, 0.78f, 0.85f);
+			VoteDrawBox (bx, by, L.mw - 24, 52, 0.115f, 0.092f, 0.072f, 0.92f, 0.70f, 0.52f, 0.24f, 0.90f);
 			VoteDrawTextEllipsis (bx + 8, by + 6, va ("Active vote: %s", cl_vote.desc), (L.mw - 40) / step, col_white);
 			{
 				int rem_secs = KP_Vote_RemainingSeconds (cl_vote.msec_left, cls.realtime - cl_vote.update_realtime);
@@ -2942,14 +2944,14 @@ void CL_Vote_DrawMenu (void)
 					cl_vote.yes_count, cl_vote.no_count, cl_vote.score, cl_vote.needed, rem_secs), 0, col_gold);
 			}
 
-			VoteDrawBox (bx, by + 28, bw, 18, 0.12f, 0.34f, 0.18f, 0.88f, 0.36f, 0.84f, 0.46f, 0.90f);
+			VoteDrawBox (bx, by + 28, bw, 18, 0.12f, 0.30f, 0.13f, 0.90f, 0.38f, 0.78f, 0.36f, 0.90f);
 			VoteDrawText (bx + 8, by + 33, "[F1] Vote Yes", (bw - 10) / step, col_green);
 
-			VoteDrawBox (bx + 8 + bw, by + 28, bw, 18, 0.38f, 0.12f, 0.14f, 0.88f, 0.88f, 0.36f, 0.38f, 0.90f);
+			VoteDrawBox (bx + 8 + bw, by + 28, bw, 18, 0.36f, 0.11f, 0.10f, 0.90f, 0.86f, 0.28f, 0.22f, 0.90f);
 			VoteDrawText (bx + 16 + bw, by + 33, "[F2] Vote No", (bw - 10) / step, col_red);
 
-			VoteDrawBox (bx + 16 + bw * 2, by + 28, bw, 18, 0.14f, 0.24f, 0.34f, 0.88f, 0.46f, 0.76f, 0.92f, 0.90f);
-			VoteDrawText (bx + 24 + bw * 2, by + 33, "[F3] Abstain", (bw - 10) / step, col_cyan);
+			VoteDrawBox (bx + 16 + bw * 2, by + 28, bw, 18, 0.28f, 0.20f, 0.10f, 0.90f, 0.82f, 0.60f, 0.26f, 0.90f);
+			VoteDrawText (bx + 24 + bw * 2, by + 33, "[F3] Abstain", (bw - 10) / step, col_amber);
 		}
 
 		for (i = 0; i < nmain; i++)
@@ -2962,15 +2964,15 @@ void CL_Vote_DrawMenu (void)
 
 			if (selected)
 				VoteDrawBox (L.list_x, ry, L.list_w, L.row_h - 3,
-					is_dbg ? 0.12f : 0.16f, is_dbg ? 0.34f : 0.28f, is_dbg ? 0.38f : 0.44f, 0.92f,
-					is_dbg ? 0.42f : 0.46f, is_dbg ? 0.86f : 0.72f, 0.96f, 0.95f);
+					is_dbg ? 0.34f : 0.30f, is_dbg ? 0.21f : 0.20f, is_dbg ? 0.09f : 0.085f, 0.94f,
+					is_dbg ? 0.94f : 0.90f, is_dbg ? 0.66f : 0.67f, 0.26f, 0.96f);
 			else
 				VoteDrawBox (L.list_x, ry, L.list_w, L.row_h - 3,
-					is_dbg ? 0.08f : 0.10f, is_dbg ? 0.18f : 0.13f, is_dbg ? 0.22f : 0.18f, 0.74f,
-					is_dbg ? 0.32f : 0.22f, is_dbg ? 0.54f : 0.28f, is_dbg ? 0.62f : 0.36f, 0.70f);
+					is_dbg ? 0.15f : 0.11f, is_dbg ? 0.105f : 0.090f, is_dbg ? 0.072f : 0.074f, 0.82f,
+					is_dbg ? 0.52f : 0.30f, is_dbg ? 0.34f : 0.23f, is_dbg ? 0.16f : 0.15f, 0.76f);
 
 			VoteDrawText (L.list_x + 10, ry + 3, labels[i], 0,
-				!enabled ? col_dim : (selected ? col_gold : (is_dbg ? col_cyan : col_white)));
+				!enabled ? col_dim : (selected ? col_gold : (is_dbg ? col_amber : col_white)));
 			VoteDrawTextEllipsis (L.list_x + 10, ry + 13, subs[i], (L.list_w - 18) / step,
 				!enabled ? col_dim : col_muted);
 		}
@@ -2985,8 +2987,8 @@ void CL_Vote_DrawMenu (void)
 
 		/* Search / Filter box */
 		VoteDrawBox (L.filter_x, L.filter_y, L.filter_w, L.filter_h,
-			0.04f, 0.06f, 0.09f, 0.96f, 0.44f, 0.66f, 0.90f, 0.95f);
-		VoteDrawText (L.filter_x + 6, L.filter_y + 5, "Filter:", 0, col_cyan);
+			0.042f, 0.035f, 0.028f, 0.96f, 0.76f, 0.56f, 0.24f, 0.94f);
+		VoteDrawText (L.filter_x + 6, L.filter_y + 5, "Filter:", 0, col_amber);
 		{
 			int fx = L.filter_x + 6 + 8 * step;
 			int avail = (L.clear_x - fx - 6) / step;
@@ -2999,7 +3001,7 @@ void CL_Vote_DrawMenu (void)
 
 				/* Clear button */
 				VoteDrawBox (L.clear_x, L.clear_y, L.clear_w, L.clear_h,
-					0.24f, 0.16f, 0.18f, 0.90f, 0.72f, 0.36f, 0.38f, 0.85f);
+					0.28f, 0.11f, 0.10f, 0.92f, 0.78f, 0.30f, 0.24f, 0.88f);
 				VoteDrawText (L.clear_x + 4, L.clear_y + 3, "Clear", 0, col_white);
 			}
 			else
@@ -3027,7 +3029,7 @@ void CL_Vote_DrawMenu (void)
 
 		/* Map list container */
 		VoteDrawBox (L.list_x, L.list_y, L.list_w, L.vis_rows * L.row_h,
-			0.04f, 0.06f, 0.08f, 0.84f, 0.22f, 0.30f, 0.40f, 0.80f);
+			0.045f, 0.038f, 0.031f, 0.88f, 0.36f, 0.28f, 0.17f, 0.84f);
 
 		if (cl_vote.filtered_count <= 0)
 		{
@@ -3052,9 +3054,9 @@ void CL_Vote_DrawMenu (void)
 				selected = (idx == cl_vote.sel);
 
 				if (selected)
-					re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.18f, 0.34f, 0.54f, 0.92f);
+					re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.32f, 0.22f, 0.09f, 0.92f);
 				else if (i & 1)
-					re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.08f, 0.10f, 0.14f, 0.55f);
+					re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.095f, 0.080f, 0.065f, 0.60f);
 
 				VoteDrawTextEllipsis (L.list_x + 6, ry + 3, m->bsp, max_bsp_chars, selected ? col_gold : col_white);
 				if (m->title[0])
@@ -3073,14 +3075,14 @@ void CL_Vote_DrawMenu (void)
 				int thumb_y;
 				if (thumb_h < 14) thumb_h = 14;
 				thumb_y = L.list_y + 1 + (max_scroll > 0 ? ((sb_h - thumb_h) * cl_vote.scroll) / max_scroll : 0);
-				re.DrawFillRGBAlpha (sb_x, L.list_y + 1, 4, sb_h, 0.12f, 0.16f, 0.22f, 0.85f);
-				re.DrawFillRGBAlpha (sb_x, thumb_y, 4, thumb_h, 0.44f, 0.66f, 0.90f, 0.92f);
+				re.DrawFillRGBAlpha (sb_x, L.list_y + 1, 4, sb_h, 0.13f, 0.105f, 0.082f, 0.88f);
+				re.DrawFillRGBAlpha (sb_x, thumb_y, 4, thumb_h, 0.78f, 0.58f, 0.25f, 0.94f);
 			}
 		}
 
 		/* Back button + footer hint */
 		VoteDrawBox (L.back_x, L.back_y, L.back_w, L.back_h,
-			0.14f, 0.18f, 0.26f, 0.90f, 0.38f, 0.52f, 0.68f, 0.85f);
+			0.17f, 0.13f, 0.09f, 0.92f, 0.62f, 0.46f, 0.22f, 0.88f);
 		VoteDrawText (L.back_x + 8, L.back_y + 4, "< Back", 0, col_white);
 		VoteDrawText (L.back_x + L.back_w + 10, L.back_y + 4, "Type to filter   Enter/Click: Start Map Vote", 0, col_muted);
 	}
@@ -3099,8 +3101,8 @@ void CL_Vote_DrawMenu (void)
 
 		/* Search / Filter box */
 		VoteDrawBox (L.filter_x, L.filter_y, L.filter_w, L.filter_h,
-			0.04f, 0.06f, 0.09f, 0.96f, 0.44f, 0.66f, 0.90f, 0.95f);
-		VoteDrawText (L.filter_x + 6, L.filter_y + 5, "Filter:", 0, col_cyan);
+			0.042f, 0.035f, 0.028f, 0.96f, 0.76f, 0.56f, 0.24f, 0.94f);
+		VoteDrawText (L.filter_x + 6, L.filter_y + 5, "Filter:", 0, col_amber);
 		{
 			int fx = L.filter_x + 6 + 8 * step;
 			int avail = (L.clear_x - fx - 6) / step;
@@ -3112,7 +3114,7 @@ void CL_Vote_DrawMenu (void)
 				VoteDrawTextEllipsis (fx, L.filter_y + 5, shown, avail, col_white);
 
 				VoteDrawBox (L.clear_x, L.clear_y, L.clear_w, L.clear_h,
-					0.24f, 0.16f, 0.18f, 0.90f, 0.72f, 0.36f, 0.38f, 0.85f);
+					0.28f, 0.11f, 0.10f, 0.92f, 0.78f, 0.30f, 0.24f, 0.88f);
 				VoteDrawText (L.clear_x + 4, L.clear_y + 3, "Clear", 0, col_white);
 			}
 			else
@@ -3132,7 +3134,7 @@ void CL_Vote_DrawMenu (void)
 
 		/* Server list container */
 		VoteDrawBox (L.list_x, L.list_y, L.list_w, L.vis_rows * L.row_h,
-			0.04f, 0.06f, 0.08f, 0.84f, 0.22f, 0.30f, 0.40f, 0.80f);
+			0.045f, 0.038f, 0.031f, 0.88f, 0.36f, 0.28f, 0.17f, 0.84f);
 
 		if (cl_vote.srv_filtered_count <= 0)
 		{
@@ -3160,9 +3162,9 @@ void CL_Vote_DrawMenu (void)
 				is_here = CL_Vote_IsCurrentServer (&e->adr);
 
 				if (selected)
-					re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.18f, 0.34f, 0.54f, 0.92f);
+					re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.32f, 0.22f, 0.09f, 0.92f);
 				else if (i & 1)
-					re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.08f, 0.10f, 0.14f, 0.55f);
+					re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.095f, 0.080f, 0.065f, 0.60f);
 
 				if (is_here)
 					Com_sprintf (name_buf, sizeof(name_buf), "[HERE] %s", e->info.name);
@@ -3186,7 +3188,7 @@ void CL_Vote_DrawMenu (void)
 				VoteDrawText (col_plr_x, ry + 3, plr_buf, 0,
 					is_here ? col_dim : (e->info.players > 0 ? col_green : col_muted));
 				VoteDrawText (col_ping_x, ry + 3, ping_buf, 0,
-					is_here ? col_dim : (e->info.ping >= 0 && e->info.ping < 80 ? col_cyan : col_muted));
+					is_here ? col_dim : (e->info.ping >= 0 && e->info.ping < 80 ? col_amber : col_muted));
 			}
 
 			/* Proportional scrollbar */
@@ -3199,18 +3201,18 @@ void CL_Vote_DrawMenu (void)
 				int thumb_y;
 				if (thumb_h < 14) thumb_h = 14;
 				thumb_y = L.list_y + 1 + (max_scroll > 0 ? ((sb_h - thumb_h) * cl_vote.scroll) / max_scroll : 0);
-				re.DrawFillRGBAlpha (sb_x, L.list_y + 1, 4, sb_h, 0.12f, 0.16f, 0.22f, 0.85f);
-				re.DrawFillRGBAlpha (sb_x, thumb_y, 4, thumb_h, 0.44f, 0.66f, 0.90f, 0.92f);
+				re.DrawFillRGBAlpha (sb_x, L.list_y + 1, 4, sb_h, 0.13f, 0.105f, 0.082f, 0.88f);
+				re.DrawFillRGBAlpha (sb_x, thumb_y, 4, thumb_h, 0.78f, 0.58f, 0.25f, 0.94f);
 			}
 		}
 
 		/* Back + Refresh buttons + footer hint */
 		VoteDrawBox (L.back_x, L.back_y, L.back_w, L.back_h,
-			0.14f, 0.18f, 0.26f, 0.90f, 0.38f, 0.52f, 0.68f, 0.85f);
+			0.17f, 0.13f, 0.09f, 0.92f, 0.62f, 0.46f, 0.22f, 0.88f);
 		VoteDrawText (L.back_x + 8, L.back_y + 4, "< Back", 0, col_white);
 
 		VoteDrawBox (L.refresh_x, L.refresh_y, L.refresh_w, L.refresh_h,
-			0.14f, 0.24f, 0.20f, 0.90f, 0.38f, 0.72f, 0.54f, 0.85f);
+			0.12f, 0.22f, 0.12f, 0.92f, 0.40f, 0.74f, 0.38f, 0.88f);
 		VoteDrawText (L.refresh_x + 7, L.refresh_y + 4, "Refresh", 0, col_white);
 
 		{
@@ -3225,7 +3227,7 @@ void CL_Vote_DrawMenu (void)
 	else if (cl_vote.screen == VMENU_KICK)
 	{
 		VoteDrawBox (L.list_x, L.list_y, L.list_w, L.vis_rows * L.row_h,
-			0.04f, 0.06f, 0.08f, 0.84f, 0.22f, 0.30f, 0.40f, 0.80f);
+			0.045f, 0.038f, 0.031f, 0.88f, 0.36f, 0.28f, 0.17f, 0.84f);
 
 		if (cl_vote.kick_count <= 0)
 		{
@@ -3246,9 +3248,9 @@ void CL_Vote_DrawMenu (void)
 				selected = (idx == cl_vote.sel);
 
 				if (selected)
-					re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, L.list_w - 2, L.row_h - 1, 0.38f, 0.16f, 0.18f, 0.90f);
+					re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, L.list_w - 2, L.row_h - 1, 0.38f, 0.12f, 0.11f, 0.92f);
 				else if (i & 1)
-					re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, L.list_w - 2, L.row_h - 1, 0.08f, 0.10f, 0.14f, 0.55f);
+					re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, L.list_w - 2, L.row_h - 1, 0.095f, 0.080f, 0.065f, 0.60f);
 
 				VoteDrawTextEllipsis (L.list_x + 10, ry + 5,
 					va ("#%d  %s", slot, cl.clientinfo[slot].name),
@@ -3257,7 +3259,7 @@ void CL_Vote_DrawMenu (void)
 		}
 
 		VoteDrawBox (L.back_x, L.back_y, L.back_w, L.back_h,
-			0.14f, 0.18f, 0.26f, 0.90f, 0.38f, 0.52f, 0.68f, 0.85f);
+			0.17f, 0.13f, 0.09f, 0.92f, 0.62f, 0.46f, 0.22f, 0.88f);
 		VoteDrawText (L.back_x + 8, L.back_y + 4, "< Back", 0, col_white);
 		VoteDrawText (L.back_x + L.back_w + 10, L.back_y + 4, "Enter/Click: Start Kick Vote", 0, col_muted);
 	}
@@ -3267,7 +3269,7 @@ void CL_Vote_DrawMenu (void)
 		int list_inner_w = (NUM_VOTE_BOT_ITEMS > L.vis_rows) ? (L.list_w - 8) : (L.list_w - 2);
 
 		VoteDrawBox (L.list_x, L.list_y, L.list_w, L.vis_rows * L.row_h,
-			0.04f, 0.06f, 0.08f, 0.84f, 0.22f, 0.30f, 0.40f, 0.80f);
+			0.045f, 0.038f, 0.031f, 0.88f, 0.36f, 0.28f, 0.17f, 0.84f);
 
 		for (i = 0; i < L.vis_rows; i++)
 		{
@@ -3289,9 +3291,9 @@ void CL_Vote_DrawMenu (void)
 				VoteCopyStr (lbuf, bi->label, sizeof(lbuf));
 
 			if (selected)
-				re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.16f, 0.30f, 0.48f, 0.92f);
+				re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.32f, 0.22f, 0.09f, 0.92f);
 			else if (i & 1)
-				re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.08f, 0.10f, 0.14f, 0.55f);
+				re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.095f, 0.080f, 0.065f, 0.60f);
 
 			VoteDrawTextEllipsis (L.list_x + 8, ry + 2, lbuf, (list_inner_w - 14) / step,
 				is_cur ? col_dim : (selected ? col_gold : col_white));
@@ -3308,12 +3310,12 @@ void CL_Vote_DrawMenu (void)
 			int thumb_y;
 			if (thumb_h < 14) thumb_h = 14;
 			thumb_y = L.list_y + 1 + (max_scroll > 0 ? ((sb_h - thumb_h) * cl_vote.scroll) / max_scroll : 0);
-			re.DrawFillRGBAlpha (sb_x, L.list_y + 1, 4, sb_h, 0.12f, 0.16f, 0.22f, 0.85f);
-			re.DrawFillRGBAlpha (sb_x, thumb_y, 4, thumb_h, 0.44f, 0.66f, 0.90f, 0.92f);
+			re.DrawFillRGBAlpha (sb_x, L.list_y + 1, 4, sb_h, 0.13f, 0.105f, 0.082f, 0.88f);
+			re.DrawFillRGBAlpha (sb_x, thumb_y, 4, thumb_h, 0.78f, 0.58f, 0.25f, 0.94f);
 		}
 
 		VoteDrawBox (L.back_x, L.back_y, L.back_w, L.back_h,
-			0.14f, 0.18f, 0.26f, 0.90f, 0.38f, 0.52f, 0.68f, 0.85f);
+			0.17f, 0.13f, 0.09f, 0.92f, 0.62f, 0.46f, 0.22f, 0.88f);
 		VoteDrawText (L.back_x + 8, L.back_y + 4, "< Back", 0, col_white);
 		VoteDrawText (L.back_x + L.back_w + 10, L.back_y + 4, "Enter/Click: Call Bot Vote", 0, col_muted);
 	}
@@ -3331,11 +3333,11 @@ void CL_Vote_DrawMenu (void)
 
 		/* Custom "<cvar> <value>" input + preset filter box */
 		VoteDrawBox (L.filter_x, L.filter_y, L.filter_w, L.filter_h,
-			0.04f, 0.06f, 0.09f, 0.96f,
-			has_pair ? (pair_safe ? 0.36f : 0.88f) : 0.44f,
-			has_pair ? (pair_safe ? 0.86f : 0.32f) : 0.66f,
-			has_pair ? (pair_safe ? 0.46f : 0.32f) : 0.90f, 0.95f);
-		VoteDrawText (L.filter_x + 6, L.filter_y + 5, "Set:", 0, col_cyan);
+			0.042f, 0.035f, 0.028f, 0.96f,
+			has_pair ? (pair_safe ? 0.38f : 0.88f) : 0.76f,
+			has_pair ? (pair_safe ? 0.80f : 0.28f) : 0.56f,
+			has_pair ? (pair_safe ? 0.38f : 0.22f) : 0.24f, 0.95f);
+		VoteDrawText (L.filter_x + 6, L.filter_y + 5, "Set:", 0, col_amber);
 		{
 			int fx = L.filter_x + 6 + 5 * step;
 			int right_edge = cl_vote.filter_len > 0 ? (has_pair ? call_x - 4 : L.clear_x - 4) : (L.filter_x + L.filter_w - 6);
@@ -3352,18 +3354,18 @@ void CL_Vote_DrawMenu (void)
 					if (pair_safe)
 					{
 						VoteDrawBox (call_x, L.clear_y, call_w, L.clear_h,
-							0.14f, 0.38f, 0.20f, 0.92f, 0.38f, 0.90f, 0.48f, 0.95f);
+							0.12f, 0.30f, 0.13f, 0.92f, 0.40f, 0.82f, 0.38f, 0.95f);
 						VoteDrawText (call_x + 5, L.clear_y + 3, "Call Vote", 0, col_green);
 					}
 					else
 					{
 						VoteDrawBox (call_x, L.clear_y, call_w, L.clear_h,
-							0.36f, 0.12f, 0.14f, 0.90f, 0.86f, 0.32f, 0.34f, 0.85f);
+							0.36f, 0.11f, 0.10f, 0.90f, 0.86f, 0.28f, 0.22f, 0.88f);
 						VoteDrawText (call_x + 7, L.clear_y + 3, "Blocked", 0, col_red);
 					}
 				}
 				VoteDrawBox (L.clear_x, L.clear_y, L.clear_w, L.clear_h,
-					0.24f, 0.16f, 0.18f, 0.90f, 0.72f, 0.36f, 0.38f, 0.85f);
+					0.28f, 0.11f, 0.10f, 0.92f, 0.78f, 0.30f, 0.24f, 0.88f);
 				VoteDrawText (L.clear_x + 4, L.clear_y + 3, "Clear", 0, col_white);
 			}
 			else
@@ -3378,7 +3380,7 @@ void CL_Vote_DrawMenu (void)
 		VoteDrawText (col_cvar_x, L.list_y - 13, "CVAR & VALUE", 0, col_muted);
 
 		VoteDrawBox (L.list_x, L.list_y, L.list_w, L.vis_rows * L.row_h,
-			0.04f, 0.06f, 0.08f, 0.84f, 0.22f, 0.30f, 0.40f, 0.80f);
+			0.045f, 0.038f, 0.031f, 0.88f, 0.36f, 0.28f, 0.17f, 0.84f);
 
 		if (cl_vote.set_filtered_count <= 0)
 		{
@@ -3406,12 +3408,12 @@ void CL_Vote_DrawMenu (void)
 				Com_sprintf (cvstr, sizeof(cvstr), "%s %s", p->cvar, p->val);
 
 				if (selected)
-					re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.18f, 0.34f, 0.54f, 0.92f);
+					re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.32f, 0.22f, 0.09f, 0.92f);
 				else if (i & 1)
-					re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.08f, 0.10f, 0.14f, 0.55f);
+					re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.095f, 0.080f, 0.065f, 0.60f);
 
 				VoteDrawTextEllipsis (L.list_x + 6, ry + 3, p->label, max_lbl_chars, selected ? col_gold : col_white);
-				VoteDrawTextEllipsis (col_cvar_x, ry + 3, cvstr, max_cvar_chars, selected ? col_cyan : col_muted);
+				VoteDrawTextEllipsis (col_cvar_x, ry + 3, cvstr, max_cvar_chars, selected ? col_amber : col_muted);
 			}
 
 			if (cl_vote.set_filtered_count > L.vis_rows)
@@ -3423,13 +3425,13 @@ void CL_Vote_DrawMenu (void)
 				int thumb_y;
 				if (thumb_h < 14) thumb_h = 14;
 				thumb_y = L.list_y + 1 + (max_scroll > 0 ? ((sb_h - thumb_h) * cl_vote.scroll) / max_scroll : 0);
-				re.DrawFillRGBAlpha (sb_x, L.list_y + 1, 4, sb_h, 0.12f, 0.16f, 0.22f, 0.85f);
-				re.DrawFillRGBAlpha (sb_x, thumb_y, 4, thumb_h, 0.44f, 0.66f, 0.90f, 0.92f);
+				re.DrawFillRGBAlpha (sb_x, L.list_y + 1, 4, sb_h, 0.13f, 0.105f, 0.082f, 0.88f);
+				re.DrawFillRGBAlpha (sb_x, thumb_y, 4, thumb_h, 0.78f, 0.58f, 0.25f, 0.94f);
 			}
 		}
 
 		VoteDrawBox (L.back_x, L.back_y, L.back_w, L.back_h,
-			0.14f, 0.18f, 0.26f, 0.90f, 0.38f, 0.52f, 0.68f, 0.85f);
+			0.17f, 0.13f, 0.09f, 0.92f, 0.62f, 0.46f, 0.22f, 0.88f);
 		VoteDrawText (L.back_x + 8, L.back_y + 4, "< Back", 0, col_white);
 		VoteDrawTextEllipsis (L.back_x + L.back_w + 10, L.back_y + 4,
 			"Enter/Click: Call Setting Vote (sensitive cvars blocked)", (L.mx + L.mw - 10 - (L.back_x + L.back_w + 10)) / step, col_muted);
@@ -3442,10 +3444,10 @@ void CL_Vote_DrawMenu (void)
 
 		CL_Vote_BuildBotDbgLayout (&L, btns, &n, sec_y);
 
-		VoteDrawText (L.mx + 10, sec_y[0], va ("BEHAVIOR FLAGS  (Mask: 0x%04X)", cl_vote.botdbg_mask), 0, col_cyan);
-		VoteDrawText (L.mx + 10, sec_y[1], "ANIMATIONS & COMBAT QA", 0, col_cyan);
-		VoteDrawText (L.mx + 10, sec_y[2], "BAGMAN / ECONOMY QA", 0, col_cyan);
-		VoteDrawText (L.mx + 10, sec_y[3], "RAGDOLL & PLACEMENT QA", 0, col_cyan);
+		VoteDrawText (L.mx + 10, sec_y[0], va ("BEHAVIOR FLAGS  (Mask: 0x%04X)", cl_vote.botdbg_mask), 0, col_amber);
+		VoteDrawText (L.mx + 10, sec_y[1], "ANIMATIONS & COMBAT QA", 0, col_amber);
+		VoteDrawText (L.mx + 10, sec_y[2], "BAGMAN / ECONOMY QA", 0, col_amber);
+		VoteDrawText (L.mx + 10, sec_y[3], "RAGDOLL & PLACEMENT QA", 0, col_amber);
 
 		for (i = 0; i < n; i++)
 		{
@@ -3457,22 +3459,22 @@ void CL_Vote_DrawMenu (void)
 
 			if (sel)
 			{
-				VoteDrawBox (b->x, b->y, b->w, b->h, 0.18f, 0.34f, 0.54f, 0.95f, 0.52f, 0.80f, 1.00f, 0.98f);
+				VoteDrawBox (b->x, b->y, b->w, b->h, 0.34f, 0.23f, 0.09f, 0.95f, 0.94f, 0.70f, 0.28f, 0.98f);
 				tcol = col_gold;
 			}
 			else if (active_on)
 			{
-				VoteDrawBox (b->x, b->y, b->w, b->h, 0.10f, 0.24f, 0.16f, 0.86f, 0.32f, 0.72f, 0.42f, 0.86f);
+				VoteDrawBox (b->x, b->y, b->w, b->h, 0.11f, 0.24f, 0.12f, 0.88f, 0.36f, 0.76f, 0.38f, 0.88f);
 				tcol = col_green;
 			}
 			else if (b->kind == BDBG_TARGET || b->kind == BDBG_WEAP_CYCLE || b->kind == BDBG_PACE_CYCLE)
 			{
-				VoteDrawBox (b->x, b->y, b->w, b->h, 0.12f, 0.18f, 0.28f, 0.86f, 0.36f, 0.54f, 0.76f, 0.85f);
-				tcol = col_cyan;
+				VoteDrawBox (b->x, b->y, b->w, b->h, 0.20f, 0.14f, 0.085f, 0.88f, 0.70f, 0.48f, 0.22f, 0.86f);
+				tcol = col_amber;
 			}
 			else
 			{
-				VoteDrawBox (b->x, b->y, b->w, b->h, 0.10f, 0.12f, 0.17f, 0.82f, 0.24f, 0.30f, 0.38f, 0.75f);
+				VoteDrawBox (b->x, b->y, b->w, b->h, 0.11f, 0.092f, 0.075f, 0.84f, 0.30f, 0.24f, 0.16f, 0.78f);
 				tcol = (b->kind == BDBG_BIT) ? col_muted : col_white;
 			}
 
@@ -3480,7 +3482,7 @@ void CL_Vote_DrawMenu (void)
 		}
 
 		VoteDrawBox (L.back_x, L.back_y, L.back_w, L.back_h,
-			0.14f, 0.18f, 0.26f, 0.90f, 0.38f, 0.52f, 0.68f, 0.85f);
+			0.17f, 0.13f, 0.09f, 0.92f, 0.62f, 0.46f, 0.22f, 0.88f);
 		VoteDrawText (L.back_x + 8, L.back_y + 4, "< Back", 0, col_white);
 		VoteDrawTextEllipsis (L.back_x + L.back_w + 10, L.back_y + 4,
 			"Click any checkbox or action (stays open for rapid QA; sends jb_test)",
