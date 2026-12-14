@@ -372,6 +372,24 @@ void CL_Hurt_QueueFrame (const frame_t *oldframe, const frame_t *newframe)
 	}
 }
 
+static qboolean HurtSuppressedForState (const player_state_t *ps)
+{
+	if (!ps)
+		return true;
+	if (ps->pmove.pm_type == PM_SPECTATOR)
+		return true;
+	if (ps->pmove.pm_type == PM_FREEZE)
+	{
+		if (!cl.attractloop)
+			return true;
+		/* Demo playback forces PM_FREEZE on every frame; still clear during darkened intermission */
+		if (ps->gunindex == 0 && ps->blend[0] == 0.0f && ps->blend[1] == 0.0f
+			&& ps->blend[2] == 0.0f && ps->blend[3] >= 0.45f)
+			return true;
+	}
+	return false;
+}
+
 void CL_Hurt_FlushPacket (void)
 {
 	const player_state_t *ps;
@@ -403,8 +421,9 @@ void CL_Hurt_FlushPacket (void)
 	armor[1] = DecodeArmorStat (ps->stats[STAT_ARMOR2]);
 	armor[2] = DecodeArmorStat (ps->stats[STAT_ARMOR3]);
 
-	if (ps->pmove.pm_type == PM_SPECTATOR)
+	if (HurtSuppressedForState (ps))
 	{
+		hurt_active = false;
 		hurt_last_health = health;
 		hurt_last_armor[0] = armor[0];
 		hurt_last_armor[1] = armor[1];
@@ -847,6 +866,11 @@ void CL_Hurt_Draw (void)
 		cl_hurt_indicator = Cvar_Get ("cl_hurt_indicator", "1", CVAR_ARCHIVE);
 	if (!cl_hurt_indicator->value || !hurt_active || cls.state != ca_active)
 		return;
+	if (cl.frame.valid && HurtSuppressedForState (&cl.frame.playerstate))
+	{
+		hurt_active = false;
+		return;
+	}
 
 	age = cls.realtime - hurt_time_ms;
 	if (age < 0 || age >= HURT_DURATION_MS)
