@@ -392,6 +392,9 @@ void Cbuf_Init (void);
 // allocates an initial text buffer that will grow as needed
 
 extern qboolean cmd_from_server_stufftext;
+typedef void (*cvar_archive_hook_t) (const char *name, const char *value, qboolean from_server);
+void Cvar_SetArchiveHook (cvar_archive_hook_t hook);
+void PM_SetEasyLaddersHook (int (*hook)(void));
 
 void Cbuf_AddText (char *text);
 // as new commands are generated from the console or keybindings,

@@ -735,8 +735,12 @@ void Key_SetBinding (int keynum, char *binding)
 
 	/* Persist user-initiated keybind edits (menu, console, local exec) even while
 	 * connected to a remote mod server; only server svc_stufftext binds stay temporary. */
-	if (key_startup_saved && !key_restoring_startup && !cmd_from_server_stufftext)
-		Key_UpdateStartupBinding (keynum, binding);
+	if (!key_restoring_startup && !cmd_from_server_stufftext)
+	{
+		if (key_startup_saved)
+			Key_UpdateStartupBinding (keynum, binding);
+		CL_MarkConfigDirty ();
+	}
 }
 
 /*

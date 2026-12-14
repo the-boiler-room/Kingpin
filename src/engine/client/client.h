@@ -560,6 +560,7 @@ void Key_LoadConHistory (void);
 void CL_SaveStartupCvars (void);
 void CL_RestoreStartupCvars (qboolean discard);
 qboolean CL_HasStartupCvars (void);
+void CL_MarkConfigDirty (void);
 void CL_MarkStuffedQueued (void);
 void CL_ExecuteCbuf (void);
 void CL_MarkServerExtended (void);
@@ -786,6 +787,7 @@ int M_VW (void);	// menu screen size (virtual, see menusize)
 int M_VH (void);
 void M_Menu_Main_f (void);
 void M_ForceMenuOff (void);
+qboolean M_IsServerBrowserOpen (void);
 // non-zero while the Kingpin main menu is drawn (M_Main_Draw sets 1; M_ForceMenuOff / M_PopMenu clear it; V_RenderView
 // skips the game view while it is set)
 extern int m_mainmenu_active;

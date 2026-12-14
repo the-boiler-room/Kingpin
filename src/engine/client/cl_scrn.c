@@ -460,6 +460,8 @@ void SCR_Init (void)
 	scr_graphalpha = Cvar_Get ("graphalpha", "0.5", CVAR_ARCHIVE);
 	scr_drawall = Cvar_Get ("scr_drawall", "0", 0);
 	scr_hud = Cvar_Get ("scr_hud", "2", 0);
+	Cvar_Get ("crosshairnames", "2", CVAR_ARCHIVE);
+	Cvar_Get ("crosshaircolor", "", CVAR_ARCHIVE);
 
 //
 // register our commands

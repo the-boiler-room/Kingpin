@@ -67,7 +67,27 @@ static int gl_upload_cap = 256;
 //                    power-of-two rescale and 256 cap; every other image, stock or not, is uploaded at its own size
 // gl_upload_npot     upload at the image's own size (gl_pow2 0, GL 2.0): modern uploads only
 static int gl_upload_decoded, gl_upload_hires, gl_upload_modern, gl_upload_npot;
+static int gl_upload_unscaled_pic;	// console background & fonts: uploaded without vid_gamma / intensity scaling (community patch parity)
 static int gl_upload_maxsize;	// defined with GL_LightScaleTexture
+
+static const char *const gl_unscaled_pics[] = {
+	"pics/conchars.tga",
+	"pics/conchars3.tga",
+	"pics/conchars_high_11x11.tga",
+	"pics/conback.tga"
+};
+
+static int GL_IsUnscaledPic (const image_t *image)
+{
+	int	i;
+
+	if (!image || image->type != it_pic)
+		return 0;
+	for (i = 0; i < (int)(sizeof(gl_unscaled_pics) / sizeof(gl_unscaled_pics[0])); i++)
+		if (!Q_stricmp ((char *)image->name, (char *)gl_unscaled_pics[i]))
+			return 1;
+	return 0;
+}
 // texture clarity: set by GL_FindImage_ for the one image it loads. scope: 0 off, 1 the default scope (only an original-format
 // image: not decoded, not hires), 2 the image's own .props asked for it (any image). The strengths are the cvars' unless the .props wrote them.
 static int gl_upload_clarity_scope;
@@ -102,6 +122,7 @@ static int GL_BeginUpload (image_t *image, int width, int height)
 	int		oldcap = gl_upload_cap;
 	imagetype_t	type = image->type;
 
+	gl_upload_unscaled_pic = GL_IsUnscaledPic (image);
 	gl_upload_modern = gl_upload_decoded || gl_upload_hires || type != it_pic;	// stock images above 256 / NPOT at full size too (patch parity)
 	if (gl_upload_modern && !gl_upload_maxsize && !gl_upload_decoded)
 		gl_upload_cap = GL_DecodedCap ();		// GL_LoadDecoded sets the cap of a decoded image itself
@@ -113,6 +134,7 @@ static void GL_EndUpload (int oldcap)
 {
 	gl_upload_cap = oldcap;
 	gl_upload_modern = gl_upload_npot = 0;
+	gl_upload_unscaled_pic = 0;
 }
 
 unsigned char *GL_DecodeImage (const unsigned char *buf, int len, int *width, int *height, const char **reason);	// gl_imgdec.c
@@ -839,7 +861,7 @@ static int	gl_upload_maxsize;	// the image's `texture max size` (0: the default 
 
 void GL_LightScaleTexture (unsigned *in, int inwidth, int inheight, qboolean only_gamma )
 {
-	if ( gl_upload_raw || gl_upload_scale == 3 )
+	if ( gl_upload_raw || gl_upload_scale == 3 || (!gl_upload_scale && gl_upload_unscaled_pic) )
 		return;
 	if ( gl_upload_scale == 1 )
 		only_gamma = 0;
@@ -1065,7 +1087,8 @@ qboolean GL_UploadAlphaWall (unsigned *data, int width, int height, qboolean mip
 	heap = GL_UploadScratch (scaled_width, scaled_height, fixed, fixedpaletted, &scaled, &paletted);
 	samples = GL_UploadSamples (data, width * height);
 
-	if (scaled_width == width && scaled_height == height && !mipmap && (gl_upload_raw || gl_upload_scale == 3))
+	if (scaled_width == width && scaled_height == height && !mipmap
+		&& (gl_upload_raw || gl_upload_scale == 3 || (!gl_upload_scale && gl_upload_unscaled_pic)))
 	{
 		GL_UploadLevel (0, data, scaled_width, scaled_height, samples, paletted);
 		goto done;
@@ -1152,7 +1175,8 @@ qboolean GL_Upload32 (unsigned *data, int width, int height, qboolean mipmap)
 		samples = gl_alpha_format;
 	}
 
-	if (scaled_width == width && scaled_height == height && !mipmap && (gl_upload_raw || gl_upload_scale == 3))
+	if (scaled_width == width && scaled_height == height && !mipmap
+		&& (gl_upload_raw || gl_upload_scale == 3 || (!gl_upload_scale && gl_upload_unscaled_pic)))
 	{
 		GL_UploadLevel (0, data, scaled_width, scaled_height, samples, paletted);
 		goto done;

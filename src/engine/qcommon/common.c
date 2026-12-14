@@ -2484,6 +2484,8 @@ void Qcommon_Init (int argc, char **argv)
 	Com_Printf ("Kingpin release %s+%s (version %s)\n", KP_RELEASE, KP_BUILD_REVISION, s);
 
 
+	Cvar_Get ("sv_easy_ladders", "1", CVAR_ARCHIVE);
+
 	if (dedicated->value)
 		Cmd_AddCommand ("quit", Com_Quit);
 

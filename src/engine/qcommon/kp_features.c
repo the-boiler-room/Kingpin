@@ -786,6 +786,14 @@ static const kp_feature_t kp_feature_table[] = {
         KP_FEAT_BOOL, KP_SYNC_SERVER_OPT, NULL, 0.0f, 1.0f, 1.0f
     },
     {
+        "sv_easy_ladders", "Non-Sticky Ladder Movement", "Gameplay",
+        "Lets players cleanly step away from or strafe off ladders even while climbing, and prevents accidental flypaper sticking when brushing past ladders.",
+        "Joyeuse",
+        KP_SCOPE_BOTH, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_SERVER_OPT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
         "sv_team_outline", "Teammate Outlines Through Walls", "Multiplayer",
         "Shows a team-colored outline around teammates through walls in team modes such as Bagman and Team Deathmatch (default OFF).",
         "Joyeuse",

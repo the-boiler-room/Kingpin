@@ -1000,7 +1000,7 @@ void CL_Vote_OpenMenu (void)
 		if (cl_vote.cursor_x > vw - 1.0f) cl_vote.cursor_x = vw - 1.0f;
 		if (cl_vote.cursor_y > vh - 1.0f) cl_vote.cursor_y = vh - 1.0f;
 	}
-	cl_vote.cursor_draw_custom = IN_IsMouseCaptured ();
+	cl_vote.cursor_draw_custom = IN_ShouldDrawCustomUICursor ();
 
 	Key_ClearStates ();
 
@@ -1042,6 +1042,7 @@ void CL_Vote_CloseMenu (void)
 		return;
 	cl_vote.menu_open = false;
 	cl_vote.cursor_draw_custom = false;
+	IN_Frame ();
 	IN_ClearStates ();
 	Key_ClearStates ();
 }
@@ -1226,7 +1227,7 @@ void CL_Vote_MousePos (int win_x, int win_y)
 	cl_vote.cursor_x = (float)win_x / con_s;
 	cl_vote.cursor_y = (float)win_y / con_s;
 	cl_vote.cursor_valid = true;
-	cl_vote.cursor_draw_custom = false;
+	cl_vote.cursor_draw_custom = IN_ShouldDrawCustomUICursor ();
 	CL_Vote_UpdateHover ();
 }
 
@@ -1251,7 +1252,7 @@ void CL_Vote_MouseDelta (float dx, float dy)
 	if (cl_vote.cursor_y < 0.0f) cl_vote.cursor_y = 0.0f;
 	if (cl_vote.cursor_x > (float)(L.vw - 1)) cl_vote.cursor_x = (float)(L.vw - 1);
 	if (cl_vote.cursor_y > (float)(L.vh - 1)) cl_vote.cursor_y = (float)(L.vh - 1);
-	cl_vote.cursor_draw_custom = IN_IsMouseCaptured ();
+	cl_vote.cursor_draw_custom = IN_ShouldDrawCustomUICursor ();
 	CL_Vote_UpdateHover ();
 }
 
@@ -2280,7 +2281,7 @@ void CL_Vote_DrawMenu (void)
 		return;
 
 	CL_Vote_TickLegacyMapList ();
-	cl_vote.cursor_draw_custom = IN_IsMouseCaptured ();
+	cl_vote.cursor_draw_custom = IN_ShouldDrawCustomUICursor ();
 
 	con_s = SCR_ConScale ();
 	if (con_s < 1.0f)

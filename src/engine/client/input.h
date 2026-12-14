@@ -34,4 +34,6 @@ void IN_Move (usercmd_t *cmd);
 void IN_Activate (qboolean active);
 void IN_DeactivateMouse (void);
 qboolean IN_IsMouseCaptured (void);
+qboolean IN_IsUICursorActive (void);
+qboolean IN_ShouldDrawCustomUICursor (void);
 void IN_ClearStates (void);

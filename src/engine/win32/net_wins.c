@@ -356,7 +356,7 @@ qboolean	NET_GetPacket (netsrc_t sock, netadr_t *net_from, sizebuf_t *net_messag
 			continue;
 
 		{
-			int resets = 0;
+			int skips = 0;
 			err = 0;
 			for (;;)
 			{
@@ -366,27 +366,34 @@ qboolean	NET_GetPacket (netsrc_t sock, netadr_t *net_from, sizebuf_t *net_messag
 				if (ret != -1)
 					break;
 				err = WSAGetLastError();
-				/* Windows reports ICMP Port Unreachable (e.g. from pinging offline servers
-				   in Join Game or F4 Move-to-Server) as WSAECONNRESET on the UDP socket. */
-				if (err == WSAECONNRESET && ++resets < 64)
-					continue;
+				/* Transient ICMP / datagram errors on the shared UDP client socket
+				   (e.g. pinging dead, unreachable, or oversized servers from Join Game
+				   or F4 Move-to-Server) must never drop the active connection or dump
+				   the player to the console. Drain them and read the next queued packet. */
+				if (err == WSAECONNRESET || err == WSAEMSGSIZE || err == WSAECONNREFUSED
+					|| err == WSAEHOSTUNREACH || err == WSAENETUNREACH || err == WSAETIMEDOUT)
+				{
+					if (err == WSAEMSGSIZE)
+					{
+						SockadrToNetadr (&from, net_from);
+						Com_DPrintf ("Oversize packet (WSAEMSGSIZE) from %s\n", NET_AdrToString (*net_from));
+					}
+					if (++skips < 256)
+						continue;
+				}
 				break;
 			}
 		}
 		if (ret == -1)
 		{
-			if (err == WSAEWOULDBLOCK || err == WSAECONNRESET)
+			if (err == WSAEWOULDBLOCK || err == WSAECONNRESET || err == WSAEMSGSIZE
+				|| err == WSAECONNREFUSED || err == WSAEHOSTUNREACH
+				|| err == WSAENETUNREACH || err == WSAETIMEDOUT)
 				continue;
-			if (err == WSAEMSGSIZE)
-			{
-				SockadrToNetadr (&from, net_from);
-				Com_Printf ("Oversize packet (WSAEMSGSIZE) from %s\n", NET_AdrToString (*net_from));
-				continue;
-			}
 			if (dedicated->value)	// let dedicated servers continue after errors
-				Com_Printf ("NET_GetPacket: %s", NET_ErrorString());
+				Com_Printf ("NET_GetPacket: %s\n", NET_ErrorString());
 			else
-				Com_Error (ERR_DROP, "NET_GetPacket: %s", NET_ErrorString());
+				Com_DPrintf ("NET_GetPacket: %s\n", NET_ErrorString());
 			continue;
 		}
 
@@ -511,6 +518,25 @@ int NET_IPSocket (char *net_interface, int port)
 		int		rcvbuf = 256 * 1024;
 
 		setsockopt (newsocket, SOL_SOCKET, SO_RCVBUF, (char *)&rcvbuf, sizeof(rcvbuf));
+	}
+
+	// Disable Windows SIO_UDP_CONNRESET (KB263823) so ICMP Port Unreachable from offline
+	// server-browser pings does not poison subsequent recvfrom() calls on this UDP socket.
+	{
+		typedef int (WINAPI *pfn_WSAIoctl_t)(SOCKET, DWORD, LPVOID, DWORD, LPVOID, DWORD, LPDWORD, LPVOID, LPVOID);
+		HMODULE hws2 = GetModuleHandleA ("ws2_32.dll");
+		if (hws2)
+		{
+			pfn_WSAIoctl_t pWSAIoctl = (pfn_WSAIoctl_t)GetProcAddress (hws2, "WSAIoctl");
+			if (pWSAIoctl)
+			{
+				BOOL bNewBehavior = FALSE;
+				DWORD dwBytesReturned = 0;
+				const DWORD kSIO_UDP_CONNRESET = 0x9800000Cu;
+				pWSAIoctl (newsocket, kSIO_UDP_CONNRESET, &bNewBehavior, sizeof(bNewBehavior),
+					NULL, 0, &dwBytesReturned, NULL, NULL);
+			}
+		}
 	}
 
 	if (!net_interface || !net_interface[0] || !stricmp(net_interface, "localhost"))

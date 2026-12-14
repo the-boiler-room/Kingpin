@@ -641,8 +641,11 @@ typedef struct cl_cvar_snap_s
 static cl_cvar_snap_t	*cl_cvar_snaps = NULL;
 static int				cl_cvar_snap_count = 0;
 static qboolean			cl_cvar_snap_active = false;
+static qboolean			cl_cvar_internal_set = false;
 static qboolean			cl_stuffed_queued = false;
 static qboolean			cl_server_is_extended = false;
+static qboolean			cl_config_dirty = false;
+static int				cl_config_dirty_time = 0;
 
 static char *CL_DupStr (const char *s)
 {
@@ -656,6 +659,90 @@ static char *CL_DupStr (const char *s)
 	if (out)
 		memcpy (out, s, len);
 	return out;
+}
+
+void CL_MarkConfigDirty (void)
+{
+	extern qboolean	cl_config_loaded;
+
+	if (!cl_config_loaded || cl_config_exec_failed || cl_cvar_internal_set)
+		return;
+	cl_config_dirty = true;
+	cl_config_dirty_time = cls.realtime;
+}
+
+static void CL_OnArchiveCvarSet (const char *name, const char *value, qboolean from_server)
+{
+	int	i;
+
+	if (!name || !name[0] || cl_cvar_internal_set)
+		return;
+
+	if (cl_cvar_snap_active)
+	{
+		for (i = 0; i < cl_cvar_snap_count; i++)
+		{
+			if (!strcmp (cl_cvar_snaps[i].name, name))
+				break;
+		}
+		if (i == cl_cvar_snap_count)
+		{
+			cl_cvar_snap_t *grown = (cl_cvar_snap_t *)realloc (cl_cvar_snaps,
+				(size_t)(cl_cvar_snap_count + 1) * sizeof(cl_cvar_snap_t));
+			if (grown)
+			{
+				cl_cvar_snaps = grown;
+				cl_cvar_snaps[i].name = CL_DupStr (name);
+				cl_cvar_snaps[i].saved_value = CL_DupStr (value ? value : "");
+				cl_cvar_snaps[i].live_shadow = CL_DupStr (value ? value : "");
+				cl_cvar_snaps[i].server_modified = from_server ? true : false;
+				if (cl_cvar_snaps[i].name && cl_cvar_snaps[i].saved_value && cl_cvar_snaps[i].live_shadow)
+					cl_cvar_snap_count++;
+				else
+				{
+					free (cl_cvar_snaps[i].name);
+					free (cl_cvar_snaps[i].saved_value);
+					free (cl_cvar_snaps[i].live_shadow);
+					i = -1;
+				}
+			}
+			else
+			{
+				i = -1;
+			}
+		}
+		else if (from_server)
+		{
+			char *n_live = CL_DupStr (value ? value : "");
+			if (n_live)
+			{
+				free (cl_cvar_snaps[i].live_shadow);
+				cl_cvar_snaps[i].live_shadow = n_live;
+			}
+			cl_cvar_snaps[i].server_modified = true;
+		}
+		else
+		{
+			char *n_saved = CL_DupStr (value ? value : "");
+			char *n_live = CL_DupStr (value ? value : "");
+			if (n_saved && n_live)
+			{
+				free (cl_cvar_snaps[i].saved_value);
+				free (cl_cvar_snaps[i].live_shadow);
+				cl_cvar_snaps[i].saved_value = n_saved;
+				cl_cvar_snaps[i].live_shadow = n_live;
+				cl_cvar_snaps[i].server_modified = false;
+			}
+			else
+			{
+				free (n_saved);
+				free (n_live);
+			}
+		}
+	}
+
+	if (!from_server)
+		CL_MarkConfigDirty ();
 }
 
 void CL_MarkServerExtended (void)
@@ -724,64 +811,6 @@ void CL_SaveStartupCvars (void)
 	cl_cvar_snap_active = true;
 }
 
-static void CL_StartupCvarsObserveUserChanges (void)
-{
-	int	i;
-
-	if (!cl_cvar_snap_active)
-		return;
-
-	for (i = 0; i < cl_cvar_snap_count; i++)
-	{
-		cvar_t *var = Cvar_FindVar (cl_cvar_snaps[i].name);
-		if (!var || !(var->flags & CVAR_ARCHIVE))
-			continue;
-		if (strcmp (var->string, cl_cvar_snaps[i].live_shadow) != 0)
-		{
-			char *n_saved = CL_DupStr (var->string);
-			char *n_live = CL_DupStr (var->string);
-			if (n_saved && n_live)
-			{
-				free (cl_cvar_snaps[i].saved_value);
-				free (cl_cvar_snaps[i].live_shadow);
-				cl_cvar_snaps[i].saved_value = n_saved;
-				cl_cvar_snaps[i].live_shadow = n_live;
-				cl_cvar_snaps[i].server_modified = false;
-			}
-			else
-			{
-				free (n_saved);
-				free (n_live);
-			}
-		}
-	}
-}
-
-static void CL_StartupCvarsObserveServerChanges (void)
-{
-	int	i;
-
-	if (!cl_cvar_snap_active)
-		return;
-
-	for (i = 0; i < cl_cvar_snap_count; i++)
-	{
-		cvar_t *var = Cvar_FindVar (cl_cvar_snaps[i].name);
-		if (!var || !(var->flags & CVAR_ARCHIVE))
-			continue;
-		if (strcmp (var->string, cl_cvar_snaps[i].live_shadow) != 0)
-		{
-			char *n_live = CL_DupStr (var->string);
-			if (n_live)
-			{
-				free (cl_cvar_snaps[i].live_shadow);
-				cl_cvar_snaps[i].live_shadow = n_live;
-				cl_cvar_snaps[i].server_modified = true;
-			}
-		}
-	}
-}
-
 void CL_RestoreStartupCvars (qboolean discard)
 {
 	int	i;
@@ -789,6 +818,7 @@ void CL_RestoreStartupCvars (qboolean discard)
 	if (!cl_cvar_snap_active)
 		return;
 
+	cl_cvar_internal_set = true;
 	for (i = 0; i < cl_cvar_snap_count; i++)
 	{
 		if (cl_cvar_snaps[i].server_modified)
@@ -814,6 +844,7 @@ void CL_RestoreStartupCvars (qboolean discard)
 			free (cl_cvar_snaps[i].live_shadow);
 		}
 	}
+	cl_cvar_internal_set = false;
 	if (discard)
 	{
 		free (cl_cvar_snaps);
@@ -860,23 +891,8 @@ static void CL_WriteStartupCvars (FILE *f)
 
 void CL_ExecuteCbuf (void)
 {
-	qboolean	had_stuffed;
-
-	if (!cl_cvar_snap_active)
-	{
-		cl_stuffed_queued = false;
-		Cbuf_Execute ();
-		return;
-	}
-
-	had_stuffed = (cl_stuffed_queued || CL_CmdBufHasStuffed ()) ? true : false;
 	cl_stuffed_queued = false;
-	CL_StartupCvarsObserveUserChanges ();
 	Cbuf_Execute ();
-	if (had_stuffed)
-		CL_StartupCvarsObserveServerChanges ();
-	else
-		CL_StartupCvarsObserveUserChanges ();
 }
 
 static void CL_FlushStuffedCommands (void)
@@ -1115,6 +1131,7 @@ void CL_Connect_f (void)
 		return;	
 	}
 	
+	M_ForceMenuOff ();
 	if (Com_ServerState ())
 	{	// if running a local server, kill it and reissue
 		SV_Shutdown (va("Server quit\n", msg), false);
@@ -1307,7 +1324,8 @@ void CL_Disconnect (void)
 	VectorClear (cl.refdef.blend);
 	re.CinematicSetPalette(NULL);
 
-	M_ForceMenuOff ();
+	if (!M_IsServerBrowserOpen ())
+		M_ForceMenuOff ();
 
 	cls.connect_time = 0;
 
@@ -1356,6 +1374,8 @@ void CL_Disconnect (void)
 				if (fs_gamedirvar && strcmp (fs_gamedirvar->string, cl_startup_gamedir) != 0)
 					Cvar_Set ("game", cl_startup_gamedir);
 			}
+			if (cl_config_dirty)
+				CL_WriteConfiguration ();
 		}
 	}
 	Netchan_FreeKPX (&cls.netchan);
@@ -2965,6 +2985,11 @@ CL_InitLocal
 */
 static void		CL_SyncKPXUserinfo (void);
 
+static int CL_EasyLaddersHook (void)
+{
+	return KP_OptEnabled ("sv_easy_ladders");
+}
+
 void CL_InitLocal (void)
 {
 	/* Kingpin cvars defined elsewhere (data map); listed locally, not in a shared header */
@@ -3129,6 +3154,8 @@ void CL_InitLocal (void)
 	cl_crash_radar_ui = Cvar_Get ("cl_crash_radar", "1", CVAR_ARCHIVE);
 	cl_crdr_userinfo = Cvar_Get ("crdr", cl_crash_radar_ui->value ? "1" : "", CVAR_NOSET);
 	CL_SyncKPXUserinfo ();
+	Cvar_SetArchiveHook (CL_OnArchiveCvarSet);
+	PM_SetEasyLaddersHook (CL_EasyLaddersHook);
 
 
 	//
@@ -3253,9 +3280,6 @@ void CL_WriteConfiguration (void)
 		return;
 	}
 
-	if (cl_cvar_snap_active && !cmd_from_server_stufftext)
-		CL_StartupCvarsObserveUserChanges ();
-
 	fprintf (f, "// generated by kingpin, do not modify\n");
 	if (Key_HasStartupBindings ())
 		Key_WriteStartupBindings (f);
@@ -3308,6 +3332,10 @@ void CL_WriteConfiguration (void)
 			remove (tmp);
 			Com_Printf ("Couldn't write kpx_config.cfg (previous file retained).\n");
 		}
+		else
+		{
+			cl_config_dirty = false;
+		}
 	}
 #else
 	remove (path);
@@ -3315,6 +3343,10 @@ void CL_WriteConfiguration (void)
 	{
 		remove (tmp);
 		Com_Printf ("Couldn't write kpx_config.cfg (previous file retained).\n");
+	}
+	else
+	{
+		cl_config_dirty = false;
 	}
 #endif
 }
@@ -3374,6 +3406,7 @@ void CL_FixCvarCheats (void)
 	}
 
 	// make sure they are all set to the proper values
+	cl_cvar_internal_set = true;
 	for (i=0, var = cheatvars ; i<numcheatvars ; i++, var++)
 	{
 		if ( strcmp (var->var->string, var->value) )
@@ -3381,6 +3414,7 @@ void CL_FixCvarCheats (void)
 			Cvar_Set (var->name, var->value);
 		}
 	}
+	cl_cvar_internal_set = false;
 }
 
 /*
@@ -4254,6 +4288,9 @@ void CL_Frame (int msec)
 	CL_RunLightStyles ();
 	SCR_RunCinematic ();
 	SCR_RunConsole ();
+
+	if (cl_config_dirty && cl_config_loaded && (cls.realtime - cl_config_dirty_time) >= 500)
+		CL_WriteConfiguration ();
 
 	cls.framecount++;
 

@@ -22,6 +22,12 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "qcommon.h"
 
 cvar_t	*cvar_vars;
+static cvar_archive_hook_t	cvar_archive_hook = NULL;
+
+void Cvar_SetArchiveHook (cvar_archive_hook_t hook)
+{
+	cvar_archive_hook = hook;
+}
 
 /*
 ============
@@ -232,6 +238,8 @@ cvar_t *Cvar_Set2 (char *var_name, char *value, qboolean force)
 					FS_ExecAutoexec ();
 				}
 			}
+			if ((var->flags & CVAR_ARCHIVE) && cvar_archive_hook)
+				cvar_archive_hook (var->name, value, cmd_from_server_stufftext);
 			return var;
 		}
 	}
@@ -256,6 +264,9 @@ cvar_t *Cvar_Set2 (char *var_name, char *value, qboolean force)
 	
 	var->string = CopyString(value);
 	var->value = atof (var->string);
+
+	if ((var->flags & CVAR_ARCHIVE) && cvar_archive_hook)
+		cvar_archive_hook (var->name, var->string, cmd_from_server_stufftext);
 
 	return var;
 }
@@ -305,6 +316,9 @@ cvar_t *Cvar_FullSet (char *var_name, char *value, int flags)
 	var->string = CopyString(value);
 	var->value = atof (var->string);
 	var->flags = flags;
+
+	if ((var->flags & CVAR_ARCHIVE) && cvar_archive_hook)
+		cvar_archive_hook (var->name, var->string, cmd_from_server_stufftext);
 
 	return var;
 }

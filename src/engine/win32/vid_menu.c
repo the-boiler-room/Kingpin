@@ -290,10 +290,10 @@ static void ApplyChanges( void *unused )
 	}
 
 	/*
-	** update appropriate stuff if we're running OpenGL and gamma
+	** update appropriate stuff if we're running OpenGL/KPX and gamma
 	** has been modified
 	*/
-	if ( stricmp( vid_ref->string, "gl" ) == 0 )
+	if ( stricmp( vid_ref->string, "gl" ) == 0 || stricmp( vid_ref->string, "kpx" ) == 0 )
 	{
 		if ( vid_gamma->modified )
 		{
@@ -319,6 +319,7 @@ static void ApplyChanges( void *unused )
 			vid_ref->modified = true;
 	}
 
+	CL_WriteConfiguration();
 	M_ForceMenuOff();
 }
 

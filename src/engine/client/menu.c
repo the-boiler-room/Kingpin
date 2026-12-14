@@ -870,6 +870,9 @@ static const char *Keys_MenuKey( int key )
 
 	switch ( key )
 	{
+	case K_ESCAPE:
+		CL_WriteConfiguration();
+		return Default_MenuKey( &s_keys_menu, key );
 	case K_KP_ENTER:
 	case K_ENTER:
 		KeyBindingFunc( item );
@@ -2605,6 +2608,7 @@ static int			js_nrows;		// rows that fit on this screen
 static int			js_first;		// the server shown in the first row
 static int			js_inited;
 static qboolean		js_scrolling;
+static int			js_searching_until;
 
 static int JS_Compare (const void *pa, const void *pb)
 {
@@ -2782,20 +2786,10 @@ void SearchLocalGames( void )
 	js_seq = 0;
 	js_first = 0;
 	js_full_said = 0;
+	js_searching_until = Sys_Milliseconds () + 3000;
 	JS_Rebuild (false);
 
-	{
-		// right of the plaque, where the list is (M_DrawCharacter centres x on a 320x240 area)
-		int		px = s_joinserver_menu.x + M_VW() / 5 - 16 - ((M_VW() - 320) >> 1);
-
-		M_Print( px, 192, "Searching for servers..." );
-		M_Print( px, 200, "please be patient." );
-	}
-
-	// the text box won't show up unless we do a buffer swap
-	re.EndFrame();
-
-	// send out info packets
+	// send out info packets without calling an unbalanced re.EndFrame() mid-key-event
 	CL_PingServers_f();
 }
 
@@ -2871,7 +2865,6 @@ void JoinServer_MenuInit( void )
 	strcpy (js_rowtext[0], NO_SERVER_STRING);
 
 	js_inited = 1;
-	SearchLocalGames();
 }
 
 void JoinServer_MenuDraw(void)
@@ -2886,7 +2879,12 @@ void JoinServer_MenuDraw(void)
 	nvis = m_num_servers - js_first;
 	if (nvis > js_nrows)
 		nvis = js_nrows;
-	if (m_num_servers > js_nrows)
+	if (m_num_servers == 0 && Sys_Milliseconds () < js_searching_until)
+	{
+		y = s_joinserver_menu.y + 40 + 10 + 4;
+		Menu_DrawString( s_joinserver_menu.x - 16, y, "Searching for servers..." );
+	}
+	else if (m_num_servers > js_nrows)
 	{
 		y = s_joinserver_menu.y + 40 + nvis * 10 + 4;
 		Com_sprintf (line, sizeof(line), "%s%i-%i of %i servers  %s",
@@ -2896,7 +2894,7 @@ void JoinServer_MenuDraw(void)
 	else if (m_num_servers > 1)
 	{
 		y = s_joinserver_menu.y + 40 + nvis * 10 + 4;
-		Com_sprintf (line, sizeof(line), "%i servers, by ping", m_num_servers);
+		Com_sprintf (line, sizeof(line), "%i servers, by players", m_num_servers);
 		Menu_DrawString( s_joinserver_menu.x - 16, y, line );
 	}
 }
@@ -2969,6 +2967,7 @@ void M_Menu_JoinServer_f (void)
 {
 	JoinServer_MenuInit();
 	M_PushMenu( JoinServer_MenuDraw, JoinServer_MenuKey );
+	SearchLocalGames();
 }
 
 void DMOptionsFunc( void *self )
@@ -3631,6 +3630,7 @@ const char *AddressBook_MenuKey( int key )
 			Com_sprintf( buffer, sizeof( buffer ), "adr%d", index );
 			Cvar_Set( buffer, s_addressbook_fields[index].buffer );
 		}
+		CL_WriteConfiguration();
 	}
 	return Default_MenuKey( &s_addressbook_menu, key );
 }
@@ -3639,6 +3639,15 @@ void AddressBook_MenuDraw(void)
 {
 	M_Banner( "m_banner_addressbook" );
 	Menu_Draw( &s_addressbook_menu );
+}
+
+qboolean M_IsServerBrowserOpen (void)
+{
+	if (cls.key_dest != key_menu)
+		return false;
+	return (m_drawfunc == JoinServer_MenuDraw
+		|| m_drawfunc == Multiplayer_MenuDraw
+		|| m_drawfunc == AddressBook_MenuDraw) ? true : false;
 }
 
 void M_Menu_AddressBook_f(void)
@@ -4787,6 +4796,7 @@ const char *PlayerConfig_MenuKey (int key)
 			scratch[i + 1] = 0;
 		}
 		Cvar_Set( "extras", scratch );
+		CL_WriteConfiguration();
 
 		for ( i = 0; i < s_numplayermodels; i++ )
 		{

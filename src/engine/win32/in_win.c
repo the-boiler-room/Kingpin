@@ -349,6 +349,160 @@ static void IN_Stats_f (void)
 		level, (int)(ci.flags & CURSOR_SHOWING));
 }
 
+static qboolean	ui_cursor_active = false;
+static qboolean	ui_cursor_hidden = false;
+static RECT		ui_clip_rect;
+
+static void IN_ComputeClientScreenRect (RECT *out_rect)
+{
+	POINT	tl, br;
+	RECT	cr;
+	int		vx, vy, vw, vh;
+
+	GetClientRect (cl_hwnd, &cr);
+	tl.x = cr.left;  tl.y = cr.top;
+	br.x = cr.right; br.y = cr.bottom;
+	ClientToScreen (cl_hwnd, &tl);
+	ClientToScreen (cl_hwnd, &br);
+	out_rect->left = tl.x;  out_rect->top = tl.y;
+	out_rect->right = br.x; out_rect->bottom = br.y;
+
+	// stay inside the virtual desktop (the window may be on a monitor left of or below the primary one)
+	vx = GetSystemMetrics (SM_XVIRTUALSCREEN);
+	vy = GetSystemMetrics (SM_YVIRTUALSCREEN);
+	vw = GetSystemMetrics (SM_CXVIRTUALSCREEN);
+	vh = GetSystemMetrics (SM_CYVIRTUALSCREEN);
+
+	if (out_rect->left < vx)
+		out_rect->left = vx;
+	if (out_rect->top < vy)
+		out_rect->top = vy;
+	if (out_rect->right > vx + vw)
+		out_rect->right = vx + vw;
+	if (out_rect->bottom > vy + vh)
+		out_rect->bottom = vy + vh;
+}
+
+static qboolean IN_WantsUICursor (void)
+{
+	return CL_Vote_IsMenuOpen () ? true : false;
+}
+
+static void IN_SyncUICursorPos (void)
+{
+	POINT	pt;
+	RECT	cr;
+	int		mx, my;
+
+	if (!ui_cursor_active || !cl_hwnd)
+		return;
+	if (!GetCursorPos (&pt))
+		return;
+	if (!ScreenToClient (cl_hwnd, &pt))
+		return;
+	if (!GetClientRect (cl_hwnd, &cr) || cr.right <= 0 || cr.bottom <= 0)
+		return;
+
+	mx = (int)((float)pt.x * (float)viddef.width / (float)cr.right);
+	my = (int)((float)pt.y * (float)viddef.height / (float)cr.bottom);
+	if (mx < 0) mx = 0;
+	if (my < 0) my = 0;
+	if (mx >= viddef.width) mx = viddef.width - 1;
+	if (my >= viddef.height) my = viddef.height - 1;
+	CL_Vote_MousePos (mx, my);
+}
+
+static void IN_DeactivateUICursor (void)
+{
+	if (!ui_cursor_active)
+		return;
+	ui_cursor_active = false;
+	ClipCursor (NULL);
+	if (ui_cursor_hidden)
+	{
+		while (ShowCursor (TRUE) < 0)
+			;
+		ui_cursor_hidden = false;
+	}
+}
+
+static void IN_ActivateUICursor (void)
+{
+	RECT		rect;
+	qboolean	want_hidden;
+	qboolean	was_gameplay;
+
+	if (!mouseinitialized || !cl_hwnd)
+		return;
+
+	was_gameplay = mouseactive;
+	if (mouseactive)
+	{
+		IN_RawUnregister ();
+		mouseactive = false;
+		mouse_oldbuttonstate = 0;
+		raw_dx = raw_dy = 0;
+		old_mouse_x = old_mouse_y = 0;
+		ReleaseCapture ();
+	}
+
+	IN_ComputeClientScreenRect (&rect);
+	window_rect = rect;
+	window_center_x = (window_rect.right + window_rect.left) / 2;
+	window_center_y = (window_rect.top + window_rect.bottom) / 2;
+	want_hidden = (Cvar_VariableValue ("vid_fullscreen") != 0.0f) ? true : false;
+
+	if (!ui_cursor_active)
+	{
+		POINT	cur;
+
+		ui_cursor_active = true;
+		ui_clip_rect = rect;
+		if (was_gameplay || !GetCursorPos (&cur)
+			|| cur.x < rect.left || cur.x >= rect.right
+			|| cur.y < rect.top || cur.y >= rect.bottom)
+		{
+			SetCursorPos (window_center_x, window_center_y);
+		}
+		ClipCursor (&rect);
+		if (want_hidden)
+		{
+			while (ShowCursor (FALSE) >= 0)
+				;
+			ui_cursor_hidden = true;
+		}
+		else
+		{
+			while (ShowCursor (TRUE) < 0)
+				;
+			ui_cursor_hidden = false;
+		}
+	}
+	else
+	{
+		if (rect.left != ui_clip_rect.left || rect.top != ui_clip_rect.top
+			|| rect.right != ui_clip_rect.right || rect.bottom != ui_clip_rect.bottom)
+		{
+			ui_clip_rect = rect;
+			ClipCursor (&rect);
+		}
+		if (want_hidden && !ui_cursor_hidden)
+		{
+			while (ShowCursor (FALSE) >= 0)
+				;
+			ui_cursor_hidden = true;
+		}
+		else if (!want_hidden && ui_cursor_hidden)
+		{
+			while (ShowCursor (TRUE) < 0)
+				;
+			ui_cursor_hidden = false;
+		}
+	}
+
+	IN_SyncUICursorPos ();
+}
+
 /*
 ===========
 IN_ActivateMouse
@@ -362,42 +516,20 @@ void IN_ActivateMouse (void)
 		return;
 	if (!in_mouse->value)
 	{
+		IN_DeactivateUICursor ();
 		mouseactive = false;
-	mouse_oldbuttonstate = 0;
+		mouse_oldbuttonstate = 0;
 		return;
 	}
+	if (ui_cursor_active)
+		IN_DeactivateUICursor ();
 	if (mouseactive)
 		return;
 
 	mouseactive = true;
 
 	// the client area (the fullscreen window has no frame, so it is the whole window)
-	{
-		POINT	tl, br;
-		RECT	cr;
-
-		GetClientRect (cl_hwnd, &cr);
-		tl.x = cr.left;  tl.y = cr.top;
-		br.x = cr.right; br.y = cr.bottom;
-		ClientToScreen (cl_hwnd, &tl);
-		ClientToScreen (cl_hwnd, &br);
-		window_rect.left = tl.x;  window_rect.top = tl.y;
-		window_rect.right = br.x; window_rect.bottom = br.y;
-	}
-	// stay inside the virtual desktop (the window may be on a monitor left of or below the primary one)
-	{
-		int		vx = GetSystemMetrics (SM_XVIRTUALSCREEN);
-		int		vy = GetSystemMetrics (SM_YVIRTUALSCREEN);
-
-		if (window_rect.left < vx)
-			window_rect.left = vx;
-		if (window_rect.top < vy)
-			window_rect.top = vy;
-		if (window_rect.right > vx + GetSystemMetrics (SM_CXVIRTUALSCREEN))
-			window_rect.right = vx + GetSystemMetrics (SM_CXVIRTUALSCREEN);
-		if (window_rect.bottom > vy + GetSystemMetrics (SM_CYVIRTUALSCREEN))
-			window_rect.bottom = vy + GetSystemMetrics (SM_CYVIRTUALSCREEN);
-	}
+	IN_ComputeClientScreenRect (&window_rect);
 
 	window_center_x = (window_rect.right + window_rect.left)/2;
 	window_center_y = (window_rect.top + window_rect.bottom)/2;
@@ -406,6 +538,8 @@ void IN_ActivateMouse (void)
 
 	old_x = window_center_x;
 	old_y = window_center_y;
+	raw_dx = raw_dy = 0;
+	old_mouse_x = old_mouse_y = 0;
 
 	/* Stock 1.21 / MH Patch v12 in_mouse parity: 0 = off, 1 = legacy Windows cursor-centering, 2 = Raw Input */
 	if ((int)in_mouse->value >= 2)
@@ -432,6 +566,8 @@ void IN_DeactivateMouse (void)
 {
 	if (!mouseinitialized)
 		return;
+	if (ui_cursor_active)
+		IN_DeactivateUICursor ();
 	if (!mouseactive)
 		return;
 
@@ -450,6 +586,16 @@ void IN_DeactivateMouse (void)
 qboolean IN_IsMouseCaptured (void)
 {
 	return mouseactive;
+}
+
+qboolean IN_IsUICursorActive (void)
+{
+	return ui_cursor_active;
+}
+
+qboolean IN_ShouldDrawCustomUICursor (void)
+{
+	return (ui_cursor_active && Cvar_VariableValue ("vid_fullscreen") != 0.0f) ? true : false;
 }
 
 
@@ -513,6 +659,14 @@ IN_MouseMove
 void IN_MouseMove (usercmd_t *cmd)
 {
 	int		mx, my;
+
+	if (ui_cursor_active)
+	{
+		/* Mouse-enabled UI uses the native OS pointer (exact OS speed + acceleration)
+		   confined to the game window via ClipCursor. */
+		IN_SyncUICursorPos ();
+		return;
+	}
 
 	if (!mouseactive)
 		return;
@@ -710,6 +864,10 @@ between a deactivate and an activate.
 void IN_Activate (qboolean active)
 {
 	in_appactive = active;
+	if (!active)
+		IN_DeactivateUICursor ();
+	else if (ui_cursor_active)
+		memset (&ui_clip_rect, 0, sizeof(ui_clip_rect));
 	mouseactive = !active;		// force a new window check or turn off
 }
 
@@ -746,10 +904,17 @@ void IN_Frame (void)
 		return;
 	}
 
+	if (IN_WantsUICursor ())
+	{
+		IN_ActivateUICursor ();
+		return;
+	}
+	if (ui_cursor_active)
+		IN_DeactivateUICursor ();
+
 	if ( !cl.refresh_prepped
 		|| cls.key_dest == key_console
-		|| cls.key_dest == key_menu
-		|| CL_Vote_IsMenuOpen ())
+		|| cls.key_dest == key_menu)
 	{
 		// temporarily deactivate if in fullscreen
 		if (Cvar_VariableValue ("vid_fullscreen") == 0)
