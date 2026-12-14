@@ -1046,6 +1046,8 @@ void VID_UpdateWindowPosAndSize( int x, int y )
 */
 void VID_NewWindow ( int width, int height)
 {
+	if (viddef.width != width || viddef.height != height)
+		userinfo_modified = true;
 	viddef.width  = width;
 	viddef.height = height;
 

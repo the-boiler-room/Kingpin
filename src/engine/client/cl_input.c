@@ -814,7 +814,7 @@ void CL_SendCmd (void)
 		CL_FixUpGender();
 		userinfo_modified = false;
 		MSG_WriteByte (&cls.netchan.message, clc_userinfo);
-		MSG_WriteString (&cls.netchan.message, Cvar_Userinfo() );
+		MSG_WriteString (&cls.netchan.message, CL_Userinfo() );
 	}
 
 	SZ_Init (&buf, data, sizeof(data));

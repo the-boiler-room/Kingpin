@@ -571,6 +571,7 @@ extern	refexport_t	re;		// interface to refresh .dll
 
 void CL_Init (void);
 void CL_WriteConfiguration (void);
+char *CL_Userinfo (void);
 
 void CL_FixUpGender(void);
 void CL_Disconnect (void);

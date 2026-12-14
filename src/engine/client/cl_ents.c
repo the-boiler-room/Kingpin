@@ -4396,15 +4396,24 @@ void CL_CalcViewValues (void)
 			if ((ps->pmove.pm_type == PM_DEAD || ps->stats[STAT_HEALTH] <= 0) &&
 				rd_joy_actor_position ((uint32_t)(cl.playernum + 1), rd_body))
 			{
+				float rd_dist = dist;
+				if (rd_dist > 0.0f)
+				{
+					rd_dist = rd_dist * 1.35f + 24.0f;
+					if (rd_dist < 105.0f)
+						rd_dist = 105.0f;
+					if (rd_dist > 180.0f)
+						rd_dist = 180.0f;
+				}
 				VectorCopy (rd_body, rd_anchor);
-				rd_anchor[2] += 8.0f;
+				rd_anchor[2] += 10.0f;
 				if (CM_PointContents (rd_anchor, 0) & CONTENTS_SOLID)
 					VectorCopy (rd_body, rd_anchor);
 				if (CM_PointContents (rd_anchor, 0) & CONTENTS_SOLID)
 					VectorCopy (cl.refdef.vieworg, rd_anchor);
 
-				VectorMA (rd_anchor, dist, dir, endpt);
-				endpt[2] += cam_zofs->value + -12.0;
+				VectorMA (rd_anchor, rd_dist, dir, endpt);
+				endpt[2] += cam_zofs->value + 4.0f;
 
 				pm_trace_clip_ents = 0;
 				trace = CL_PMTrace (rd_anchor, cam_hull_mins, cam_hull_maxs, endpt);
@@ -4414,7 +4423,7 @@ void CL_CalcViewValues (void)
 				if (VectorNormalize (diff) > 1e-4f)
 					vectoangles (diff, cl.refdef.viewangles);
 
-				cam_last_dist = trace.fraction * dist;
+				cam_last_dist = trace.fraction * rd_dist;
 				VectorCopy (trace.endpos, cl.refdef.vieworg);
 				cam_last_time = cl.time;
 			}

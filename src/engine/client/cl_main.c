@@ -626,6 +626,26 @@ void CL_Drop (void)
 }
 
 
+char *CL_Userinfo (void)
+{
+	static char	info[MAX_INFO_STRING];
+
+	strncpy (info, Cvar_Userinfo (), sizeof(info) - 1);
+	info[sizeof(info) - 1] = 0;
+
+	/* Report actual viewport dimensions in gl_mode (matching MH Patch's "<mode> (<W>x<H>)"
+	 * convention) without mutating the archived gl_mode cvar, so MonkeyMod 2.0 servers show
+	 * the 4x2 end-of-game map vote thumbnails instead of assuming 640px for gl_mode "0". */
+	if (viddef.width > 0 && viddef.height > 0)
+	{
+		char		modebuf[48];
+		const char	*gm = Cvar_VariableString ("gl_mode");
+		Com_sprintf (modebuf, sizeof(modebuf), "%s (%dx%d)", (gm && gm[0]) ? gm : "0", viddef.width, viddef.height);
+		Info_SetValueForKey (info, "gl_mode", modebuf);
+	}
+	return info;
+}
+
 /*
 =======================
 CL_SendConnectPacket
@@ -657,7 +677,7 @@ void CL_SendConnectPacket (void)
 	// patch's client; the 1999 server reads only the first four arguments of connect. " kpxopts=1" (every KPX client, any preset): the
 	// server may send "\x7Fp opts" synced server options and the other "\x7Fp" KPX visuals (kp_svopts.c, cl_kpx_fx.c).
 	Netchan_OutOfBandPrint (NS_CLIENT, adr, "connect %i %i %i \"%s\"%s%s%s%s modstack=1 vote=1 kpxopts=1\n",
-		PROTOCOL_VERSION, port, cls.challenge, Cvar_Userinfo(),
+		PROTOCOL_VERSION, port, cls.challenge, CL_Userinfo(),
 		XDL_CONNECT_FPS, XDL_CONNECT_SNP,
 		net_compress && net_compress->value ? XDL_CONNECT_CAP : " cmp=0",
 		kp_extlimits_game && kp_extlimits_game->value ? " kpx=1" : "" );
@@ -1869,7 +1889,7 @@ CL_Userinfo_f
 void CL_Userinfo_f (void)
 {
 	Com_Printf ("User info settings:\n");
-	Info_Print (Cvar_Userinfo());
+	Info_Print (CL_Userinfo());
 }
 
 /*
