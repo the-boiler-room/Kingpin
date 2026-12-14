@@ -462,6 +462,11 @@ void SCR_Init (void)
 	scr_hud = Cvar_Get ("scr_hud", "2", 0);
 	Cvar_Get ("crosshairnames", "2", CVAR_ARCHIVE);
 	Cvar_Get ("crosshaircolor", "", CVAR_ARCHIVE);
+	Cvar_Get ("crosshairsize", "1", CVAR_ARCHIVE);
+	Cvar_Get ("crosshairalpha", "1", CVAR_ARCHIVE);
+	Cvar_Get ("hudsize", "5", CVAR_ARCHIVE);
+	Cvar_Get ("menusize", "0", CVAR_ARCHIVE);
+	Cvar_Get ("showfps", "0", CVAR_ARCHIVE);
 
 //
 // register our commands
@@ -516,17 +521,34 @@ static void SCR_DrawDemoStatus (void)
 	extern int SV_DemoGetPos (void);
 	extern int SV_DemoGetCount (void);
 	extern qboolean SV_DemoIsEOF (void);
+	extern int SV_DemoGetSegmentCount (void);
+	extern int SV_DemoGetCurrentSegment (void);
+	extern qboolean SV_DemoGetSegmentInfo (int idx, char *map_out, int map_sz, char *title_out, int title_sz, int *pkt_out);
 	extern cvar_t *timescale;
-	char buf[96];
+	char buf[160];
+	char segbuf[80];
+	int seg_cnt = SV_DemoGetSegmentCount ();
+	int seg_cur = SV_DemoGetCurrentSegment ();
 
 	if (!cl.attractloop || cls.realtime > sv_demo_hud_until || (scr_shot_flags & 3))
 		return;
+	segbuf[0] = 0;
+	if (seg_cnt > 0)
+	{
+		char mname[64];
+		mname[0] = 0;
+		SV_DemoGetSegmentInfo (seg_cur, mname, sizeof(mname), NULL, 0, NULL);
+		if (seg_cnt > 1)
+			Com_sprintf (segbuf, sizeof(segbuf), " [Map %d/%d: %s]", seg_cur + 1, seg_cnt, mname[0] ? mname : "?");
+		else if (mname[0])
+			Com_sprintf (segbuf, sizeof(segbuf), " [%s]", mname);
+	}
 	if (SV_DemoIsEOF ())
-		Com_sprintf (buf, sizeof(buf), "DEMO EOF (%d packets)", SV_DemoGetPos ());
+		Com_sprintf (buf, sizeof(buf), "DEMO EOF (%d pkts)%s", SV_DemoGetPos (), segbuf);
 	else if (Cvar_VariableValue ("paused") != 0.0f)
-		Com_sprintf (buf, sizeof(buf), "DEMO PAUSED (%d/%d)", SV_DemoGetPos (), SV_DemoGetCount ());
+		Com_sprintf (buf, sizeof(buf), "DEMO PAUSED (%d/%d)%s", SV_DemoGetPos (), SV_DemoGetCount (), segbuf);
 	else
-		Com_sprintf (buf, sizeof(buf), "DEMO %.2gx (%d/%d)", timescale ? timescale->value : 1.0f, SV_DemoGetPos (), SV_DemoGetCount ());
+		Com_sprintf (buf, sizeof(buf), "DEMO %.2gx (%d/%d)%s", timescale ? timescale->value : 1.0f, SV_DemoGetPos (), SV_DemoGetCount (), segbuf);
 	SCR_HudBegin ();
 	DrawString ((viddef.width - (int)strlen (buf) * 8) / 2, viddef.height - 24, buf);
 	SCR_HudEnd ();

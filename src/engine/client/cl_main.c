@@ -34,6 +34,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "cl_kpx_fx.h"
 #include "../qcommon/kp_svopts.h"
 #include <errno.h>
+#include <time.h>
 
 char	parental_buf[32];
 cvar_t	*cam_dist;
@@ -309,6 +310,68 @@ stop recording a demo
 static char		cl_demo_name[MAX_OSPATH];
 static double	cl_demo_t0;
 static int		cl_demo_frame0;
+static qboolean	cl_autorecord_active = false;
+static cvar_t	*cl_autorecord = NULL;
+static cvar_t	*cl_autorecord_max = NULL;
+
+static void CL_PruneAutoDemos (const char *dir, const char *prefix, int max_keep)
+{
+	char pattern[MAX_OSPATH];
+	WIN32_FIND_DATAA fd;
+	HANDLE h;
+	typedef struct { char name[MAX_PATH]; FILETIME ft; } auto_file_t;
+	auto_file_t *list = NULL;
+	int count = 0, cap = 0, i, j;
+
+	if (max_keep < 1)
+		max_keep = 1;
+	Com_sprintf (pattern, sizeof(pattern), "%s/%s*.dm2", dir, prefix);
+	h = FindFirstFileA (pattern, &fd);
+	if (h == INVALID_HANDLE_VALUE)
+		return;
+	do
+	{
+		if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+			continue;
+		if (count >= cap)
+		{
+			int ncap = cap ? cap * 2 : 32;
+			auto_file_t *nl = (auto_file_t *)realloc (list, (size_t)ncap * sizeof(auto_file_t));
+			if (!nl)
+				break;
+			list = nl;
+			cap = ncap;
+		}
+		strncpy (list[count].name, fd.cFileName, sizeof(list[count].name) - 1);
+		list[count].name[sizeof(list[count].name) - 1] = 0;
+		list[count].ft = fd.ftLastWriteTime;
+		count++;
+	} while (FindNextFileA (h, &fd));
+	FindClose (h);
+
+	if (count >= max_keep && list)
+	{
+		for (i = 0; i < count - 1; i++)
+		{
+			for (j = i + 1; j < count; j++)
+			{
+				if (CompareFileTime (&list[i].ft, &list[j].ft) > 0)
+				{
+					auto_file_t tmp = list[i];
+					list[i] = list[j];
+					list[j] = tmp;
+				}
+			}
+		}
+		for (i = 0; i <= count - max_keep; i++)
+		{
+			char full[MAX_OSPATH];
+			Com_sprintf (full, sizeof(full), "%s/%s", dir, list[i].name);
+			remove (full);
+		}
+	}
+	free (list);
+}
 
 void CL_Stop_f (void)
 {
@@ -328,6 +391,7 @@ void CL_Stop_f (void)
 	fclose (cls.demofile);
 	cls.demofile = NULL;
 	cls.demorecording = false;
+	cl_autorecord_active = false;
 	Com_DPrintf ("Stopped demo.\n");
 	KPLOG (LA_CLIENT, LL_INFO, "demo.record", "file=%s seconds=%.1f server_frames=%d bytes=%ld map=%s", KPLog_Q (cl_demo_name),
 		KPLog_Time () - cl_demo_t0, cl.frame.serverframe - cl_demo_frame0, bytes, KPLog_Q (cl.configstrings ? cl.configstrings[CL_CS_MODELS()+1] : ""));
@@ -335,14 +399,12 @@ void CL_Stop_f (void)
 
 /*
 ====================
-CL_Record_f
-
-record <demoname>
+CL_RecordStart / CL_Record_f / CL_AutoRecordMaybeStart
 
 Begins recording a demo from the current position
 ====================
 */
-void CL_Record_f (void)
+static void CL_RecordStart (const char *demoname, qboolean is_auto)
 {
 	char	name[MAX_OSPATH];
 	static byte	buf_data[KPX_MAX_MSGLEN];
@@ -354,23 +416,29 @@ void CL_Record_f (void)
 	int		prev_proto;
 	entity_state_t	*ent;
 	entity_state_t	nullstate;
-
-	if (Cmd_Argc() != 2)
-	{
-		Com_Printf ("record <demoname>\n");
-		return;
-	}
+	const char *subdir = (cls.serverProtocol == PROTOCOL_KPX) ? "kpx_demos" : "demos";
 
 	if (cls.demorecording)
 	{
-		Com_Printf ("Already recording.\n");
+		if (!is_auto)
+			Com_Printf ("Already recording.\n");
 		return;
 	}
 
 	if (cls.state != ca_active)
 	{
-		Com_Printf ("You must be in a level to record.\n");
+		if (!is_auto)
+			Com_Printf ("You must be in a level to record.\n");
 		return;
+	}
+
+	if (is_auto)
+	{
+		char demdir[MAX_OSPATH];
+		int cap = cl_autorecord_max ? (int)cl_autorecord_max->value : 20;
+		if (cap < 1) cap = 20;
+		Com_sprintf (demdir, sizeof(demdir), "%s/%s", FS_Gamedir (), subdir);
+		CL_PruneAutoDemos (demdir, "auto_", cap);
 	}
 
 	//
@@ -378,18 +446,20 @@ void CL_Record_f (void)
 	//
 	Com_sprintf (name, sizeof(name), "%s/%s/%s.dm2",
 		FS_Gamedir(),
-		(cls.serverProtocol == PROTOCOL_KPX) ? "kpx_demos" : "demos",
-		Cmd_Argv(1));
+		subdir,
+		demoname);
 
-	Com_Printf ("recording to %s.\n", name);		// the command's answer (the demo.record event comes when it stops)
+	Com_Printf ("%srecording to %s.\n", is_auto ? "Auto-" : "", name);		// the command's answer (the demo.record event comes when it stops)
 	FS_CreatePath (name);
 	cls.demofile = fopen (name, "wb");
 	if (!cls.demofile)
 	{
-		Com_Printf ("ERROR: couldn't open.\n");
+		if (!is_auto)
+			Com_Printf ("ERROR: couldn't open.\n");
 		return;
 	}
 	cls.demorecording = true;
+	cl_autorecord_active = is_auto;
 	Com_sprintf (cl_demo_name, sizeof(cl_demo_name), "%s", name);
 	cl_demo_t0 = KPLog_Time ();
 	cl_demo_frame0 = cl.frame.serverframe;
@@ -479,6 +549,58 @@ void CL_Record_f (void)
 	fwrite (buf.data, buf.cursize, 1, cls.demofile);
 
 	// the rest of the demo file will be individual frames
+}
+
+void CL_Record_f (void)
+{
+	if (Cmd_Argc() != 2)
+	{
+		Com_Printf ("record <demoname>\n");
+		return;
+	}
+	CL_RecordStart (Cmd_Argv (1), false);
+}
+
+void CL_AutoRecordMaybeStart (void)
+{
+	time_t now;
+	struct tm *tmv;
+	const char *rawmap = "";
+	const char *p, *dot;
+	char mapclean[64], dname[128];
+	int i, o = 0;
+
+	if (!cl_autorecord || !cl_autorecord->value)
+		return;
+	if (cl.attractloop || cls.demorecording || cls.state != ca_active)
+		return;
+
+	if (cl.configstrings && cl.configstrings[CL_CS_MODELS () + 1][0])
+		rawmap = cl.configstrings[CL_CS_MODELS () + 1];
+	else if (cl.configstrings && cl.configstrings[CS_NAME][0])
+		rawmap = cl.configstrings[CS_NAME];
+
+	p = rawmap;
+	if (!Q_strncasecmp ((char *)p, "maps/", 5) || !Q_strncasecmp ((char *)p, "maps\\", 5))
+		p += 5;
+	dot = strrchr (p, '.');
+	for (i = 0; p[i] && (!dot || p + i < dot) && o < (int)sizeof(mapclean) - 1; i++)
+	{
+		char c = p[i];
+		mapclean[o++] = ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') ? c : '_';
+	}
+	mapclean[o] = 0;
+
+	now = time (NULL);
+	tmv = localtime (&now);
+	if (tmv)
+		Com_sprintf (dname, sizeof(dname), "auto_%04d%02d%02d_%02d%02d%02d_%s",
+			tmv->tm_year + 1900, tmv->tm_mon + 1, tmv->tm_mday,
+			tmv->tm_hour, tmv->tm_min, tmv->tm_sec, mapclean[0] ? mapclean : "map");
+	else
+		Com_sprintf (dname, sizeof(dname), "auto_%s", mapclean[0] ? mapclean : "map");
+
+	CL_RecordStart (dname, true);
 }
 
 //======================================================================
@@ -1416,6 +1538,9 @@ void CL_Changing_f (void)
 	if (cls.download)
 		return;
 
+	if (cls.demorecording && cl_autorecord_active)
+		CL_Stop_f ();
+
 	SCR_BeginLoadingPlaque ();
 	cls.state = ca_connected;	// not active anymore, but not disconnected
 	Com_DPrintf ("\nChanging map...\n");		// the map.load event says how it went
@@ -1475,7 +1600,8 @@ static struct
 {
 	netadr_t	adr;		// the address the packet went to (for a GameSpy query: the query address)
 	int			time;		// when it was sent
-	int			gs;			// a GameSpy "\status\" query (servers.txt), not a Quake II info packet
+	int			gs;			// a GameSpy "\info\" query (servers.txt), not a Quake II info packet
+	int			players_queried;	// 1 after sending lightweight "\players\" follow-up to exclude bots
 	int			ping;		// round trip of the first reply, -1 until one came
 	srvl_gs_t	acc;		// what the reply datagrams said so far
 }	cl_pingsent[CL_MAX_PINGSENT];
@@ -1490,6 +1616,7 @@ static void CL_NotePingSent (netadr_t adr, int gs)
 		cl_pingsent[cl_numpingsent].adr = adr;
 		cl_pingsent[cl_numpingsent].time = Sys_Milliseconds ();
 		cl_pingsent[cl_numpingsent].gs = gs;
+		cl_pingsent[cl_numpingsent].players_queried = 0;
 		cl_pingsent[cl_numpingsent].ping = -1;
 		SRVL_GSInit (&cl_pingsent[cl_numpingsent].acc);
 		cl_numpingsent++;
@@ -1552,12 +1679,24 @@ static qboolean CL_GameSpyReply (void)
 	gameport = SRVL_GSGamePort (gs, queryport);
 	gadr.port = BigShort ((short)gameport);
 
-	Com_sprintf (hostbuf, sizeof(hostbuf), "%s", gs->hostname[0] ? gs->hostname : NET_AdrToString (gadr));
-	Com_sprintf (info, sizeof(info), "%s %s %2i/%2i", hostbuf, gs->mapname[0] ? gs->mapname : "-",
-		gs->numplayers < 0 ? 0 : gs->numplayers, gs->maxplayers < 0 ? 0 : gs->maxplayers);
-	M_AddToServerList (gadr, info, cl_pingsent[i].ping, gs->gametype);
-	CL_Vote_ObserveServer (&gadr, hostbuf, gs->mapname, gs->gametype,
-		gs->numplayers, gs->maxplayers, cl_pingsent[i].ping);
+	{
+		int humans = SRVL_GSHumanPlayers (gs);
+
+		/* If a legacy server reported players in \info\ without \numhumans\, query \players\
+		 * once (~55 B/player, well under MAX_MSGLEN) so '+' / 0xAB bots are excluded cleanly. */
+		if (gs->numplayers > 0 && gs->numhumans < 0 && gs->seen_players == 0 && !cl_pingsent[i].players_queried)
+		{
+			cl_pingsent[i].players_queried = 1;
+			NET_SendPacket (NS_CLIENT, 9, "\\players\\", net_from);
+		}
+
+		Com_sprintf (hostbuf, sizeof(hostbuf), "%s", gs->hostname[0] ? gs->hostname : NET_AdrToString (gadr));
+		Com_sprintf (info, sizeof(info), "%s %s %2i/%2i", hostbuf, gs->mapname[0] ? gs->mapname : "-",
+			humans < 0 ? 0 : humans, gs->maxplayers < 0 ? 0 : gs->maxplayers);
+		M_AddToServerList (gadr, info, cl_pingsent[i].ping, gs->gametype);
+		CL_Vote_ObserveServer (&gadr, hostbuf, gs->mapname, gs->gametype,
+			humans, gs->maxplayers, cl_pingsent[i].ping);
+	}
 	return true;
 }
 
@@ -2990,6 +3129,15 @@ static int CL_EasyLaddersHook (void)
 	return KP_OptEnabled ("sv_easy_ladders");
 }
 
+static void CL_DemoNextMap_f (void);
+static void CL_DemoPrevMap_f (void);
+static void CL_DemoMapJump_f (void);
+static void CL_DemoMapsList_f (void);
+static void CL_DemoPause_f (void);
+static void CL_DemoRewind_f (void);
+static void CL_DemoFastForward_f (void);
+static void CL_DemoSpeed_f (void);
+
 void CL_InitLocal (void)
 {
 	/* Kingpin cvars defined elsewhere (data map); listed locally, not in a shared header */
@@ -3145,6 +3293,16 @@ void CL_InitLocal (void)
 #endif
 
 	cl_vwep = Cvar_Get ("cl_vwep", "1", CVAR_ARCHIVE);
+	Cvar_Get ("download_main", "1", CVAR_ARCHIVE);
+	Cvar_Get ("win_f12quit", "0", CVAR_ARCHIVE);
+	Cvar_Get ("r_brightteam", "0", CVAR_ARCHIVE);
+	Cvar_Get ("cl_reload_anim", "1", CVAR_ARCHIVE);
+	Cvar_Get ("cl_flashlight_model", "1", CVAR_ARCHIVE);
+	Cvar_Get ("cl_flashlight_smooth", "1", CVAR_ARCHIVE);
+	Cvar_Get ("cl_gunalpha", "1", CVAR_ARCHIVE);
+	Cvar_Get ("cl_mp_hands", "1", CVAR_ARCHIVE);
+	cl_autorecord = Cvar_Get ("cl_autorecord", "0", CVAR_ARCHIVE);
+	cl_autorecord_max = Cvar_Get ("cl_autorecord_max", "20", CVAR_ARCHIVE);
 
 	// KPX: pnas, clzs, crdr are tracked without CVAR_USERINFO and appended by CL_Userinfo() on KPX/kpded2/mod servers
 	cl_pistol_no_autoswitch = Cvar_Get ("cl_pistol_no_autoswitch", "1", CVAR_ARCHIVE);
@@ -3173,6 +3331,14 @@ void CL_InitLocal (void)
 	Cmd_AddCommand ("disconnect", CL_Disconnect_f);
 	Cmd_AddCommand ("record", CL_Record_f);
 	Cmd_AddCommand ("stop", CL_Stop_f);
+	Cmd_AddCommand ("demo_nextmap", CL_DemoNextMap_f);
+	Cmd_AddCommand ("demo_prevmap", CL_DemoPrevMap_f);
+	Cmd_AddCommand ("demo_map", CL_DemoMapJump_f);
+	Cmd_AddCommand ("demo_maps", CL_DemoMapsList_f);
+	Cmd_AddCommand ("demo_pause", CL_DemoPause_f);
+	Cmd_AddCommand ("demo_rewind", CL_DemoRewind_f);
+	Cmd_AddCommand ("demo_ff", CL_DemoFastForward_f);
+	Cmd_AddCommand ("demo_speed", CL_DemoSpeed_f);
 
 	Cmd_AddCommand ("quit", CL_Quit_f);
 
@@ -4334,12 +4500,171 @@ int SV_DemoClientActive (void)
 	return cls.state == ca_active;
 }
 
+static int CL_DemoPacketsPerSec (void)
+{
+	int fm = cls.frame_msec;
+	if (fm <= 0)
+		fm = 100;
+	return (1000 + fm / 2) / fm;
+}
+
+static void CL_DemoNextMap_f (void)
+{
+	extern int sv_demo_hud_until;
+	extern qboolean SV_DemoNextMap (int delta);
+	if (!cl.attractloop)
+	{
+		Com_Printf ("Not playing a demo.\n");
+		return;
+	}
+	if (SV_DemoNextMap (1))
+		sv_demo_hud_until = cls.realtime + 2500;
+}
+
+static void CL_DemoPrevMap_f (void)
+{
+	extern int sv_demo_hud_until;
+	extern qboolean SV_DemoNextMap (int delta);
+	if (!cl.attractloop)
+	{
+		Com_Printf ("Not playing a demo.\n");
+		return;
+	}
+	if (SV_DemoNextMap (-1))
+		sv_demo_hud_until = cls.realtime + 2500;
+}
+
+static void CL_DemoMapsList_f (void)
+{
+	extern void SV_DemoScanSegments (void);
+	extern int SV_DemoGetSegmentCount (void);
+	extern int SV_DemoGetCurrentSegment (void);
+	extern qboolean SV_DemoGetSegmentInfo (int idx, char *map_out, int map_sz, char *title_out, int title_sz, int *pkt_out);
+	int n, cur, i;
+
+	if (!cl.attractloop)
+	{
+		Com_Printf ("Not playing a demo.\n");
+		return;
+	}
+	SV_DemoScanSegments ();
+	n = SV_DemoGetSegmentCount ();
+	cur = SV_DemoGetCurrentSegment ();
+	Com_Printf ("Demo map segments (%d):\n", n);
+	for (i = 0; i < n; i++)
+	{
+		char mname[64], title[64];
+		int pkt = 0;
+		SV_DemoGetSegmentInfo (i, mname, sizeof(mname), title, sizeof(title), &pkt);
+		Com_Printf ("  %s%2d: %-24s (pkt %d)%s%s\n",
+			(i == cur) ? "* " : "  ", i + 1, mname, pkt,
+			(title[0] && Q_stricmp (title, mname)) ? " - " : "",
+			(title[0] && Q_stricmp (title, mname)) ? title : "");
+	}
+}
+
+static void CL_DemoMapJump_f (void)
+{
+	extern int sv_demo_hud_until;
+	extern qboolean SV_DemoJumpToSegment (int seg_idx);
+	int idx;
+
+	if (!cl.attractloop)
+	{
+		Com_Printf ("Not playing a demo.\n");
+		return;
+	}
+	if (Cmd_Argc () < 2)
+	{
+		CL_DemoMapsList_f ();
+		Com_Printf ("Usage: demo_map <1..N>\n");
+		return;
+	}
+	idx = atoi (Cmd_Argv (1)) - 1;
+	if (SV_DemoJumpToSegment (idx))
+		sv_demo_hud_until = cls.realtime + 2500;
+	else
+		Com_Printf ("Invalid map segment number.\n");
+}
+
+static void CL_DemoPause_f (void)
+{
+	extern int sv_demo_hud_until;
+	if (!cl.attractloop)
+		return;
+	Cvar_SetValue ("paused", Cvar_VariableValue ("paused") != 0.0f ? 0.0f : 1.0f);
+	sv_demo_hud_until = cls.realtime + 2000;
+}
+
+static void CL_DemoRewind_f (void)
+{
+	extern int sv_demo_hud_until;
+	extern void SV_DemoSeekPackets (int delta_packets, qboolean restart);
+	float secs = (Cmd_Argc () >= 2) ? (float)atof (Cmd_Argv (1)) : 5.0f;
+	int pkts;
+
+	if (!cl.attractloop)
+		return;
+	if (secs <= 0.0f)
+		secs = 5.0f;
+	pkts = (int)(secs * (float)CL_DemoPacketsPerSec () + 0.5f);
+	if (pkts < 1) pkts = 1;
+	SV_DemoSeekPackets (-pkts, false);
+	sv_demo_hud_until = cls.realtime + 2000;
+}
+
+static void CL_DemoFastForward_f (void)
+{
+	extern int sv_demo_hud_until;
+	extern void SV_DemoSeekPackets (int delta_packets, qboolean restart);
+	float secs = (Cmd_Argc () >= 2) ? (float)atof (Cmd_Argv (1)) : 10.0f;
+	int pkts;
+
+	if (!cl.attractloop)
+		return;
+	if (secs <= 0.0f)
+		secs = 10.0f;
+	pkts = (int)(secs * (float)CL_DemoPacketsPerSec () + 0.5f);
+	if (pkts < 1) pkts = 1;
+	SV_DemoSeekPackets (pkts, false);
+	sv_demo_hud_until = cls.realtime + 2000;
+}
+
+static void CL_DemoSpeed_f (void)
+{
+	extern int sv_demo_hud_until;
+	float spd;
+
+	if (!cl.attractloop)
+		return;
+	if (Cmd_Argc () < 2)
+	{
+		Com_Printf ("Demo speed: %.2gx (paused=%d). Usage: demo_speed <0|0.25..64>\n",
+			timescale ? timescale->value : 1.0f, Cvar_VariableValue ("paused") != 0.0f ? 1 : 0);
+		return;
+	}
+	spd = (float)atof (Cmd_Argv (1));
+	if (spd <= 0.0f)
+	{
+		Cvar_SetValue ("paused", 1);
+	}
+	else
+	{
+		if (spd < 0.1f) spd = 0.1f;
+		if (spd > 64.0f) spd = 64.0f;
+		Cvar_SetValue ("paused", 0);
+		Cvar_SetValue ("timescale", spd);
+	}
+	sv_demo_hud_until = cls.realtime + 2000;
+}
+
 void CL_DemoWheel (int dir, qboolean ctrl, qboolean shift)
 {
 	extern int sv_demo_hud_until;
 	extern void SV_DemoSeekPackets (int delta_packets, qboolean restart);
 	extern void SV_DemoStepFrame (void);
-	static const float speeds[] = { 0.0f, 0.25f, 0.5f, 1.0f, 2.0f, 4.0f, 8.0f };
+	static const float speeds[] = { 0.0f, 0.25f, 0.5f, 1.0f, 2.0f, 4.0f, 8.0f, 16.0f, 32.0f, 64.0f };
+	const int nspeeds = (int)(sizeof(speeds) / sizeof(speeds[0]));
 	int i, best = 3;
 	float cur = timescale ? timescale->value : 1.0f;
 	qboolean paused = Cvar_VariableValue ("paused") != 0.0f;
@@ -4347,7 +4672,7 @@ void CL_DemoWheel (int dir, qboolean ctrl, qboolean shift)
 	if (!cl.attractloop)
 		return;
 
-	sv_demo_hud_until = cls.realtime + 1500;
+	sv_demo_hud_until = cls.realtime + 2000;
 
 	if (ctrl)
 	{
@@ -4378,7 +4703,7 @@ void CL_DemoWheel (int dir, qboolean ctrl, qboolean shift)
 		return;
 	}
 
-	for (i = 1; i < 7; i++)
+	for (i = 1; i < nspeeds; i++)
 	{
 		if (fabsf (speeds[i] - cur) < fabsf (speeds[best] - cur))
 			best = i;
@@ -4386,7 +4711,7 @@ void CL_DemoWheel (int dir, qboolean ctrl, qboolean shift)
 
 	if (dir > 0)
 	{
-		if (best < 6)
+		if (best < nspeeds - 1)
 			Cvar_SetValue ("timescale", speeds[best + 1]);
 	}
 	else

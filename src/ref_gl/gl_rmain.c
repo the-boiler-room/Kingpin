@@ -1552,6 +1552,11 @@ void R_Register (void)
 
 	for (index = 0; index < (int)(sizeof (r_cvars) / sizeof (r_cvars[0])); index++)
 		*r_cvars[index].var = ri.Cvar_Get ((char *)r_cvars[index].name, (char *)r_cvars[index].value, r_cvars[index].flags);
+	/* Eagerly register lazy renderer archived cvars so first-run config import never drops them. */
+	ri.Cvar_Get ("screenshot_quality", "95", CVAR_ARCHIVE);
+	ri.Cvar_Get ("screenshot_name", "0", CVAR_ARCHIVE);
+	ri.Cvar_Get ("screenshot_format", "", CVAR_ARCHIVE);
+	ri.Cvar_Get ("r_overlay", "1", CVAR_ARCHIVE);
 	rm_ext_limits = ( kp_extlimits_world && kp_extlimits_world->value != 0 ) ? 1 : 0;
 
 	ri.Cmd_AddCommand( "burn_pickcolor", R_BurnPickColor_f );

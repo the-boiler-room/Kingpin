@@ -21,6 +21,11 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #define KPLOG_AREA	LA_SERVER		// this file's prints are in this log area (qcommon.h, kplog.h)
 #include "server.h"
 #include "../qcommon/cl_votecore.h"
+#include <time.h>
+#ifdef _WIN32
+#include <windows.h>
+#undef CopyFile
+#endif
 
 /*
 ===============================================================================
@@ -684,7 +689,32 @@ Puts the server in demo mode on a specific map/cinematic
 */
 void SV_DemoMap_f (void)
 {
-	SV_Map (true, Cmd_Argv(1), false );
+	extern void SV_DemoSetInitialSegment (int seg_idx);
+	char name[MAX_OSPATH];
+	const char *arg = Cmd_Argv (1);
+
+	if (!arg || !arg[0])
+	{
+		Com_Printf ("Usage: demomap <demo.dm2> [map_number]\n");
+		return;
+	}
+	if (Cmd_Argc () >= 3)
+	{
+		int seg1 = atoi (Cmd_Argv (2));
+		SV_DemoSetInitialSegment (seg1 > 0 ? (seg1 - 1) : -1);
+	}
+	else
+	{
+		SV_DemoSetInitialSegment (-1);
+	}
+	if (!strchr (arg, '.'))
+		Com_sprintf (name, sizeof(name), "%s.dm2", arg);
+	else
+	{
+		strncpy (name, arg, sizeof(name) - 1);
+		name[sizeof(name) - 1] = 0;
+	}
+	SV_Map (true, name, false);
 }
 
 /*
@@ -1140,7 +1170,56 @@ Begins server demo recording.  Every entity and every message will be
 recorded, but no playerinfo will be stored.  Primarily for demo merging.
 ==============
 */
-void SV_ServerRecord_f (void)
+static void SV_PruneAutoDemos (const char *dir, const char *prefix, int max_keep)
+{
+#ifdef _WIN32
+	typedef struct { char name[MAX_PATH]; FILETIME ft; } ad_t;
+	WIN32_FIND_DATAA fd;
+	HANDLE h;
+	char pat[MAX_OSPATH];
+	ad_t list[256];
+	int count = 0, i, j;
+
+	if (max_keep < 1)
+		max_keep = 1;
+	Com_sprintf (pat, sizeof(pat), "%s/%s*.dm2", dir, prefix);
+	h = FindFirstFileA (pat, &fd);
+	if (h == INVALID_HANDLE_VALUE)
+		return;
+	do
+	{
+		if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && count < 256)
+		{
+			strncpy (list[count].name, fd.cFileName, sizeof(list[count].name) - 1);
+			list[count].name[sizeof(list[count].name) - 1] = 0;
+			list[count].ft = fd.ftLastWriteTime;
+			count++;
+		}
+	} while (FindNextFileA (h, &fd));
+	FindClose (h);
+
+	for (i = 0; i < count - 1; i++)
+		for (j = i + 1; j < count; j++)
+			if (CompareFileTime (&list[i].ft, &list[j].ft) > 0)
+			{
+				ad_t tmp = list[i];
+				list[i] = list[j];
+				list[j] = tmp;
+			}
+	for (i = 0; i <= count - max_keep; i++)
+	{
+		char delp[MAX_OSPATH];
+		Com_sprintf (delp, sizeof(delp), "%s/%s", dir, list[i].name);
+		remove (delp);
+	}
+#else
+	(void)dir; (void)prefix; (void)max_keep;
+#endif
+}
+
+static qboolean sv_autorecord_active = false;
+
+static void SV_ServerRecordStart (const char *demoname, qboolean is_auto)
 {
 	char	name[MAX_OSPATH];
 	char	buf_data[32768];
@@ -1148,74 +1227,121 @@ void SV_ServerRecord_f (void)
 	int		len;
 	int		i;
 
-	if (Cmd_Argc() != 2)
-	{
-		Com_Printf ("serverrecord <demoname>\n");
-		return;
-	}
-
 	if (svs.demofile)
 	{
-		Com_Printf ("Already recording.\n");
+		if (!is_auto)
+			Com_Printf ("Already recording.\n");
 		return;
 	}
 
 	if (sv.state != ss_game)
 	{
-		Com_Printf ("You must be in a level to record.\n");
+		if (!is_auto)
+			Com_Printf ("You must be in a level to record.\n");
 		return;
 	}
 
-	//
-	// open the demo file
-	//
-	Com_sprintf (name, sizeof(name), "%s/demos/%s.dm2", FS_Gamedir(), Cmd_Argv(1));
+	if (is_auto)
+	{
+		char demdir[MAX_OSPATH];
+		int cap = (int)Cvar_VariableValue ("sv_autorecord_max");
+		if (cap < 1) cap = 50;
+		Com_sprintf (demdir, sizeof(demdir), "%s/demos", FS_Gamedir());
+		SV_PruneAutoDemos (demdir, "svauto_", cap);
+	}
 
-	Com_Printf ("recording to %s.\n", name);
+	Com_sprintf (name, sizeof(name), "%s/demos/%s.dm2", FS_Gamedir(), demoname);
 	FS_CreatePath (name);
 	svs.demofile = fopen (name, "wb");
 	if (!svs.demofile)
 	{
-		Com_Printf ("ERROR: couldn't open.\n");
+		if (!is_auto)
+			Com_Printf ("ERROR: couldn't open.\n");
 		return;
 	}
+	sv_autorecord_active = is_auto;
+	Com_Printf ("%srecording to %s.\n", is_auto ? "Auto-server" : "", name);
 
-	// setup a buffer to catch all multicasts
 	SZ_Init (&svs.demo_multicast, svs.demo_multicast_buf, sizeof(svs.demo_multicast_buf));
-
-	//
-	// write a single giant fake message with all the startup info
-	//
 	SZ_Init (&buf, buf_data, sizeof(buf_data));
+
+	// write serverdata header matching stock Q2 / kpded2 serverrecord format
+	MSG_WriteByte (&buf, svc_serverdata);
+	MSG_WriteLong (&buf, sv.kpx_active ? PROTOCOL_KPX : PROTOCOL_VERSION);
+	if (sv.kpx_active)
+		KPX_WriteCaps (&buf, &sv.kpx_caps);
+	MSG_WriteLong (&buf, svs.spawncount);
+	MSG_WriteByte (&buf, 2);	// 2 = server demo
+	MSG_WriteString (&buf, Cvar_VariableString ("gamedir"));
+	MSG_WriteShort (&buf, -1);
+	MSG_WriteString (&buf, sv.configstrings[CS_NAME]);
 
 	{
 		int max_cs = sv.kpx_active ? sv.kpx_caps.max_configstrings : MAX_CONFIGSTRINGS;
 		for (i=0 ; i<max_cs ; i++)
 			if (sv.configstrings[i][0])
 			{
+				if (buf.cursize + (int)strlen (sv.configstrings[i]) + 16 >= buf.maxsize)
+					break;
 				MSG_WriteByte (&buf, svc_configstring);
 				MSG_WriteShort (&buf, i);
 				MSG_WriteString (&buf, sv.configstrings[i]);
 			}
 	}
 
-	// write it to the demo file
 	Com_DPrintf ("signon message length: %i\n", buf.cursize);
 	len = LittleLong (buf.cursize);
 	fwrite (&len, 4, 1, svs.demofile);
 	fwrite (buf.data, buf.cursize, 1, svs.demofile);
-
-	// the rest of the demo file will be individual frames
 }
 
+void SV_AutoRecordOnMapStart (void)
+{
+	time_t now;
+	struct tm *tmv;
+	char mapclean[64], dname[128];
+	int i, o = 0;
 
-/*
-==============
-SV_ServerStop_f
+	if (svs.demofile && sv_autorecord_active)
+	{
+		fclose (svs.demofile);
+		svs.demofile = NULL;
+		sv_autorecord_active = false;
+	}
+	if (sv.state != ss_game || svs.demofile)
+		return;
+	if (!(dedicated && dedicated->value) && (!maxclients || maxclients->value <= 1))
+		return;
+	if (!Cvar_VariableValue ("sv_autorecord"))
+		return;
 
-Ends server demo recording
-==============
-*/
+	for (i = 0; sv.name[i] && o < (int)sizeof(mapclean) - 1; i++)
+	{
+		char c = sv.name[i];
+		mapclean[o++] = ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') ? c : '_';
+	}
+	mapclean[o] = 0;
+	now = time (NULL);
+	tmv = localtime (&now);
+	if (tmv)
+		Com_sprintf (dname, sizeof(dname), "svauto_%04d%02d%02d_%02d%02d%02d_%s",
+			tmv->tm_year + 1900, tmv->tm_mon + 1, tmv->tm_mday,
+			tmv->tm_hour, tmv->tm_min, tmv->tm_sec, mapclean[0] ? mapclean : "map");
+	else
+		Com_sprintf (dname, sizeof(dname), "svauto_%s", mapclean[0] ? mapclean : "map");
+	SV_ServerRecordStart (dname, true);
+}
+
+void SV_ServerRecord_f (void)
+{
+	if (Cmd_Argc() != 2)
+	{
+		Com_Printf ("serverrecord <demoname>\n");
+		return;
+	}
+	SV_ServerRecordStart (Cmd_Argv(1), false);
+}
+
 void SV_ServerStop_f (void)
 {
 	if (!svs.demofile)
@@ -1225,6 +1351,7 @@ void SV_ServerStop_f (void)
 	}
 	fclose (svs.demofile);
 	svs.demofile = NULL;
+	sv_autorecord_active = false;
 	Com_Printf ("Recording completed.\n");
 }
 

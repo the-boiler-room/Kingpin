@@ -693,6 +693,11 @@ void SV_SpawnServer (char *server, char *spawnpoint, server_state_t serverstate,
 	sv_loadinfo.valid = 1;
 	KPLOG (LA_MAP, LL_DEBUG, "map.entities", "ms=%d", sv_loadinfo.entities_ms);
 
+	{
+		extern void SV_AutoRecordOnMapStart (void);
+		SV_AutoRecordOnMapStart ();
+	}
+
 	Com_Printf ("-------------------------------------\n");
 }
 

@@ -456,6 +456,33 @@ def patch_g_local_h(text):
             '}\n',
             'g_local.h sv_allow_dm_entities props',
         )
+    if 'sv_reload_cancel' not in text:
+        text = replace_once(
+            text,
+            'extern\tcvar_t\t*g_weapon_cancel;\n',
+            'extern\tcvar_t\t*g_weapon_cancel;\nextern\tcvar_t\t*sv_reload_cancel;\n',
+            'g_local.h sv_reload_cancel',
+        )
+    if 'ACTIVATE_PULL_OPEN' not in text:
+        text = replace_once(
+            text,
+            '\t/* KPX_GP_FIELDS_BAGMAN */\n};',
+            '\t/* KPX_GP_FIELDS_BAGMAN */\n'
+            '\t/* KPX bidirectional rotating-door hold-to-pull state (past KP_RETAIL_GCLIENT_SIZE) */\n'
+            '\tedict_t\t\t\t\t*kpx_door_hold_ent;\n'
+            '\tfloat\t\t\t\t\tkpx_door_hold_start;\n};',
+            'g_local.h gclient_s door hold fields',
+        )
+        text = replace_once(
+            text,
+            '#define\tACTIVATE_AND_OPEN 2\n',
+            '#define\tACTIVATE_AND_OPEN 2\n'
+            '#define ACTIVATE_PULL_OPEN 4\n'
+            '#define ACTIVATE_PULLED_THIS_SWING 8\n\n'
+            'void KPX_UpdateDoorHold (edict_t *ent);\n'
+            'void KPX_ClearDoorHold (edict_t *ent);\n',
+            'g_local.h ACTIVATE_PULL_OPEN',
+        )
     return text
 
 
@@ -484,7 +511,8 @@ def patch_g_main_c(text):
             'kpx_game_limits_t\tkpx_limits;\n'
             'void\t\t\t(*kpx_PmoveEx) (pmove_t *pmove, int origin32[3], int velocity32[3]) = NULL;\n'
             'int\t\t\t\tkpx_num_flares = 0;\n'
-            'cvar_t\t\t\t*g_weapon_cancel = NULL;\n',
+            'cvar_t\t\t\t*g_weapon_cancel = NULL;\n'
+            'cvar_t\t\t\t*sv_reload_cancel = NULL;\n',
             'g_main.c globals_ex',
         )
         text = replace_once(
@@ -976,6 +1004,14 @@ def patch_g_main_c(text):
             '\t\treturn (amount > 100) ? "item_cashbaglarge" : "item_cashbagsmall";\n'
             '\treturn "item_cashroll";\n'
             '}\n'
+        )
+    if 'sv_reload_cancel' not in text:
+        text = replace_once(
+            text,
+            'cvar_t\t\t\t*g_weapon_cancel = NULL;\n',
+            'cvar_t\t\t\t*g_weapon_cancel = NULL;\n'
+            'cvar_t\t\t\t*sv_reload_cancel = NULL;\n',
+            'g_main.c sv_reload_cancel',
         )
     return text
 
@@ -2701,6 +2737,16 @@ def patch_g_save_c(text):
             '\tdm_cast_bum = gi.cvar ("dm_cast_bum", "1", 0);\n'
             '\tdm_cast = gi.cvar ("dm_cast", kpx_active ? "1" : "0", 0);\n',
             'g_save.c InitGame dm_lightramp/dm_cast',
+        )
+    if 'sv_reload_cancel' not in text:
+        text = replace_once(
+            text,
+            '\tg_weapon_cancel = gi.cvar ("g_weapon_cancel", "1", CVAR_SERVERINFO | CVAR_ARCHIVE);\n',
+            '\tg_weapon_cancel = gi.cvar ("g_weapon_cancel", "1", CVAR_SERVERINFO | CVAR_ARCHIVE);\n'
+            '\tsv_reload_cancel = gi.cvar ("sv_reload_cancel", g_weapon_cancel->value ? "1" : "0", CVAR_SERVERINFO);\n'
+            '\tg_weapon_cancel->modified = false;\n'
+            '\tsv_reload_cancel->modified = false;\n',
+            'g_save.c InitGame sv_reload_cancel',
         )
     if 'dm_jumppad_lock' not in text:
         text = replace_once(
@@ -4746,6 +4792,24 @@ def patch_p_weapon_c(text):
     helpers = (
         'static qboolean KPX_WeaponCancelEnabled (void)\n'
         '{\n'
+        '\tif (sv_reload_cancel && sv_reload_cancel->modified)\n'
+        '\t{\n'
+        '\t\tsv_reload_cancel->modified = false;\n'
+        '\t\tif (g_weapon_cancel)\n'
+        '\t\t{\n'
+        '\t\t\tgi.cvar_set ("g_weapon_cancel", sv_reload_cancel->value ? "1" : "0");\n'
+        '\t\t\tg_weapon_cancel->modified = false;\n'
+        '\t\t}\n'
+        '\t}\n'
+        '\telse if (g_weapon_cancel && g_weapon_cancel->modified)\n'
+        '\t{\n'
+        '\t\tg_weapon_cancel->modified = false;\n'
+        '\t\tif (sv_reload_cancel)\n'
+        '\t\t{\n'
+        '\t\t\tgi.cvar_set ("sv_reload_cancel", g_weapon_cancel->value ? "1" : "0");\n'
+        '\t\t\tsv_reload_cancel->modified = false;\n'
+        '\t\t}\n'
+        '\t}\n'
         '\treturn (g_weapon_cancel && g_weapon_cancel->value != 0.0f);\n'
         '}\n\n'
         'static void KPX_ClearPendingReload (gclient_t *cl)\n'
@@ -8722,6 +8786,226 @@ GP_BAGMAN_PATCHERS = {
 
 # <<< GP_SECTION_BAGMAN
 
+def gp_doors_patch_g_cmds_c(text):
+    if 'KPX_IsClosedBidirRotatingDoor' in text:
+        return text
+    if '#include "g_func.h"' not in text:
+        text = replace_once(
+            text,
+            '#include "g_local.h"\n',
+            '#include "g_local.h"\n#include "g_func.h"\n',
+            'gp_doors g_cmds.c include g_func.h',
+        )
+    text = replace_once(
+        text,
+        'void Cmd_Activate_f (edict_t *ent)\n',
+        'static qboolean KPX_IsClosedBidirRotatingDoor (edict_t *target)\n'
+        '{\n'
+        '\tedict_t\t*master;\n'
+        '\tif (!target || !target->inuse || !target->classname)\n'
+        '\t\treturn false;\n'
+        '\tif (strcmp (target->classname, "func_door_rotating") != 0)\n'
+        '\t\treturn false;\n'
+        '\tmaster = ((target->flags & FL_TEAMSLAVE) && target->teammaster) ? target->teammaster : target;\n'
+        '\tif (!master || !master->inuse)\n'
+        '\t\treturn false;\n'
+        '\tif (master->style != 0)\n'
+        '\t\treturn false;\n'
+        '\tif (master->spawnflags & DOOR_START_OPEN)\n'
+        '\t\treturn false;\n'
+        '\tif (master->key != 0)\n'
+        '\t\treturn false;\n'
+        '\tif (master->moveinfo.state != STATE_BOTTOM)\n'
+        '\t\treturn false;\n'
+        '\treturn true;\n'
+        '}\n\n'
+        'void KPX_ClearDoorHold (edict_t *ent)\n'
+        '{\n'
+        '\tif (!ent || !ent->client)\n'
+        '\t\treturn;\n'
+        '\tent->client->kpx_door_hold_ent = NULL;\n'
+        '\tent->client->kpx_door_hold_start = 0.0f;\n'
+        '}\n\n'
+        'void KPX_UpdateDoorHold (edict_t *ent)\n'
+        '{\n'
+        '\tgclient_t\t*cl;\n'
+        '\tedict_t\t\t*door;\n'
+        '\tfloat\t\theld;\n'
+        '\tqboolean\tstill_held;\n'
+        '\tif (!ent || !ent->client)\n'
+        '\t\treturn;\n'
+        '\tcl = ent->client;\n'
+        '\tdoor = cl->kpx_door_hold_ent;\n'
+        '\tif (!door)\n'
+        '\t\treturn;\n'
+        '\tif (!ent->inuse || ent->health <= 0 || ent->deadflag ||\n'
+        '\t\t!door->inuse || !door->use || door->moveinfo.state != STATE_BOTTOM)\n'
+        '\t{\n'
+        '\t\tcl->kpx_door_hold_ent = NULL;\n'
+        '\t\tcl->kpx_door_hold_start = 0.0f;\n'
+        '\t\treturn;\n'
+        '\t}\n'
+        '\theld = level.time - cl->kpx_door_hold_start;\n'
+        '\tstill_held = (cl->buttons & BUTTON_ACTIVATE) != 0;\n'
+        '\tif (still_held && held >= 0.22f)\n'
+        '\t{\n'
+        '\t\tcl->kpx_door_hold_ent = NULL;\n'
+        '\t\tcl->kpx_door_hold_start = 0.0f;\n'
+        '\t\tdoor->activate_flags |= (ACTIVATE_AND_OPEN | ACTIVATE_PULL_OPEN);\n'
+        '\t\tdoor->use (door, ent, ent);\n'
+        '\t}\n'
+        '\telse if (!still_held && held >= 0.05f)\n'
+        '\t{\n'
+        '\t\tcl->kpx_door_hold_ent = NULL;\n'
+        '\t\tcl->kpx_door_hold_start = 0.0f;\n'
+        '\t\tdoor->activate_flags &= ~ACTIVATE_PULL_OPEN;\n'
+        '\t\tdoor->activate_flags |= ACTIVATE_AND_OPEN;\n'
+        '\t\tdoor->use (door, ent, ent);\n'
+        '\t}\n'
+        '}\n\n'
+        'void Cmd_Activate_f (edict_t *ent)\n',
+        'gp_doors g_cmds.c helpers',
+    )
+    text = replace_once(
+        text,
+        '\t\t\t// we have a valid one so lets flag it\n'
+        '\t\t\ttarget->activate_flags |= ACTIVATE_AND_OPEN;\n'
+        '\t\t\tbreak;\n',
+        '\t\t\t// we have a valid one so lets flag it\n'
+        '\t\t\tif (KPX_IsClosedBidirRotatingDoor (target))\n'
+        '\t\t\t{\n'
+        '\t\t\t\tedict_t *master = ((target->flags & FL_TEAMSLAVE) && target->teammaster) ? target->teammaster : target;\n'
+        '\t\t\t\tent->client->kpx_door_hold_ent = master;\n'
+        '\t\t\t\tent->client->kpx_door_hold_start = level.time;\n'
+        '\t\t\t\ttarget = NULL;\n'
+        '\t\t\t\tbreak;\n'
+        '\t\t\t}\n'
+        '\t\t\ttarget->activate_flags |= ACTIVATE_AND_OPEN;\n'
+        '\t\t\tbreak;\n',
+        'gp_doors g_cmds.c Cmd_Activate_f',
+    )
+    return text
+
+
+def gp_doors_patch_p_client_c(text):
+    if 'KPX_UpdateDoorHold' in text:
+        return text
+    text = replace_once(
+        text,
+        '\tself->s.sound = 0;\n\tself->client->weapon_sound = 0;\n',
+        '\tself->s.sound = 0;\n\tself->client->weapon_sound = 0;\n\tKPX_ClearDoorHold (self);\n',
+        'gp_doors p_client.c player_die',
+    )
+    text = replace_once(
+        text,
+        '\tclient->oldbuttons = client->buttons;\n'
+        '\tclient->buttons = ucmd->buttons;\n'
+        '\tclient->latched_buttons |= client->buttons & ~client->oldbuttons;\n',
+        '\tclient->oldbuttons = client->buttons;\n'
+        '\tclient->buttons = ucmd->buttons;\n'
+        '\tclient->latched_buttons |= client->buttons & ~client->oldbuttons;\n'
+        '\tKPX_UpdateDoorHold (ent);\n',
+        'gp_doors p_client.c ClientThink',
+    )
+    text = replace_once(
+        text,
+        '\tThink_FlashLight (ent);\n\n\tif (ent->deadflag)\n',
+        '\tKPX_UpdateDoorHold (ent);\n\tThink_FlashLight (ent);\n\n\tif (ent->deadflag)\n',
+        'gp_doors p_client.c ClientBeginServerFrame',
+    )
+    return text
+
+
+def gp_doors_patch_g_func_c(text):
+    if 'ACTIVATE_PULLED_THIS_SWING' in text:
+        return text
+    text = replace_once(
+        text,
+        '\tself->moveinfo.state = STATE_BOTTOM;\n'
+        '\tdoor_use_areaportals (self, false);\n',
+        '\tself->moveinfo.state = STATE_BOTTOM;\n'
+        '\tself->activate_flags &= ~(ACTIVATE_PULL_OPEN | ACTIVATE_PULLED_THIS_SWING);\n'
+        '\tdoor_use_areaportals (self, false);\n',
+        'gp_doors g_func.c door_hit_bottom',
+    )
+    text = replace_once(
+        text,
+        '\t\t\t\t// move it back\n'
+        '\t\t\t\tVectorClear (self->s.angles);\n'
+        '\t\t\t\tgi.linkentity(self);\n'
+        '\t\t\t}\n'
+        '\t\t}\n',
+        '\t\t\t\t// move it back\n'
+        '\t\t\t\tVectorClear (self->s.angles);\n'
+        '\t\t\t\tgi.linkentity(self);\n'
+        '\t\t\t\tif (self->activate_flags & ACTIVATE_PULL_OPEN)\n'
+        '\t\t\t\t{\n'
+        '\t\t\t\t\tself->activate_flags &= ~ACTIVATE_PULL_OPEN;\n'
+        '\t\t\t\t\tself->activate_flags |= ACTIVATE_PULLED_THIS_SWING;\n'
+        '\t\t\t\t\tVectorNegate (self->moveinfo.end_angles, self->moveinfo.end_angles);\n'
+        '\t\t\t\t}\n'
+        '\t\t\t\telse\n'
+        '\t\t\t\t\tself->activate_flags &= ~ACTIVATE_PULLED_THIS_SWING;\n'
+        '\t\t\t}\n'
+        '\t\t}\n',
+        'gp_doors g_func.c door_go_up',
+    )
+    text = replace_in_func(
+        text,
+        '#endif\n\nvoid door_use (edict_t *self, edict_t *other, edict_t *activator)\n',
+        '\tedict_t\t*ent;\n\n\n\t// RAFAEL\n\tif (activator)\n\t{\n\t\tif (self->activate_flags & ACTIVATE_GENERAL && (activator->client))\n\t\t{\n\t\t\tif (!(self->activate_flags & ACTIVATE_AND_OPEN))\n\t\t\t{\n\t\t\t\t//gi.dprintf ("activator: %s next to door\\n", activator->classname);\n\t\t\t\treturn;\n\t\t\t}\n\t\t\telse\n\t\t\t{\n\t\t\t\tself->activate_flags &= ~ACTIVATE_AND_OPEN;\n\t\t\t\t//gi.dprintf ("activator: %s used the door\\n", activator->classname);\n\t\t\t}\n\t\t}\n',
+        '\tedict_t\t*ent;\n\tqboolean\tpull_open = false;\n\n\t// RAFAEL\n\tif (activator)\n\t{\n\t\tif (self->activate_flags & ACTIVATE_GENERAL && (activator->client))\n\t\t{\n\t\t\tif (!(self->activate_flags & ACTIVATE_AND_OPEN))\n\t\t\t{\n\t\t\t\treturn;\n\t\t\t}\n\t\t\telse\n\t\t\t{\n\t\t\t\tpull_open = (self->activate_flags & ACTIVATE_PULL_OPEN) != 0;\n\t\t\t\tself->activate_flags &= ~(ACTIVATE_AND_OPEN | ACTIVATE_PULL_OPEN);\n\t\t\t}\n\t\t}\n',
+        'gp_doors g_func.c door_use flag',
+    )
+    text = replace_in_func(
+        text,
+        '#endif\n\nvoid door_use (edict_t *self, edict_t *other, edict_t *activator)\n',
+        '\t\t\tent->message = NULL;\n\t\t\tent->touch = NULL;\n\t\t\tdoor_go_up (ent, activator);\n\n\t\t}\n\t}\n',
+        '\t\t\tent->message = NULL;\n\t\t\tent->touch = NULL;\n\t\t\tif (pull_open && !ent->style && strcmp (ent->classname, "func_door_rotating") == 0)\n\t\t\t\tent->activate_flags |= ACTIVATE_PULL_OPEN;\n\t\t\telse\n\t\t\t\tent->activate_flags &= ~ACTIVATE_PULL_OPEN;\n\t\t\tdoor_go_up (ent, activator);\n\n\t\t}\n\t}\n',
+        'gp_doors g_func.c door_use propagate',
+    )
+    text = replace_once(
+        text,
+        '\tif (self->moveinfo.wait >= 0)\n'
+        '\t{\n'
+        '\t\tif (self->moveinfo.state == STATE_DOWN)\n'
+        '\t\t{\n'
+        '\t\t\tfor (ent = self->teammaster ; ent ; ent = ent->teamchain)\n'
+        '\t\t\t\tdoor_go_up (ent, ent->activator);\n'
+        '\t\t}\n'
+        '\t\telse\n'
+        '\t\t{\n'
+        '\t\t\tfor (ent = self->teammaster ; ent ; ent = ent->teamchain)\n'
+        '\t\t\t\tdoor_go_down (ent);\n'
+        '\t\t}\n'
+        '\t}\n',
+        '\tif (self->moveinfo.wait >= 0 || (self->activate_flags & ACTIVATE_PULLED_THIS_SWING))\n'
+        '\t{\n'
+        '\t\tif (self->moveinfo.state == STATE_DOWN)\n'
+        '\t\t{\n'
+        '\t\t\tfor (ent = self->teammaster ; ent ; ent = ent->teamchain)\n'
+        '\t\t\t\tdoor_go_up (ent, ent->activator);\n'
+        '\t\t}\n'
+        '\t\telse\n'
+        '\t\t{\n'
+        '\t\t\tfor (ent = self->teammaster ; ent ; ent = ent->teamchain)\n'
+        '\t\t\t{\n'
+        '\t\t\t\tent->activate_flags &= ~ACTIVATE_PULLED_THIS_SWING;\n'
+        '\t\t\t\tdoor_go_down (ent);\n'
+        '\t\t\t}\n'
+        '\t\t}\n'
+        '\t}\n',
+        'gp_doors g_func.c door_blocked',
+    )
+    return text
+
+
+GP_DOORS_RELOAD_PATCHERS = {
+    'g_cmds.c': gp_doors_patch_g_cmds_c,
+    'p_client.c': gp_doors_patch_p_client_c,
+    'g_func.c': gp_doors_patch_g_func_c,
+}
+
 GAMEPLAY_PATCHERS = {}
 
 
@@ -8730,7 +9014,7 @@ def _gp_register(table):
         GAMEPLAY_PATCHERS.setdefault(fname, []).append(fn)
 
 
-for _name in ('GP_WEAPONS_PATCHERS', 'GP_PLAYER_PATCHERS', 'GP_BAGMAN_PATCHERS'):
+for _name in ('GP_WEAPONS_PATCHERS', 'GP_PLAYER_PATCHERS', 'GP_BAGMAN_PATCHERS', 'GP_DOORS_RELOAD_PATCHERS'):
     if _name in globals():
         _gp_register(globals()[_name])
 

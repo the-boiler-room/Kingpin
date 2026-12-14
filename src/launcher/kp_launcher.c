@@ -41,6 +41,7 @@
 #define ID_TAB_LISTS        121
 #define ID_BTN_UPDATE       122
 #define ID_BTN_UPDATE_MENU  123
+#define ID_CHK_CLOSE_LAUNCH 124
 #define ID_STC_OPT_TITLE    130
 #define IDM_AUTO_UPDATE     4001
 #define ID_STC_OPT_MAP      131
@@ -82,6 +83,7 @@ static int g_upd_available = 0;
 static int g_upd_busy = 0;
 static int g_upd_manual_check = 0;
 static int g_auto_update = 1;            /* default ON; persisted as auto_update=0|1 in kpx_launcher.ini */
+static int g_close_after_launch = 1;     /* default ON; persisted as close_after_launch=0|1 in kpx_launcher.ini */
 static char g_upd_etag[128];             /* HTTP ETag from last manifest fetch for 304 checks */
 static DWORD g_last_upd_check_tick = 0;  /* GetTickCount() of last manifest check */
 static int g_have_upd_check_tick = 0;
@@ -213,6 +215,7 @@ static void SaveLauncherGameRoot (void)
         if (g_latest_ver[0])
             fprintf(f, "latest_version=%s\n", g_latest_ver);
         fprintf(f, "auto_update=%d\n", g_auto_update ? 1 : 0);
+        fprintf(f, "close_after_launch=%d\n", g_close_after_launch ? 1 : 0);
         fclose(f);
     }
 }
@@ -250,6 +253,8 @@ static int LoadLauncherGameRoot (char *out, int out_size)
             lstrcpynA(g_latest_ver, line2 + 15, sizeof(g_latest_ver));
         else if (_strnicmp(line2, "auto_update=", 12) == 0)
             g_auto_update = (atoi(line2 + 12) != 0) ? 1 : 0;
+        else if (_strnicmp(line2, "close_after_launch=", 19) == 0)
+            g_close_after_launch = (atoi(line2 + 19) != 0) ? 1 : 0;
     }
     fclose(f);
 
@@ -523,13 +528,19 @@ static void LoadStartupProfile (void)
     g_prof_dirty = 0;
 }
 
+static int CmpBaseModNames (const void *a, const void *b)
+{
+    return lstrcmpiA((const char *)a, (const char *)b);
+}
+
 static void PopulateGameplayBases (void)
 {
     HWND cmb = GetDlgItem(g_hwnd, ID_CMB_BASE);
     WIN32_FIND_DATAA fd;
     HANDLE h;
     char pattern[MAX_PATH];
-    int sel = 0, idx;
+    char mods[128][64];
+    int nmods = 0, i, sel = 0, idx;
 
     SendMessageA(cmb, CB_RESETCONTENT, 0, 0);
     SendMessageA(cmb, CB_ADDSTRING, 0, (LPARAM)"main");
@@ -543,19 +554,30 @@ static void PopulateGameplayBases (void)
         {
             if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
                 fd.cFileName[0] != '.' &&
-                lstrcmpiA(fd.cFileName, "main") != 0)
+                lstrcmpiA(fd.cFileName, "main") != 0 &&
+                nmods < 128)
             {
                 char dll[MAX_PATH], kpxdll[MAX_PATH];
                 _snprintf(dll, sizeof(dll), "%s\\%s\\gamex86.dll", g_game_root, fd.cFileName);
                 dll[sizeof(dll) - 1] = 0;
                 _snprintf(kpxdll, sizeof(kpxdll), "%s\\%s\\gamex86_kpx.dll", g_game_root, fd.cFileName);
                 kpxdll[sizeof(kpxdll) - 1] = 0;
-                if (FileExists(dll) || FileExists(kpxdll) || lstrcmpiA(fd.cFileName, "mmod") == 0)
-                    SendMessageA(cmb, CB_ADDSTRING, 0, (LPARAM)fd.cFileName);
+                if (FileExists(dll) || FileExists(kpxdll) ||
+                    lstrcmpiA(fd.cFileName, "mmod") == 0 ||
+                    lstrcmpiA(fd.cFileName, "crash") == 0)
+                {
+                    lstrcpynA(mods[nmods], fd.cFileName, sizeof(mods[nmods]));
+                    nmods++;
+                }
             }
         } while (FindNextFileA(h, &fd));
         FindClose(h);
     }
+
+    if (nmods > 1)
+        qsort(mods, (size_t)nmods, sizeof(mods[0]), CmpBaseModNames);
+    for (i = 0; i < nmods; i++)
+        SendMessageA(cmb, CB_ADDSTRING, 0, (LPARAM)mods[i]);
 
     if (g_prof.gamedir[0])
     {
@@ -1108,7 +1130,7 @@ static void ScanPackFolder (void)
 		{
 			if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && fd.cFileName[0] != '.')
 			{
-				char plug[MAX_PATH], gdll[MAX_PATH];
+				char plug[MAX_PATH], gdll[MAX_PATH], kpxdll[MAX_PATH];
 				if (lstrcmpiA(fd.cFileName, "main") == 0 ||
 					lstrcmpiA(fd.cFileName, "packs") == 0 ||
 					lstrcmpiA(fd.cFileName, "profiles") == 0 ||
@@ -1122,7 +1144,9 @@ static void ScanPackFolder (void)
 				plug[sizeof(plug) - 1] = 0;
 				_snprintf(gdll, sizeof(gdll), "%s\\%s\\gamex86.dll", g_game_root, fd.cFileName);
 				gdll[sizeof(gdll) - 1] = 0;
-				if (FileExists(plug) || FileExists(gdll) || HasModAssetsInRoot(g_game_root, fd.cFileName))
+				_snprintf(kpxdll, sizeof(kpxdll), "%s\\%s\\gamex86_kpx.dll", g_game_root, fd.cFileName);
+				kpxdll[sizeof(kpxdll) - 1] = 0;
+				if (FileExists(plug) || FileExists(gdll) || FileExists(kpxdll) || HasModAssetsInRoot(g_game_root, fd.cFileName))
 					AddDiscoveredModLayer(fd.cFileName);
 			}
 		} while (FindNextFileA(h, &fd));
@@ -2051,9 +2075,9 @@ static void LaunchGame (void)
     }
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
-    if (g_prof.target == KP_TARGET_CLIENT || g_prof.target == KP_TARGET_LISTEN)
+    if (g_close_after_launch)
     {
-        /* Close the launcher cleanly once the game launches */
+        /* Close the launcher cleanly once the game/server launches */
         PostMessageA(g_hwnd, WM_CLOSE, 0, 0);
     }
 }
@@ -2118,7 +2142,7 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
             SendMessageA(cmb, CB_ADDSTRING, 0, (LPARAM)KP_PresetName((kp_preset_t)i));
 
         MakeCtrl("STATIC", "Base Mod (Game Rules):", 0, 0, 14, 184, 294, 18, 0);
-        MakeCtrl("COMBOBOX", "", CBS_DROPDOWNLIST | CBS_SORT | WS_TABSTOP, 0, 14, 203, 294, 180, ID_CMB_BASE);
+        MakeCtrl("COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, 14, 203, 294, 320, ID_CMB_BASE);
 
         MakeCtrl("STATIC", "Kingpin Folder:", 0, 0, 14, 236, 294, 18, 0);
         SendMessageA(MakeCtrl("EDIT", g_game_root, ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 14, 255, 212, 22, ID_EDIT_GAMEDIR),
@@ -2171,8 +2195,10 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
         SendMessageA(MakeCtrl("EDIT", "Select any mod layer or feature above to inspect what it does and whether it is KPX-compatible.",
                               ES_MULTILINE | ES_READONLY, WS_EX_CLIENTEDGE, 14, 472, 998, 44, ID_EDIT_DESC),
                      EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(3, 3));
-        SendMessageA(MakeCtrl("EDIT", "", ES_AUTOHSCROLL | ES_READONLY, WS_EX_CLIENTEDGE, 14, 524, 802, 34, ID_EDIT_PREVIEW),
+        SendMessageA(MakeCtrl("EDIT", "", ES_AUTOHSCROLL | ES_READONLY, WS_EX_CLIENTEDGE, 14, 524, 662, 34, ID_EDIT_PREVIEW),
                      EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(3, 3));
+        SendMessageA(MakeCtrl("BUTTON", "Close after launch", BS_AUTOCHECKBOX | WS_TABSTOP, 0, 686, 529, 134, 24, ID_CHK_CLOSE_LAUNCH),
+                     BM_SETCHECK, g_close_after_launch ? BST_CHECKED : BST_UNCHECKED, 0);
         MakeCtrl("BUTTON", "LAUNCH GAME", BS_OWNERDRAW | WS_TABSTOP, 0, 826, 520, 186, 40, ID_BTN_LAUNCH);
 
         SwitchListTab(0);
@@ -2341,6 +2367,8 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
             AddCustomPackFolder();
         else if (id == ID_BTN_PACK_REFRESH)
         {
+            GetDlgItemTextA(g_hwnd, ID_EDIT_GAMEDIR, g_game_root, sizeof(g_game_root));
+            PopulateGameplayBases();
             ScanPackFolder();
             RefreshControlsFromProfile();
         }
@@ -2382,6 +2410,11 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
             SaveProfileDialog();
         else if (id == ID_BTN_LAUNCH)
             LaunchGame();
+        else if (id == ID_CHK_CLOSE_LAUNCH && code == BN_CLICKED)
+        {
+            g_close_after_launch = (SendDlgItemMessageA(g_hwnd, ID_CHK_CLOSE_LAUNCH, BM_GETCHECK, 0, 0) == BST_CHECKED) ? 1 : 0;
+            SaveLauncherGameRoot();
+        }
         else if (id == ID_CMB_TARGET && code == CBN_SELCHANGE)
         {
             int sel = (int)SendDlgItemMessageA(g_hwnd, ID_CMB_TARGET, CB_GETCURSEL, 0, 0);
@@ -2408,7 +2441,23 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
         {
             SyncOptionsFromEdits();
             g_prof_dirty = 1;
+            ScanPackFolder();
+            RefreshControlsFromProfile();
             ShowBaseKpxStatus();
+            SaveLauncherStateProfile();
+        }
+        else if (id == ID_EDIT_GAMEDIR && code == EN_KILLFOCUS)
+        {
+            char cur_root[MAX_PATH];
+            GetDlgItemTextA(g_hwnd, ID_EDIT_GAMEDIR, cur_root, sizeof(cur_root));
+            if (cur_root[0] && lstrcmpiA(cur_root, g_game_root) != 0)
+            {
+                lstrcpynA(g_game_root, cur_root, sizeof(g_game_root));
+                SaveLauncherGameRoot();
+                PopulateGameplayBases();
+                ScanPackFolder();
+                RefreshControlsFromProfile();
+            }
         }
         else if ((id == ID_EDIT_MAP || id == ID_EDIT_MAXCLIENTS || id == ID_EDIT_PORT || id == ID_EDIT_EXTRA) &&
                  code == EN_CHANGE)

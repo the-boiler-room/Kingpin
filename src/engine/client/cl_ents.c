@@ -1014,6 +1014,10 @@ void CL_ParseFrame (void)
 			cls.state = ca_active;
 			cl_redl_auto_tried = false;
 			cl_redl_saw_pak_kick = false;
+			{
+				extern void CL_AutoRecordMaybeStart (void);
+				CL_AutoRecordMaybeStart ();
+			}
 			cl.force_refdef = true;
 			cl.predicted_origin[0] = cl.frame.kpx_pm_origin[0]*0.125;
 			cl.predicted_origin[1] = cl.frame.kpx_pm_origin[1]*0.125;

@@ -1176,16 +1176,39 @@ qboolean SV_SendClientDatagram (client_t *client)
 }
 
 
+#define SV_DEMO_MAX_SEGMENTS 64
+
+typedef struct sv_demo_segment_s
+{
+	int			packet_index;
+	long		file_offset;
+	int			first_frame_pkt;	/* first frame packet >= packet_index, or -1 */
+	int			cs_models_base;
+	char		mapname[64];
+	char		levelname[64];
+	qboolean	is_kpx;
+} sv_demo_segment_t;
+
 static long		*sv_demo_offsets = NULL;
 static int		sv_demo_cap = 0;
 static int		sv_demo_count = 0;
 static int		sv_demo_pos = 0;
 static int		sv_demo_first_frame = -1;
 static qboolean	sv_demo_is_kpx = false;
+static qboolean	sv_demo_scanned = false;
+static sv_demo_segment_t sv_demo_segments[SV_DEMO_MAX_SEGMENTS];
+static int		sv_demo_num_segments = 0;
+static int		sv_demo_cur_segment = 0;
+static int		sv_demo_initial_segment = -1;
 qboolean		sv_demo_eof = false;
 int				sv_demo_step = 0;
 qboolean		cl_demo_seeking = false;
 int				sv_demo_hud_until = 0;
+
+void SV_DemoSetInitialSegment (int seg_idx)
+{
+	sv_demo_initial_segment = seg_idx;
+}
 
 void SV_DemoFreeIndex (void)
 {
@@ -1196,6 +1219,9 @@ void SV_DemoFreeIndex (void)
 	sv_demo_pos = 0;
 	sv_demo_first_frame = -1;
 	sv_demo_is_kpx = false;
+	sv_demo_scanned = false;
+	sv_demo_num_segments = 0;
+	sv_demo_cur_segment = 0;
 	sv_demo_eof = false;
 	sv_demo_step = 0;
 	cl_demo_seeking = false;
@@ -1221,6 +1247,36 @@ qboolean SV_DemoIsEOF (void)
 	return sv_demo_eof;
 }
 
+int SV_DemoGetSegmentCount (void)
+{
+	return sv_demo_num_segments;
+}
+
+int SV_DemoGetCurrentSegment (void)
+{
+	return sv_demo_cur_segment;
+}
+
+qboolean SV_DemoGetSegmentInfo (int idx, char *map_out, int map_sz, char *title_out, int title_sz, int *pkt_out)
+{
+	if (idx < 0 || idx >= sv_demo_num_segments)
+		return false;
+	if (map_out && map_sz > 0)
+	{
+		const char *m = sv_demo_segments[idx].mapname[0] ? sv_demo_segments[idx].mapname : sv_demo_segments[idx].levelname;
+		strncpy (map_out, m[0] ? m : "unknown", (size_t)map_sz - 1);
+		map_out[map_sz - 1] = 0;
+	}
+	if (title_out && title_sz > 0)
+	{
+		strncpy (title_out, sv_demo_segments[idx].levelname, (size_t)title_sz - 1);
+		title_out[title_sz - 1] = 0;
+	}
+	if (pkt_out)
+		*pkt_out = sv_demo_segments[idx].packet_index;
+	return true;
+}
+
 static void SV_DemoRecordOffset (int idx, long ofs)
 {
 	if (idx >= sv_demo_cap)
@@ -1234,6 +1290,316 @@ static void SV_DemoRecordOffset (int idx, long ofs)
 	sv_demo_offsets[idx] = ofs;
 	if (idx + 1 > sv_demo_count)
 		sv_demo_count = idx + 1;
+}
+
+static void SV_DemoExtractMapBasename (const char *model_path, char *out, int out_sz)
+{
+	const char *p = model_path;
+	const char *dot;
+	int n;
+
+	if (!out || out_sz <= 0)
+		return;
+	out[0] = 0;
+	if (!p || !p[0])
+		return;
+	if (!Q_strncasecmp (p, "maps/", 5) || !Q_strncasecmp (p, "maps\\", 5))
+		p += 5;
+	dot = strrchr (p, '.');
+	n = dot ? (int)(dot - p) : (int)strlen (p);
+	if (n >= out_sz)
+		n = out_sz - 1;
+	if (n > 0)
+		memcpy (out, p, (size_t)n);
+	out[n > 0 ? n : 0] = 0;
+}
+
+static void SV_DemoScanPacketInto (const byte *msgbuf, int msglen, int pkt_idx, long ofs,
+	sv_demo_segment_t *segs, int *num_segs, int max_segs)
+{
+	sizebuf_t sb;
+	int cmd;
+
+	if (!msgbuf || msglen <= 0 || !segs || !num_segs || max_segs <= 0)
+		return;
+
+	memset (&sb, 0, sizeof(sb));
+	sb.data = (byte *)msgbuf;
+	sb.maxsize = msglen;
+	sb.cursize = msglen;
+	sb.readcount = 0;
+
+	/* Fast scan of packet header commands: svc_serverdata and svc_configstring (CS_MODELS+1) */
+	while (sb.readcount < sb.cursize)
+	{
+		cmd = MSG_ReadByte (&sb);
+		if (cmd == svc_nop)
+			continue;
+		if (cmd == svc_serverdata)
+		{
+			int proto = MSG_ReadLong (&sb);
+			qboolean is_kpx = (proto == PROTOCOL_KPX) ? true : false;
+			int cs_models_base = CS_MODELS;
+			char *gd, *lvl;
+
+			if (is_kpx)
+			{
+				kpx_caps_t caps;
+				if (sb.cursize - sb.readcount < 40)
+					break;
+				KPX_ReadCaps (&sb, &caps);
+				cs_models_base = caps.cs_models > 0 ? caps.cs_models : CS_MODELS;
+			}
+			MSG_ReadLong (&sb);		/* servercount */
+			MSG_ReadByte (&sb);		/* attractloop */
+			gd = MSG_ReadString (&sb);
+			(void)gd;
+			MSG_ReadShort (&sb);	/* playernum */
+			lvl = MSG_ReadString (&sb);
+
+			if (*num_segs < max_segs)
+			{
+				sv_demo_segment_t *seg = &segs[(*num_segs)++];
+				memset (seg, 0, sizeof(*seg));
+				seg->packet_index = pkt_idx;
+				seg->file_offset = ofs;
+				seg->first_frame_pkt = -1;
+				seg->cs_models_base = cs_models_base;
+				seg->is_kpx = is_kpx;
+				if (lvl && lvl[0])
+				{
+					strncpy (seg->levelname, lvl, sizeof(seg->levelname) - 1);
+					seg->levelname[sizeof(seg->levelname) - 1] = 0;
+				}
+			}
+			continue;
+		}
+		if (cmd == svc_configstring)
+		{
+			int cs_idx = MSG_ReadShort (&sb);
+			char *cs_val = MSG_ReadString (&sb);
+			if (*num_segs > 0)
+			{
+				sv_demo_segment_t *seg = &segs[*num_segs - 1];
+				int cs_models_idx = (seg->cs_models_base > 0 ? seg->cs_models_base : CS_MODELS) + 1;
+				if (cs_idx == cs_models_idx && cs_val && cs_val[0] && !seg->mapname[0])
+					SV_DemoExtractMapBasename (cs_val, seg->mapname, sizeof(seg->mapname));
+				else if (cs_idx == CS_NAME && cs_val && cs_val[0] && !seg->levelname[0])
+				{
+					strncpy (seg->levelname, cs_val, sizeof(seg->levelname) - 1);
+					seg->levelname[sizeof(seg->levelname) - 1] = 0;
+				}
+			}
+			continue;
+		}
+		if (cmd == svc_stufftext)
+		{
+			MSG_ReadString (&sb);
+			continue;
+		}
+		if (cmd == svc_frame && *num_segs > 0)
+		{
+			sv_demo_segment_t *seg = &segs[*num_segs - 1];
+			if (seg->first_frame_pkt < 0)
+				seg->first_frame_pkt = pkt_idx;
+		}
+		/* Stop scanning remaining variable-length gameplay commands in this packet */
+		break;
+	}
+}
+
+void SV_DemoScanSegments (void)
+{
+	static byte scanbuf[KPX_MAX_MSGLEN];
+	long saved_pos;
+	int pkt = 0, msglen, r;
+	int init_seg = sv_demo_initial_segment;
+
+	sv_demo_initial_segment = -1;
+	if (sv_demo_scanned || sv.state != ss_demo || !sv.demofile)
+		return;
+	sv_demo_scanned = true;
+	saved_pos = ftell (sv.demofile);
+	fseek (sv.demofile, 0, SEEK_SET);
+
+	sv_demo_num_segments = 0;
+	sv_demo_cur_segment = 0;
+
+	for (;;)
+	{
+		long ofs = ftell (sv.demofile);
+		r = (int)fread (&msglen, 4, 1, sv.demofile);
+		if (r != 1)
+			break;
+		msglen = LittleLong (msglen);
+		if (msglen == -1)
+			break;
+		SV_DemoRecordOffset (pkt, ofs);
+		if (msglen == 0)
+		{
+			pkt++;
+			continue;
+		}
+		if (msglen < 0 || msglen > KPX_MAX_MSGLEN)
+			break;
+		r = (int)fread (scanbuf, msglen, 1, sv.demofile);
+		if (r != 1)
+			break;
+		SV_DemoScanPacketInto (scanbuf, msglen, pkt, ofs, sv_demo_segments, &sv_demo_num_segments, SV_DEMO_MAX_SEGMENTS);
+		pkt++;
+	}
+
+	if (init_seg > 0 && init_seg < sv_demo_num_segments)
+	{
+		sv_demo_segment_t *seg = &sv_demo_segments[init_seg];
+		fseek (sv.demofile, seg->file_offset, SEEK_SET);
+		sv_demo_pos = seg->packet_index;
+		sv_demo_first_frame = seg->first_frame_pkt;
+		sv_demo_cur_segment = init_seg;
+		sv_demo_is_kpx = seg->is_kpx;
+		Com_Printf ("Demo starting at map %d/%d: %s\n", init_seg + 1, sv_demo_num_segments,
+			seg->mapname[0] ? seg->mapname : (seg->levelname[0] ? seg->levelname : "unknown"));
+	}
+	else
+	{
+		fseek (sv.demofile, saved_pos, SEEK_SET);
+	}
+	Com_DPrintf ("Demo indexed: %d packets, %d map segment(s).\n", sv_demo_count, sv_demo_num_segments);
+}
+
+int SV_DemoScanFileSegments (const char *relpath, char maps_out[][64], int max_maps)
+{
+	static byte scanbuf[KPX_MAX_MSGLEN];
+	sv_demo_segment_t segs[SV_DEMO_MAX_SEGMENTS];
+	int num_segs = 0;
+	int pkt = 0, msglen, r, i;
+	FILE *f = NULL;
+	char tryname[MAX_OSPATH];
+
+	if (!relpath || !relpath[0] || !maps_out || max_maps <= 0)
+		return 0;
+
+	if (!Q_strncasecmp (relpath, "kpx_demos/", 10) || !Q_strncasecmp (relpath, "demos/", 6))
+	{
+		FS_FOpenFile ((char *)relpath, &f, 0);
+	}
+	else
+	{
+		Com_sprintf (tryname, sizeof(tryname), "kpx_demos/%s", relpath);
+		FS_FOpenFile (tryname, &f, 0);
+		if (!f)
+		{
+			Com_sprintf (tryname, sizeof(tryname), "demos/%s", relpath);
+			FS_FOpenFile (tryname, &f, 0);
+		}
+	}
+	if (!f)
+		return 0;
+
+	for (;;)
+	{
+		long ofs = ftell (f);
+		r = (int)fread (&msglen, 4, 1, f);
+		if (r != 1)
+			break;
+		msglen = LittleLong (msglen);
+		if (msglen == -1)
+			break;
+		if (msglen == 0)
+		{
+			pkt++;
+			continue;
+		}
+		if (msglen < 0 || msglen > KPX_MAX_MSGLEN)
+			break;
+		r = (int)fread (scanbuf, msglen, 1, f);
+		if (r != 1)
+			break;
+		SV_DemoScanPacketInto (scanbuf, msglen, pkt, ofs, segs, &num_segs, SV_DEMO_MAX_SEGMENTS);
+		pkt++;
+	}
+	fclose (f);
+
+	if (num_segs > max_maps)
+		num_segs = max_maps;
+	for (i = 0; i < num_segs; i++)
+	{
+		const char *m = segs[i].mapname[0] ? segs[i].mapname : segs[i].levelname;
+		strncpy (maps_out[i], m[0] ? m : "unknown", 63);
+		maps_out[i][63] = 0;
+	}
+	return num_segs;
+}
+
+static void SV_DemoUpdateCurrentSegment (int pkt)
+{
+	int i;
+	for (i = sv_demo_num_segments - 1; i >= 0; i--)
+	{
+		if (pkt >= sv_demo_segments[i].packet_index)
+		{
+			sv_demo_cur_segment = i;
+			return;
+		}
+	}
+	sv_demo_cur_segment = 0;
+}
+
+qboolean SV_DemoJumpToSegment (int seg_idx)
+{
+	extern void S_StopAllSounds (void);
+	extern void CL_ClearEffects (void);
+	extern void CL_FreeFlameChains (void);
+	sv_demo_segment_t *seg;
+
+	if (sv.state != ss_demo || !sv.demofile)
+		return false;
+	if (!sv_demo_scanned)
+		SV_DemoScanSegments ();
+	if (seg_idx < 0 || seg_idx >= sv_demo_num_segments)
+		return false;
+
+	seg = &sv_demo_segments[seg_idx];
+	S_StopAllSounds ();
+	CL_ClearEffects ();
+	CL_FreeFlameChains ();
+
+	sv_demo_eof = false;
+	fseek (sv.demofile, seg->file_offset, SEEK_SET);
+	sv_demo_pos = seg->packet_index;
+	sv_demo_first_frame = seg->first_frame_pkt;
+	sv_demo_cur_segment = seg_idx;
+	sv_demo_is_kpx = seg->is_kpx;
+	sv_demo_step = 1;
+	if (Cvar_VariableValue ("paused") != 0.0f)
+		Cvar_SetValue ("paused", 0);
+	Com_Printf ("Demo jump -> map %d/%d: %s\n", seg_idx + 1, sv_demo_num_segments,
+		seg->mapname[0] ? seg->mapname : (seg->levelname[0] ? seg->levelname : "unknown"));
+	return true;
+}
+
+qboolean SV_DemoNextMap (int delta)
+{
+	int target;
+
+	if (sv.state != ss_demo || !sv.demofile)
+		return false;
+	if (!sv_demo_scanned)
+		SV_DemoScanSegments ();
+	if (sv_demo_num_segments <= 1)
+	{
+		Com_Printf ("Demo has only %d map segment.\n", sv_demo_num_segments);
+		return false;
+	}
+	target = sv_demo_cur_segment + delta;
+	if (target < 0)
+		target = 0;
+	if (target >= sv_demo_num_segments)
+	{
+		Com_Printf ("Already on the last map segment (%d/%d).\n", sv_demo_num_segments, sv_demo_num_segments);
+		return false;
+	}
+	return SV_DemoJumpToSegment (target);
 }
 
 void SV_DemoCompleted (void)
@@ -1255,20 +1621,40 @@ void SV_DemoSeekPackets (int delta_packets, qboolean restart)
 	extern void CL_ParseServerMessage (void);
 	extern sizebuf_t net_message;
 	static byte msgbuf[KPX_MAX_MSGLEN];
-	int target;
+	int target, seg_first, seg_end;
 	int msglen, r;
 
-	if (sv.state != ss_demo || !sv.demofile || sv_demo_first_frame < 0 || !sv_demo_offsets)
+	if (sv.state != ss_demo || !sv.demofile || !sv_demo_offsets)
+		return;
+	if (!sv_demo_scanned)
+		SV_DemoScanSegments ();
+
+	seg_first = sv_demo_first_frame;
+	seg_end = sv_demo_count;
+	if (sv_demo_num_segments > 0)
+	{
+		SV_DemoUpdateCurrentSegment (sv_demo_pos > 0 ? sv_demo_pos - 1 : 0);
+		if (sv_demo_segments[sv_demo_cur_segment].first_frame_pkt >= 0)
+			seg_first = sv_demo_segments[sv_demo_cur_segment].first_frame_pkt;
+		if (sv_demo_cur_segment + 1 < sv_demo_num_segments)
+			seg_end = sv_demo_segments[sv_demo_cur_segment + 1].packet_index;
+	}
+	if (seg_first < 0)
 		return;
 
 	if (restart)
-		target = sv_demo_first_frame;
+		target = seg_first;
 	else
 		target = sv_demo_pos + delta_packets;
 
-	if (target < sv_demo_first_frame)
-		target = sv_demo_first_frame;
-	if (target >= sv_demo_pos && !sv_demo_eof)
+	if (target < seg_first)
+		target = seg_first;
+	if (target >= seg_end)
+		target = seg_end - 1;
+	if (target < seg_first)
+		target = seg_first;
+
+	if (target == sv_demo_pos && !sv_demo_eof)
 		return;
 
 	S_StopAllSounds ();
@@ -1276,8 +1662,11 @@ void SV_DemoSeekPackets (int delta_packets, qboolean restart)
 	CL_FreeFlameChains ();
 
 	sv_demo_eof = false;
-	fseek (sv.demofile, sv_demo_offsets[sv_demo_first_frame], SEEK_SET);
-	sv_demo_pos = sv_demo_first_frame;
+	if (target < sv_demo_pos)
+	{
+		fseek (sv.demofile, sv_demo_offsets[seg_first], SEEK_SET);
+		sv_demo_pos = seg_first;
+	}
 
 	cl_demo_seeking = true;
 	while (sv_demo_pos < target)
@@ -1300,9 +1689,14 @@ void SV_DemoSeekPackets (int delta_packets, qboolean restart)
 		r = (int)fread (msgbuf, msglen, 1, sv.demofile);
 		if (r != 1)
 			break;
+		if (msgbuf[0] == svc_serverdata)
+		{
+			/* Reached next map segment boundary; leave file positioned at it */
+			fseek (sv.demofile, ofs, SEEK_SET);
+			break;
+		}
 		SV_DemoRecordOffset (sv_demo_pos, ofs);
 		sv_demo_pos++;
-		if (msgbuf[0] != svc_serverdata /* avoid reloading level mid-seek */)
 		{
 			sizebuf_t saved_msg = net_message;
 			net_message.allowoverflow = false;
@@ -1317,6 +1711,73 @@ void SV_DemoSeekPackets (int delta_packets, qboolean restart)
 	}
 	cl_demo_seeking = false;
 	sv_demo_step = 1;
+}
+
+int SV_DemoFastForwardStep (int max_packets)
+{
+	extern void CL_ParseServerMessage (void);
+	extern sizebuf_t net_message;
+	static byte msgbuf[KPX_MAX_MSGLEN];
+	int done = 0, msglen, r;
+
+	if (sv.state != ss_demo || !sv.demofile || sv_demo_eof || max_packets <= 0)
+		return 0;
+	if (!sv_demo_scanned)
+		SV_DemoScanSegments ();
+
+	cl_demo_seeking = true;
+	while (done < max_packets)
+	{
+		long ofs = ftell (sv.demofile);
+		r = (int)fread (&msglen, 4, 1, sv.demofile);
+		if (r != 1)
+			break;
+		msglen = LittleLong (msglen);
+		if (msglen == -1)
+		{
+			fseek (sv.demofile, ofs, SEEK_SET);
+			break;
+		}
+		if (msglen == 0)
+		{
+			SV_DemoRecordOffset (sv_demo_pos, ofs);
+			sv_demo_pos++;
+			continue;
+		}
+		if (msglen < 0 || msglen > KPX_MAX_MSGLEN)
+		{
+			fseek (sv.demofile, ofs, SEEK_SET);
+			break;
+		}
+		r = (int)fread (msgbuf, msglen, 1, sv.demofile);
+		if (r != 1)
+		{
+			fseek (sv.demofile, ofs, SEEK_SET);
+			break;
+		}
+		if (msgbuf[0] == svc_serverdata)
+		{
+			/* Let normal SV_SendClientMessages deliver map transitions cleanly */
+			fseek (sv.demofile, ofs, SEEK_SET);
+			break;
+		}
+		SV_DemoRecordOffset (sv_demo_pos, ofs);
+		sv_demo_pos++;
+		{
+			sizebuf_t saved_msg = net_message;
+			net_message.allowoverflow = false;
+			net_message.overflowed = false;
+			net_message.data = msgbuf;
+			net_message.maxsize = KPX_MAX_MSGLEN;
+			net_message.cursize = msglen;
+			net_message.readcount = 0;
+			CL_ParseServerMessage ();
+			net_message = saved_msg;
+		}
+		done++;
+	}
+	cl_demo_seeking = false;
+	return done;
 }
 
 void SV_DemoStepFrame (void)
@@ -1380,6 +1841,9 @@ void SV_SendClientMessages (void)
 		cvar_t *timedemo = Cvar_Get ("timedemo", "0", 0);
 		cvar_t *demowait = Cvar_Get ("cl_demowait", "1", CVAR_ARCHIVE);
 
+		if (!sv_demo_scanned)
+			SV_DemoScanSegments ();
+
 		if (sv_demo_eof || (sv_paused->value && sv_demo_step <= 0))
 			msglen = 0;
 		else
@@ -1420,6 +1884,9 @@ void SV_SendClientMessages (void)
 					int demo_proto;
 					memcpy (&demo_proto, msgbuf + 1, sizeof(demo_proto));
 					sv_demo_is_kpx = (LittleLong (demo_proto) == PROTOCOL_KPX) ? true : false;
+					SV_DemoUpdateCurrentSegment (sv_demo_pos - 1);
+					sv_demo_first_frame = (sv_demo_cur_segment < sv_demo_num_segments)
+						? sv_demo_segments[sv_demo_cur_segment].first_frame_pkt : -1;
 				}
 				break;
 			}

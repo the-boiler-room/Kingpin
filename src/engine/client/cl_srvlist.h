@@ -58,13 +58,26 @@ typedef struct
 	char	mapname[24];
 	char	gametype[24];
 	int		numplayers;				// -1 when not (yet) given
+	int		numhumans;				// -1 when not directly provided by server
+	int		numbots;				// -1 when not directly provided by server
 	int		maxplayers;
 	int		hostport;				// 0 when not given
 	int		gotany;					// at least one known key seen
 	int		final;					// the \final\ marker was seen
+	int		seen_players;			// distinct player_N keys observed
+	int		human_players;			// distinct non-bot player_N keys observed
+	int		bot_players;			// distinct bot ('+' / 0xAB) player_N keys observed
+	unsigned long long	player_seen_mask;	// indices 0..63 already seen
+	unsigned long long	player_bot_mask;	// indices 0..63 classified as bot
 } srvl_gs_t;
 
 void SRVL_GSInit (srvl_gs_t *gs);
+
+/* returns 1 when name begins with JoyBot prefix '+' or high-bit 0xAB */
+int SRVL_IsBotName (const char *name, int len);
+
+/* returns human-only player count (omitting bots), or -1 if unknown */
+int SRVL_GSHumanPlayers (const srvl_gs_t *gs);
 
 /* merges one datagram into gs. Returns the number of known keys it had, or -1 when it is not a key/value reply (not starting with a backslash, empty, too long). */
 int SRVL_GSParse (srvl_gs_t *gs, const char *data, int len);

@@ -223,7 +223,37 @@ void SRVL_GSInit (srvl_gs_t *gs)
 {
 	memset (gs, 0, sizeof(*gs));
 	gs->numplayers = -1;
+	gs->numhumans = -1;
+	gs->numbots = -1;
 	gs->maxplayers = -1;
+}
+
+int SRVL_IsBotName (const char *name, int len)
+{
+	unsigned char c;
+
+	if (!name || len <= 0)
+		return 0;
+	c = (unsigned char)name[0];
+	return (c == '+' || c == 0xAB) ? 1 : 0;
+}
+
+int SRVL_GSHumanPlayers (const srvl_gs_t *gs)
+{
+	if (!gs)
+		return -1;
+	if (gs->numhumans >= 0)
+		return gs->numhumans;
+	if (gs->seen_players > 0)
+	{
+		if (gs->numplayers >= 0 && gs->numplayers > gs->seen_players)
+		{
+			int est = gs->numplayers - gs->bot_players;
+			return est > 0 ? est : 0;
+		}
+		return gs->human_players;
+	}
+	return gs->numplayers;
 }
 
 static void GSCopy (char *dst, int dstsize, const char *v, int n)
@@ -284,8 +314,45 @@ int SRVL_GSParse (srvl_gs_t *gs, const char *data, int len)
 			GSCopy (gs->gametype, sizeof(gs->gametype), data + vs, ve - vs), known++;
 		else if (GSKEY ("numplayers"))
 			gs->numplayers = GSInt (data + vs, ve - vs), known++;
+		else if (GSKEY ("numhumans"))
+			gs->numhumans = GSInt (data + vs, ve - vs), known++;
+		else if (GSKEY ("numbots"))
+			gs->numbots = GSInt (data + vs, ve - vs), known++;
 		else if (GSKEY ("maxplayers"))
 			gs->maxplayers = GSInt (data + vs, ve - vs), known++;
+		else if (ke - ks > 7 && !_strnicmp (data + ks, "player_", 7))
+		{
+			int		pidx = GSInt (data + ks + 7, ke - (ks + 7));
+			int		is_bot = SRVL_IsBotName (data + vs, ve - vs);
+
+			if (pidx >= 0 && pidx < 64)
+			{
+				unsigned long long bit = (1ULL << (unsigned)pidx);
+				if (!(gs->player_seen_mask & bit))
+				{
+					gs->player_seen_mask |= bit;
+					gs->seen_players++;
+					if (is_bot)
+					{
+						gs->player_bot_mask |= bit;
+						gs->bot_players++;
+					}
+					else
+					{
+						gs->human_players++;
+					}
+				}
+			}
+			else
+			{
+				gs->seen_players++;
+				if (is_bot)
+					gs->bot_players++;
+				else
+					gs->human_players++;
+			}
+			known++;
+		}
 		else if (GSKEY ("hostport"))
 		{
 			int		port = GSInt (data + vs, ve - vs);

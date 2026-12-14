@@ -246,7 +246,11 @@ void SVC_Info (void)
 		count = 0;
 		for (i=0 ; i<maxclients->value ; i++)
 			if (svs.clients[i].state >= cs_connected)
-				count++;
+			{
+				unsigned char c0 = (unsigned char)svs.clients[i].name[0];
+				if (c0 != '+' && c0 != 0xAB)
+					count++;
+			}
 
 		Com_sprintf (string, sizeof(string), "%16s %8s %2i/%2i\n", hostname->string, sv.name, count, (int)maxclients->value);
 	}
@@ -1052,6 +1056,25 @@ void SV_Frame (int msec)
 	// give the clients some timeslices
 	SV_GiveMsec ();
 
+	// High-speed demo playback (>16x, e.g. 32x / 64x): pump extra demo packets when svs.realtime
+	// is multiple ticks ahead of sv.time instead of clamping them away in SV_RunGameFrame.
+	if (sv.state == ss_demo && sv.demofile && !sv_paused->value)
+	{
+		extern int SV_DemoFastForwardStep (int max_packets);
+		extern int SV_DemoClientActive (void);
+		int extra = (int)((svs.realtime - sv.time) / 100);
+		if (extra > 1 && SV_DemoClientActive ())
+		{
+			int to_skip = extra - 1;
+			int skipped;
+			if (to_skip > 16)
+				to_skip = 16;
+			skipped = SV_DemoFastForwardStep (to_skip);
+			sv.framenum += skipped;
+			sv.time = sv.framenum * 100;
+		}
+	}
+
 	// let everything in the world think and move
 	SV_RunGameFrame ();
 #ifdef KP_OPTIONAL_RAGDOLL
@@ -1228,6 +1251,9 @@ void SV_Init (void)
 	Cvar_Get ("deathmatch", "0", CVAR_LATCH);
 	Cvar_Get ("coop", "0", CVAR_LATCH);
 	Cvar_Get ("dmflags", "784", CVAR_SERVERINFO|CVAR_ARCHIVE);
+	Cvar_Get ("g_weapon_cancel", "1", CVAR_SERVERINFO|CVAR_ARCHIVE);
+	Cvar_Get ("g_select_empty", "0", CVAR_ARCHIVE);
+	Cvar_Get ("g_cashspawndelay", "5", CVAR_ARCHIVE);
 	Cvar_Get ("fraglimit", "0", CVAR_SERVERINFO);
 	Cvar_Get ("timelimit", "0", CVAR_SERVERINFO);
 	Cvar_Get ("cashlimit", "0", CVAR_SERVERINFO);
@@ -1269,6 +1295,8 @@ void SV_Init (void)
 		public_server = Cvar_Get ("public", "1", 0);
 
 	sv_reconnect_limit = Cvar_Get ("sv_reconnect_limit", "3", CVAR_ARCHIVE);
+	Cvar_Get ("sv_autorecord", "1", CVAR_ARCHIVE);
+	Cvar_Get ("sv_autorecord_max", "50", CVAR_ARCHIVE);
 
 	SZ_Init (&net_message, net_message_buffer, sizeof(net_message_buffer));
 }
@@ -1398,14 +1426,23 @@ void SV_GameSpyInfo (char *out)
 		cv = Cvar_Get ("gamename", "0", 0);
 		sprintf (buf, "\\gametype\\%s", cv->string);
 		strcat (out, buf);
-		for (i=0 ; i<maxclients->value ; i++)
 		{
-			cl = &svs.clients[i];
-			if (cl->state == cs_connected || cl->state == cs_spawned)
-				numplayers++;
+			int numbots = 0;
+			for (i=0 ; i<maxclients->value ; i++)
+			{
+				cl = &svs.clients[i];
+				if (cl->state == cs_connected || cl->state == cs_spawned)
+				{
+					unsigned char c0 = (unsigned char)cl->name[0];
+					if (c0 == '+' || c0 == 0xAB)
+						numbots++;
+					else
+						numplayers++;
+				}
+			}
+			sprintf (buf, "\\numplayers\\%d\\numhumans\\%d\\numbots\\%d", numplayers, numplayers, numbots);
+			strcat (out, buf);
 		}
-		sprintf (buf, "\\numplayers\\%d", numplayers);
-		strcat (out, buf);
 		sprintf (buf, "\\maxplayers\\%d", (int)maxclients->value);
 		strcat (out, buf);
 		sprintf (buf, "\\gamemode\\%s", "openplaying");

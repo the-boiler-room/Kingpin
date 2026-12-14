@@ -340,6 +340,20 @@ static const kp_feature_t kp_feature_table[] = {
         "0", "1", 0u, NULL, NULL,
         KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
     },
+    {
+        "cl_autorecord", "Client Auto-Record Demos", "Demos",
+        "Automatically records a timestamped client demo on each map load (off by default, with a rolling file cap via cl_autorecord_max).",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", 0u, NULL, NULL
+    },
+    {
+        "sv_autorecord", "Server Auto-Record Demos (serverrecord)", "KPX Server",
+        "Automatically starts a server-side demo recording (serverrecord) on each multiplayer map load with a rolling file cap (sv_autorecord_max).",
+        "Joyeuse",
+        KP_SCOPE_BOTH, KP_APPLY_MAP, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL
+    },
 
     /* Dedicated Server (kpded2) */
     {

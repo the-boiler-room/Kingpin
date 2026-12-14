@@ -315,10 +315,10 @@ static const char fl_cone_fs[] =
 	"\tvec3 N = (nl > 1e-4) ? (v_wnrm / nl) : V;\n"
 	"\tfloat edge = clamp (abs (dot (N, V)), 0.0, 1.0);\n"
 	"\tfloat is_fp = (u_params.x > 0.5) ? 1.0 : 0.0;\n"
-	"\tfloat fres = (is_fp > 0.5) ? pow (edge, 1.12) : pow (edge, 1.75);\n"
+	"\tfloat fres = (is_fp > 0.5) ? pow (edge, 1.05) : pow (edge, 1.15);\n"
 	"\tfloat t = clamp (v_st.x, 0.0, 1.0);\n"
-	"\tfloat fade_in = smoothstep (0.0, (is_fp > 0.5) ? 0.08 : 0.05, t);\n"
-	"\tfloat fade_out = pow (1.0 - t, (is_fp > 0.5) ? 2.10 : 1.85);\n"
+	"\tfloat fade_in = smoothstep (0.0, (is_fp > 0.5) ? 0.07 : 0.04, t);\n"
+	"\tfloat fade_out = pow (1.0 - t, (is_fp > 0.5) ? 1.55 : 1.35);\n"
 	"\tfloat cam_fade = smoothstep (u_params.z, u_params.w, vdist);\n"
 	"\tfloat occ = 1.0;\n"
 	"\tif (u_params.y > 0.5)\n"
@@ -332,9 +332,9 @@ static const char fl_cone_fs[] =
 	"\t\tif (clip.w > 0.0)\n"
 	"\t\t{\n"
 	"\t\t\tvec3 ndc = clip.xyz / clip.w;\n"
-	"\t\t\tif (abs (ndc.x) <= 1.0 && abs (ndc.y) <= 1.0 && ndc.z >= -1.0 && ndc.z <= 1.0)\n"
+	"\t\t\tif (abs (ndc.x) <= 1.06 && abs (ndc.y) <= 1.06 && ndc.z >= -1.0 && ndc.z <= 1.0)\n"
 	"\t\t\t{\n"
-	"\t\t\t\tvec2 uv = ndc.xy * 0.5 + 0.5;\n"
+	"\t\t\t\tvec2 uv = clamp (ndc.xy * 0.5 + 0.5, 0.0, 1.0);\n"
 	"\t\t\t\tfloat ts = u_atlas.w;\n"
 	"\t\t\t\tvec2 tmin = u_atlas.xy + vec2 (ts * 1.5);\n"
 	"\t\t\t\tvec2 tmax = u_atlas.xy + vec2 (u_atlas.z - ts * 1.5);\n"
@@ -424,15 +424,15 @@ static void FL_BuildCookieTexture (void)
 			float cr = 0.0f, cg = 0.0f, cb = 0.0f;
 			int idx = (y * sz + x) * 4;
 
-			if (r < 0.99f)
+			if (r < 0.96f)
 			{
 				/* Classic incandescent Maglite beam: warm glowing hotspot with subtle filament center dimple,
-				 * soft twin concentric reflector caustic rings, and wide cool-tinted feathered spill */
+				 * soft twin concentric reflector caustic rings, and crisp-yet-feathered spill matching the volumetric cone */
 				float ang = atan2f (ny, nx);
 				float rwob = 0.006f * sinf (ang * 3.0f + 0.5f) + 0.003f * cosf (ang * 5.0f - 1.3f);
 				float bwob = 1.0f + 0.06f * sinf (ang * 2.0f + 0.4f) + 0.04f * cosf (ang * 3.0f - 0.8f);
-				float edge = FL_SmoothStep (0.99f, 0.66f, r);
-				float spill = 0.50f * powf (1.0f - r / 0.99f, 0.95f) * edge;
+				float edge = FL_SmoothStep (0.96f, 0.72f, r);
+				float spill = 0.48f * powf (1.0f - r / 0.96f, 0.92f) * edge;
 				float r_core = r + rwob * 0.4f;
 				float core = FL_SmoothStep (0.62f, 0.16f, r_core) * 0.68f + expf (-r_core * r_core * 3.2f) * 0.14f;
 				float dimple_d = r / 0.165f;
@@ -573,9 +573,10 @@ void FL_Register (void)
 	r_flashlight_shadows = ri.Cvar_Get ("r_flashlight_shadows", "1", CVAR_ARCHIVE);
 	r_flashlight_max_shadows = ri.Cvar_Get ("r_flashlight_max_shadows", "4", CVAR_ARCHIVE);
 	r_flashlight_shadow_res = ri.Cvar_Get ("r_flashlight_shadow_res", "1024", CVAR_ARCHIVE);
-	r_flashlight_fov = ri.Cvar_Get ("r_flashlight_fov", "76", CVAR_ARCHIVE);
-	if (r_flashlight_fov && r_flashlight_fov->string && !strcmp (r_flashlight_fov->string, "54"))
-		ri.Cvar_Set ("r_flashlight_fov", "76");
+	r_flashlight_fov = ri.Cvar_Get ("r_flashlight_fov", "60", CVAR_ARCHIVE);
+	if (r_flashlight_fov && r_flashlight_fov->string
+		&& (!strcmp (r_flashlight_fov->string, "54") || !strcmp (r_flashlight_fov->string, "76")))
+		ri.Cvar_Set ("r_flashlight_fov", "60");
 	r_flashlight_range = ri.Cvar_Get ("r_flashlight_range", "900", CVAR_ARCHIVE);
 	r_flashlight_intensity = ri.Cvar_Get ("r_flashlight_intensity", "1.65", CVAR_ARCHIVE);
 	r_flashlight_volumetric = ri.Cvar_Get ("r_flashlight_volumetric", "1", CVAR_ARCHIVE);
@@ -1078,7 +1079,7 @@ void FL_RenderShadowMaps (void)
 	intensity_scale = r_flashlight_intensity ? r_flashlight_intensity->value : 1.65f;
 	if (intensity_scale < 0.1f)
 		intensity_scale = 0.1f;
-	default_fov = r_flashlight_fov ? r_flashlight_fov->value : 76.0f;
+	default_fov = r_flashlight_fov ? r_flashlight_fov->value : 60.0f;
 	if (default_fov < 20.0f)
 		default_fov = 20.0f;
 	else if (default_fov > 115.0f)
@@ -1363,7 +1364,7 @@ void FL_DrawVolumetricCones (void)
 	if (!FL_EnsureConeShader ())
 		return;
 
-	default_fov = r_flashlight_fov ? r_flashlight_fov->value : 76.0f;
+	default_fov = r_flashlight_fov ? r_flashlight_fov->value : 60.0f;
 	if (default_fov < 20.0f) default_fov = 20.0f;
 	else if (default_fov > 115.0f) default_fov = 115.0f;
 	default_range = r_flashlight_range ? r_flashlight_range->value : 900.0f;
@@ -1439,6 +1440,7 @@ void FL_DrawVolumetricCones (void)
 			float side = (L->flags & RFL_LEFTHAND) ? 1.0f : -1.0f;
 			float gun_fovy = (r_newrefdef.gun_fov_y > 10.0f) ? r_newrefdef.gun_fov_y : r_newrefdef.fov_y;
 			float fov_ratio = 1.0f;
+			float tan_full = tanf (fov * (float)(M_PI / 360.0));
 			vec3_t endpt;
 
 			if (gun_fovy > 10.0f && r_newrefdef.fov_y > 10.0f)
@@ -1450,15 +1452,15 @@ void FL_DrawVolumetricCones (void)
 			VectorMA (cone_org, 3.5f * side * fov_ratio, vright, cone_org);
 			VectorMA (cone_org, -7.8f * fov_ratio, vup, cone_org);
 
-			max_len = (rng < 120.0f) ? rng : 120.0f;
-			if (check_bsp)
+			max_len = (rng * 0.42f < 240.0f) ? (rng * 0.42f) : 240.0f;
+			if (check_bsp && has_sh < 0.5f)
 			{
 				float frac;
 				VectorMA (cone_org, max_len, fwd, endpt);
 				frac = OVL_SolidFrac (r_worldmodel, cone_org, endpt);
 				if (frac < 1.0f)
 				{
-					float hit = frac * max_len + (has_sh > 0.5f ? 10.0f : 0.0f);
+					float hit = frac * max_len;
 					if (hit < max_len)
 						max_len = hit;
 				}
@@ -1470,28 +1472,29 @@ void FL_DrawVolumetricCones (void)
 			params[3] = 15.0f;
 			GLP_Set4fv (&fl_cone_prog, fl_cone_u_params, params);
 
-			/* Delicate, faint atmospheric dust beam emerging from the 7-o'clock bezel */
+			/* Delicate atmospheric dust beam whose outer/inner shells match the exact cookie rim (0.95) & hotspot (0.56) */
 			FL_EmitConeShell (cone_org, fwd, right, up, 0.0f, max_len,
-				1.5f, tanf (fov * (float)(M_PI / 360.0) * 0.42f), spill_rgb, 0.048f * vol_scale);
+				1.5f, tan_full * 0.95f, spill_rgb, 0.024f * vol_scale);
 			FL_EmitConeShell (cone_org, fwd, right, up, 0.0f, max_len * 0.85f,
-				0.95f, tanf (fov * (float)(M_PI / 360.0) * 0.22f), core_rgb, 0.088f * vol_scale);
+				0.95f, tan_full * 0.56f, core_rgb, 0.040f * vol_scale);
 		}
 		else
 		{
-			/* 3rd-person player flashlight: tasteful dual-shell dust shaft + subtle warm lens glint */
+			/* 3rd-person player flashlight: dual-shell dust shaft matched to projected cookie outer edge (0.95) & hotspot (0.56) */
 			vec3_t endpt, to_eye;
 			float eye_dist, facing;
+			float tan_full = tanf (fov * (float)(M_PI / 360.0));
 
 			VectorCopy (L->origin, cone_org);
-			max_len = (rng < 235.0f) ? rng : 235.0f;
-			if (check_bsp)
+			max_len = (rng * 0.62f < 440.0f) ? (rng * 0.62f) : 440.0f;
+			if (check_bsp && has_sh < 0.5f)
 			{
 				float frac;
 				VectorMA (cone_org, max_len, fwd, endpt);
 				frac = OVL_SolidFrac (r_worldmodel, cone_org, endpt);
 				if (frac < 1.0f)
 				{
-					float hit = frac * max_len + (has_sh > 0.5f ? 16.0f : 0.0f);
+					float hit = frac * max_len;
 					if (hit < max_len)
 						max_len = hit;
 				}
@@ -1504,9 +1507,9 @@ void FL_DrawVolumetricCones (void)
 			GLP_Set4fv (&fl_cone_prog, fl_cone_u_params, params);
 
 			FL_EmitConeShell (cone_org, fwd, right, up, 1.0f, max_len,
-				2.0f, tanf (fov * (float)(M_PI / 360.0) * 0.56f), spill_rgb, 0.068f * vol_scale);
-			FL_EmitConeShell (cone_org, fwd, right, up, 0.8f, max_len * 0.86f,
-				1.2f, tanf (fov * (float)(M_PI / 360.0) * 0.28f), core_rgb, 0.130f * vol_scale);
+				1.6f, tan_full * 0.95f, spill_rgb, 0.036f * vol_scale);
+			FL_EmitConeShell (cone_org, fwd, right, up, 0.8f, max_len * 0.88f,
+				1.0f, tan_full * 0.56f, core_rgb, 0.052f * vol_scale);
 
 			/* Restrained warm lens glint when other player aims roughly toward us */
 			VectorSubtract (r_newrefdef.vieworg, cone_org, to_eye);
@@ -1514,8 +1517,8 @@ void FL_DrawVolumetricCones (void)
 			facing = DotProduct (fwd, to_eye);
 			if (facing > 0.05f && eye_dist > 14.0f)
 			{
-				float glint_a = 0.36f * powf (facing, 1.35f) * FL_SmoothStep (14.0f, 44.0f, eye_dist) * vol_scale;
-				float r_g = 4.2f + 1.8f * facing;
+				float glint_a = 0.32f * powf (facing, 1.35f) * FL_SmoothStep (14.0f, 44.0f, eye_dist) * vol_scale;
+				float r_g = 3.6f + 1.4f * facing;
 				vec3_t gpos, p0, p1, p2, p3;
 
 				VectorMA (cone_org, 1.5f, fwd, gpos);

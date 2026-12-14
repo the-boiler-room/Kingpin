@@ -34,7 +34,8 @@ typedef struct
 {
 	qboolean	active;
 	int			kind;					/* KP_VKIND_* */
-	char		arg[MAX_QPATH];			/* map bsp name, server addr, or kick target */
+	char		arg[MAX_QPATH];			/* map bsp name, server addr, kick target, or cvar name */
+	char		arg2[64];				/* cvar value for KP_VKIND_CVAR */
 	int			kick_slot;
 	char		desc[KP_VOTE_DESC_LEN];
 	int			caller_slot;
@@ -711,6 +712,22 @@ static void SV_Vote_ExecuteAction (void)
 				sv_vote.pending_move_addr, (KP_VOTE_MOVE_DELAY_MS + 999) / 1000);
 		}
 		break;
+
+	case KP_VKIND_CVAR:
+		if (KP_Vote_IsSafeServerCvar (sv_vote.arg, sv_vote.arg2))
+		{
+			cvar_t *cv = Cvar_FindVar (sv_vote.arg);
+			if (cv && (cv->flags & (CVAR_NOSET | CVAR_LATCH)))
+				break;
+			Cvar_Set (sv_vote.arg, sv_vote.arg2);
+			if (Q_stricmp (sv_vote.arg, "sv_reload_cancel") == 0)
+				Cvar_Set ("g_weapon_cancel", sv_vote.arg2);
+			else if (Q_stricmp (sv_vote.arg, "g_weapon_cancel") == 0)
+				Cvar_Set ("sv_reload_cancel", sv_vote.arg2);
+			SV_BroadcastPrintf (PRINT_HIGH, "Server setting updated by vote: %s = %s\n",
+				sv_vote.arg, sv_vote.arg2);
+		}
+		break;
 	}
 }
 
@@ -982,6 +999,24 @@ static void SV_Vote_Call (client_t *caller, int kind, const char *arg, const cha
 		else
 			Com_sprintf (sv_vote.desc, sizeof(sv_vote.desc), "Move server: %s", arg);
 	}
+	else if (kind == KP_VKIND_CVAR)
+	{
+		cvar_t *cv;
+		if (!KP_Vote_IsSafeServerCvar (arg, label))
+		{
+			SV_ClientPrintf (caller, PRINT_HIGH, "Server setting '%s' cannot be changed by vote.\n", arg ? arg : "");
+			return;
+		}
+		cv = Cvar_FindVar ((char *)arg);
+		if (cv && (cv->flags & (CVAR_NOSET | CVAR_LATCH)))
+		{
+			SV_ClientPrintf (caller, PRINT_HIGH, "Server setting '%s' is locked on this server.\n", arg);
+			return;
+		}
+		VoteStrCpy (sv_vote.arg, arg, sizeof(sv_vote.arg));
+		VoteStrCpy (sv_vote.arg2, label, sizeof(sv_vote.arg2));
+		Com_sprintf (sv_vote.desc, sizeof(sv_vote.desc), "Set %s = %s", sv_vote.arg, sv_vote.arg2);
+	}
 	else
 	{
 		return;
@@ -1191,6 +1226,12 @@ qboolean SV_Vote_HandlePatchCmd (client_t *cl)
 			SV_Vote_JoinArgs (4, label, sizeof(label));
 			SV_Vote_Call (cl, KP_VKIND_SERVER, arg, label);
 		}
+		else if ((Q_stricmp (kind, "cvar") == 0 || Q_stricmp (kind, "set") == 0) && Cmd_Argc () >= 5)
+		{
+			char val[64];
+			SV_Vote_JoinArgs (4, val, sizeof(val));
+			SV_Vote_Call (cl, KP_VKIND_CVAR, arg, val);
+		}
 		return true;
 	}
 	if (strcmp (sub, "vcast") == 0 && Cmd_Argc () >= 3)
@@ -1304,12 +1345,32 @@ qboolean SV_Vote_HandleClientCmd (client_t *cl)
 		SV_Vote_Call (cl, KP_VKIND_RESTART, "", NULL);
 		return true;
 	}
+	if (Q_stricmp ((char *)cmd, "voteset") == 0 || Q_stricmp ((char *)cmd, "votecvar") == 0)
+	{
+		char val[64];
+		if (Cmd_Argc () < 3)
+		{
+			SV_ClientPrintf (cl, PRINT_HIGH, "Usage: voteset <cvar> <value>\n");
+			return true;
+		}
+		SV_Vote_JoinArgs (2, val, sizeof(val));
+		SV_Vote_Call (cl, KP_VKIND_CVAR, Cmd_Argv (1), val);
+		return true;
+	}
+	if (Q_stricmp ((char *)cmd, "vote") == 0 && Cmd_Argc () >= 4
+		&& (Q_stricmp (Cmd_Argv (1), "set") == 0 || Q_stricmp (Cmd_Argv (1), "cvar") == 0))
+	{
+		char val[64];
+		SV_Vote_JoinArgs (3, val, sizeof(val));
+		SV_Vote_Call (cl, KP_VKIND_CVAR, Cmd_Argv (2), val);
+		return true;
+	}
 	if (Q_stricmp ((char *)cmd, "callvote") == 0)
 	{
 		const char *kind;
 		if (Cmd_Argc () < 2)
 		{
-			SV_ClientPrintf (cl, PRINT_HIGH, "Usage: callvote <map <name> | server <addr:port> [name] | kick <player> | restart>\n");
+			SV_ClientPrintf (cl, PRINT_HIGH, "Usage: callvote <map <name> | server <addr:port> [name] | kick <player> | restart | set <cvar> <value>>\n");
 			return true;
 		}
 		kind = Cmd_Argv (1);
@@ -1329,8 +1390,14 @@ qboolean SV_Vote_HandleClientCmd (client_t *cl)
 		}
 		else if (Q_stricmp ((char *)kind, "restart") == 0)
 			SV_Vote_Call (cl, KP_VKIND_RESTART, "", NULL);
+		else if ((Q_stricmp ((char *)kind, "set") == 0 || Q_stricmp ((char *)kind, "cvar") == 0) && Cmd_Argc () >= 4)
+		{
+			char val[64];
+			SV_Vote_JoinArgs (3, val, sizeof(val));
+			SV_Vote_Call (cl, KP_VKIND_CVAR, Cmd_Argv (2), val);
+		}
 		else
-			SV_ClientPrintf (cl, PRINT_HIGH, "Usage: callvote <map <name> | server <addr:port> [name] | kick <player> | restart>\n");
+			SV_ClientPrintf (cl, PRINT_HIGH, "Usage: callvote <map <name> | server <addr:port> [name] | kick <player> | restart | set <cvar> <value>>\n");
 		return true;
 	}
 

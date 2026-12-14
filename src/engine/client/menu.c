@@ -84,6 +84,7 @@ void M_Menu_Main_f (void);
 	void M_Menu_Video_f (void);
 	void M_Menu_Options_f (void);
 		void M_Menu_Keys_f (void);
+	void M_Menu_DemoMaps_f (void);
 	void M_Menu_Quit_f (void);
 
 	void M_Menu_Credits( void );
@@ -455,6 +456,12 @@ void M_Main_Draw (void)
 	strcat (buf, ".tga");
 	re.DrawGetPicSize (&w, &h, buf);
 	re.DrawStretchPicAlpha ((int)(main_menu_items[m_main_cursor].x * sx) + jitter*2, (int)(main_menu_items[m_main_cursor].y * sy) + jitter*2, (int)(w * sx), (int)(h * sy), buf, 1);
+
+	if (cl.attractloop)
+	{
+		const char *dhint = "[D] Demo Playback & Map Picker";
+		M_Print ((M_VW() - (int)strlen (dhint) * 8) / 2, M_VH() - 22, dhint);
+	}
 }
 
 
@@ -466,6 +473,16 @@ const char *M_Main_Key (int key)
 	{
 	case K_ESCAPE:
 		M_PopMenu ();
+		break;
+
+	case 'd':
+	case 'D':
+		if (cl.attractloop)
+		{
+			m_entersound = true;
+			M_Menu_DemoMaps_f ();
+			return NULL;
+		}
 		break;
 
 	case K_KP_DOWNARROW:
@@ -727,6 +744,8 @@ char *bindnames[][2] =
 {"use grenade launcher", "grenade launcher"},
 {"use bazooka", "bazooka"},
 {"use flamethrower", "flamethrower"},
+{"demo_nextmap", "demo: next map"},
+{"menu_demomaps", "demo: map picker"},
 { 0, 0 }
 };
 
@@ -927,6 +946,7 @@ extern cvar_t *in_joystick;
 
 static menuframework_s	s_options_menu;
 static menuaction_s		s_options_features_action;
+static menuaction_s		s_options_demos_action;
 static menuaction_s		s_options_customize_options_action;
 static menuaction_s		s_options_console_action;
 static menuslider_s		s_options_sfxvolume_slider;
@@ -958,6 +978,7 @@ static menulist_s		s_options_notify_box;			// con_notifylines
 static menulist_s		s_options_chatlines_box;		// cl_chatlines
 static menulist_s		s_options_old_chat_box;
 static menulist_s		s_options_redownload_box;		// cl_redownload
+static menulist_s		s_options_autorecord_box;		// cl_autorecord
 static menulist_s		s_options_shotfmt_box;			// screenshot_quality / screenshot_format
 static menulist_s		s_options_shotname_box;			// screenshot_name
 static menulist_s		s_options_cpusleep_box;			// cpusleep
@@ -1064,6 +1085,16 @@ static void RawMouseFunc( void *unused )
 static void RedownloadFunc( void *unused )
 {
 	Cvar_SetValue( "cl_redownload", s_options_redownload_box.curvalue );
+}
+
+static void AutoRecordFunc( void *unused )
+{
+	Cvar_SetValue( "cl_autorecord", s_options_autorecord_box.curvalue );
+}
+
+static void DemoMapsMenuFunc( void *unused )
+{
+	M_Menu_DemoMaps_f();
 }
 
 static void MouseSpeedFunc( void *unused )
@@ -1391,6 +1422,7 @@ static void ControlsSetMenuItemValues( void )
 	}
 
 	s_options_redownload_box.curvalue = Cvar_Get( "cl_redownload", "1", CVAR_ARCHIVE )->value != 0;
+	s_options_autorecord_box.curvalue = Cvar_Get( "cl_autorecord", "0", CVAR_ARCHIVE )->value != 0;
 	s_options_cpusleep_box.curvalue = Cvar_Get( "cpusleep", "0", CVAR_ARCHIVE )->value != 0;
 	s_alt_tab_list.curvalue = win_allowalttab->value != 0;
 	i = (int)Cvar_Get( "win_f12quit", "0", CVAR_ARCHIVE )->value;
@@ -1486,6 +1518,7 @@ void Options_MenuInit( void )
 	Options_List( &s_options_old_chat_box, "old chat display", yesno_names, OldChatFunc );
 
 	Options_List( &s_options_redownload_box, "auto-redownload", yesno_names, RedownloadFunc );
+	Options_List( &s_options_autorecord_box, "auto-record demos", yesno_names, AutoRecordFunc );
 	Options_List( &s_options_shotfmt_box, "screenshot format", shotfmt_names, ScreenshotFormatFunc );
 	Options_List( &s_options_shotname_box, "screenshot naming", shotname_names, ScreenshotNameFunc );
 	Options_List( &s_options_cpusleep_box, "lower cpu usage", yesno_names, CpuSleepFunc );
@@ -1495,6 +1528,10 @@ void Options_MenuInit( void )
 	s_options_features_action.generic.type	= MTYPE_ACTION;
 	s_options_features_action.generic.name	= "engine features";
 	s_options_features_action.generic.callback = EngineFeaturesFunc;
+
+	s_options_demos_action.generic.type		= MTYPE_ACTION;
+	s_options_demos_action.generic.name		= "demo playback";
+	s_options_demos_action.generic.callback	= DemoMapsMenuFunc;
 
 	s_options_customize_options_action.generic.type	= MTYPE_ACTION;
 	s_options_customize_options_action.generic.name	= "customize controls";
@@ -1542,6 +1579,7 @@ void Options_MenuInit( void )
 	Options_Add( &s_options_old_chat_box, false );
 
 	Options_Add( &s_options_redownload_box, true );
+	Options_Add( &s_options_autorecord_box, false );
 	Options_Add( &s_options_shotfmt_box, false );
 	Options_Add( &s_options_shotname_box, false );
 	Options_Add( &s_options_cpusleep_box, false );
@@ -1549,6 +1587,7 @@ void Options_MenuInit( void )
 	Options_Add( &s_options_f12quit_box, false );
 
 	Options_Add( &s_options_features_action, true );
+	Options_Add( &s_options_demos_action, false );
 	Options_Add( &s_options_customize_options_action, false );
 	Options_Add( &s_options_console_action, false );
 
@@ -4941,6 +4980,8 @@ void M_Init (void)
 	Cmd_AddCommand ("menu_video", M_Menu_Video_f);
 	Cmd_AddCommand ("menu_options", M_Menu_Options_f);
 		Cmd_AddCommand ("menu_keys", M_Menu_Keys_f);
+	Cmd_AddCommand ("menu_demomaps", M_Menu_DemoMaps_f);
+	Cmd_AddCommand ("menu_demos", M_Menu_DemoMaps_f);
 	Cmd_AddCommand ("menu_quit", M_Menu_Quit_f);
 }
 
@@ -5201,6 +5242,508 @@ static void EngineFeaturesFunc( void *unused )
 	s_ef_page = 0;
 	EngineFeatures_MenuInit();
 	M_PushMenu( EngineFeatures_MenuDraw, EngineFeatures_MenuKey );
+}
+
+/*
+=================
+DemoMaps_Menu (KPX multi-map demo playback & browser)
+=================
+*/
+#define KP_DM_PER_PAGE		10
+#define KP_DM_MAX_FILES		128
+#define KP_DM_MAX_SEGS		64
+
+enum {
+	KP_DM_MODE_ACTIVE = 0,
+	KP_DM_MODE_FILES  = 1,
+	KP_DM_MODE_PICK   = 2
+};
+
+static menuframework_s	s_dm_menu;
+static menulist_s		s_dm_speed_box;
+static menuaction_s		s_dm_next_action;
+static menuaction_s		s_dm_prev_action;
+static menuaction_s		s_dm_rew_action;
+static menuaction_s		s_dm_ff_action;
+static menuaction_s		s_dm_restart_action;
+static menuaction_s		s_dm_browse_action;
+static menuaction_s		s_dm_rows[KP_DM_PER_PAGE];
+static char				s_dm_row_labels[KP_DM_PER_PAGE][80];
+static menuaction_s		s_dm_page_prev;
+static menuaction_s		s_dm_page_next;
+static menuaction_s		s_dm_back_action;
+
+static int				s_dm_mode = KP_DM_MODE_ACTIVE;
+static int				s_dm_page = 0;
+static char				s_dm_files[KP_DM_MAX_FILES][96];
+static int				s_dm_file_count = 0;
+static char				s_dm_sel_file[96];
+static char				s_dm_file_segs[KP_DM_MAX_SEGS][64];
+static int				s_dm_file_seg_count = 0;
+
+static const float s_dm_speed_vals[] = { 0.0f, 0.25f, 0.5f, 1.0f, 2.0f, 4.0f, 8.0f, 16.0f, 32.0f, 64.0f };
+static const char *s_dm_speed_names[] = { "paused", "0.25x", "0.5x", "1x", "2x", "4x", "8x", "16x", "32x", "64x", 0 };
+
+static void DemoMaps_MenuInit( void );
+
+static void DM_AddFilesFromDir( const char *base_dir, const char *subdir )
+{
+	char pattern[MAX_OSPATH];
+	char *found;
+	int i;
+
+	Com_sprintf( pattern, sizeof(pattern), "%s/%s/*.dm2", base_dir, subdir );
+	found = Sys_FindFirst( pattern, 0, SFF_SUBDIR | SFF_HIDDEN | SFF_SYSTEM );
+	while ( found && s_dm_file_count < KP_DM_MAX_FILES )
+	{
+		const char *slash = strrchr( found, '/' );
+		const char *bslash = strrchr( found, '\\' );
+		const char *fname = found;
+		char entry[96];
+		qboolean dup = false;
+
+		if ( bslash && (!slash || bslash > slash) )
+			slash = bslash;
+		if ( slash )
+			fname = slash + 1;
+
+		Com_sprintf( entry, sizeof(entry), "%s/%s", subdir, fname );
+		for ( i = 0; i < s_dm_file_count; i++ )
+		{
+			if ( !Q_stricmp( s_dm_files[i], entry ) )
+			{
+				dup = true;
+				break;
+			}
+		}
+		if ( !dup )
+		{
+			strncpy( s_dm_files[s_dm_file_count], entry, sizeof(s_dm_files[0]) - 1 );
+			s_dm_files[s_dm_file_count][sizeof(s_dm_files[0]) - 1] = 0;
+			s_dm_file_count++;
+		}
+		found = Sys_FindNext( 0, SFF_SUBDIR | SFF_HIDDEN | SFF_SYSTEM );
+	}
+	Sys_FindClose();
+}
+
+static void DM_ScanDemoFiles( void )
+{
+	const char *gd = FS_Gamedir();
+	s_dm_file_count = 0;
+	if ( gd && gd[0] )
+	{
+		DM_AddFilesFromDir( gd, "kpx_demos" );
+		DM_AddFilesFromDir( gd, "demos" );
+	}
+	if ( !gd || Q_stricmp( gd, BASEDIRNAME ) )
+	{
+		char maindir[MAX_OSPATH];
+		Com_sprintf( maindir, sizeof(maindir), "%s/%s", Cvar_VariableString( "basedir" ), BASEDIRNAME );
+		DM_AddFilesFromDir( maindir, "kpx_demos" );
+		DM_AddFilesFromDir( maindir, "demos" );
+	}
+}
+
+static void DM_SpeedFunc( void *unused )
+{
+	extern int sv_demo_hud_until;
+	int idx = s_dm_speed_box.curvalue;
+	(void)unused;
+	if ( idx <= 0 )
+	{
+		Cvar_SetValue( "paused", 1 );
+	}
+	else if ( idx < (int)(sizeof(s_dm_speed_vals) / sizeof(s_dm_speed_vals[0])) )
+	{
+		Cvar_SetValue( "paused", 0 );
+		Cvar_SetValue( "timescale", s_dm_speed_vals[idx] );
+	}
+	sv_demo_hud_until = cls.realtime + 2000;
+}
+
+static void DM_NextMapFunc( void *unused )
+{
+	(void)unused;
+	Cbuf_AddText( "demo_nextmap\n" );
+	M_ForceMenuOff();
+}
+
+static void DM_PrevMapFunc( void *unused )
+{
+	(void)unused;
+	Cbuf_AddText( "demo_prevmap\n" );
+	M_ForceMenuOff();
+}
+
+static void DM_RewindFunc( void *unused )
+{
+	(void)unused;
+	Cbuf_AddText( "demo_rewind 5\n" );
+	M_ForceMenuOff();
+}
+
+static void DM_FastForwardFunc( void *unused )
+{
+	(void)unused;
+	Cbuf_AddText( "demo_ff 10\n" );
+	M_ForceMenuOff();
+}
+
+static void DM_RestartFunc( void *unused )
+{
+	extern void SV_DemoSeekPackets( int delta_packets, qboolean restart );
+	extern int sv_demo_hud_until;
+	(void)unused;
+	SV_DemoSeekPackets( 0, true );
+	sv_demo_hud_until = cls.realtime + 2000;
+	M_ForceMenuOff();
+}
+
+static void DM_BrowseFilesFunc( void *unused )
+{
+	(void)unused;
+	DM_ScanDemoFiles();
+	s_dm_mode = KP_DM_MODE_FILES;
+	s_dm_page = 0;
+	DemoMaps_MenuInit();
+}
+
+static void DM_BackFunc( void *unused )
+{
+	(void)unused;
+	if ( s_dm_mode == KP_DM_MODE_PICK )
+	{
+		s_dm_mode = KP_DM_MODE_FILES;
+		s_dm_page = 0;
+		DemoMaps_MenuInit();
+	}
+	else if ( s_dm_mode == KP_DM_MODE_FILES && cl.attractloop )
+	{
+		s_dm_mode = KP_DM_MODE_ACTIVE;
+		s_dm_page = 0;
+		DemoMaps_MenuInit();
+	}
+	else
+	{
+		M_PopMenu();
+	}
+}
+
+static void DM_PagePrevFunc( void *unused )
+{
+	(void)unused;
+	if ( s_dm_page > 0 )
+	{
+		s_dm_page--;
+		DemoMaps_MenuInit();
+	}
+}
+
+static void DM_PageNextFunc( void *unused )
+{
+	(void)unused;
+	s_dm_page++;
+	DemoMaps_MenuInit();
+}
+
+static void DM_RowSelectFunc( void *self )
+{
+	menuaction_s *a = (menuaction_s *)self;
+	int idx = a->generic.localdata[0];
+
+	if ( s_dm_mode == KP_DM_MODE_ACTIVE )
+	{
+		extern qboolean SV_DemoJumpToSegment( int seg_idx );
+		extern int sv_demo_hud_until;
+		if ( SV_DemoJumpToSegment( idx ) )
+			sv_demo_hud_until = cls.realtime + 2500;
+		M_ForceMenuOff();
+	}
+	else if ( s_dm_mode == KP_DM_MODE_FILES )
+	{
+		extern int SV_DemoScanFileSegments( const char *relpath, char maps_out[][64], int max_maps );
+		if ( idx < 0 || idx >= s_dm_file_count )
+			return;
+		strncpy( s_dm_sel_file, s_dm_files[idx], sizeof(s_dm_sel_file) - 1 );
+		s_dm_sel_file[sizeof(s_dm_sel_file) - 1] = 0;
+		s_dm_file_seg_count = SV_DemoScanFileSegments( s_dm_sel_file, s_dm_file_segs, KP_DM_MAX_SEGS );
+		s_dm_mode = KP_DM_MODE_PICK;
+		s_dm_page = 0;
+		DemoMaps_MenuInit();
+	}
+	else if ( s_dm_mode == KP_DM_MODE_PICK )
+	{
+		if ( idx >= 0 && idx < s_dm_file_seg_count )
+			Cbuf_AddText( va( "demomap \"%s\" %d\n", s_dm_sel_file, idx + 1 ) );
+		else
+			Cbuf_AddText( va( "demomap \"%s\"\n", s_dm_sel_file ) );
+		M_ForceMenuOff();
+	}
+}
+
+static void DemoMaps_MenuInit( void )
+{
+	extern void SV_DemoScanSegments( void );
+	extern int SV_DemoGetSegmentCount( void );
+	extern int SV_DemoGetCurrentSegment( void );
+	extern qboolean SV_DemoGetSegmentInfo( int idx, char *map_out, int map_sz, char *title_out, int title_sz, int *pkt_out );
+	int y = 0;
+	int total = 0, start, end, i, slot;
+
+	memset( &s_dm_menu, 0, sizeof(s_dm_menu) );
+	s_dm_menu.x = M_VW() / 2;
+	s_dm_menu.nitems = 0;
+
+	if ( s_dm_mode == KP_DM_MODE_ACTIVE && !cl.attractloop )
+	{
+		DM_ScanDemoFiles();
+		s_dm_mode = KP_DM_MODE_FILES;
+		s_dm_page = 0;
+	}
+
+	if ( s_dm_mode == KP_DM_MODE_ACTIVE )
+	{
+		int cur_seg;
+		const int nspeeds = (int)(sizeof(s_dm_speed_vals) / sizeof(s_dm_speed_vals[0]));
+		float cur_spd = Cvar_VariableValue( "timescale" );
+		int best = 3;
+
+		SV_DemoScanSegments();
+		total = SV_DemoGetSegmentCount();
+		cur_seg = SV_DemoGetCurrentSegment();
+
+		if ( Cvar_VariableValue( "paused" ) != 0.0f )
+			best = 0;
+		else
+		{
+			for ( i = 1; i < nspeeds; i++ )
+				if ( fabsf( s_dm_speed_vals[i] - cur_spd ) < fabsf( s_dm_speed_vals[best] - cur_spd ) )
+					best = i;
+		}
+
+		memset( &s_dm_speed_box, 0, sizeof(s_dm_speed_box) );
+		s_dm_speed_box.generic.type = MTYPE_SPINCONTROL;
+		s_dm_speed_box.generic.name = "playback speed";
+		s_dm_speed_box.generic.x = 0;
+		s_dm_speed_box.generic.y = y;
+		s_dm_speed_box.generic.callback = DM_SpeedFunc;
+		s_dm_speed_box.itemnames = s_dm_speed_names;
+		s_dm_speed_box.curvalue = best;
+		Menu_AddItem( &s_dm_menu, &s_dm_speed_box );
+		y += 12;
+
+		memset( &s_dm_next_action, 0, sizeof(s_dm_next_action) );
+		s_dm_next_action.generic.type = MTYPE_ACTION;
+		s_dm_next_action.generic.name = "next map segment";
+		s_dm_next_action.generic.x = 0;
+		s_dm_next_action.generic.y = y;
+		s_dm_next_action.generic.callback = DM_NextMapFunc;
+		Menu_AddItem( &s_dm_menu, &s_dm_next_action );
+		y += 10;
+
+		memset( &s_dm_prev_action, 0, sizeof(s_dm_prev_action) );
+		s_dm_prev_action.generic.type = MTYPE_ACTION;
+		s_dm_prev_action.generic.name = "previous map segment";
+		s_dm_prev_action.generic.x = 0;
+		s_dm_prev_action.generic.y = y;
+		s_dm_prev_action.generic.callback = DM_PrevMapFunc;
+		Menu_AddItem( &s_dm_menu, &s_dm_prev_action );
+		y += 10;
+
+		memset( &s_dm_rew_action, 0, sizeof(s_dm_rew_action) );
+		s_dm_rew_action.generic.type = MTYPE_ACTION;
+		s_dm_rew_action.generic.name = "rewind 5 seconds";
+		s_dm_rew_action.generic.x = 0;
+		s_dm_rew_action.generic.y = y;
+		s_dm_rew_action.generic.callback = DM_RewindFunc;
+		Menu_AddItem( &s_dm_menu, &s_dm_rew_action );
+		y += 10;
+
+		memset( &s_dm_ff_action, 0, sizeof(s_dm_ff_action) );
+		s_dm_ff_action.generic.type = MTYPE_ACTION;
+		s_dm_ff_action.generic.name = "fast-forward 10 seconds";
+		s_dm_ff_action.generic.x = 0;
+		s_dm_ff_action.generic.y = y;
+		s_dm_ff_action.generic.callback = DM_FastForwardFunc;
+		Menu_AddItem( &s_dm_menu, &s_dm_ff_action );
+		y += 10;
+
+		memset( &s_dm_restart_action, 0, sizeof(s_dm_restart_action) );
+		s_dm_restart_action.generic.type = MTYPE_ACTION;
+		s_dm_restart_action.generic.name = "restart current map";
+		s_dm_restart_action.generic.x = 0;
+		s_dm_restart_action.generic.y = y;
+		s_dm_restart_action.generic.callback = DM_RestartFunc;
+		Menu_AddItem( &s_dm_menu, &s_dm_restart_action );
+		y += 16;
+
+		start = s_dm_page * KP_DM_PER_PAGE;
+		if ( start >= total && total > 0 )
+		{
+			s_dm_page = 0;
+			start = 0;
+		}
+		end = start + KP_DM_PER_PAGE;
+		if ( end > total ) end = total;
+
+		for ( i = start, slot = 0; i < end; i++, slot++ )
+		{
+			char mname[64];
+			mname[0] = 0;
+			SV_DemoGetSegmentInfo( i, mname, sizeof(mname), NULL, 0, NULL );
+			Com_sprintf( s_dm_row_labels[slot], sizeof(s_dm_row_labels[0]), "%s[%d] %s",
+				(i == cur_seg) ? "* " : "  ", i + 1, mname[0] ? mname : "unknown" );
+			memset( &s_dm_rows[slot], 0, sizeof(s_dm_rows[slot]) );
+			s_dm_rows[slot].generic.type = MTYPE_ACTION;
+			s_dm_rows[slot].generic.x = 0;
+			s_dm_rows[slot].generic.y = y;
+			s_dm_rows[slot].generic.name = s_dm_row_labels[slot];
+			s_dm_rows[slot].generic.callback = DM_RowSelectFunc;
+			s_dm_rows[slot].generic.localdata[0] = i;
+			Menu_AddItem( &s_dm_menu, &s_dm_rows[slot] );
+			y += 10;
+		}
+		y += 8;
+		memset( &s_dm_browse_action, 0, sizeof(s_dm_browse_action) );
+		s_dm_browse_action.generic.type = MTYPE_ACTION;
+		s_dm_browse_action.generic.name = "browse demo files...";
+		s_dm_browse_action.generic.x = 0;
+		s_dm_browse_action.generic.y = y;
+		s_dm_browse_action.generic.callback = DM_BrowseFilesFunc;
+		Menu_AddItem( &s_dm_menu, &s_dm_browse_action );
+		y += 12;
+	}
+	else if ( s_dm_mode == KP_DM_MODE_FILES )
+	{
+		total = s_dm_file_count;
+		start = s_dm_page * KP_DM_PER_PAGE;
+		if ( start >= total && total > 0 )
+		{
+			s_dm_page = 0;
+			start = 0;
+		}
+		end = start + KP_DM_PER_PAGE;
+		if ( end > total ) end = total;
+
+		for ( i = start, slot = 0; i < end; i++, slot++ )
+		{
+			Com_sprintf( s_dm_row_labels[slot], sizeof(s_dm_row_labels[0]), "%s", s_dm_files[i] );
+			memset( &s_dm_rows[slot], 0, sizeof(s_dm_rows[slot]) );
+			s_dm_rows[slot].generic.type = MTYPE_ACTION;
+			s_dm_rows[slot].generic.x = 0;
+			s_dm_rows[slot].generic.y = y;
+			s_dm_rows[slot].generic.name = s_dm_row_labels[slot];
+			s_dm_rows[slot].generic.callback = DM_RowSelectFunc;
+			s_dm_rows[slot].generic.localdata[0] = i;
+			Menu_AddItem( &s_dm_menu, &s_dm_rows[slot] );
+			y += 11;
+		}
+		y += 8;
+	}
+	else
+	{
+		total = s_dm_file_seg_count > 0 ? s_dm_file_seg_count : 1;
+		start = s_dm_page * KP_DM_PER_PAGE;
+		if ( start >= total )
+		{
+			s_dm_page = 0;
+			start = 0;
+		}
+		end = start + KP_DM_PER_PAGE;
+		if ( end > total ) end = total;
+
+		for ( i = start, slot = 0; i < end; i++, slot++ )
+		{
+			if ( s_dm_file_seg_count > 0 )
+				Com_sprintf( s_dm_row_labels[slot], sizeof(s_dm_row_labels[0]), "[%d] %s", i + 1, s_dm_file_segs[i] );
+			else
+				Com_sprintf( s_dm_row_labels[slot], sizeof(s_dm_row_labels[0]), "[1] play from start" );
+			memset( &s_dm_rows[slot], 0, sizeof(s_dm_rows[slot]) );
+			s_dm_rows[slot].generic.type = MTYPE_ACTION;
+			s_dm_rows[slot].generic.x = 0;
+			s_dm_rows[slot].generic.y = y;
+			s_dm_rows[slot].generic.name = s_dm_row_labels[slot];
+			s_dm_rows[slot].generic.callback = DM_RowSelectFunc;
+			s_dm_rows[slot].generic.localdata[0] = (s_dm_file_seg_count > 0) ? i : -1;
+			Menu_AddItem( &s_dm_menu, &s_dm_rows[slot] );
+			y += 11;
+		}
+		y += 8;
+	}
+
+	if ( s_dm_page > 0 )
+	{
+		memset( &s_dm_page_prev, 0, sizeof(s_dm_page_prev) );
+		s_dm_page_prev.generic.type = MTYPE_ACTION;
+		s_dm_page_prev.generic.x = 0;
+		s_dm_page_prev.generic.y = y;
+		s_dm_page_prev.generic.name = "< previous page";
+		s_dm_page_prev.generic.callback = DM_PagePrevFunc;
+		Menu_AddItem( &s_dm_menu, &s_dm_page_prev );
+		y += 10;
+	}
+	if ( (s_dm_page + 1) * KP_DM_PER_PAGE < total )
+	{
+		memset( &s_dm_page_next, 0, sizeof(s_dm_page_next) );
+		s_dm_page_next.generic.type = MTYPE_ACTION;
+		s_dm_page_next.generic.x = 0;
+		s_dm_page_next.generic.y = y;
+		s_dm_page_next.generic.name = "next page >";
+		s_dm_page_next.generic.callback = DM_PageNextFunc;
+		Menu_AddItem( &s_dm_menu, &s_dm_page_next );
+		y += 10;
+	}
+
+	memset( &s_dm_back_action, 0, sizeof(s_dm_back_action) );
+	s_dm_back_action.generic.type = MTYPE_ACTION;
+	s_dm_back_action.generic.x = 0;
+	s_dm_back_action.generic.y = y;
+	s_dm_back_action.generic.name = (s_dm_mode == KP_DM_MODE_PICK) ? "< back to demo files" : "< back";
+	s_dm_back_action.generic.callback = DM_BackFunc;
+	Menu_AddItem( &s_dm_menu, &s_dm_back_action );
+
+	Menu_Center( &s_dm_menu );
+}
+
+static void DemoMaps_MenuDraw( void )
+{
+	char hdr[128];
+
+	if ( s_dm_mode == KP_DM_MODE_ACTIVE )
+		Com_sprintf( hdr, sizeof(hdr), "DEMO PLAYBACK & MAP PICKER" );
+	else if ( s_dm_mode == KP_DM_MODE_FILES )
+		Com_sprintf( hdr, sizeof(hdr), "DEMO FILES (%d FOUND)", s_dm_file_count );
+	else
+		Com_sprintf( hdr, sizeof(hdr), "SELECT STARTING MAP: %s", s_dm_sel_file );
+
+	M_Print( M_VW() / 2 - (int)strlen(hdr) * 4, s_dm_menu.y - 24, hdr );
+	if ( s_dm_mode == KP_DM_MODE_FILES && s_dm_file_count == 0 )
+		M_Print( M_VW() / 2 - 18 * 4, s_dm_menu.y - 12, "No .dm2 files in demos/ or kpx_demos/" );
+
+	Menu_AdjustCursor( &s_dm_menu, 1 );
+	Menu_Draw( &s_dm_menu );
+}
+
+static const char *DemoMaps_MenuKey( int key )
+{
+	return Default_MenuKey( &s_dm_menu, key );
+}
+
+void M_Menu_DemoMaps_f( void )
+{
+	s_dm_page = 0;
+	if ( cl.attractloop )
+	{
+		s_dm_mode = KP_DM_MODE_ACTIVE;
+	}
+	else
+	{
+		DM_ScanDemoFiles();
+		s_dm_mode = KP_DM_MODE_FILES;
+	}
+	DemoMaps_MenuInit();
+	M_PushMenu( DemoMaps_MenuDraw, DemoMaps_MenuKey );
 }
 
 /*

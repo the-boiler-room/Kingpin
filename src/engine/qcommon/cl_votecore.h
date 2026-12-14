@@ -50,6 +50,7 @@ extern "C" {
 #define KP_VKIND_KICK			2
 #define KP_VKIND_RESTART		3
 #define KP_VKIND_SERVER			4
+#define KP_VKIND_CVAR			5
 
 /* BSP gamemode hint flags */
 #define KP_MAPFLAG_SP			1
@@ -107,6 +108,14 @@ typedef struct
 
 /* Strict validator for vote-to-move server addresses (host[:port] or IPv4[:port], max 60 chars, zero stufftext injection). */
 int KP_Vote_ServerAddrSafe (const char *addr);
+
+/* Strict security validator for server-setting voting ("vote set <cvar> <value>"):
+   blocks sensitive/admin/path/network/engine cvars and rejects command-injection characters. */
+int KP_Vote_IsSafeServerCvar (const char *name, const char *value);
+
+/* Parses "\x7fp vbotdbg <allowed> <mask_hex> <hud_on>" sideband state message.
+   Returns 1 on valid vbotdbg command, 0 otherwise. */
+int KP_Vote_ParseBotDbgCmd (const char *s, int *out_allowed, unsigned int *out_mask, int *out_hud);
 
 /* Copies src into dst stripping control chars, quotes, semicolons, and collapsing whitespace. */
 void KP_Vote_SanitizeText (const char *src, char *dst, int dst_size);

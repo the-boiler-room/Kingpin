@@ -618,6 +618,93 @@ static void Test_Voting (void)
 		CHECK (KP_Vote_ShouldInterceptVoteKey (KP_VSTAT_PASSED, KP_VOTE_NONE) == 0,
 			"F1 unlocked once vote ended");
 	}
+
+	/* General server-setting voting security guard (KP_Vote_IsSafeServerCvar) */
+	{
+		/* Safe gameplay & JoyBots settings MUST be accepted */
+		CHECK (KP_Vote_IsSafeServerCvar ("timelimit", "20") == 1, "timelimit accepted");
+		CHECK (KP_Vote_IsSafeServerCvar ("cashlimit", "4000") == 1, "cashlimit accepted");
+		CHECK (KP_Vote_IsSafeServerCvar ("fraglimit", "50") == 1, "fraglimit accepted");
+		CHECK (KP_Vote_IsSafeServerCvar ("dmflags", "16") == 1, "dmflags accepted");
+		CHECK (KP_Vote_IsSafeServerCvar ("sv_gravity", "600") == 1, "sv_gravity accepted");
+		CHECK (KP_Vote_IsSafeServerCvar ("sv_reload_cancel", "1") == 1, "sv_reload_cancel accepted");
+		CHECK (KP_Vote_IsSafeServerCvar ("g_weapon_cancel", "1") == 1, "g_weapon_cancel accepted");
+		CHECK (KP_Vote_IsSafeServerCvar ("sv_easy_ladders", "1") == 1, "sv_easy_ladders accepted");
+		CHECK (KP_Vote_IsSafeServerCvar ("dm_realmode", "1") == 1, "dm_realmode accepted");
+		CHECK (KP_Vote_IsSafeServerCvar ("dm_props", "0") == 1, "dm_props accepted");
+		CHECK (KP_Vote_IsSafeServerCvar ("jb_skill", "3") == 1, "jb_skill accepted");
+		CHECK (KP_Vote_IsSafeServerCvar ("jb_botchat", "0") == 1, "jb_botchat accepted");
+		CHECK (KP_Vote_IsSafeServerCvar ("jb_botskill", "2") == 1, "jb_botskill accepted");
+		CHECK (KP_Vote_IsSafeServerCvar ("sv_killer_armor", "1") == 1, "sv_killer_armor accepted");
+		CHECK (KP_Vote_IsSafeServerCvar ("crash_vip_escape", "1") == 1, "crash_vip_escape accepted");
+
+		/* Sensitive, dangerous, path, network, engine & admin cvars MUST be blocked */
+		CHECK (KP_Vote_IsSafeServerCvar ("rcon_password", "hacked") == 0, "rcon_password blocked");
+		CHECK (KP_Vote_IsSafeServerCvar ("password", "secret") == 0, "password blocked");
+		CHECK (KP_Vote_IsSafeServerCvar ("admin_code", "1234") == 0, "admin_code blocked");
+		CHECK (KP_Vote_IsSafeServerCvar ("gamedir", "evil") == 0, "gamedir blocked");
+		CHECK (KP_Vote_IsSafeServerCvar ("game", "evil") == 0, "game blocked");
+		CHECK (KP_Vote_IsSafeServerCvar ("port", "31599") == 0, "port blocked");
+		CHECK (KP_Vote_IsSafeServerCvar ("hostname", "pwned") == 0, "hostname blocked");
+		CHECK (KP_Vote_IsSafeServerCvar ("sv_cheats", "1") == 0, "sv_cheats blocked");
+		CHECK (KP_Vote_IsSafeServerCvar ("cheats", "1") == 0, "cheats blocked");
+		CHECK (KP_Vote_IsSafeServerCvar ("dedicated", "0") == 0, "dedicated blocked");
+		CHECK (KP_Vote_IsSafeServerCvar ("maxclients", "64") == 0, "maxclients blocked");
+		CHECK (KP_Vote_IsSafeServerCvar ("logfile", "2") == 0, "logfile blocked");
+		CHECK (KP_Vote_IsSafeServerCvar ("sv_maplist", "evil.txt") == 0, "sv_maplist blocked");
+		CHECK (KP_Vote_IsSafeServerCvar ("allow_download", "0") == 0, "allow_download blocked");
+		CHECK (KP_Vote_IsSafeServerCvar ("kp_writedir", "C:/evil") == 0, "kp_writedir blocked");
+		CHECK (KP_Vote_IsSafeServerCvar ("sv_postbeginmapcmd", "quit") == 0, "sv_postbeginmapcmd blocked");
+		CHECK (KP_Vote_IsSafeServerCvar ("sv_allow_vote", "0") == 0, "sv_allow_vote blocked");
+		CHECK (KP_Vote_IsSafeServerCvar ("sv_autorecord", "0") == 0, "sv_autorecord blocked");
+		CHECK (KP_Vote_IsSafeServerCvar ("jb_debug_menu", "1") == 0, "jb_debug_menu blocked");
+		CHECK (KP_Vote_IsSafeServerCvar ("jb_test", "1") == 0, "jb_test blocked");
+		CHECK (KP_Vote_IsSafeServerCvar ("jb_log_file", "x") == 0, "jb_log_file blocked");
+		CHECK (KP_Vote_IsSafeServerCvar ("jb_admin_pass", "x") == 0, "jb_admin_pass blocked");
+
+		/* Injection & malformed inputs MUST be blocked */
+		CHECK (KP_Vote_IsSafeServerCvar (NULL, "1") == 0, "NULL cvar blocked");
+		CHECK (KP_Vote_IsSafeServerCvar ("timelimit", NULL) == 0, "NULL val blocked");
+		CHECK (KP_Vote_IsSafeServerCvar ("", "1") == 0, "empty cvar blocked");
+		CHECK (KP_Vote_IsSafeServerCvar ("timelimit", "") == 0, "empty val blocked");
+		CHECK (KP_Vote_IsSafeServerCvar ("timelimit;quit", "1") == 0, "semicolon in cvar blocked");
+		CHECK (KP_Vote_IsSafeServerCvar ("timelimit", "20; quit") == 0, "semicolon injection in val blocked");
+		CHECK (KP_Vote_IsSafeServerCvar ("timelimit", "20\nquit") == 0, "newline injection in val blocked");
+		CHECK (KP_Vote_IsSafeServerCvar ("timelimit", "\"20\"") == 0, "quote injection in val blocked");
+		CHECK (KP_Vote_IsSafeServerCvar ("timelimit", "$rcon_password") == 0, "macro expansion in val blocked");
+	}
+
+	/* General JoyBots legacy vote broadcast parsing */
+	{
+		char ldesc[KP_VOTE_DESC_LEN];
+		CHECK (KP_Vote_ParseLegacyPrint ("Joyeuse has called a vote to set botskill to 3. Please vote YES or NO\n",
+			ldesc, sizeof(ldesc), NULL, NULL) == KP_VLEG_START_MAP
+			&& strcmp (ldesc, "Set botskill to 3") == 0,
+			"JoyBots botskill vote broadcast parsed: '%s'", ldesc);
+	}
+
+	/* Admin/local-host/cheats F4 Bot Debug / Test wire command ("\x7fp vbotdbg <allowed> <mask_hex> <hud_on>") */
+	{
+		int allowed = -1, hud = -1;
+		unsigned int mask = 0;
+
+		CHECK (KP_Vote_ParseBotDbgCmd ("\x7fp vbotdbg 1 0fff 1\n", &allowed, &mask, &hud) == 1
+			&& allowed == 1 && mask == 0x0FFFu && hud == 1,
+			"vbotdbg allowed=1 mask=0x0fff hud=1 parsed");
+		CHECK (KP_Vote_ParseBotDbgCmd ("\x7fp vbotdbg 1 3FFF 0\n", &allowed, &mask, &hud) == 1
+			&& allowed == 1 && mask == 0x3FFFu && hud == 0,
+			"vbotdbg Crash Phase 2 mask=0x3fff hud=0 parsed");
+		CHECK (KP_Vote_ParseBotDbgCmd ("\x7fp vbotdbg 0 0 0\n", &allowed, &mask, &hud) == 1
+			&& allowed == 0 && mask == 0u && hud == 0,
+			"vbotdbg allowed=0 revokes sandbox access");
+		CHECK (KP_Vote_ParseBotDbgCmd ("\x7fp vbotdbg 2 0fff 1\n", &allowed, &mask, &hud) == 1
+			&& allowed == 0,
+			"vbotdbg strictly requires allowed==1");
+		CHECK (KP_Vote_ParseBotDbgCmd ("\x7fp vbots 2\n", &allowed, &mask, &hud) == 0,
+			"unrelated patch cmd ignored by vbotdbg parser");
+		CHECK (KP_Vote_ParseBotDbgCmd ("vbotdbg 1 0fff 1\n", &allowed, &mask, &hud) == 0,
+			"missing \\x7fp prefix rejected");
+	}
 }
 
 int main (void)

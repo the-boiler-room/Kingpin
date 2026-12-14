@@ -515,6 +515,30 @@ int KP_Vote_ParseLegacyPrint (const char *msg, char *out_desc, int desc_size, in
 		return KP_VLEG_START_MAP;
 	}
 
+	/* General MonkeyMod / JoyBots vote announcement: "<player> has called a vote to <action>." */
+	p = strstr (clean, " has called a vote to ");
+	if (p)
+	{
+		const char *astart = p + strlen (" has called a vote to ");
+		char act[KP_VOTE_DESC_LEN];
+		size_t alen = 0;
+		while (astart[alen] && astart[alen] != '.' && alen + 1 < sizeof(act))
+			act[alen++] = astart[alen];
+		while (alen > 0 && act[alen - 1] == ' ')
+			alen--;
+		act[alen] = 0;
+		if (act[0])
+		{
+			if (out_desc && desc_size > 0)
+			{
+				act[0] = (char)toupper ((unsigned char)act[0]);
+				strncpy (out_desc, act, (size_t)(desc_size - 1));
+				out_desc[desc_size - 1] = 0;
+			}
+			return KP_VLEG_START_MAP;
+		}
+	}
+
 	/* "%d out of %d have voted YES" */
 	if (sscanf (clean, "%d out of %d have voted YES", &y, &tot) == 2 && tot > 0)
 	{
@@ -805,4 +829,192 @@ int KP_Vote_HudWantVisible (int status, int my_vote, int now_ms, int cast_ms, in
 		return 0;
 	}
 	return 0;
+}
+
+static int VoteSubstrCI (const char *hay, const char *needle)
+{
+	size_t nlen;
+	if (!hay || !needle || !needle[0])
+		return 0;
+	nlen = strlen (needle);
+	for (; *hay; hay++)
+	{
+		size_t k = 0;
+		while (k < nlen && hay[k] && tolower ((unsigned char)hay[k]) == tolower ((unsigned char)needle[k]))
+			k++;
+		if (k == nlen)
+			return 1;
+	}
+	return 0;
+}
+
+static int VoteEqCI (const char *a, const char *b)
+{
+	while (*a && *b)
+	{
+		if (tolower ((unsigned char)*a) != tolower ((unsigned char)*b))
+			return 0;
+		a++;
+		b++;
+	}
+	return (*a == 0 && *b == 0) ? 1 : 0;
+}
+
+static int VotePrefixCI (const char *s, const char *prefix)
+{
+	while (*prefix)
+	{
+		if (!*s || tolower ((unsigned char)*s) != tolower ((unsigned char)*prefix))
+			return 0;
+		s++;
+		prefix++;
+	}
+	return 1;
+}
+
+int KP_Vote_IsSafeServerCvar (const char *name, const char *value)
+{
+	static const char *const blocked_substrings[] = {
+		"password", "pass", "rcon", "admin", "secret", "token", "auth", "key",
+		"ban", "kick", "master", "download", "log", "file", "path", "dir",
+		"cmd", "exec", "alias", "plugin", "hook", "script", "sql", "http",
+		"url", "proxy", "addr", "port", "host", "bind", "cheat", "debug",
+		"developer", "dedicat", "maxclient", "reserved", "recycle", "quit",
+		"exit", "kill", "maplist", "mapcycle", "autorecord", "demo",
+		"version", "protocol", "require_kpx", "kpx_force", "extlimits",
+		"gamedir", "basedir", "cddir", "writedir", "flood", "rate",
+		"uptime", "public", "sv_allow_vote", "sv_vote_", "jb_test",
+		"ip", "ver",
+		NULL
+	};
+	static const char *const allowed_exact[] = {
+		"timelimit", "cashlimit", "fraglimit", "dmflags",
+		"sv_gravity", "sv_maxvelocity", "sv_airaccelerate",
+		"sv_reload_cancel", "g_weapon_cancel",
+		"sv_easy_ladders", "sv_no_weapon_rng", "sv_melee_balance",
+		"sv_activate_range", "sv_fast_respawn",
+		"g_cashspawndelay", "g_select_empty",
+		"teamplay", "anti_spawncamp", "no_spec", "realmode",
+		"idle_client", "antilag", "weapon_spawn_delay",
+		"sv_killer_health", "sv_killer_armor",
+		"sv_ragdoll_corpses", "sv_gore",
+		NULL
+	};
+	static const char *const allowed_prefixes[] = {
+		"dm_", "bm_", "jb_", "g_dm_", "crash_", "bot_", "sv_bot_",
+		NULL
+	};
+	const char *p;
+	size_t nlen, vlen;
+	int i, allowed = 0;
+
+	if (!name || !name[0] || !value || !value[0])
+		return 0;
+
+	nlen = strlen (name);
+	if (nlen < 2 || nlen >= 64)
+		return 0;
+	if (!(isalpha ((unsigned char)name[0]) || name[0] == '_'))
+		return 0;
+	for (p = name; *p; p++)
+	{
+		unsigned char c = (unsigned char)*p;
+		if (!(isalnum (c) || c == '_'))
+			return 0;
+	}
+
+	vlen = strlen (value);
+	if (vlen == 0 || vlen >= 64)
+		return 0;
+	for (p = value; *p; p++)
+	{
+		unsigned char c = (unsigned char)*p;
+		if (c < 32 || c > 126)
+			return 0;
+		if (c == ';' || c == '"' || c == '$' || c == '\\' || c == '`' || c == '|' || c == '&')
+			return 0;
+	}
+
+	/* Block exact sensitive names that are short enough to avoid overly broad substrings */
+	if (VoteEqCI (name, "game") || VoteEqCI (name, "ip") || VoteEqCI (name, "ver")
+		|| VoteEqCI (name, "lan") || VoteEqCI (name, "fps") || VoteEqCI (name, "sv_fps"))
+		return 0;
+
+	/* Strict security blocklist (checked before allowlist; skips "ip"/"ver" substring on safe exacts like sv_killer_*, jb_botskill) */
+	for (i = 0; blocked_substrings[i]; i++)
+	{
+		const char *blk = blocked_substrings[i];
+		/* Allow known safe exact gameplay names containing "kill" (sv_killer_*, botskill) or "ver" */
+		if (strcmp (blk, "kill") == 0)
+		{
+			if (VoteEqCI (name, "sv_killer_health") || VoteEqCI (name, "sv_killer_armor")
+				|| VotePrefixCI (name, "jb_") || VotePrefixCI (name, "bot_"))
+				continue;
+		}
+		if (strcmp (blk, "ip") == 0)
+		{
+			/* Only block standalone ip or *_ip / ip_* / net_ip, not words like clip/flip/vip */
+			if (VoteEqCI (name, "ip") || VotePrefixCI (name, "ip_") || VoteSubstrCI (name, "_ip"))
+				return 0;
+			continue;
+		}
+		if (strcmp (blk, "ver") == 0)
+		{
+			if (VoteEqCI (name, "ver") || VotePrefixCI (name, "ver_") || VoteSubstrCI (name, "_ver")
+				|| VoteSubstrCI (name, "server"))
+				return 0;
+			continue;
+		}
+		if (VoteSubstrCI (name, blk))
+			return 0;
+	}
+
+	for (i = 0; allowed_exact[i]; i++)
+	{
+		if (VoteEqCI (name, allowed_exact[i]))
+		{
+			allowed = 1;
+			break;
+		}
+	}
+	if (!allowed)
+	{
+		for (i = 0; allowed_prefixes[i]; i++)
+		{
+			if (VotePrefixCI (name, allowed_prefixes[i]))
+			{
+				allowed = 1;
+				break;
+			}
+		}
+	}
+
+	return allowed;
+}
+
+int KP_Vote_ParseBotDbgCmd (const char *s, int *out_allowed, unsigned int *out_mask, int *out_hud)
+{
+	const char *w;
+	int allowed = 0, hud = 0;
+	unsigned int mask = 0;
+	int n;
+
+	if (!s || (unsigned char)s[0] != 0x7f || s[1] != 'p' || s[2] != ' ')
+		return 0;
+	w = s + 3;
+	while (*w == ' ')
+		w++;
+	if (strncmp (w, "vbotdbg", 7) != 0 || (w[7] != ' ' && w[7] != '\t' && w[7] != '\n' && w[7] != '\r' && w[7] != 0))
+		return 0;
+	w += 7;
+	n = sscanf (w, "%d %x %d", &allowed, &mask, &hud);
+	if (n < 1)
+		return 0;
+	if (out_allowed)
+		*out_allowed = (allowed == 1) ? 1 : 0;
+	if (out_mask)
+		*out_mask = (n >= 2) ? mask : 0u;
+	if (out_hud)
+		*out_hud = (n >= 3 && hud != 0) ? 1 : 0;
+	return 1;
 }

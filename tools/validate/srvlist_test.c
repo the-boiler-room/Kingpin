@@ -99,10 +99,41 @@ int main (void)
 		SRVL_GSInit (&g);
 		CHECK (SRVL_GSParse (&g, p1, (int)strlen (p1)) == 4 && !g.final && g.maxplayers == -1 && g.hostport == 0, "part 1");
 		CHECK (SRVL_GSGamePort (&g, 31500) == 31510, "no hostport yet: query+10");
-		CHECK (SRVL_GSParse (&g, p2, (int)strlen (p2)) == 4 && !g.final, "part 2 (player list keys ignored)");
+		CHECK (SRVL_GSParse (&g, p2, (int)strlen (p2)) == 5 && !g.final, "part 2 (player_0 parsed, frags ignored)");
 		CHECK (SRVL_GSParse (&g, p3, (int)strlen (p3)) >= 2 && g.final, "part 3 with final");
 		CHECK (!strcmp (g.hostname, "Split Server") && !strcmp (g.mapname, "kpdm1") && !strcmp (g.gametype, "Bagman") && g.numplayers == 3 && g.maxplayers == 12 && g.hostport == 31520, "merged split reply");
 		CHECK (SRVL_GSGamePort (&g, 31500) == 31520, "merged hostport");
+
+		// Bot exclusion in player counts ('+' and high-bit 0xAB JoyBots)
+		CHECK (SRVL_IsBotName ("+TainT", 6) == 1 && SRVL_IsBotName ("\xAB" "Rossi", 6) == 1, "bot prefix detection");
+		CHECK (SRVL_IsBotName ("Joyeuse", 7) == 0 && SRVL_IsBotName ("", 0) == 0, "human name not bot");
+		{
+			const char *bot_info = "\\hostname\\BotLobby\\mapname\\kpdm1\\numplayers\\3\\maxplayers\\16\\final\\";
+			const char *bot_pl   = "\\player_0\\+TainT\\player_1\\\xAB" "Rossi\\player_2\\+Smiley\\final\\";
+			const char *mix_info = "\\hostname\\MixLobby\\mapname\\kpdm1\\numplayers\\4\\maxplayers\\16\\final\\";
+			const char *mix_pl   = "\\player_0\\+TainT\\player_1\\Joyeuse\\player_2\\\xAB" "Rossi\\player_3\\hudson\\final\\";
+			const char *kpd_info = "\\hostname\\KPXServer\\mapname\\kpdm1\\numplayers\\2\\numhumans\\2\\numbots\\4\\maxplayers\\16\\final\\";
+
+			SRVL_GSInit (&g);
+			SRVL_GSParse (&g, bot_info, (int)strlen (bot_info));
+			CHECK (SRVL_GSHumanPlayers (&g) == 3, "before \\players\\ fallback uses numplayers");
+			SRVL_GSParse (&g, bot_pl, (int)strlen (bot_pl));
+			CHECK (g.seen_players == 3 && g.bot_players == 3 && g.human_players == 0 && SRVL_GSHumanPlayers (&g) == 0,
+				"bot-only server shows 0 humans");
+
+			SRVL_GSInit (&g);
+			SRVL_GSParse (&g, mix_info, (int)strlen (mix_info));
+			SRVL_GSParse (&g, mix_pl, (int)strlen (mix_pl));
+			CHECK (SRVL_GSHumanPlayers (&g) == 2 && g.bot_players == 2, "mixed server shows 2 humans");
+			// Duplicate \players\ datagram must be idempotent
+			SRVL_GSParse (&g, mix_pl, (int)strlen (mix_pl));
+			CHECK (g.seen_players == 4 && g.human_players == 2 && g.bot_players == 2 && SRVL_GSHumanPlayers (&g) == 2,
+				"duplicate player packet idempotent");
+
+			SRVL_GSInit (&g);
+			SRVL_GSParse (&g, kpd_info, (int)strlen (kpd_info));
+			CHECK (g.numhumans == 2 && g.numbots == 4 && SRVL_GSHumanPlayers (&g) == 2, "kpded2 numhumans respected directly");
+		}
 
 		SRVL_GSInit (&g);
 		one = "\\hostname\\NoPort\\mapname\\q2dm1\\numplayers\\1\\maxplayers\\8\\final\\";
