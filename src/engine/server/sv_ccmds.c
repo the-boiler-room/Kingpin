@@ -150,9 +150,58 @@ SAVEGAME FILES
 
 /*
 =====================
+SV_SaveDirExists / SV_ResolveSaveSourceDir
+
+KPX writes all savegames under <FS_Gamedir()>/kpx_save/<slot> so regular Kingpin's
+save/ folder is never overwritten or corrupted. Loading checks kpx_save/<slot> first
+and falls back read-only to <FS_ReadGamedir()>/save/<slot> (and <FS_Gamedir()>/save/<slot>).
+=====================
+*/
+static qboolean SV_SaveDirExists (const char *dir)
+{
+	char	probe[MAX_OSPATH];
+	FILE	*f;
+
+	Com_sprintf (probe, sizeof(probe), "%s/server.ssv", dir);
+	f = fopen (probe, "rb");
+	if (!f)
+		return false;
+	fclose (f);
+	return true;
+}
+
+static qboolean SV_ResolveSaveSourceDir (const char *slot, char *out_dir, int out_size)
+{
+	const char	*wdir = FS_Gamedir ();
+	const char	*rdir = FS_ReadGamedir ();
+
+	Com_sprintf (out_dir, out_size, "%s/kpx_save/%s", wdir, slot);
+	if (SV_SaveDirExists (out_dir))
+		return true;
+
+	if (rdir && rdir[0])
+	{
+		Com_sprintf (out_dir, out_size, "%s/save/%s", rdir, slot);
+		if (SV_SaveDirExists (out_dir))
+			return true;
+	}
+
+	if (wdir && wdir[0] && (!rdir || Q_stricmp ((char *)wdir, (char *)rdir) != 0))
+	{
+		Com_sprintf (out_dir, out_size, "%s/save/%s", wdir, slot);
+		if (SV_SaveDirExists (out_dir))
+			return true;
+	}
+
+	Com_sprintf (out_dir, out_size, "%s/kpx_save/%s", wdir, slot);
+	return false;
+}
+
+/*
+=====================
 SV_WipeSavegame
 
-Delete save/<XXX>/
+Delete kpx_save/<XXX>/ (never touches stock save/)
 =====================
 */
 void SV_WipeSavegame (char *savename)
@@ -162,12 +211,12 @@ void SV_WipeSavegame (char *savename)
 
 	Com_DPrintf("SV_WipeSaveGame(%s)\n", savename);
 
-	Com_sprintf (name, sizeof(name), "%s/save/%s/server.ssv", FS_Gamedir (), savename);
+	Com_sprintf (name, sizeof(name), "%s/kpx_save/%s/server.ssv", FS_Gamedir (), savename);
 	remove (name);
-	Com_sprintf (name, sizeof(name), "%s/save/%s/game.ssv", FS_Gamedir (), savename);
+	Com_sprintf (name, sizeof(name), "%s/kpx_save/%s/game.ssv", FS_Gamedir (), savename);
 	remove (name);
 
-	Com_sprintf (name, sizeof(name), "%s/save/%s/*.sav", FS_Gamedir (), savename);
+	Com_sprintf (name, sizeof(name), "%s/kpx_save/%s/*.sav", FS_Gamedir (), savename);
 	s = Sys_FindFirst( name, 0, 0 );
 	while (s)
 	{
@@ -175,7 +224,7 @@ void SV_WipeSavegame (char *savename)
 		s = Sys_FindNext( 0, 0 );
 	}
 	Sys_FindClose ();
-	Com_sprintf (name, sizeof(name), "%s/save/%s/*.sv2", FS_Gamedir (), savename);
+	Com_sprintf (name, sizeof(name), "%s/kpx_save/%s/*.sv2", FS_Gamedir (), savename);
 	s = Sys_FindFirst(name, 0, 0 );
 	while (s)
 	{
@@ -229,40 +278,48 @@ SV_CopySaveGame
 */
 void SV_CopySaveGame (char *src, char *dst)
 {
+	char	src_dir[MAX_OSPATH];
 	char	name[MAX_OSPATH], name2[MAX_OSPATH];
-	int		l, len;
+	int		l;
 	char	*found;
 
 	Com_DPrintf("SV_CopySaveGame(%s, %s)\n", src, dst);
 
 	SV_WipeSavegame (dst);
 
-	// copy the savegame over
-	Com_sprintf (name, sizeof(name), "%s/save/%s/server.ssv", FS_Gamedir(), src);
-	Com_sprintf (name2, sizeof(name2), "%s/save/%s/server.ssv", FS_Gamedir(), dst);
+	if (!Q_stricmp (src, "current"))
+		Com_sprintf (src_dir, sizeof(src_dir), "%s/kpx_save/current", FS_Gamedir());
+	else
+		SV_ResolveSaveSourceDir (src, src_dir, sizeof(src_dir));
+
+	// copy the savegame over into kpx_save/<dst> (never writes to stock save/)
+	Com_sprintf (name, sizeof(name), "%s/server.ssv", src_dir);
+	Com_sprintf (name2, sizeof(name2), "%s/kpx_save/%s/server.ssv", FS_Gamedir(), dst);
 	FS_CreatePath (name2);
 	CopyFile (name, name2);
 
-	Com_sprintf (name, sizeof(name), "%s/save/%s/game.ssv", FS_Gamedir(), src);
-	Com_sprintf (name2, sizeof(name2), "%s/save/%s/game.ssv", FS_Gamedir(), dst);
+	Com_sprintf (name, sizeof(name), "%s/game.ssv", src_dir);
+	Com_sprintf (name2, sizeof(name2), "%s/kpx_save/%s/game.ssv", FS_Gamedir(), dst);
 	CopyFile (name, name2);
 
-	Com_sprintf (name, sizeof(name), "%s/save/%s/", FS_Gamedir(), src);
-	len = strlen(name);
-	Com_sprintf (name, sizeof(name), "%s/save/%s/*.sav", FS_Gamedir(), src);
+	Com_sprintf (name, sizeof(name), "%s/*.sav", src_dir);
 	found = Sys_FindFirst(name, 0, 0 );
 	while (found)
 	{
-		strcpy (name+len, found+len);
+		const char *base = strrchr (found, '/');
+		base = base ? (base + 1) : found;
 
-		Com_sprintf (name2, sizeof(name2), "%s/save/%s/%s", FS_Gamedir(), dst, found+len);
+		Com_sprintf (name, sizeof(name), "%s/%s", src_dir, base);
+		Com_sprintf (name2, sizeof(name2), "%s/kpx_save/%s/%s", FS_Gamedir(), dst, base);
 		CopyFile (name, name2);
 
 		// change sav to sv2
-		l = strlen(name);
-		strcpy (name+l-3, "sv2");
-		l = strlen(name2);
-		strcpy (name2+l-3, "sv2");
+		l = (int)strlen(name);
+		if (l >= 3)
+			strcpy (name+l-3, "sv2");
+		l = (int)strlen(name2);
+		if (l >= 3)
+			strcpy (name2+l-3, "sv2");
 		CopyFile (name, name2);
 
 		found = Sys_FindNext( 0, 0 );
@@ -330,7 +387,8 @@ void SV_WriteLevelFile (void)
 
 	Com_DPrintf("SV_WriteLevelFile()\n");
 
-	Com_sprintf (name, sizeof(name), "%s/save/current/%s.sv2", FS_Gamedir(), sv.name);
+	Com_sprintf (name, sizeof(name), "%s/kpx_save/current/%s.sv2", FS_Gamedir(), sv.name);
+	FS_CreatePath (name);
 	f = fopen(name, "wb");
 	if (!f)
 	{
@@ -365,7 +423,7 @@ void SV_WriteLevelFile (void)
 	}
 	fclose (f);
 
-	Com_sprintf (name, sizeof(name), "%s/save/current/%s.sav", FS_Gamedir(), sv.name);
+	Com_sprintf (name, sizeof(name), "%s/kpx_save/current/%s.sav", FS_Gamedir(), sv.name);
 	ge->WriteLevel (name);
 }
 
@@ -383,7 +441,7 @@ void SV_ReadLevelFile (void)
 
 	Com_DPrintf("SV_ReadLevelFile()\n");
 
-	Com_sprintf (name, sizeof(name), "%s/save/current/%s.sv2", FS_Gamedir(), sv.name);
+	Com_sprintf (name, sizeof(name), "%s/kpx_save/current/%s.sv2", FS_Gamedir(), sv.name);
 	f = fopen(name, "rb");
 	if (!f)
 	{
@@ -468,7 +526,7 @@ void SV_ReadLevelFile (void)
 	}
 	fclose (f);
 
-	Com_sprintf (name, sizeof(name), "%s/save/current/%s.sav", FS_Gamedir(), sv.name);
+	Com_sprintf (name, sizeof(name), "%s/kpx_save/current/%s.sav", FS_Gamedir(), sv.name);
 	ge->ReadLevel (name);
 }
 
@@ -489,7 +547,8 @@ void SV_WriteServerFile (qboolean autosave)
 
 	Com_DPrintf("SV_WriteServerFile(%s)\n", autosave ? "true" : "false");
 
-	Com_sprintf (name, sizeof(name), "%s/save/current/server.ssv", FS_Gamedir());
+	Com_sprintf (name, sizeof(name), "%s/kpx_save/current/server.ssv", FS_Gamedir());
+	FS_CreatePath (name);
 	f = fopen (name, "wb");
 	if (!f)
 	{
@@ -544,7 +603,7 @@ void SV_WriteServerFile (qboolean autosave)
 	fclose (f);
 
 	// write game state
-	Com_sprintf (name, sizeof(name), "%s/save/current/game.ssv", FS_Gamedir());
+	Com_sprintf (name, sizeof(name), "%s/kpx_save/current/game.ssv", FS_Gamedir());
 	ge->WriteGame (name, autosave);
 }
 
@@ -563,7 +622,7 @@ void SV_ReadServerFile (void)
 
 	Com_DPrintf("SV_ReadServerFile()\n");
 
-	Com_sprintf (name, sizeof(name), "%s/save/current/server.ssv", FS_Gamedir());
+	Com_sprintf (name, sizeof(name), "%s/kpx_save/current/server.ssv", FS_Gamedir());
 	f = fopen (name, "rb");
 	if (!f)
 	{
@@ -595,7 +654,7 @@ void SV_ReadServerFile (void)
 	strcpy (svs.mapcmd, mapcmd);
 
 	// read game state
-	Com_sprintf (name, sizeof(name), "%s/save/current/game.ssv", FS_Gamedir());
+	Com_sprintf (name, sizeof(name), "%s/kpx_save/current/game.ssv", FS_Gamedir());
 	ge->ReadGame (name);
 }
 
@@ -661,7 +720,7 @@ void SV_GameMap_f (void)
 
 	Com_DPrintf("SV_GameMap(%s)\n", Cmd_Argv(1));
 
-	FS_CreatePath (va("%s/save/current/", FS_Gamedir()));
+	FS_CreatePath (va("%s/kpx_save/current/", FS_Gamedir()));
 
 	// check for clearing the current savegame
 	map = Cmd_Argv(1);
@@ -757,8 +816,7 @@ SV_Loadgame_f
 */
 void SV_Loadgame_f (void)
 {
-	char	name[MAX_OSPATH];
-	FILE	*f;
+	char	src_dir[MAX_OSPATH];
 	char	*dir;
 
 	if (Cmd_Argc() != 2)
@@ -773,22 +831,20 @@ void SV_Loadgame_f (void)
 	if (strstr (dir, "..") || strstr (dir, "/") || strstr (dir, "\\") )
 	{
 		Com_Printf ("Bad savedir.\n");
+		return;
 	}
 
 	if (!svs.initialized && !dedicated->value)
 		CL_Drop ();
 
-	// make sure the server.ssv file exists
-	Com_sprintf (name, sizeof(name), "%s/save/%s/server.ssv", FS_Gamedir(), Cmd_Argv(1));
-	f = fopen (name, "rb");
-	if (!f)
+	// check kpx_save/<dir> first, falling back read-only to stock save/<dir>
+	if (!SV_ResolveSaveSourceDir (dir, src_dir, sizeof(src_dir)))
 	{
-		Com_Printf ("No such savegame: %s\n", name);
+		Com_Printf ("No such savegame: %s/server.ssv\n", src_dir);
 		return;
 	}
-	fclose (f);
 
-	SV_CopySaveGame (Cmd_Argv(1), "current");
+	SV_CopySaveGame (dir, "current");
 
 	SV_ReadServerFile ();
 
@@ -843,6 +899,7 @@ void SV_Savegame_f (void)
 	if (strstr (dir, "..") || strstr (dir, "/") || strstr (dir, "\\") )
 	{
 		Com_Printf ("Bad savedir.\n");
+		return;
 	}
 
 	Com_Printf ("Saving game...\n");

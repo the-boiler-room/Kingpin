@@ -2839,6 +2839,7 @@ mate (team compared by the skin string), grey when teams are not in use.
 */
 void SCR_DrawCrosshairName (void)
 {
+	static cvar_t	*crosshairnames;
 	char		buf[128];
 	trace_t		tr;
 	vec3_t		fwd;
@@ -2851,6 +2852,12 @@ void SCR_DrawCrosshairName (void)
 	int			best;
 	int			i;
 	char		*p, *mine, *other;
+
+	// crosshairnames (MH Community Patch v12 semantics): 0 = off, 1 = bottom, 2 = below (default), 3 = above
+	if (!crosshairnames)
+		crosshairnames = Cvar_Get ("crosshairnames", "2", CVAR_ARCHIVE);
+	if ((int)crosshairnames->value <= 0)
+		return;
 
 	fwd[0] = cl.v_forward[0];
 	fwd[1] = cl.v_forward[1];
@@ -2975,30 +2982,28 @@ void SCR_DrawCrosshairName (void)
 		}
 	}
 
-	// crosshairnames (as the community patch's "crosshair names"; the value order follows its menu): 0 = above the
-	// crosshair, 1 = below it (the default, as the community patch), 2 = the bottom centre (the original game). Characters are 10 pixels apart.
+	// crosshairnames (MH Community Patch v12 exact parity): 0 = off, 1 = bottom, 2 = below (default), 3 = above.
 	{
-		static cvar_t	*crosshairnames;
 		qboolean		is_bot = CL_KPX_IsBotPlayerName (buf);
 		int				w_name = CL_KPX_MeasureScoreText (buf, 1.0f, is_bot, false, false);
 		int				total_w = 20 + w_name + 20;
 		int				where, half, sx_draw, sy_draw;
 
-		if (!crosshairnames)
-			crosshairnames = Cvar_Get ("crosshairnames", "1", CVAR_ARCHIVE);
 		where = (int)crosshairnames->value;
-		if (where == 0 || where == 1)
+		if (where <= 0)
+			return;
+		if (where == 1)
+		{
+			sx_draw = viddef.width / 2 - total_w / 2;
+			sy_draw = viddef.height - 32;
+		}
+		else
 		{
 			half = (int)(crosshair_height * SCR_CrosshairSize ()) / 2;
 			if (half < 4)
 				half = 4;
 			sx_draw = scr_vrect.x + scr_vrect.width / 2 - total_w / 2;
-			sy_draw = scr_vrect.y + scr_vrect.height / 2 + (where == 0 ? -half - 8 - 12 : half + 8);
-		}
-		else
-		{
-			sx_draw = viddef.width / 2 - total_w / 2;
-			sy_draw = viddef.height - 32;
+			sy_draw = scr_vrect.y + scr_vrect.height / 2 + (where == 3 ? -half - 8 - 12 : half + 8);
 		}
 		CL_KPX_DrawScoreText (sx_draw, sy_draw, "( ", dir, 1.0f, 1.0f, false, false, false);
 		CL_KPX_DrawScoreText (sx_draw + 20, sy_draw, buf, dir, 1.0f, 1.0f, is_bot, false, false);

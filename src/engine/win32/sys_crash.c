@@ -15,7 +15,7 @@ See the GNU General Public License for more details.
 /*
  * sys_crash.c: crash reports (new in this engine, not in the original game).
  *
- * An unhandled exception, or a fatal Com_Error, writes crash\kingpin-<date>-<time>.log next to kingpin.exe: what happened,
+ * An unhandled exception, or a fatal Com_Error, writes kpx_crash\kingpin-<date>-<time>.log next to kingpin_kpx.exe: what happened,
  * then the whole log ring (every record still in memory, debug included, whatever log_file says). An exception also writes
  * a minidump (.dmp, dbghelp.dll loaded at run time) and a list of the return-address candidates on the stack as
  * module+offset, which the build's .map files resolve (the optimised build has no frame pointers to walk).
@@ -108,13 +108,14 @@ void Sys_CrashReport (const char *why, void *exception_pointers)
 	HMODULE		dbghelp;
 	minidumpwrite_t	writedump;
 
-	// crash\ next to kingpin.exe
+	// kpx_crash\ next to kingpin_kpx.exe (avoids colliding with TRAM Design's crash\ mod folder)
 	if (!GetModuleFileNameA (NULL, dir, sizeof(dir)))
 		strcpy (dir, ".\\kingpin.exe");
 	slash = strrchr (dir, '\\');
 	if (slash)
 		*slash = 0;
-	strcat (dir, "\\crash");
+	if (strlen (dir) + strlen ("\\kpx_crash") < sizeof(dir))
+		strcat (dir, "\\kpx_crash");
 	CreateDirectoryA (dir, NULL);
 	GetLocalTime (&lt);
 	_snprintf (base, sizeof(base), "%s\\kingpin-%04d%02d%02d-%02d%02d%02d", dir, lt.wYear, lt.wMonth, lt.wDay, lt.wHour, lt.wMinute, lt.wSecond);

@@ -407,7 +407,11 @@ void IN_ActivateMouse (void)
 	old_x = window_center_x;
 	old_y = window_center_y;
 
-	IN_RawRegister ();
+	/* Stock 1.21 / MH Patch v12 in_mouse parity: 0 = off, 1 = legacy Windows cursor-centering, 2 = Raw Input */
+	if ((int)in_mouse->value >= 2)
+		IN_RawRegister ();
+	else
+		IN_RawUnregister ();
 
 	Com_DPrintf ("IN_ActivateMouse: cursor clipped to %d,%d-%d,%d\n", window_rect.left, window_rect.top, window_rect.right, window_rect.bottom);
 	SetCapture ( cl_hwnd );
@@ -736,7 +740,7 @@ void IN_Frame (void)
 		IN_DeactivateMouse ();
 	}
 
-	if (!in_mouse || !in_appactive)
+	if (!in_mouse || !in_mouse->value || !in_appactive)
 	{
 		IN_DeactivateMouse ();
 		return;

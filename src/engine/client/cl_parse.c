@@ -81,14 +81,14 @@ void CL_DownloadFileName(char *dest, int destlen, char *fn)
 		const char *relpath = NULL;
 		if (DLS_SplitModPath (fn, moddir, sizeof(moddir), &relpath))
 		{
-			Com_sprintf (dest, destlen, "%s/%s/%s", FS_Basedir (), moddir, relpath);
+			Com_sprintf (dest, destlen, "%s/%s/%s", FS_WriteBasedir (), moddir, relpath);
 			return;
 		}
 	}
 	if (!download_main)
 		download_main = Cvar_Get ("download_main", "1", CVAR_ARCHIVE);
 	if (strncmp(fn, "players", 7) == 0 || (download_main->value && strncmp(fn, "maps/", 5) == 0))
-		Com_sprintf (dest, destlen, "%s/%s", BASEDIRNAME, fn);
+		Com_sprintf (dest, destlen, "%s/%s/%s", FS_WriteBasedir (), BASEDIRNAME, fn);
 	else
 		Com_sprintf (dest, destlen, "%s/%s", FS_Gamedir(), fn);
 }
@@ -231,9 +231,24 @@ static qboolean CL_DownloadHaveFile (const char *filename)
 
 	if (filename && filename[0] == '@')
 	{
+		qboolean in_readonly_base = false;
 		CL_DownloadFileName (path, sizeof(path), (char *)filename);
 		if (!CL_FileExistsCtx (NULL, path))
-			return false;
+		{
+			char moddir[64];
+			const char *relpath = NULL;
+			if (Q_stricmp ((char *)FS_WriteBasedir (), (char *)FS_Basedir ()) != 0
+				&& DLS_SplitModPath (filename, moddir, sizeof(moddir), &relpath))
+			{
+				Com_sprintf (path, sizeof(path), "%s/%s/%s", FS_Basedir (), moddir, relpath);
+				if (CL_FileExistsCtx (NULL, path))
+					in_readonly_base = true;
+				else
+					return false;
+			}
+			else
+				return false;
+		}
 		if (cl_redownload_active && pak)
 		{
 			int i;
@@ -245,7 +260,7 @@ static qboolean CL_DownloadHaveFile (const char *filename)
 				strncpy (dl_refreshed[dl_numrefreshed], filename, MAX_QPATH - 1);
 				dl_refreshed[dl_numrefreshed++][MAX_QPATH - 1] = 0;
 			}
-			if (!CL_DownloadBackup (path))
+			if (!in_readonly_base && !CL_DownloadBackup (path))
 			{
 				Com_Printf ("redownload: %s is in use; the new one is saved as %s.new and used after a restart of Kingpin\n", path, path);
 				dl_pak_deferred = 1;
@@ -259,27 +274,41 @@ static qboolean CL_DownloadHaveFile (const char *filename)
 		return FS_LoadFile ((char *)filename, NULL) != -1;
 
 	// only the mod's own directory counts for PAKs and root files
-	Com_sprintf (path, sizeof(path), "%s/%s", FS_Gamedir (), filename);
-	if (!CL_FileExistsCtx (NULL, path))
-		return false;
-	if (cl_redownload_active && pak)
 	{
-		int		i;
-
-		for (i = 0; i < dl_numrefreshed; i++)
-			if (!Q_stricmp (dl_refreshed[i], (char *)filename))
-				return true;		// refreshed already in this connection
-		if (dl_numrefreshed < 16)
-			{
-			strncpy (dl_refreshed[dl_numrefreshed], filename, MAX_QPATH - 1);
-			dl_refreshed[dl_numrefreshed++][MAX_QPATH - 1] = 0;
-		}
-		if (!CL_DownloadBackup (path))
+		qboolean in_readonly_base = false;
+		Com_sprintf (path, sizeof(path), "%s/%s", FS_Gamedir (), filename);
+		if (!CL_FileExistsCtx (NULL, path))
 		{
-			Com_Printf ("redownload: %s is in use; the new one is saved as %s.new and used after a restart of Kingpin\n", path, path);
-			dl_pak_deferred = 1;
+			if (Q_stricmp (FS_Gamedir (), (char *)FS_ReadGamedir ()) != 0)
+			{
+				Com_sprintf (path, sizeof(path), "%s/%s", FS_ReadGamedir (), filename);
+				if (CL_FileExistsCtx (NULL, path))
+					in_readonly_base = true;
+				else
+					return false;
+			}
+			else
+				return false;
 		}
-		return false;
+		if (cl_redownload_active && pak)
+		{
+			int		i;
+
+			for (i = 0; i < dl_numrefreshed; i++)
+				if (!Q_stricmp (dl_refreshed[i], (char *)filename))
+					return true;		// refreshed already in this connection
+			if (dl_numrefreshed < 16)
+			{
+				strncpy (dl_refreshed[dl_numrefreshed], filename, MAX_QPATH - 1);
+				dl_refreshed[dl_numrefreshed++][MAX_QPATH - 1] = 0;
+			}
+			if (!in_readonly_base && !CL_DownloadBackup (path))
+			{
+				Com_Printf ("redownload: %s is in use; the new one is saved as %s.new and used after a restart of Kingpin\n", path, path);
+				dl_pak_deferred = 1;
+			}
+			return false;
+		}
 	}
 	return true;
 }
@@ -1100,19 +1129,24 @@ static qboolean CL_ParsePatchCmd (const char *s)
 	xdl_pcmd_t	p;
 
 	if (CL_Vote_HandlePatchCmd (s))
+	{
+		CL_MarkServerExtended ();
 		return true;
+	}
 
 	switch (XDL_ParsePatchCmd (s, &p))
 	{
 	case XDL_P_NONE:
 		return false;
 	case XDL_P_DLR:
+		CL_MarkServerExtended ();
 		if (p.a > 0)
 			dl_ctl.server_cap = p.a;
 		dl_lastok = p.b & 1;
 		Com_DPrintf ("kpded2: download rate cap %i KB/s, last chunk early %s\n", dl_ctl.server_cap, dl_lastok ? "yes" : "no");
 		break;
 	case XDL_P_CMP:
+		CL_MarkServerExtended ();
 		if (net_compress && net_compress->value)
 		{
 			MSG_WriteByte (&cls.netchan.message, clc_stringcmd);
@@ -1120,16 +1154,20 @@ static qboolean CL_ParsePatchCmd (const char *s)
 		}
 		break;
 	case XDL_P_ERROR:
+		CL_MarkServerExtended ();
 		Com_Printf ("\n%s\n", p.text);
 		break;
 	case XDL_P_MODSTACK:
+		CL_MarkServerExtended ();
 		FS_SetServerModStack (strcmp (p.text, "-") == 0 ? "" : p.text);
 		break;
 	case XDL_P_RGT:
+		CL_MarkServerExtended ();
 		if (p.text[0] && DLS_DownloadPathSafe (p.text) && p.text[0] != '@' && strlen (p.text) < sizeof(cl_server_rgt))
 			Com_sprintf (cl_server_rgt, sizeof(cl_server_rgt), "%s", p.text);
 		break;
 	case XDL_P_FPS:
+		CL_MarkServerExtended ();
 		if (p.a < XDL_FPS_MIN || p.a > XDL_FPS_MAX || p.a % 10)
 		{
 			Com_DPrintf ("kpded2: server frame rate %i not used\n", p.a);
@@ -1141,24 +1179,30 @@ static qboolean CL_ParsePatchCmd (const char *s)
 		CL_RequestUpdateRate ();
 		break;
 	case XDL_P_UPD:
+		CL_MarkServerExtended ();
 		CL_SetUpdateRate (p.a);
 		break;
 	case XDL_P_SNP:
+		CL_MarkServerExtended ();
 		cls.snapfix = true;
 		Com_DPrintf ("kpded2: positions rounded to the nearest eighth\n");
 		break;
 	case XDL_P_OPTS:			// KPX synced server options: per-connection overrides, never written to the user's cvars (kp_svopts.c)
+		CL_MarkServerExtended ();
 		KP_OptApplyLine (p.args ? p.args : "");
 		break;
 	case XDL_P_OPTSEND:
+		CL_MarkServerExtended ();
 		KP_OptMarkSynced ();
 		Com_DPrintf ("kpx: server options synced\n");
 		break;
 	case XDL_P_KPXFX:			// KPX client visuals: item timers, Protocol 32 entity scale, Bagman winner, Crash radar (cl_kpx_fx.c)
+		CL_MarkServerExtended ();
 		if (!CL_KPX_HandlePatchCmd (s))
 			Com_DPrintf ("kpx command not used: %s\n", p.text);
 		break;
 	default:
+		CL_MarkServerExtended ();
 		Com_DPrintf ("kpded2 command not used: %s\n", p.text);
 		break;
 	}
@@ -1386,6 +1430,7 @@ void CL_ParseServerData (void)
 			cl_parse_saved.maxsize = cls.netchan.kpx_max_msglen;
 		}
 		MSG_SetReadProtocol (PROTOCOL_KPX);
+		CL_MarkServerExtended ();
 	}
 	else
 	{
@@ -1420,10 +1465,18 @@ void CL_ParseServerData (void)
 	str = MSG_ReadString (&net_message);
 	strncpy (cl.gamedir, str, sizeof(cl.gamedir)-1);
 
+	/* Snapshot user binds and archived cvars before ANY remote server (same-gamedir OR
+	 * remote mod) can send svc_stufftext or run a remote mod's autoexec.cfg. */
+	if (!Com_ServerState () && !cl.attractloop)
+	{
+		Key_SaveStartupBindings ();
+		CL_SaveStartupCvars ();
+	}
+
 	// set gamedir
 	if ((*str && (!fs_gamedirvar->string || !*fs_gamedirvar->string || strcmp(fs_gamedirvar->string, str))) || (!*str && (fs_gamedirvar->string && *fs_gamedirvar->string)))
 	{
-		if (!Com_ServerState ())
+		if (!Com_ServerState () && !cl.attractloop)
 		{
 			qboolean returning_to_startup = (strcmp (str, cl_startup_gamedir) == 0);
 			if (!cl_remote_gamedir_changed)
@@ -1431,22 +1484,38 @@ void CL_ParseServerData (void)
 				if (!returning_to_startup)
 				{
 					CL_WriteConfiguration ();
-					Key_SaveStartupBindings ();
 					cl_remote_gamedir_changed = true;
 				}
 			}
 			else if (returning_to_startup)
 			{
-				Key_RestoreStartupBindings (true);
+				Key_RestoreStartupBindings (false);
+				CL_RestoreStartupCvars (false);
 				cl_remote_gamedir_changed = false;
 			}
 			else
 			{
 				Key_RestoreStartupBindings (false);
+				CL_RestoreStartupCvars (false);
 			}
 		}
-		Cvar_Set("game", str);
+		if (!Com_ServerState () && !cl.attractloop && cl_remote_gamedir_changed)
+		{
+			fs_exec_autoexec_as_stufftext = true;
+			CL_MarkStuffedQueued ();
+			Cvar_Set ("game", str);
+			fs_exec_autoexec_as_stufftext = false;
+		}
+		else
+		{
+			Cvar_Set ("game", str);
+		}
 	}
+
+	/* Push full KPX/mod userinfo (pnas/clzs/crdr/gl_mode) over the 512-byte clc_userinfo
+	 * channel once connected so the initial connect packet stays <=126 bytes for stock 1.21. */
+	if (!cl.attractloop && (cls.serverProtocol == PROTOCOL_KPX || Com_ServerState () || cl.gamedir[0]))
+		userinfo_modified = true;
 
 	// parse player entity number
 	cl.playernum = MSG_ReadShort (&net_message);
@@ -2328,12 +2397,15 @@ static void CL_ParseMessages (void)
 				if (KP_OptEnabled ("cl_zoom_sens"))
 					s = CL_FilterStuffedSensitivity (s);	// the user's sensitivity is FOV-scaled locally (in_win.c)
 				if (s[0])
+				{
+					CL_MarkStuffedQueued ();
 					Cbuf_AddStuffText (s);
+				}
 			}
 			break;
 			
 		case svc_serverdata:
-			Cbuf_Execute ();		// make sure any stuffed commands are done
+			CL_ExecuteCbuf ();		// make sure any stuffed commands are done
 			CL_ParseServerData ();
 			break;
 			

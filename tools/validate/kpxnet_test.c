@@ -142,6 +142,9 @@ void FS_InitFilesystem (void) {}
 void FS_Shutdown (void) {}
 void FS_AddPackDirs (void) {}
 char *FS_Gamedir (void) { return "main"; }
+const char *FS_Basedir (void) { return "."; }
+const char *FS_WriteBasedir (void) { return "."; }
+const char *FS_ReadGamedir (void) { return "main"; }
 
 void SV_Init (void) {}
 void SV_Shutdown (char *finalmsg, qboolean reconnect) { (void)finalmsg; (void)reconnect; }

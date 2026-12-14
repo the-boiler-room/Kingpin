@@ -210,7 +210,7 @@ static int kp_save_field_can_write_retail(field_t *table, const byte *base)
     return 1;
 }
 
-static int kp_save_level_can_write_retail(void)
+static int kp_save_all_can_write_retail(void)
 {
     int i, j;
     if (KP_SAVE_IS_KPX_LEVEL())
@@ -220,6 +220,12 @@ static int kp_save_level_can_write_retail(void)
     if (!KP_SaveBindingsInit(&kp_retail_map, kp_retail_bindings,
                              sizeof(kp_retail_bindings) / sizeof(kp_retail_bindings[0])))
         return 0;
+    if (game.clients) {
+        for (i = 0; i < game.maxclients; ++i) {
+            if (!kp_save_field_can_write_retail(clientfields, (const byte *)&game.clients[i]))
+                return 0;
+        }
+    }
     if (!kp_save_field_can_write_retail(levelfields, (const byte *)&level))
         return 0;
     if (g_cast_memory) {
@@ -244,23 +250,14 @@ static int kp_save_level_can_write_retail(void)
     return 1;
 }
 
+static int kp_save_level_can_write_retail(void)
+{
+    return kp_save_all_can_write_retail();
+}
+
 static int kp_save_game_can_write_retail(void)
 {
-    int i;
-    if (KP_SAVE_IS_KPX_LEVEL())
-        return 0;
-    if (globals.num_edicts > 2048 || game.maxclients < 1 || game.maxclients > 256)
-        return 0;
-    if (!KP_SaveBindingsInit(&kp_retail_map, kp_retail_bindings,
-                             sizeof(kp_retail_bindings) / sizeof(kp_retail_bindings[0])))
-        return 0;
-    if (game.clients) {
-        for (i = 0; i < game.maxclients; ++i) {
-            if (!kp_save_field_can_write_retail(clientfields, (const byte *)&game.clients[i]))
-                return 0;
-        }
-    }
-    return 1;
+    return kp_save_all_can_write_retail();
 }
 
 static int kp_save_write_offset(int field_type, int value)

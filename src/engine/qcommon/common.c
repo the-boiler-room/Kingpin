@@ -126,6 +126,27 @@ int Com_PrintLevel (const char *msg)
 	return LL_INFO;
 }
 
+static void Com_CreatePath (const char *path)
+{
+	char	buf[MAX_OSPATH + 32];
+	char	*ofs;
+
+	if (!path || !path[0])
+		return;
+	Com_sprintf (buf, sizeof(buf), "%s", path);
+	for (ofs = buf + 1; *ofs; ofs++)
+	{
+		if (*ofs == '/' || *ofs == '\\')
+		{
+			if (ofs == buf + 2 && buf[1] == ':')
+				continue;
+			*ofs = 0;
+			Sys_Mkdir (buf);
+			*ofs = '/';
+		}
+	}
+}
+
 /*
 =============
 Com_PrintText
@@ -160,6 +181,7 @@ void Com_PrintText (int area, int level, int flags, char *msg)
 		if (!logfile)
 		{
 			Com_sprintf (name, sizeof(name), "%s/qconsole.log", FS_Gamedir ());
+			Com_CreatePath (name);
 			logfile = fopen (name, "w");
 		}
 		if (logfile)
@@ -1894,7 +1916,7 @@ Returns 1 if kpx_config.cfg was seeded, 2 if loaded directly into *out_inline
 (read-only gamedir), or 0 if not needed.
 =================
 */
-static int KP_ImportVirtualStoreConfig (const char *gamedir, char **out_inline)
+static int KP_ImportVirtualStoreConfig (const char *read_gamedir, const char *write_gamedir, char **out_inline)
 {
 	char	stock_rel[512], stock_full[MAX_PATH], local_app[MAX_PATH], vs_path[MAX_PATH], kpx_path[512];
 	WIN32_FILE_ATTRIBUTE_DATA vs_attr, real_attr;
@@ -1905,10 +1927,10 @@ static int KP_ImportVirtualStoreConfig (const char *gamedir, char **out_inline)
 
 	if (out_inline)
 		*out_inline = NULL;
-	if (!gamedir || !gamedir[0])
+	if (!read_gamedir || !read_gamedir[0])
 		return 0;
 
-	Com_sprintf (stock_rel, sizeof(stock_rel), "%s/config.cfg", gamedir);
+	Com_sprintf (stock_rel, sizeof(stock_rel), "%s/config.cfg", read_gamedir);
 	if (!GetFullPathNameA (stock_rel, sizeof(stock_full), stock_full, NULL))
 		return 0;
 	if (!stock_full[0] || stock_full[1] != ':' || (stock_full[2] != '\\' && stock_full[2] != '/'))
@@ -1952,18 +1974,22 @@ static int KP_ImportVirtualStoreConfig (const char *gamedir, char **out_inline)
 	buf[nr] = '\n';
 	buf[nr + 1] = 0;
 
-	Com_sprintf (kpx_path, sizeof(kpx_path), "%s/kpx_config.cfg", gamedir);
-	dst = fopen (kpx_path, "wb");
-	if (dst)
+	if (write_gamedir && write_gamedir[0])
 	{
-		int ok = (fwrite (buf, 1, nr, dst) == nr && fclose (dst) == 0);
-		if (ok)
+		Com_sprintf (kpx_path, sizeof(kpx_path), "%s/kpx_config.cfg", write_gamedir);
+		Com_CreatePath (kpx_path);
+		dst = fopen (kpx_path, "wb");
+		if (dst)
 		{
-			free (buf);
-			Com_Printf ("KPX: imported VirtualStore config.cfg into kpx_config.cfg.\n");
-			return 1;
+			int ok = (fwrite (buf, 1, nr, dst) == nr && fclose (dst) == 0);
+			if (ok)
+			{
+				free (buf);
+				Com_Printf ("KPX: imported VirtualStore config.cfg into kpx_config.cfg.\n");
+				return 1;
+			}
+			remove (kpx_path);
 		}
-		remove (kpx_path);
 	}
 
 	if (out_inline)
@@ -1976,6 +2002,126 @@ static int KP_ImportVirtualStoreConfig (const char *gamedir, char **out_inline)
 	return 0;
 }
 #endif
+
+static char *Com_ReadConfigFile (const char *path, long *out_sz)
+{
+	FILE	*f;
+	long	sz = -1;
+	char	*buf;
+	size_t	nr;
+
+	if (out_sz)
+		*out_sz = -1;
+	if (!path || !path[0])
+		return NULL;
+	f = fopen (path, "rb");
+	if (!f)
+		return NULL;
+	if (fseek (f, 0, SEEK_END) == 0)
+		sz = ftell (f);
+	if (sz <= 64 || sz > 262144 || fseek (f, 0, SEEK_SET) != 0)
+	{
+		fclose (f);
+		return NULL;
+	}
+	buf = (char *)malloc ((size_t)sz + 2);
+	if (!buf)
+	{
+		fclose (f);
+		return NULL;
+	}
+	nr = fread (buf, 1, (size_t)sz, f);
+	fclose (f);
+	if ((long)nr <= 64)
+	{
+		free (buf);
+		return NULL;
+	}
+	buf[nr] = '\n';
+	buf[nr + 1] = 0;
+	if (out_sz)
+		*out_sz = (long)nr;
+	return buf;
+}
+
+static int Com_CountBindLines (const char *buf)
+{
+	const char	*p = buf;
+	int			count = 0;
+
+	if (!buf)
+		return 0;
+	while (*p)
+	{
+		const char *nl = strchr (p, '\n');
+		size_t line_len = nl ? (size_t)(nl - p + 1) : strlen (p);
+		const char *t = p;
+		while (t < p + line_len && (*t == ' ' || *t == '\t'))
+			t++;
+		if ((size_t)(p + line_len - t) >= 5 && Q_strncasecmp ((char *)t, "bind ", 5) == 0)
+			count++;
+		p += line_len;
+	}
+	return count;
+}
+
+static char *Com_FilterImportedConfig (const char *buf, qboolean strip_autoexec, qboolean strip_unbindall)
+{
+	size_t		cap;
+	char		*out;
+	size_t		olen = 0;
+	const char	*p = buf;
+
+	if (!buf)
+		return NULL;
+	cap = strlen (buf) + 2;
+	out = (char *)malloc (cap);
+	if (!out)
+		return NULL;
+
+	while (*p)
+	{
+		const char *nl = strchr (p, '\n');
+		size_t line_len = nl ? (size_t)(nl - p + 1) : strlen (p);
+		const char *t = p;
+		const char *e = p + line_len;
+		qboolean skip = false;
+
+		while (t < e && (*t == ' ' || *t == '\t'))
+			t++;
+		while (e > t && (e[-1] == '\n' || e[-1] == '\r' || e[-1] == ' ' || e[-1] == '\t' || e[-1] == ';'))
+			e--;
+
+		if (strip_unbindall && (size_t)(e - t) == 9 && Q_strncasecmp ((char *)t, "unbindall", 9) == 0)
+			skip = true;
+		else if (strip_autoexec && (size_t)(e - t) >= 16 && Q_strncasecmp ((char *)t, "exec", 4) == 0
+			&& (t[4] == ' ' || t[4] == '\t'))
+		{
+			const char *arg = t + 4;
+			const char *aend = e;
+			while (arg < aend && (*arg == ' ' || *arg == '\t'))
+				arg++;
+			if (arg < aend && *arg == '"' && aend > arg + 1 && aend[-1] == '"')
+			{
+				arg++;
+				aend--;
+			}
+			if ((size_t)(aend - arg) == 12 && Q_strncasecmp ((char *)arg, "autoexec.cfg", 12) == 0)
+				skip = true;
+		}
+
+		if (!skip)
+		{
+			memcpy (out + olen, p, line_len);
+			olen += line_len;
+		}
+		p += line_len;
+	}
+	if (olen == 0 || out[olen - 1] != '\n')
+		out[olen++] = '\n';
+	out[olen] = 0;
+	return out;
+}
 
 /*
 =================
@@ -2019,14 +2165,23 @@ void Qcommon_Init (int argc, char **argv)
 		Com_Printf ("KPX: restored regular Kingpin weapon binds in kpx_config.cfg (cleaned leaked Crash mod binds).\n");
 
 	{
-		char	kpx_cfg_path[512], kpx_bak_path[512], stock_cfg_path[512], stock_bak_path[512];
-		long	kpx_cfg_sz = -1, kpx_bak_sz = -1, stock_cfg_sz = -1, stock_bak_sz = -1;
-		FILE	*chk;
-		const char *main_cfg = "config.cfg";
-		char	*vs_inline_cfg = NULL;
-		qboolean loaded_existing_kpx_cfg = false;
+		char		kpx_cfg_path[512], kpx_bak_path[512], try_path[512];
+		const char	*gd = FS_Gamedir ();
+		const char	*rgd = FS_ReadGamedir ();
+		const char	*wbd = FS_WriteBasedir ();
+		const char	*bd = FS_Basedir ();
+		const char	*game_str = (fs_gamedirvar && fs_gamedirvar->string) ? fs_gamedirvar->string : "";
+		qboolean	is_mod = (game_str[0] && Q_stricmp ((char *)game_str, BASEDIRNAME) != 0) ? true : false;
+		long		kpx_cfg_sz = -1, kpx_bak_sz = -1;
+		FILE		*chk;
+		char		*base_cfg_buf = NULL;
+		char		*mod_cfg_buf = NULL;
+		char		*vs_inline_cfg = NULL;
+		qboolean	loaded_existing_kpx_cfg = false;
+		qboolean	base_from_stock = false;
+		qboolean	used_exec_fallback = false;
 
-		Com_sprintf (kpx_cfg_path, sizeof(kpx_cfg_path), "%s/kpx_config.cfg", FS_Gamedir());
+		Com_sprintf (kpx_cfg_path, sizeof(kpx_cfg_path), "%s/kpx_config.cfg", gd);
 		chk = fopen (kpx_cfg_path, "rb");
 		if (chk)
 		{
@@ -2036,7 +2191,7 @@ void Qcommon_Init (int argc, char **argv)
 		}
 		if (kpx_cfg_sz <= 64)
 		{
-			Com_sprintf (kpx_bak_path, sizeof(kpx_bak_path), "%s/kpx_config.cfg.bak", FS_Gamedir());
+			Com_sprintf (kpx_bak_path, sizeof(kpx_bak_path), "%s/kpx_config.cfg.bak", gd);
 			chk = fopen (kpx_bak_path, "rb");
 			if (chk)
 			{
@@ -2044,7 +2199,9 @@ void Qcommon_Init (int argc, char **argv)
 					kpx_bak_sz = ftell (chk);
 				if (kpx_bak_sz > 64)
 				{
-					FILE *dst = fopen (kpx_cfg_path, "wb");
+					FILE *dst;
+					Com_CreatePath (kpx_cfg_path);
+					dst = fopen (kpx_cfg_path, "wb");
 					if (dst)
 					{
 						char	buf[4096];
@@ -2075,55 +2232,143 @@ void Qcommon_Init (int argc, char **argv)
 		}
 
 		if (kpx_cfg_sz > 64)
+		{
 			loaded_existing_kpx_cfg = true;
-
+			base_cfg_buf = Com_ReadConfigFile (kpx_cfg_path, NULL);
+		}
+		else if (!is_mod)
+		{
 #ifdef _WIN32
-		if (kpx_cfg_sz <= 64)
-		{
-			int vs_res = KP_ImportVirtualStoreConfig (FS_Gamedir (), &vs_inline_cfg);
+			int vs_res = KP_ImportVirtualStoreConfig (rgd, gd, &vs_inline_cfg);
 			if (vs_res == 1)
-				kpx_cfg_sz = 128;
-		}
+			{
+				base_cfg_buf = Com_ReadConfigFile (kpx_cfg_path, NULL);
+				base_from_stock = true;
+			}
+			else if (vs_inline_cfg)
+			{
+				base_cfg_buf = vs_inline_cfg;
+				vs_inline_cfg = NULL;
+				base_from_stock = true;
+			}
 #endif
-
-		if (kpx_cfg_sz > 64)
-		{
-			main_cfg = "kpx_config.cfg";
-		}
-		else if (!vs_inline_cfg)
-		{
-			Com_sprintf (stock_cfg_path, sizeof(stock_cfg_path), "%s/config.cfg", FS_Gamedir());
-			chk = fopen (stock_cfg_path, "rb");
-			if (chk)
+			if (!base_cfg_buf && rgd && rgd[0])
 			{
-				if (fseek (chk, 0, SEEK_END) == 0)
-					stock_cfg_sz = ftell (chk);
-				fclose (chk);
-			}
-			if (stock_cfg_sz <= 64)
-			{
-				Com_sprintf (stock_bak_path, sizeof(stock_bak_path), "%s/config.cfg.bak", FS_Gamedir());
-				chk = fopen (stock_bak_path, "rb");
-				if (chk)
+				Com_sprintf (try_path, sizeof(try_path), "%s/config.cfg", rgd);
+				base_cfg_buf = Com_ReadConfigFile (try_path, NULL);
+				if (!base_cfg_buf)
 				{
-					if (fseek (chk, 0, SEEK_END) == 0)
-						stock_bak_sz = ftell (chk);
-					fclose (chk);
+					Com_sprintf (try_path, sizeof(try_path), "%s/config.cfg.bak", rgd);
+					base_cfg_buf = Com_ReadConfigFile (try_path, NULL);
 				}
-				if (stock_bak_sz > 64)
-					main_cfg = "config.cfg.bak";
+				if (base_cfg_buf)
+					base_from_stock = true;
 			}
-		}
-
-		Cbuf_AddText ("exec default.cfg\n");
-		if (vs_inline_cfg)
-		{
-			Cbuf_AddText (vs_inline_cfg);
-			free (vs_inline_cfg);
+			if (!base_cfg_buf && gd && gd[0] && (!rgd || Q_stricmp ((char *)gd, (char *)rgd) != 0))
+			{
+				Com_sprintf (try_path, sizeof(try_path), "%s/config.cfg", gd);
+				base_cfg_buf = Com_ReadConfigFile (try_path, NULL);
+				if (!base_cfg_buf)
+				{
+					Com_sprintf (try_path, sizeof(try_path), "%s/config.cfg.bak", gd);
+					base_cfg_buf = Com_ReadConfigFile (try_path, NULL);
+				}
+				if (base_cfg_buf)
+					base_from_stock = true;
+			}
+			if (!base_cfg_buf && bd && bd[0])
+			{
+				Com_sprintf (try_path, sizeof(try_path), "%s/%s/config.cfg", bd, BASEDIRNAME);
+				base_cfg_buf = Com_ReadConfigFile (try_path, NULL);
+				if (base_cfg_buf)
+					base_from_stock = true;
+			}
+			if (!base_cfg_buf)
+				used_exec_fallback = true;
 		}
 		else
 		{
-			Cbuf_AddText (va ("exec %s\n", main_cfg));
+			/* Mod first-run (+set game <mod> without <mod>/kpx_config.cfg):
+			 * 1. Inherit the player's main/kpx_config.cfg first (falling back to main/config.cfg).
+			 * 2. Layer <mod>/config.cfg on top only if present, without wiping binds if partial
+			 *    and without resetting missing cvars to 1999 default.cfg. */
+			if (wbd && wbd[0])
+			{
+				Com_sprintf (try_path, sizeof(try_path), "%s/%s/kpx_config.cfg", wbd, BASEDIRNAME);
+				base_cfg_buf = Com_ReadConfigFile (try_path, NULL);
+				if (!base_cfg_buf)
+				{
+					Com_sprintf (try_path, sizeof(try_path), "%s/%s/kpx_config.cfg.bak", wbd, BASEDIRNAME);
+					base_cfg_buf = Com_ReadConfigFile (try_path, NULL);
+				}
+				if (base_cfg_buf)
+					loaded_existing_kpx_cfg = true;
+			}
+			if (!base_cfg_buf && bd && bd[0] && (!wbd || Q_stricmp ((char *)wbd, (char *)bd) != 0))
+			{
+				Com_sprintf (try_path, sizeof(try_path), "%s/%s/kpx_config.cfg", bd, BASEDIRNAME);
+				base_cfg_buf = Com_ReadConfigFile (try_path, NULL);
+				if (!base_cfg_buf)
+				{
+					Com_sprintf (try_path, sizeof(try_path), "%s/%s/kpx_config.cfg.bak", bd, BASEDIRNAME);
+					base_cfg_buf = Com_ReadConfigFile (try_path, NULL);
+				}
+				if (base_cfg_buf)
+					loaded_existing_kpx_cfg = true;
+			}
+			if (!base_cfg_buf && bd && bd[0])
+			{
+				Com_sprintf (try_path, sizeof(try_path), "%s/%s/config.cfg", bd, BASEDIRNAME);
+				base_cfg_buf = Com_ReadConfigFile (try_path, NULL);
+				if (!base_cfg_buf)
+				{
+					Com_sprintf (try_path, sizeof(try_path), "%s/%s/config.cfg.bak", bd, BASEDIRNAME);
+					base_cfg_buf = Com_ReadConfigFile (try_path, NULL);
+				}
+				if (base_cfg_buf)
+					base_from_stock = true;
+			}
+
+			if (rgd && rgd[0])
+			{
+				Com_sprintf (try_path, sizeof(try_path), "%s/config.cfg", rgd);
+				mod_cfg_buf = Com_ReadConfigFile (try_path, NULL);
+			}
+			if (!mod_cfg_buf && gd && gd[0] && (!rgd || Q_stricmp ((char *)gd, (char *)rgd) != 0))
+			{
+				Com_sprintf (try_path, sizeof(try_path), "%s/config.cfg", gd);
+				mod_cfg_buf = Com_ReadConfigFile (try_path, NULL);
+			}
+
+			if (!base_cfg_buf && !mod_cfg_buf)
+				used_exec_fallback = true;
+		}
+
+		Cbuf_AddText ("exec default.cfg\n");
+		Cbuf_Execute ();
+
+		if (base_cfg_buf)
+		{
+			if (base_from_stock)
+			{
+				char *filtered = Com_FilterImportedConfig (base_cfg_buf, true, false);
+				Cbuf_AddText (filtered ? filtered : base_cfg_buf);
+				free (filtered);
+			}
+			else
+			{
+				Cbuf_AddText (base_cfg_buf);
+			}
+			free (base_cfg_buf);
+			base_cfg_buf = NULL;
+		}
+		else if (loaded_existing_kpx_cfg)
+		{
+			Cbuf_AddText ("exec kpx_config.cfg\n");
+		}
+		else if (used_exec_fallback)
+		{
+			Cbuf_AddText ("exec config.cfg\n");
 		}
 		Cbuf_Execute ();
 
@@ -2148,6 +2393,42 @@ void Qcommon_Init (int argc, char **argv)
 				Cvar_Set ("kpx_gldyn_mh", "1");
 			}
 		}
+
+		/* One-time migration for pre-fix KPX kpx_config.cfg where crosshairnames used
+		 * 0=above, 1=below, 2=bottom instead of MH Patch v12's 0=off, 1=bottom, 2=below, 3=above.
+		 * Do NOT remap when importing stock/MH config.cfg (already in MH numbering).
+		 * CL_CheckSystem() handles cfg_version < 1/2 migrations and bumps cfg_version to 4. */
+		{
+			cvar_t *cfgver = Cvar_Get ("cfg_version", "0", CVAR_ARCHIVE);
+			if (loaded_existing_kpx_cfg && cfgver->value < 4)
+			{
+				cvar_t *chn = Cvar_FindVar ("crosshairnames");
+				if (chn)
+				{
+					int iv = (int)chn->value;
+					if (iv == 0)
+						Cvar_Set ("crosshairnames", "3");
+					else if (iv == 1)
+						Cvar_Set ("crosshairnames", "2");
+					else if (iv == 2)
+						Cvar_Set ("crosshairnames", "1");
+				}
+			}
+		}
+
+		if (mod_cfg_buf)
+		{
+			qboolean partial_mod = (Com_CountBindLines (mod_cfg_buf) < 5) ? true : false;
+			char *filtered = Com_FilterImportedConfig (mod_cfg_buf, true, partial_mod);
+			Cbuf_AddText (filtered ? filtered : mod_cfg_buf);
+			free (filtered);
+			free (mod_cfg_buf);
+			mod_cfg_buf = NULL;
+			Cbuf_Execute ();
+			/* Let CL_CheckSystem() rescue stock 1.21 gl_maxtexsize/audio values from mod config.cfg once. */
+			Cvar_Set ("cfg_version", "0");
+		}
+		free (vs_inline_cfg);
 	}
 
 	{
@@ -2277,7 +2558,12 @@ void Qcommon_Frame (int msec)
 				fclose( log_stats_file );
 				log_stats_file = 0;
 			}
-			log_stats_file = fopen( "stats.log", "w" );
+			{
+				char stats_path[MAX_OSPATH + 16];
+				Com_sprintf (stats_path, sizeof(stats_path), "%s/stats.log", FS_Gamedir ());
+				Com_CreatePath (stats_path);
+				log_stats_file = fopen (stats_path, "w");
+			}
 			if ( log_stats_file )
 				fprintf( log_stats_file, "entities,dlights,parts,frame time\n" );
 		}

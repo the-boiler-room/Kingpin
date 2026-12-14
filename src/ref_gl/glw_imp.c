@@ -40,6 +40,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 static qboolean GLimp_SwitchFullscreen( int width, int height );
 static qboolean s_modeChanged;	// a display mode change is in effect and must be undone
+static DEVMODE  s_savedDevMode;	// saved legacy fullscreen DEVMODE for Alt-Tab restore
 qboolean GLimp_InitGL (void);
 
 glwstate_t glw_state;
@@ -259,6 +260,7 @@ static rserr_t GLimp_SetModeImpl( int *pwidth, int *pheight, int mode, qboolean 
 		if ( ChangeDisplaySettings( &dm, CDS_FULLSCREEN ) == DISP_CHANGE_SUCCESSFUL )
 		{
 			s_modeChanged = true;
+			s_savedDevMode = dm;
 			*pwidth = width;
 			*pheight = height;
 
@@ -312,6 +314,8 @@ static rserr_t GLimp_SetModeImpl( int *pwidth, int *pheight, int mode, qboolean 
 			}
 			else
 			{
+				s_modeChanged = true;
+				s_savedDevMode = dm;
 				R_Printf ( PRINT_ALL, " ok\n" );
 				if ( !VID_CreateWindow (width, height, true) )
 					return rserr_invalid_mode;
@@ -325,7 +329,11 @@ static rserr_t GLimp_SetModeImpl( int *pwidth, int *pheight, int mode, qboolean 
 	{
 		R_Printf ( PRINT_ALL, "...setting windowed mode\n" );
 
-		ChangeDisplaySettings( 0, 0 );
+		if ( s_modeChanged )
+		{
+			ChangeDisplaySettings( 0, 0 );
+			s_modeChanged = false;
+		}
 
 		*pwidth = width;
 		*pheight = height;
@@ -828,6 +836,8 @@ void GLimp_AppActivate( qboolean active )
 
 	if ( active )
 	{
+		if ( s_modeChanged && vid_fullscreen->value )
+			ChangeDisplaySettings( &s_savedDevMode, CDS_FULLSCREEN );
 		if ( IsIconic( glw_state.hWnd ) )
 			ShowWindow( glw_state.hWnd, SW_RESTORE );
 		SetForegroundWindow( glw_state.hWnd );
@@ -836,8 +846,12 @@ void GLimp_AppActivate( qboolean active )
 	}
 	else
 	{
-		// a fullscreen window minimises itself
+		// a fullscreen window minimises itself and restores desktop mode when legacy CDS is active
 		if ( vid_fullscreen->value )
+		{
+			if ( s_modeChanged )
+				ChangeDisplaySettings( 0, 0 );
 			ShowWindow( glw_state.hWnd, SW_MINIMIZE );
+		}
 	}
 }

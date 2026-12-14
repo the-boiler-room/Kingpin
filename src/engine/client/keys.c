@@ -17,6 +17,7 @@ along with this program; if not, write to the Free Software
 Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 */
+#include <ctype.h>
 #include "client.h"
 #include "cl_vote.h"
 
@@ -210,7 +211,8 @@ static void ConHist_Save (void)
 
 	if (!con_history || !con_history->value || !gd || !gd[0])
 		return;
-	Com_sprintf (path, sizeof(path), "%s/conhist.txt", gd);
+	Com_sprintf (path, sizeof(path), "%s/kpx_conhist.txt", gd);
+	FS_CreatePath (path);
 	f = fopen (path, "w");
 	if (!f)
 		return;
@@ -222,17 +224,37 @@ static void ConHist_Save (void)
 	fclose (f);
 }
 
-static void ConHist_Load (void)
+void Key_LoadConHistory (void)
 {
-	FILE	*f;
+	static qboolean loaded = false;
+	FILE	*f = NULL;
 	char	path[MAX_OSPATH];
 	const char *gd = FS_Gamedir ();
+	const char *rgd = FS_ReadGamedir ();
+	const char *bd = FS_Basedir ();
 	char	buf[MAXCMDLINE];
 
-	if (!con_history || !con_history->value || !gd || !gd[0])
+	if (loaded || !con_history || !con_history->value)
 		return;
-	Com_sprintf (path, sizeof(path), "%s/conhist.txt", gd);
-	f = fopen (path, "r");
+	if ((!gd || !gd[0]) && (!rgd || !rgd[0]) && (!bd || !bd[0]))
+		return;
+	loaded = true;
+
+	if (gd && gd[0])
+	{
+		Com_sprintf (path, sizeof(path), "%s/kpx_conhist.txt", gd);
+		f = fopen (path, "r");
+	}
+	if (!f && rgd && rgd[0])
+	{
+		Com_sprintf (path, sizeof(path), "%s/conhist.txt", rgd);
+		f = fopen (path, "r");
+	}
+	if (!f && bd && bd[0])
+	{
+		Com_sprintf (path, sizeof(path), "%s/conhist.txt", bd);
+		f = fopen (path, "r");
+	}
 	if (!f)
 		return;
 	while (fgets (buf, sizeof(buf), f))
@@ -989,7 +1011,7 @@ void Key_Init (void)
 //
 	cl_sendarrows = Cvar_Get ("cl_sendarrows", "0", CVAR_ARCHIVE);
 	con_history = Cvar_Get ("con_history", "1", CVAR_ARCHIVE);
-	ConHist_Load ();
+	/* Key_LoadConHistory() runs from CL_Init() after FS_InitFilesystem() and config load. */
 
 	Cmd_AddCommand ("bind",Key_Bind_f);
 	Cmd_AddCommand ("unbind",Key_Unbind_f);

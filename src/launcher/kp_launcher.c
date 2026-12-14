@@ -135,6 +135,60 @@ static void GetLauncherDir (char *out, int out_size)
         *slash = 0;
 }
 
+static int NormalizeDirForCompare (const char *in, char *out, int out_size)
+{
+    char tmp[MAX_PATH];
+    DWORD n;
+    size_t len, i;
+
+    if (!out || out_size <= 0)
+        return 0;
+    out[0] = 0;
+    if (!in || !in[0])
+        return 0;
+
+    n = GetFullPathNameA(in, sizeof(tmp), tmp, NULL);
+    if (n == 0 || n >= sizeof(tmp))
+        lstrcpynA(tmp, in, sizeof(tmp));
+
+    len = strlen(tmp);
+    for (i = 0; i < len; i++)
+    {
+        if (tmp[i] == '/')
+            tmp[i] = '\\';
+    }
+    while (len > 0 && tmp[len - 1] == '\\')
+    {
+        if (len == 3 && tmp[1] == ':')
+            break;
+        tmp[--len] = 0;
+    }
+    lstrcpynA(out, tmp, out_size);
+    return out[0] != 0;
+}
+
+static int IsSeparateInstallDir (void)
+{
+    char ldir[MAX_PATH], lnorm[MAX_PATH], gnorm[MAX_PATH];
+
+    if (!g_game_root[0])
+        return 0;
+    GetLauncherDir(ldir, sizeof(ldir));
+    if (!NormalizeDirForCompare(ldir, lnorm, sizeof(lnorm)))
+        return 0;
+    if (!NormalizeDirForCompare(g_game_root, gnorm, sizeof(gnorm)))
+        return 0;
+    return lstrcmpiA(lnorm, gnorm) != 0;
+}
+
+static void GetProfileRootDir (char *out, int out_size)
+{
+    if (IsSeparateInstallDir())
+        GetLauncherDir(out, out_size);
+    else
+        lstrcpynA(out, g_game_root, out_size);
+}
+
 static void SaveLauncherGameRoot (void)
 {
     char dir[MAX_PATH], ini[MAX_PATH], probe[MAX_PATH];
@@ -327,9 +381,10 @@ static void DetectInitialGameRoot (void)
 static void ActiveProfilePath (char *out, int out_size, char *out_rel, int rel_size, int create_dirs)
 {
     const char *base = (g_prof.gamedir[0]) ? g_prof.gamedir : "main";
-    char dir[MAX_PATH], main_probe[MAX_PATH];
+    char prof_root[MAX_PATH], dir[MAX_PATH], main_probe[MAX_PATH];
 
-    _snprintf(dir, sizeof(dir), "%s\\%s\\profiles", g_game_root, base);
+    GetProfileRootDir(prof_root, sizeof(prof_root));
+    _snprintf(dir, sizeof(dir), "%s\\%s\\profiles", prof_root, base);
     dir[sizeof(dir) - 1] = 0;
     if (create_dirs)
     {
@@ -350,7 +405,7 @@ static void ActiveProfilePath (char *out, int out_size, char *out_rel, int rel_s
 
 static void SaveLauncherStateProfile (void)
 {
-    char main_dir[MAX_PATH], prof_dir[MAX_PATH], prof_file[MAX_PATH];
+    char prof_root[MAX_PATH], main_dir[MAX_PATH], prof_dir[MAX_PATH], prof_file[MAX_PATH];
     const char *base = (g_prof.gamedir[0]) ? g_prof.gamedir : "main";
 
     if (!g_game_root[0])
@@ -360,7 +415,8 @@ static void SaveLauncherStateProfile (void)
     if (!DirExists(main_dir))
         return;
 
-    _snprintf(prof_dir, sizeof(prof_dir), "%s\\main\\profiles", g_game_root);
+    GetProfileRootDir(prof_root, sizeof(prof_root));
+    _snprintf(prof_dir, sizeof(prof_dir), "%s\\main\\profiles", prof_root);
     prof_dir[sizeof(prof_dir) - 1] = 0;
     EnsureDirTree(prof_dir);
     _snprintf(prof_file, sizeof(prof_file), "%s\\active.cfg", prof_dir);
@@ -374,7 +430,7 @@ static void SaveLauncherStateProfile (void)
         mod_dir[sizeof(mod_dir) - 1] = 0;
         if (DirExists(mod_dir))
         {
-            _snprintf(prof_dir, sizeof(prof_dir), "%s\\profiles", mod_dir);
+            _snprintf(prof_dir, sizeof(prof_dir), "%s\\%s\\profiles", prof_root, base);
             prof_dir[sizeof(prof_dir) - 1] = 0;
             EnsureDirTree(prof_dir);
             _snprintf(prof_file, sizeof(prof_file), "%s\\active.cfg", prof_dir);
@@ -385,58 +441,79 @@ static void SaveLauncherStateProfile (void)
     g_prof_dirty = 0;
 }
 
-static void LoadStartupProfile (void)
+static void ScanProfilesUnderRoot (const char *root, char *best_path, int best_size, FILETIME *best_ft, int *have_best)
 {
-    char best_path[MAX_PATH], probe[MAX_PATH], pat[MAX_PATH];
-    FILETIME best_ft;
+    char probe[MAX_PATH], pat[MAX_PATH];
     WIN32_FILE_ATTRIBUTE_DATA fad;
     WIN32_FIND_DATAA fd;
     HANDLE h;
+
+    if (!root || !root[0])
+        return;
+
+    _snprintf(probe, sizeof(probe), "%s\\main\\profiles\\active.cfg", root);
+    probe[sizeof(probe) - 1] = 0;
+    if (GetFileAttributesExA(probe, GetFileExInfoStandard, &fad) &&
+        !(fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+    {
+        if (!*have_best || CompareFileTime(&fad.ftLastWriteTime, best_ft) > 0)
+        {
+            lstrcpynA(best_path, probe, best_size);
+            *best_ft = fad.ftLastWriteTime;
+            *have_best = 1;
+        }
+    }
+
+    _snprintf(pat, sizeof(pat), "%s\\*", root);
+    pat[sizeof(pat) - 1] = 0;
+    h = FindFirstFileA(pat, &fd);
+    if (h != INVALID_HANDLE_VALUE)
+    {
+        do
+        {
+            if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+                fd.cFileName[0] != '.' &&
+                lstrcmpiA(fd.cFileName, "main") != 0)
+            {
+                _snprintf(probe, sizeof(probe), "%s\\%s\\profiles\\active.cfg", root, fd.cFileName);
+                probe[sizeof(probe) - 1] = 0;
+                if (GetFileAttributesExA(probe, GetFileExInfoStandard, &fad) &&
+                    !(fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+                {
+                    if (!*have_best || CompareFileTime(&fad.ftLastWriteTime, best_ft) > 0)
+                    {
+                        lstrcpynA(best_path, probe, best_size);
+                        *best_ft = fad.ftLastWriteTime;
+                        *have_best = 1;
+                    }
+                }
+            }
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+}
+
+static void LoadStartupProfile (void)
+{
+    char best_path[MAX_PATH], prof_root[MAX_PATH];
+    FILETIME best_ft;
     int have_best = 0;
 
     KP_ProfileInitPreset(&g_prof, KP_PRESET_EXT_FULL, KP_TARGET_CLIENT);
     best_path[0] = 0;
     memset(&best_ft, 0, sizeof(best_ft));
 
-    if (g_game_root[0])
+    if (IsSeparateInstallDir())
     {
-        _snprintf(probe, sizeof(probe), "%s\\main\\profiles\\active.cfg", g_game_root);
-        probe[sizeof(probe) - 1] = 0;
-        if (GetFileAttributesExA(probe, GetFileExInfoStandard, &fad) &&
-            !(fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
-        {
-            lstrcpynA(best_path, probe, sizeof(best_path));
-            best_ft = fad.ftLastWriteTime;
-            have_best = 1;
-        }
-
-        _snprintf(pat, sizeof(pat), "%s\\*", g_game_root);
-        pat[sizeof(pat) - 1] = 0;
-        h = FindFirstFileA(pat, &fd);
-        if (h != INVALID_HANDLE_VALUE)
-        {
-            do
-            {
-                if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
-                    fd.cFileName[0] != '.' &&
-                    lstrcmpiA(fd.cFileName, "main") != 0)
-                {
-                    _snprintf(probe, sizeof(probe), "%s\\%s\\profiles\\active.cfg", g_game_root, fd.cFileName);
-                    probe[sizeof(probe) - 1] = 0;
-                    if (GetFileAttributesExA(probe, GetFileExInfoStandard, &fad) &&
-                        !(fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
-                    {
-                        if (!have_best || CompareFileTime(&fad.ftLastWriteTime, &best_ft) > 0)
-                        {
-                            lstrcpynA(best_path, probe, sizeof(best_path));
-                            best_ft = fad.ftLastWriteTime;
-                            have_best = 1;
-                        }
-                    }
-                }
-            } while (FindNextFileA(h, &fd));
-            FindClose(h);
-        }
+        GetLauncherDir(prof_root, sizeof(prof_root));
+        ScanProfilesUnderRoot(prof_root, best_path, sizeof(best_path), &best_ft, &have_best);
+        /* Read-only migration fallback if upgrading an older Option 1 install */
+        if (!have_best && g_game_root[0])
+            ScanProfilesUnderRoot(g_game_root, best_path, sizeof(best_path), &best_ft, &have_best);
+    }
+    else if (g_game_root[0])
+    {
+        ScanProfilesUnderRoot(g_game_root, best_path, sizeof(best_path), &best_ft, &have_best);
     }
 
     if (have_best)
@@ -1073,6 +1150,12 @@ static void UpdatePreview (void)
     exe_base = exe_base ? (exe_base + 1) : exe_path;
     if (g_prof.target == KP_TARGET_KPDED2_KPX || g_prof.target == KP_TARGET_KPDED2_STOCK)
         _snprintf(preview, sizeof(preview), "%s -nocwdcheck %s", exe_base, args);
+    else if (IsSeparateInstallDir())
+    {
+        char ldir[MAX_PATH];
+        GetLauncherDir(ldir, sizeof(ldir));
+        _snprintf(preview, sizeof(preview), "%s +set kp_writedir \"%s\" %s", exe_base, ldir, args);
+    }
     else
         _snprintf(preview, sizeof(preview), "%s %s", exe_base, args);
     preview[sizeof(preview) - 1] = 0;
@@ -1531,10 +1614,12 @@ static void SaveProfileDialog (void)
 {
     OPENFILENAMEA ofn;
     char file[MAX_PATH] = "custom_profile.cfg";
-    char initdir[MAX_PATH];
+    char prof_root[MAX_PATH], initdir[MAX_PATH];
 
     SyncOptionsFromEdits();
-    _snprintf(initdir, sizeof(initdir), "%s\\main\\profiles", g_game_root);
+    GetProfileRootDir(prof_root, sizeof(prof_root));
+    _snprintf(initdir, sizeof(initdir), "%s\\main\\profiles", prof_root);
+    initdir[sizeof(initdir) - 1] = 0;
     EnsureDirTree(initdir);
 
     memset(&ofn, 0, sizeof(ofn));
@@ -1557,9 +1642,11 @@ static void LoadProfileDialog (void)
 {
     OPENFILENAMEA ofn;
     char file[MAX_PATH] = "";
-    char initdir[MAX_PATH];
+    char prof_root[MAX_PATH], initdir[MAX_PATH];
 
-    _snprintf(initdir, sizeof(initdir), "%s\\main\\profiles", g_game_root);
+    GetProfileRootDir(prof_root, sizeof(prof_root));
+    _snprintf(initdir, sizeof(initdir), "%s\\main\\profiles", prof_root);
+    initdir[sizeof(initdir) - 1] = 0;
     memset(&ofn, 0, sizeof(ofn));
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = g_hwnd;
@@ -1729,14 +1816,21 @@ static void StartUpdateInstall (int auto_triggered)
 
     if (auto_triggered)
     {
+        static const char *const lock_files[] = {
+            "kingpin_kpx.exe", "kpded2_kpx.exe", "ref_kpx.dll", "ragdoll.dll", "gamex86_kpx.dll", NULL
+        };
+        int locked = (g_game_running > 0);
+        int i;
         ResolveUpdateInstallDir(install_dir, sizeof(install_dir));
-        _snprintf(game_exe, sizeof(game_exe), "%s\\kingpin_kpx.exe", install_dir);
-        game_exe[sizeof(game_exe) - 1] = 0;
-        _snprintf(ded_exe, sizeof(ded_exe), "%s\\kpded2_kpx.exe", install_dir);
-        ded_exe[sizeof(ded_exe) - 1] = 0;
-        if (g_game_running > 0 ||
-            KPX_IsFileLockedByRunningProcess(game_exe) ||
-            KPX_IsFileLockedByRunningProcess(ded_exe))
+        for (i = 0; !locked && lock_files[i]; i++)
+        {
+            _snprintf(game_exe, sizeof(game_exe), "%s\\%s", install_dir, lock_files[i]);
+            game_exe[sizeof(game_exe) - 1] = 0;
+            if (KPX_IsFileLockedByRunningProcess(game_exe))
+                locked = 1;
+        }
+        (void)ded_exe;
+        if (locked)
         {
             g_upd_deferred_busy = 1;
             _snprintf(msg, sizeof(msg),
@@ -1841,7 +1935,7 @@ static void MaybeEventUpdateCheck (int ignore_cooldown)
 static void LaunchGame (void)
 {
     char prof_full[MAX_PATH], prof_rel[64];
-    char exe[64], args[1280], exe_path[MAX_PATH], cmdline[1600], msg[512];
+    char exe[64], args[1280], exe_path[MAX_PATH], cmdline[2048], msg[512];
     const char *latest_arg = KPX_ParseSemVer(g_latest_ver, NULL, NULL, NULL) ? g_latest_ver : KPX_VERSION_STR;
     STARTUPINFOA si;
     PROCESS_INFORMATION pi;
@@ -1881,8 +1975,9 @@ static void LaunchGame (void)
     }
     if (g_prof.gamedir[0] && lstrcmpiA(g_prof.gamedir, "main") != 0)
     {
-        char main_prof_dir[MAX_PATH], main_prof_file[MAX_PATH];
-        _snprintf(main_prof_dir, sizeof(main_prof_dir), "%s\\main\\profiles", g_game_root);
+        char prof_root[MAX_PATH], main_prof_dir[MAX_PATH], main_prof_file[MAX_PATH];
+        GetProfileRootDir(prof_root, sizeof(prof_root));
+        _snprintf(main_prof_dir, sizeof(main_prof_dir), "%s\\main\\profiles", prof_root);
         main_prof_dir[sizeof(main_prof_dir) - 1] = 0;
         EnsureDirTree(main_prof_dir);
         _snprintf(main_prof_file, sizeof(main_prof_file), "%s\\active.cfg", main_prof_dir);
@@ -1933,6 +2028,13 @@ static void LaunchGame (void)
 
     if (g_prof.target == KP_TARGET_KPDED2_KPX || g_prof.target == KP_TARGET_KPDED2_STOCK)
         _snprintf(cmdline, sizeof(cmdline), "\"%s\" -nocwdcheck %s", exe_path, args);
+    else if (IsSeparateInstallDir())
+    {
+        char ldir[MAX_PATH];
+        GetLauncherDir(ldir, sizeof(ldir));
+        _snprintf(cmdline, sizeof(cmdline), "\"%s\" +set kp_writedir \"%s\" %s +set kpx_latest_version \"%s\"",
+                  exe_path, ldir, args, latest_arg);
+    }
     else
         _snprintf(cmdline, sizeof(cmdline), "\"%s\" %s +set kpx_latest_version \"%s\"", exe_path, args, latest_arg);
     cmdline[sizeof(cmdline) - 1] = 0;

@@ -612,6 +612,8 @@ void FL_Shutdown (void)
 
 int FL_IsProjectedReady (void)
 {
+	if (!R_GLDynamicActive ())
+		return 0;
 	if (!r_flashlight_projected || !r_flashlight_projected->value)
 		return 0;
 	if (!glcaps.gpu_ok || glcaps.max_texture_image_units < 8)
@@ -650,7 +652,7 @@ void FL_EvalPointN (const vec3_t pos, const vec3_t normal, vec3_t out_rgb)
 	qboolean	check_bsp;
 
 	out_rgb[0] = out_rgb[1] = out_rgb[2] = 0.0f;
-	if (fl_active_count <= 0)
+	if (fl_active_count <= 0 || !R_GLDynamicActive ())
 		return;
 
 	check_bsp = (r_worldmodel && r_worldmodel->nodes && r_worldmodel->submodels
@@ -1349,7 +1351,7 @@ void FL_DrawVolumetricCones (void)
 	qboolean	check_bsp;
 	int			i;
 
-	if (fl_active_count <= 0)
+	if (fl_active_count <= 0 || !R_GLDynamicActive ())
 		return;
 	if (r_newrefdef.rdflags & (RDF_NOWORLDMODEL | RDF_NOWORLDMODELALPHA))
 		return;

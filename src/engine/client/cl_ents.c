@@ -2825,7 +2825,7 @@ static void CL_AddViewFlashlight (const player_state_t *ps, qboolean active, flo
 	if (!ps || (scr_shot_flags & 4) || !cl_flashlight_model->value || cl.attractloop
 		|| ps->pmove.pm_type >= PM_DEAD || ps->stats[STAT_HEALTH] <= 0
 		|| (ps->pmove.pm_flags & PMF_CHASECAM)
-		|| Cvar_VariableValue ("r_lefthand") == 2.0f)
+		|| (int)Cvar_VariableValue ("hand") == 2)
 	{
 		fl_view_raise = 0.0f;
 		fl_view_last_rt = 0;
@@ -2911,7 +2911,7 @@ static void CL_AddViewFlashlight (const player_state_t *ps, qboolean active, flo
 	bob_x = cosf (fl_view_bob_phase + 0.6f) * (0.14f * fl_view_bob_amp);
 
 	/* Position just the front bezel at ~7-o'clock (right of carried Bagman bags, left of weapon).
-	 * RF_WEAPONMODEL automatically mirrors X when r_lefthand == 1. */
+	 * RF_WEAPONMODEL automatically mirrors X when hand == 1. */
 	VectorCopy (cl.refdef.vieworg, tip_pos);
 	VectorMA (tip_pos, 14.5f, cl.v_forward, tip_pos);
 	VectorMA (tip_pos, -3.7f + bob_x, cl.v_right, tip_pos);
@@ -3133,7 +3133,7 @@ static void CL_AddSmoothFlashlights (const frame_t *frame)
 			rflashlight_t *L = &proj_lights[proj_count++];
 			vec3_t view_fwd, view_right, view_up, eye, aim_end, aim_pt, world_up = { 0.0f, 0.0f, 1.0f };
 			qboolean in_chase = (ps->pmove.pm_flags & PMF_CHASECAM) ? true : false;
-			qboolean left_handed = (Cvar_VariableValue ("r_lefthand") == 1.0f) ? true : false;
+			qboolean left_handed = ((int)Cvar_VariableValue ("hand") == 1) ? true : false;
 			float side_sign = left_handed ? 1.0f : -1.0f;
 			float aim_dist;
 
@@ -3155,7 +3155,7 @@ static void CL_AddSmoothFlashlights (const frame_t *frame)
 				eye[2] += fl_smooth_viewz;
 			}
 
-			/* Mount light origin at the ~7-o'clock bottom-left bezel (5-o'clock when r_lefthand 1) */
+			/* Mount light origin at the ~7-o'clock bottom-left bezel (5-o'clock when hand 1) */
 			VectorMA (eye, 5.2f * side_sign, view_right, L->origin);
 			VectorMA (L->origin, in_chase ? -6.0f : -8.2f, view_up, L->origin);
 			VectorMA (L->origin, in_chase ? 12.0f : 10.0f, view_fwd, L->origin);

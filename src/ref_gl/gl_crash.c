@@ -83,7 +83,10 @@ static crsession_t	cr_local;				// until the file is mapped, and after it is clo
 static crsession_t	*cr = &cr_local;
 static HANDLE		cr_file = INVALID_HANDLE_VALUE, cr_mapping;
 static char			cr_sessionpath[MAX_PATH];
-static char			cr_root[MAX_PATH];		// the reports folder
+static char			cr_sessiondir[MAX_PATH];	// live session.dat lives in %LOCALAPPDATA%/%TEMP% (never clutters gamedir)
+static char			cr_root[MAX_PATH];		// the reports folder (materialized lazily only when a report is written)
+static char			cr_fallback_root[MAX_PATH];
+static int			cr_root_ready;
 static int			cr_started;
 
 static HMODULE		cr_module;				// this DLL
@@ -485,12 +488,16 @@ static void CR_AppendFile (const char *path, const char *text)
 	CloseHandle (f);
 }
 
+static int CR_EnsureRootReady (void);
+
 // a new report folder <root>\<date-time>-<kind>; its name goes to folder
 static int CR_NewFolder (const char *kind, char *folder, char *path)
 {
 	char	stamp[24];
 	int		k;
 
+	if (!CR_EnsureRootReady ())
+		return 0;
 	CR_Now (stamp, 1);
 	for (k = 0; k < 10; k++)
 	{
@@ -801,14 +808,14 @@ static void CR_Symbolise (const char *folder)
 }
 
 // a session file left by an earlier run: if it never shut down, report it
-static void CR_Previous (const char *file)
+static void CR_Previous (const char *session_dir, const char *file)
 {
 	char		path[MAX_PATH], folder[64], dir[MAX_PATH];
 	HANDLE		f;
 	DWORD		got = 0;
 	static crsession_t	old;
 
-	Com_sprintf (path, sizeof (path), "%s\\%s", cr_root, file);
+	Com_sprintf (path, sizeof (path), "%s\\%s", session_dir, file);
 	f = CreateFileA (path, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
 	if (f == INVALID_HANDLE_VALUE)
 		return;			// still in use: another copy of the game is running
@@ -831,8 +838,18 @@ static void CR_Previous (const char *file)
 		old.report[0] = 0;
 	if (old.report[0])
 	{
-		// the crash report is there already; the session did not survive it
+		// the crash report is there already; check primary root then fallback root
 		Com_sprintf (path, sizeof (path), "%s\\%s\\report.txt", cr_root, old.report);
+		if (GetFileAttributesA (path) == INVALID_FILE_ATTRIBUTES && cr_fallback_root[0])
+		{
+			char alt[MAX_PATH];
+			Com_sprintf (alt, sizeof (alt), "%s\\%s\\report.txt", cr_fallback_root, old.report);
+			if (GetFileAttributesA (alt) != INVALID_FILE_ATTRIBUTES)
+			{
+				Cpy (cr_root, cr_fallback_root, sizeof (cr_root));
+				Cpy (path, alt, sizeof (path));
+			}
+		}
 		CR_AppendFile (path, "outcome    the game ended without shutting the renderer down after this exception\r\n");
 		ri.Con_Printf (PRINT_ALL, "^1The previous session crashed. A report was written to %s\\%s\n", cr_root, old.report);
 		CR_Symbolise (old.report);
@@ -874,46 +891,97 @@ static const char cr_readme[] =
 	"               and loaded content.\r\n\r\n"
 	"session.dat is the record of the session that is running now; it is removed when the game closes normally.\r\n";
 
+static void CR_EnsureDirTree (const char *path)
+{
+	char	tmp[MAX_PATH];
+	char	*p;
+
+	Cpy (tmp, path, sizeof (tmp));
+	for (p = tmp; *p; p++)
+	{
+		if (*p == '/')
+			*p = '\\';
+	}
+	for (p = tmp + 1; *p; p++)
+	{
+		if (*p == '\\')
+		{
+			if (p[-1] == ':' || p[-1] == '\\')
+				continue;
+			*p = 0;
+			CreateDirectoryA (tmp, NULL);
+			*p = '\\';
+		}
+	}
+	CreateDirectoryA (tmp, NULL);
+}
+
 static int CR_TryRoot (const char *root)
 {
 	char	path[MAX_PATH];
 
 	// report paths add up to about 50 characters to the folder and must fit MAX_PATH
-	if (strlen (root) > CR_MAXROOT)
+	if (!root || !root[0] || lstrlenA (root) > CR_MAXROOT)
 		return 0;
-	CreateDirectoryA (root, NULL);
-	// writing the README each start also tests that the folder can be written to
-	Com_sprintf (path, sizeof (path), "%s\\README.txt", root);
+	CR_EnsureDirTree (root);
+	// writing the README when materializing the reports folder also tests that the folder can be written to
+	wsprintfA (path, "%s\\README.txt", root);
 	if (!CR_WriteFile (path, cr_readme, sizeof (cr_readme) - 1))
 		return 0;
-	Com_sprintf (cr_root, sizeof (cr_root), "%s", root);
+	Cpy (cr_root, root, sizeof (cr_root));
+	cr_root_ready = 1;
 	return 1;
 }
 
-static int CR_OpenSession (void)
+static int CR_EnsureRootReady (void)
+{
+	if (cr_root_ready && cr_root[0])
+		return 1;
+	if (cr_root[0] && CR_TryRoot (cr_root))
+		return 1;
+	if (cr_fallback_root[0] && lstrcmpiA (cr_fallback_root, cr_root) != 0 && CR_TryRoot (cr_fallback_root))
+		return 1;
+	return 0;
+}
+
+static void CR_ScanPreviousSessions (const char *dir)
 {
 	WIN32_FIND_DATAA	fd;
 	HANDLE				find;
 	char				path[MAX_PATH];
-	void				*view;
 
-	// earlier sessions first
-	Com_sprintf (path, sizeof (path), "%s\\session*.dat", cr_root);
+	if (!dir || !dir[0])
+		return;
+	Com_sprintf (path, sizeof (path), "%s\\session*.dat", dir);
 	find = FindFirstFileA (path, &fd);
 	if (find != INVALID_HANDLE_VALUE)
 	{
 		do
-			CR_Previous (fd.cFileName);
+			CR_Previous (dir, fd.cFileName);
 		while (FindNextFileA (find, &fd));
 		FindClose (find);
 	}
+}
 
-	Com_sprintf (cr_sessionpath, sizeof (cr_sessionpath), "%s\\session.dat", cr_root);
+static int CR_OpenSession (void)
+{
+	void	*view;
+
+	if (!cr_sessiondir[0])
+		return 0;
+
+	// earlier sessions first (check dedicated session dir, and any legacy session files if reports dir already exists)
+	CR_ScanPreviousSessions (cr_sessiondir);
+	if (cr_root[0] && lstrcmpiA (cr_root, cr_sessiondir) != 0 &&
+		GetFileAttributesA (cr_root) != INVALID_FILE_ATTRIBUTES)
+		CR_ScanPreviousSessions (cr_root);
+
+	Com_sprintf (cr_sessionpath, sizeof (cr_sessionpath), "%s\\session.dat", cr_sessiondir);
 	cr_file = CreateFileA (cr_sessionpath, GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
 	if (cr_file == INVALID_HANDLE_VALUE)
 	{
 		// another copy of the game holds session.dat
-		Com_sprintf (cr_sessionpath, sizeof (cr_sessionpath), "%s\\session-%lu.dat", cr_root, GetCurrentProcessId ());
+		Com_sprintf (cr_sessionpath, sizeof (cr_sessionpath), "%s\\session-%lu.dat", cr_sessiondir, GetCurrentProcessId ());
 		cr_file = CreateFileA (cr_sessionpath, GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
 	}
 	if (cr_file == INVALID_HANDLE_VALUE)
@@ -1380,7 +1448,8 @@ static void CR_LoadDbghelp (void)
 
 void CR_Start (void)
 {
-	char	root[MAX_PATH], *gamedir;
+	char	root[MAX_PATH], local[MAX_PATH], *gamedir, *p;
+	DWORD	n;
 
 	ri.Cmd_AddCommand ("r_bugreport", CR_BugReport_f);
 	ri.Cmd_AddCommand ("r_crashtest", CR_CrashTest_f);
@@ -1393,25 +1462,49 @@ void CR_Start (void)
 	if (cr_started)
 		return;
 
+	cr_root[0] = 0;
+	cr_fallback_root[0] = 0;
+	cr_sessiondir[0] = 0;
+	cr_root_ready = 0;
+
+	// Compute primary reports path without creating directories or README.txt on clean startup.
 	gamedir = ri.FS_Gamedir ();
 	Com_sprintf (root, sizeof (root), "%s\\kp-refgl-reports", gamedir && gamedir[0] ? gamedir : ".");
-	if (!CR_TryRoot (root))
-	{
-		char	local[MAX_PATH];
-		DWORD	n = GetEnvironmentVariableA ("LOCALAPPDATA", local, sizeof (local));
+	for (p = root; *p; p++)
+		if (*p == '/')
+			*p = '\\';
+	if (strlen (root) <= CR_MAXROOT)
+		Cpy (cr_root, root, sizeof (cr_root));
 
-		cr_root[0] = 0;
-		if (!n || n >= sizeof (local) - 32)
-			return;
-		Com_sprintf (root, sizeof (root), "%s\\kp-refgl", local);
-		CreateDirectoryA (root, NULL);
+	// Compute fallback reports dir and live session marker dir under %LOCALAPPDATA% (or %TEMP%).
+	n = GetEnvironmentVariableA ("LOCALAPPDATA", local, sizeof (local));
+	if (n && n < sizeof (local) - 32)
+	{
 		Com_sprintf (root, sizeof (root), "%s\\kp-refgl\\reports", local);
-		if (!CR_TryRoot (root))
+		if (strlen (root) <= CR_MAXROOT)
+			Cpy (cr_fallback_root, root, sizeof (cr_fallback_root));
+		Com_sprintf (cr_sessiondir, sizeof (cr_sessiondir), "%s\\kp-refgl\\sessions", local);
+		CR_EnsureDirTree (cr_sessiondir);
+	}
+	else
+	{
+		n = GetTempPathA (sizeof (local), local);
+		if (n && n < sizeof (local) - 32)
 		{
-			cr_root[0] = 0;
-			return;
+			while (n > 0 && (local[n - 1] == '\\' || local[n - 1] == '/'))
+				local[--n] = 0;
+			Com_sprintf (root, sizeof (root), "%s\\kp-refgl-reports", local);
+			if (strlen (root) <= CR_MAXROOT)
+				Cpy (cr_fallback_root, root, sizeof (cr_fallback_root));
+			Com_sprintf (cr_sessiondir, sizeof (cr_sessiondir), "%s\\kp-refgl-sessions", local);
+			CR_EnsureDirTree (cr_sessiondir);
 		}
 	}
+
+	if (!cr_root[0] && cr_fallback_root[0])
+		Cpy (cr_root, cr_fallback_root, sizeof (cr_root));
+	if (!cr_root[0])
+		return;
 
 	CR_LoadDbghelp ();
 	CR_OpenSession ();

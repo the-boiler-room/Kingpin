@@ -984,27 +984,157 @@ done:
     return ok;
 }
 
-static int stage_tree_to_install (const char *src_dir, const char *dst_dir, const char *skip_root_file,
-                                  char *err, int err_size)
+static int is_allowed_update_dir (const char *rel)
 {
-    char pattern[MAX_PATH], src_item[MAX_PATH], dst_item[MAX_PATH], tmp_item[MAX_PATH];
+    if (!rel || !rel[0])
+        return 0;
+    return (_stricmp(rel, "mmod") == 0 || _stricmp(rel, "crash") == 0);
+}
+
+static int is_allowed_update_relpath (const char *rel)
+{
+    static const char *const kpx_allowlist[] = {
+        "kingpin_kpx.exe",
+        "ref_kpx.dll",
+        "ragdoll.dll",
+        "gamex86_kpx.dll",
+        "kpx_launcher.exe",
+        "kpded2_kpx.exe",
+        "README-KPX.txt",
+        "kingpin_kpx.pdb",
+        "ref_kpx.pdb",
+        "mmod/gamex86_kpx.dll",
+        "crash/gamex86_kpx.dll",
+        NULL
+    };
+    char norm[MAX_PATH];
+    int i;
+
+    if (!rel || !rel[0])
+        return 0;
+    for (i = 0; rel[i] && i + 1 < (int)sizeof(norm); i++)
+        norm[i] = (rel[i] == '\\') ? '/' : rel[i];
+    if (rel[i])
+        return 0;
+    norm[i] = 0;
+
+    for (i = 0; kpx_allowlist[i]; i++)
+    {
+        if (_stricmp(norm, kpx_allowlist[i]) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+static int probe_update_targets_unlocked (const char *install_dir, char *err, int err_size)
+{
+    static const char *const targets[] = {
+        "kingpin_kpx.exe",
+        "kpded2_kpx.exe",
+        "ref_kpx.dll",
+        "ragdoll.dll",
+        "gamex86_kpx.dll",
+        NULL
+    };
+    int i;
+
+    for (i = 0; targets[i]; i++)
+    {
+        char path[MAX_PATH];
+        DWORD lock_err = ERROR_SUCCESS;
+
+        _snprintf(path, sizeof(path), "%s\\%s", install_dir, targets[i]);
+        path[sizeof(path) - 1] = 0;
+        if (!probe_target_write_access(path, &lock_err))
+        {
+            if (lock_err == ERROR_ACCESS_DENIED)
+                set_err(err, err_size, "Cannot write to %s (access denied). Check folder permissions or Controlled Folder Access.", targets[i]);
+            else if (lock_err == ERROR_SHARING_VIOLATION)
+                set_err(err, err_size, "Please close Kingpin before updating (%s is in use).", targets[i]);
+            else
+                set_err(err, err_size, "Cannot access %s (%lu).", targets[i], lock_err);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+typedef struct
+{
+    char src_path[MAX_PATH];
+    char dst_path[MAX_PATH];
+    char bak_path[MAX_PATH];
+    char rel_path[MAX_PATH];
+    int  existed;
+    int  backed_up;
+    int  installed;
+    int  had_readonly;
+} stage_item_t;
+
+#define MAX_STAGE_ITEMS 64
+
+static int move_file_with_retry (const char *src, const char *dst, DWORD *out_err)
+{
+    int attempt;
+    DWORD move_err = ERROR_SUCCESS;
+
+    if (out_err)
+        *out_err = ERROR_SUCCESS;
+    for (attempt = 0; attempt < 8; attempt++)
+    {
+        if (MoveFileExA(src, dst, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+            return 1;
+        move_err = GetLastError();
+        if (move_err != ERROR_SHARING_VIOLATION && move_err != ERROR_ACCESS_DENIED)
+            break;
+        if (attempt < 7)
+            Sleep(150);
+    }
+    if (out_err)
+        *out_err = move_err;
+    return 0;
+}
+
+static int collect_stage_items (const char *src_dir, const char *dst_dir, const char *rel_prefix,
+                                const char *skip_root_file,
+                                stage_item_t *items, int *count,
+                                char *err, int err_size)
+{
+    char pattern[MAX_PATH], src_item[MAX_PATH], dst_item[MAX_PATH], rel_item[MAX_PATH];
     WIN32_FIND_DATAA fd;
     HANDLE h;
 
-    ensure_dir_tree(dst_dir);
     _snprintf(pattern, sizeof(pattern), "%s\\*", src_dir);
     pattern[sizeof(pattern) - 1] = 0;
     h = FindFirstFileA(pattern, &fd);
     if (h == INVALID_HANDLE_VALUE)
     {
-        set_err(err, err_size, "Staged update directory is empty.");
-        return 0;
+        if (!rel_prefix || !rel_prefix[0])
+        {
+            set_err(err, err_size, "Staged update directory is empty.");
+            return 0;
+        }
+        return 1;
     }
 
     do
     {
         if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0)
             continue;
+
+        if (rel_prefix && rel_prefix[0])
+            _snprintf(rel_item, sizeof(rel_item), "%s/%s", rel_prefix, fd.cFileName);
+        else
+            lstrcpynA(rel_item, fd.cFileName, sizeof(rel_item));
+        rel_item[sizeof(rel_item) - 1] = 0;
+
+        if ((int)(strlen(src_dir) + 1 + strlen(fd.cFileName)) >= MAX_PATH ||
+            (int)(strlen(dst_dir) + 1 + strlen(fd.cFileName) + 8) >= MAX_PATH)
+        {
+            set_err(err, err_size, "Update path exceeds MAX_PATH for %s.", rel_item);
+            FindClose(h);
+            return 0;
+        }
         _snprintf(src_item, sizeof(src_item), "%s\\%s", src_dir, fd.cFileName);
         src_item[sizeof(src_item) - 1] = 0;
         _snprintf(dst_item, sizeof(dst_item), "%s\\%s", dst_dir, fd.cFileName);
@@ -1012,7 +1142,13 @@ static int stage_tree_to_install (const char *src_dir, const char *dst_dir, cons
 
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
         {
-            if (!stage_tree_to_install(src_item, dst_item, NULL, err, err_size))
+            if (!is_allowed_update_dir(rel_item))
+            {
+                set_err(err, err_size, "Update archive contains disallowed directory: %s.", rel_item);
+                FindClose(h);
+                return 0;
+            }
+            if (!collect_stage_items(src_item, dst_item, rel_item, NULL, items, count, err, err_size))
             {
                 FindClose(h);
                 return 0;
@@ -1020,65 +1156,206 @@ static int stage_tree_to_install (const char *src_dir, const char *dst_dir, cons
             continue;
         }
 
-        if (_stricmp(fd.cFileName, "kpx_launcher.ini") == 0 ||
-            _stricmp(fd.cFileName, "joyeuse_launcher.ini") == 0)
-            continue;
-        if (skip_root_file && _stricmp(fd.cFileName, skip_root_file) == 0)
-            continue;
-
-        _snprintf(tmp_item, sizeof(tmp_item), "%s.new", dst_item);
-        tmp_item[sizeof(tmp_item) - 1] = 0;
-        if (!CopyFileA(src_item, tmp_item, FALSE))
+        if (!is_allowed_update_relpath(rel_item))
         {
-            set_err(err, err_size, "Failed to stage %s (%lu).", fd.cFileName, GetLastError());
+            set_err(err, err_size, "Update archive contains disallowed file: %s.", rel_item);
             FindClose(h);
             return 0;
         }
+
+        if ((!rel_prefix || !rel_prefix[0]) && skip_root_file && _stricmp(fd.cFileName, skip_root_file) == 0)
+            continue;
+
+        if (*count >= MAX_STAGE_ITEMS)
         {
-            DWORD attr = GetFileAttributesA(dst_item);
-            if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_READONLY))
-                SetFileAttributesA(dst_item, attr & ~FILE_ATTRIBUTE_READONLY);
+            set_err(err, err_size, "Update archive contains too many files.");
+            FindClose(h);
+            return 0;
         }
+
         {
-            int attempt;
-            int moved = 0;
-            DWORD move_err = ERROR_SUCCESS;
-            for (attempt = 0; attempt < 8; attempt++)
+            stage_item_t *it = &items[*count];
+            memset(it, 0, sizeof(*it));
+            lstrcpynA(it->src_path, src_item, sizeof(it->src_path));
+            lstrcpynA(it->dst_path, dst_item, sizeof(it->dst_path));
+            _snprintf(it->bak_path, sizeof(it->bak_path), "%s.upd.bak", dst_item);
+            it->bak_path[sizeof(it->bak_path) - 1] = 0;
+            lstrcpynA(it->rel_path, rel_item, sizeof(it->rel_path));
+            (*count)++;
+        }
+    } while (FindNextFileA(h, &fd));
+
+    FindClose(h);
+    return 1;
+}
+
+static int stage_tree_to_install (const char *src_dir, const char *dst_dir, const char *skip_root_file,
+                                  char *err, int err_size)
+{
+    stage_item_t *items;
+    int count = 0;
+    int i, j;
+
+    items = (stage_item_t *)calloc(MAX_STAGE_ITEMS, sizeof(stage_item_t));
+    if (!items)
+    {
+        set_err(err, err_size, "Out of memory staging update.");
+        return 0;
+    }
+
+    /* Phase 1: Validate every staged path against the strict KPX allowlist before touching install_dir. */
+    if (!collect_stage_items(src_dir, dst_dir, "", skip_root_file, items, &count, err, err_size))
+    {
+        free(items);
+        return 0;
+    }
+    if (count == 0)
+    {
+        set_err(err, err_size, "Staged update directory has no installable files.");
+        free(items);
+        return 0;
+    }
+
+    /* Phase 2: Probe write locks on all core KPX binaries and every staged target before moving any file. */
+    if (!probe_update_targets_unlocked(dst_dir, err, err_size))
+    {
+        free(items);
+        return 0;
+    }
+    for (i = 0; i < count; i++)
+    {
+        DWORD lock_err = ERROR_SUCCESS;
+        DWORD attr = GetFileAttributesA(items[i].dst_path);
+        if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY) &&
+            !(attr & FILE_ATTRIBUTE_READONLY))
+        {
+            if (!probe_target_write_access(items[i].dst_path, &lock_err))
             {
-                if (MoveFileExA(tmp_item, dst_item, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-                {
-                    moved = 1;
-                    break;
-                }
-                move_err = GetLastError();
-                if (move_err != ERROR_SHARING_VIOLATION && move_err != ERROR_ACCESS_DENIED)
-                    break;
-                if (attempt < 7)
-                    Sleep(150);
-            }
-            if (!moved)
-            {
-                DeleteFileA(tmp_item);
-                if (move_err == ERROR_ACCESS_DENIED)
-                    set_err(err, err_size, "Permission denied replacing %s (%lu). Check folder permissions or Controlled Folder Access.", fd.cFileName, move_err);
-                else if (move_err == ERROR_SHARING_VIOLATION)
-                    set_err(err, err_size, "Could not replace %s (%lu): file in use. Check Task Manager (Details) or antivirus scan.", fd.cFileName, move_err);
+                if (lock_err == ERROR_ACCESS_DENIED)
+                    set_err(err, err_size, "Cannot write to %s (access denied). Check folder permissions or Controlled Folder Access.", items[i].rel_path);
+                else if (lock_err == ERROR_SHARING_VIOLATION)
+                    set_err(err, err_size, "Please close Kingpin before updating (%s is in use).", items[i].rel_path);
                 else
-                    set_err(err, err_size, "Could not replace %s (%lu).", fd.cFileName, move_err);
-                FindClose(h);
+                    set_err(err, err_size, "Cannot access %s (%lu).", items[i].rel_path, lock_err);
+                free(items);
                 return 0;
             }
         }
-    } while (FindNextFileA(h, &fd));
-    FindClose(h);
+    }
+
+    /* Phase 3: Back up each overwritten target to <target>.upd.bak and atomically replace via .new. */
+    ensure_dir_tree(dst_dir);
+    for (i = 0; i < count; i++)
+    {
+        char tmp_item[MAX_PATH];
+        char *slash;
+        DWORD attr;
+        DWORD move_err = ERROR_SUCCESS;
+
+        slash = strrchr(items[i].dst_path, '\\');
+        if (slash)
+        {
+            *slash = 0;
+            ensure_dir_tree(items[i].dst_path);
+            *slash = '\\';
+        }
+
+        _snprintf(tmp_item, sizeof(tmp_item), "%s.new", items[i].dst_path);
+        tmp_item[sizeof(tmp_item) - 1] = 0;
+        if (!CopyFileA(items[i].src_path, tmp_item, FALSE))
+        {
+            set_err(err, err_size, "Failed to stage %s (%lu).", items[i].rel_path, GetLastError());
+            goto rollback;
+        }
+
+        attr = GetFileAttributesA(items[i].dst_path);
+        if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY))
+        {
+            items[i].existed = 1;
+            if (attr & FILE_ATTRIBUTE_READONLY)
+            {
+                items[i].had_readonly = 1;
+                SetFileAttributesA(items[i].dst_path, attr & ~FILE_ATTRIBUTE_READONLY);
+            }
+            SetFileAttributesA(items[i].bak_path, FILE_ATTRIBUTE_NORMAL);
+            DeleteFileA(items[i].bak_path);
+            if (!CopyFileA(items[i].dst_path, items[i].bak_path, FALSE))
+            {
+                DeleteFileA(tmp_item);
+                if (items[i].had_readonly)
+                    SetFileAttributesA(items[i].dst_path, attr);
+                set_err(err, err_size, "Failed to back up %s before replacing (%lu).", items[i].rel_path, GetLastError());
+                goto rollback;
+            }
+            items[i].backed_up = 1;
+        }
+
+        if (!move_file_with_retry(tmp_item, items[i].dst_path, &move_err))
+        {
+            DeleteFileA(tmp_item);
+            if (items[i].backed_up)
+            {
+                SetFileAttributesA(items[i].bak_path, FILE_ATTRIBUTE_NORMAL);
+                DeleteFileA(items[i].bak_path);
+                items[i].backed_up = 0;
+            }
+            if (items[i].had_readonly)
+                SetFileAttributesA(items[i].dst_path, attr);
+            if (move_err == ERROR_ACCESS_DENIED)
+                set_err(err, err_size, "Permission denied replacing %s (%lu). Check folder permissions or Controlled Folder Access.", items[i].rel_path, move_err);
+            else if (move_err == ERROR_SHARING_VIOLATION)
+                set_err(err, err_size, "Could not replace %s (%lu): file in use. Check Task Manager (Details) or antivirus scan.", items[i].rel_path, move_err);
+            else
+                set_err(err, err_size, "Could not replace %s (%lu).", items[i].rel_path, move_err);
+            goto rollback;
+        }
+
+        items[i].installed = 1;
+    }
+
+    /* Phase 4: Full success - delete all .upd.bak backups. */
+    for (j = 0; j < count; j++)
+    {
+        if (items[j].backed_up)
+        {
+            SetFileAttributesA(items[j].bak_path, FILE_ATTRIBUTE_NORMAL);
+            DeleteFileA(items[j].bak_path);
+        }
+    }
+    free(items);
     return 1;
+
+rollback:
+    for (j = i - 1; j >= 0; j--)
+    {
+        if (!items[j].installed)
+            continue;
+        if (items[j].existed && items[j].backed_up)
+        {
+            DWORD rerr = ERROR_SUCCESS;
+            SetFileAttributesA(items[j].dst_path, FILE_ATTRIBUTE_NORMAL);
+            if (move_file_with_retry(items[j].bak_path, items[j].dst_path, &rerr) && items[j].had_readonly)
+            {
+                DWORD cur = GetFileAttributesA(items[j].dst_path);
+                if (cur != INVALID_FILE_ATTRIBUTES)
+                    SetFileAttributesA(items[j].dst_path, cur | FILE_ATTRIBUTE_READONLY);
+            }
+        }
+        else if (!items[j].existed)
+        {
+            SetFileAttributesA(items[j].dst_path, FILE_ATTRIBUTE_NORMAL);
+            DeleteFileA(items[j].dst_path);
+        }
+    }
+    free(items);
+    return 0;
 }
 
 int KPX_ApplyUpdateZip (const kpx_manifest_t *m, const char *install_dir, const char *current_launcher_exe,
                         kpx_progress_fn cb, void *ctx, char *err, int err_size)
 {
     char tmp_base[MAX_PATH], work_dir[MAX_PATH], zip_path[MAX_PATH], stage_dir[MAX_PATH];
-    char payload_root[MAX_PATH], probe_exe[MAX_PATH], probe_dll[MAX_PATH], game_exe[MAX_PATH], ded_exe[MAX_PATH];
+    char payload_root[MAX_PATH], probe_exe[MAX_PATH], probe_dll[MAX_PATH];
     char sha_got[65];
     const char *launcher_base = NULL;
     int ok = 0;
@@ -1089,37 +1366,8 @@ int KPX_ApplyUpdateZip (const kpx_manifest_t *m, const char *install_dir, const 
         return 0;
     }
 
-    _snprintf(game_exe, sizeof(game_exe), "%s\\kingpin_kpx.exe", install_dir);
-    game_exe[sizeof(game_exe) - 1] = 0;
-    {
-        DWORD lock_err = ERROR_SUCCESS;
-        if (!probe_target_write_access(game_exe, &lock_err))
-        {
-            if (lock_err == ERROR_ACCESS_DENIED)
-                set_err(err, err_size, "Cannot write to kingpin_kpx.exe (access denied). Check folder permissions or move KPX out of Program Files / Desktop.");
-            else if (lock_err == ERROR_SHARING_VIOLATION)
-                set_err(err, err_size, "Please close Kingpin before updating (if no window is visible, end kingpin_kpx.exe in Task Manager Details).");
-            else
-                set_err(err, err_size, "Cannot access kingpin_kpx.exe (%lu).", lock_err);
-            return 0;
-        }
-    }
-
-    _snprintf(ded_exe, sizeof(ded_exe), "%s\\kpded2_kpx.exe", install_dir);
-    ded_exe[sizeof(ded_exe) - 1] = 0;
-    {
-        DWORD lock_err = ERROR_SUCCESS;
-        if (!probe_target_write_access(ded_exe, &lock_err))
-        {
-            if (lock_err == ERROR_ACCESS_DENIED)
-                set_err(err, err_size, "Cannot write to kpded2_kpx.exe (access denied). Check folder permissions or Controlled Folder Access.");
-            else if (lock_err == ERROR_SHARING_VIOLATION)
-                set_err(err, err_size, "Please close the running dedicated server before updating.");
-            else
-                set_err(err, err_size, "Cannot access kpded2_kpx.exe (%lu).", lock_err);
-            return 0;
-        }
-    }
+    if (!probe_update_targets_unlocked(install_dir, err, err_size))
+        return 0;
 
     if (!GetTempPathA(sizeof(tmp_base), tmp_base))
     {

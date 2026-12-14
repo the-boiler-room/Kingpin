@@ -1181,6 +1181,7 @@ static int		sv_demo_cap = 0;
 static int		sv_demo_count = 0;
 static int		sv_demo_pos = 0;
 static int		sv_demo_first_frame = -1;
+static qboolean	sv_demo_is_kpx = false;
 qboolean		sv_demo_eof = false;
 int				sv_demo_step = 0;
 qboolean		cl_demo_seeking = false;
@@ -1194,6 +1195,7 @@ void SV_DemoFreeIndex (void)
 	sv_demo_count = 0;
 	sv_demo_pos = 0;
 	sv_demo_first_frame = -1;
+	sv_demo_is_kpx = false;
 	sv_demo_eof = false;
 	sv_demo_step = 0;
 	cl_demo_seeking = false;
@@ -1252,8 +1254,8 @@ void SV_DemoSeekPackets (int delta_packets, qboolean restart)
 	extern void CL_FreeFlameChains (void);
 	extern void CL_ParseServerMessage (void);
 	extern sizebuf_t net_message;
+	static byte msgbuf[KPX_MAX_MSGLEN];
 	int target;
-	byte msgbuf[MAX_MSGLEN];
 	int msglen, r;
 
 	if (sv.state != ss_demo || !sv.demofile || sv_demo_first_frame < 0 || !sv_demo_offsets)
@@ -1293,19 +1295,24 @@ void SV_DemoSeekPackets (int delta_packets, qboolean restart)
 			sv_demo_pos++;
 			continue;
 		}
-		if (msglen > MAX_MSGLEN)
+		if (msglen < 0 || msglen > KPX_MAX_MSGLEN)
 			break;
 		r = (int)fread (msgbuf, msglen, 1, sv.demofile);
 		if (r != 1)
 			break;
 		SV_DemoRecordOffset (sv_demo_pos, ofs);
 		sv_demo_pos++;
-		if (msgbuf[0] != 1 /* svc_serverdata: avoid reloading level mid-seek */)
+		if (msgbuf[0] != svc_serverdata /* avoid reloading level mid-seek */)
 		{
-			SZ_Clear (&net_message);
-			SZ_Write (&net_message, msgbuf, msglen);
-			MSG_BeginReading (&net_message);
+			sizebuf_t saved_msg = net_message;
+			net_message.allowoverflow = false;
+			net_message.overflowed = false;
+			net_message.data = msgbuf;
+			net_message.maxsize = KPX_MAX_MSGLEN;
+			net_message.cursize = msglen;
+			net_message.readcount = 0;
 			CL_ParseServerMessage ();
+			net_message = saved_msg;
 		}
 	}
 	cl_demo_seeking = false;
@@ -1358,10 +1365,10 @@ SV_SendClientMessages
 */
 void SV_SendClientMessages (void)
 {
+	static byte	msgbuf[KPX_MAX_MSGLEN];
 	int			i;
 	client_t	*c;
 	int			msglen;
-	byte		msgbuf[MAX_MSGLEN];
 	int			r;
 
 	msglen = 0;
@@ -1403,11 +1410,17 @@ void SV_SendClientMessages (void)
 						break;
 					continue;
 				}
-				if (msglen > MAX_MSGLEN)
-					Com_Error (ERR_DROP, "SV_SendClientMessages: msglen > MAX_MSGLEN");
+				if (msglen < 0 || msglen > KPX_MAX_MSGLEN)
+					Com_Error (ERR_DROP, "SV_SendClientMessages: msglen %i > KPX_MAX_MSGLEN", msglen);
 				r = (int)fread (msgbuf, msglen, 1, sv.demofile);
 				if (r != 1)
 					msglen = -1;
+				else if (msglen >= 5 && msgbuf[0] == svc_serverdata)
+				{
+					int demo_proto;
+					memcpy (&demo_proto, msgbuf + 1, sizeof(demo_proto));
+					sv_demo_is_kpx = (LittleLong (demo_proto) == PROTOCOL_KPX) ? true : false;
+				}
 				break;
 			}
 
@@ -1447,7 +1460,23 @@ void SV_SendClientMessages (void)
 			|| sv.state == ss_demo 
 			|| sv.state == ss_pic
 			)
+		{
+			if (sv.state == ss_demo)
+			{
+				if (sv_demo_is_kpx || msglen > MAX_MSGLEN)
+				{
+					if (!c->kpx_capable)
+						Com_Error (ERR_DROP, "Protocol %i demo requires Full KPX (set kp_extlimits_game 1 or choose Full KPX in the KPX launcher)", PROTOCOL_KPX);
+					if (!c->netchan.kpx_frag_enabled || c->netchan.kpx_max_msglen < KPX_MAX_MSGLEN)
+						Netchan_EnableKPX (&c->netchan, KPX_MAX_MSGLEN);
+				}
+				else if (c->netchan.kpx_frag_enabled)
+				{
+					Netchan_FreeKPX (&c->netchan);
+				}
+			}
 			Netchan_Transmit (&c->netchan, msglen, msgbuf);
+		}
 		else if (c->state == cs_spawned)
 		{
 			// don't overrun bandwidth

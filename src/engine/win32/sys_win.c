@@ -658,23 +658,36 @@ unloadable side-by-side DLL falls back cleanly to the normal search.
 static HINSTANCE Sys_LoadModKPXGameDLL (char *name, int namesize)
 {
 	const char	*g = Cvar_VariableString ("game");
-	const char	*gdir;
+	const char	*dirs[2];
+	int			i;
 	HINSTANCE	lib;
 
 	if (!g || !g[0] || !Q_stricmp ((char *)g, BASEDIRNAME) || !Sys_KPXGameDLLWanted ())
 		return NULL;
-	gdir = FS_Gamedir ();
-	if (!gdir || !gdir[0] || strlen (gdir) + strlen ("/gamex86_kpx.dll") + 1 >= (size_t)namesize)
-		return NULL;
-	Com_sprintf (name, namesize, "%s/gamex86_kpx.dll", gdir);
-	if (GetFileAttributesA (name) == INVALID_FILE_ATTRIBUTES)
-		return NULL;
-	lib = LoadLibrary (name);
-	if (lib)
-		Com_DPrintf ("LoadLibrary (%s)\n", name);
-	else
+	dirs[0] = FS_Gamedir ();
+	dirs[1] = FS_ReadGamedir ();
+	for (i = 0; i < 2; i++)
+	{
+		const char *gdir = dirs[i];
+		if (!gdir || !gdir[0])
+			continue;
+		if (i == 1 && dirs[0] && !Q_stricmp ((char *)dirs[0], (char *)gdir))
+			continue;
+		if (strlen (gdir) + strlen ("/gamex86_kpx.dll") + 1 >= (size_t)namesize)
+			continue;
+		Com_sprintf (name, namesize, "%s/gamex86_kpx.dll", gdir);
+		if (GetFileAttributesA (name) == INVALID_FILE_ATTRIBUTES)
+			continue;
+		lib = LoadLibrary (name);
+		if (lib)
+		{
+			Com_DPrintf ("LoadLibrary (%s)\n", name);
+			return lib;
+		}
 		Com_Printf ("WARNING: could not load %s (error %lu); using the mod's gamex86.dll\n", name, (unsigned long)GetLastError ());
-	return lib;
+		return NULL;
+	}
+	return NULL;
 }
 
 /*
@@ -889,16 +902,27 @@ void ParseCommandLine (LPSTR lpCmdLine)
 
 	while (*lpCmdLine && (argc < MAX_NUM_ARGVS))
 	{
-		while (*lpCmdLine && ((*lpCmdLine <= 32) || (*lpCmdLine > 126)))
+		while (*lpCmdLine && (((unsigned char)*lpCmdLine <= 32) || ((unsigned char)*lpCmdLine > 126)))
 			lpCmdLine++;
 
 		if (*lpCmdLine)
 		{
+			qboolean in_quotes = false;
 			argv[argc] = lpCmdLine;
 			argc++;
 
-			while (*lpCmdLine && ((*lpCmdLine > 32) && (*lpCmdLine <= 126)))
+			while (*lpCmdLine)
+			{
+				if (*lpCmdLine == '"')
+				{
+					in_quotes = !in_quotes;
+					lpCmdLine++;
+					continue;
+				}
+				if (!in_quotes && (((unsigned char)*lpCmdLine <= 32) || ((unsigned char)*lpCmdLine > 126)))
+					break;
 				lpCmdLine++;
+			}
 
 			if (*lpCmdLine)
 			{
@@ -1065,6 +1089,7 @@ int WINAPI WinMain (HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLin
 				skipintro = 1;
 	}
 
+#ifndef KP_NO_CDCHECK
 	if (!skipintro)
 	{
 		FILE	*fp;
@@ -1083,14 +1108,20 @@ int WINAPI WinMain (HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLin
 			else
 			{
 				fp = fopen ("kingpin.ini", "w");
-				fprintf (fp, "skipintro=1");
-				fclose (fp);
+				if (fp)
+				{
+					fprintf (fp, "skipintro=1");
+					fclose (fp);
+				}
 			}
 		}
 	}
 
 	if (!skipintro)
 		Sys_LaunchIntro ("kpintro.exe");
+#else
+	(void)skipintro;
+#endif
 
 	Qcommon_Init (argc, argv);
 #ifdef KP_TIMEDEMO_UNCAPPED

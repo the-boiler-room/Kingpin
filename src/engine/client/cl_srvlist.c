@@ -702,9 +702,9 @@ int SRVL_FormatList (char *out, int outsize, const srvl_entry_t *e, int n, const
 {
 	int		p = 0, i;
 
-	p = AppendStr (out, outsize, p, "// servers.txt: the live server list from ");
+	p = AppendStr (out, outsize, p, "// kpx_servers.txt: the live server list from ");
 	p = AppendStr (out, outsize, p, source);
-	p = AppendStr (out, outsize, p, ", written by the game at each refresh.\n// GameSpy query ports, one host:port per line. Used when the master server cannot be reached.\n// The previous copy is kept as servers.txt.bak.\n");
+	p = AppendStr (out, outsize, p, ", written by KPX at each refresh.\n// GameSpy query ports, one host:port per line. Used when the master server cannot be reached.\n// The previous copy is kept as kpx_servers.txt.bak.\n");
 	for (i = 0; i < n; i++)
 	{
 		p = AppendStr (out, outsize, p, e[i].text);

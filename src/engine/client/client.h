@@ -556,6 +556,14 @@ extern cl_soundload_t	cl_soundload;
 extern int				cl_log_reconnect;	// cl_main.c: a map change's reconnect is under way (its events are debug)
 extern char				cl_startup_gamedir[MAX_QPATH];
 extern qboolean			cl_remote_gamedir_changed;
+void Key_LoadConHistory (void);
+void CL_SaveStartupCvars (void);
+void CL_RestoreStartupCvars (qboolean discard);
+qboolean CL_HasStartupCvars (void);
+void CL_MarkStuffedQueued (void);
+void CL_ExecuteCbuf (void);
+void CL_MarkServerExtended (void);
+void CL_Vote_ObserveServerInfo (const char *info);
 
 void CL_Quit_f (void);
 

@@ -768,8 +768,11 @@ void	FS_SetGamedir (char *dir);
 void	FS_AddPackDirs (void);
 qboolean	FS_ModDirSafe (const char *dir);
 const char	*FS_Basedir (void);
+const char	*FS_WriteBasedir (void);
 void	FS_SetServerModStack (const char *stack_list);
 char	*FS_Gamedir (void);
+const char	*FS_ReadGamedir (void);
+extern qboolean fs_exec_autoexec_as_stufftext;
 int		FS_FileGamedir (char *filename);	// game directory rank of the file, -1 if absent
 qboolean	FS_HasFiles (char *dir, char *ext);	// a file DIR*EXT exists in some game directory (loose or .pak)
 char	*FS_NextPath (char *prevpath);

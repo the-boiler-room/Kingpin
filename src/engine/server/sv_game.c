@@ -218,7 +218,7 @@ static void SV_DecodeArmorStat (int raw, const char *light_tag, const char *heav
  * upgrades Format 1 into KPX Format 2 ("<killer> had + <hp>  HH <v>  HB <v>  HL <v>\n").
  * KPX main/mmod already emit Format 2 when killer has armor, so they are untouched.
  */
-static void SV_EnrichKillerArmorMsg (edict_t *victim, int level, char *msg, size_t msg_size)
+static void SV_EnrichKillerArmorMsg (client_t *cl, edict_t *victim, int level, char *msg, size_t msg_size)
 {
 	cvar_t		*ka;
 	const char	*scan, *had = NULL, *p;
@@ -232,7 +232,7 @@ static void SV_EnrichKillerArmorMsg (edict_t *victim, int level, char *msg, size
 	char		out[256];
 	size_t		pos;
 
-	if (!victim || !msg || !msg[0] || !ge || !ge->edicts || !maxclients)
+	if (!cl || !cl->kpx_opts_proto || !victim || !msg || !msg[0] || !ge || !ge->edicts || !maxclients)
 		return;
 	if ((level & 3) != PRINT_MEDIUM)
 		return;
@@ -385,8 +385,10 @@ void PF_cprintf (edict_t *ent, int level, char *fmt, ...)
 
 	if (ent)
 	{
-		SV_EnrichKillerArmorMsg (ent, level, msg, sizeof(msg));
-		SV_ClientPrintf (svs.clients+(n-1), level, "%s", msg);
+		client_t	*cl = svs.clients + (n - 1);
+		if (cl->kpx_opts_proto)
+			SV_EnrichKillerArmorMsg (cl, ent, level, msg, sizeof(msg));
+		SV_ClientPrintf (cl, level, "%s", msg);
 	}
 	else
 		Com_PrintText (LA_SERVER, Com_PrintLevel (msg), 0, msg);

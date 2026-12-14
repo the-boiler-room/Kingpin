@@ -33,6 +33,7 @@ typedef struct
 {
 	/* Protocol / server capability */
 	qboolean		server_kpx;
+	qboolean		server_legacy_vote;
 	qboolean		server_allow_vote;
 	qboolean		server_allow_vote_server;
 
@@ -105,6 +106,59 @@ static vote_server_entry_t	vote_servers[KP_VOTE_MAX_SERVERS];
 static int					vote_server_count = 0;
 static int					vote_server_last_refresh_ms = -60000;
 static int					vote_server_refresh_until_ms = 0;
+static char					vote_status_server[MAX_OSPATH];
+static qboolean				vote_status_legacy = false;
+
+static qboolean VoteStrContainsCI (const char *hay, const char *needle)
+{
+	size_t nlen;
+	if (!hay || !needle || !needle[0])
+		return false;
+	nlen = strlen (needle);
+	for (; *hay; hay++)
+	{
+		if (Q_strncasecmp ((char *)hay, (char *)needle, (int)nlen) == 0)
+			return true;
+	}
+	return false;
+}
+
+static qboolean VoteGametypeSupportsLegacyVote (const char *gt)
+{
+	if (!gt || !gt[0])
+		return false;
+	return (VoteStrContainsCI (gt, "monkey")
+		|| VoteStrContainsCI (gt, "compbot")
+		|| VoteStrContainsCI (gt, "crash")
+		|| VoteStrContainsCI (gt, "botmatch")
+		|| VoteStrContainsCI (gt, "bagman")) ? true : false;
+}
+
+static qboolean CL_Vote_IsSingleplayer (void)
+{
+	if (cl.attractloop)
+		return true;
+	if (Com_ServerState () && (Cvar_VariableValue ("maxclients") <= 1.0f || (int)Cvar_VariableValue ("deathmatch") == 0))
+		return true;
+	return false;
+}
+
+void CL_Vote_ObserveServerInfo (const char *info)
+{
+	const char *gt, *mod;
+
+	if (!info || !cls.servername[0])
+		return;
+	gt = Info_ValueForKey ((char *)info, "gametype");
+	mod = Info_ValueForKey ((char *)info, "game");
+	if (!mod || !mod[0])
+		mod = Info_ValueForKey ((char *)info, "mod");
+	strncpy (vote_status_server, cls.servername, sizeof(vote_status_server) - 1);
+	vote_status_server[sizeof(vote_status_server) - 1] = 0;
+	vote_status_legacy = (VoteGametypeSupportsLegacyVote (gt) || VoteGametypeSupportsLegacyVote (mod)) ? true : false;
+	if (vote_status_legacy)
+		cl_vote.server_legacy_vote = true;
+}
 
 static void VoteCopyStr (char *dst, const char *src, size_t dst_size)
 {
@@ -242,6 +296,37 @@ static qboolean CL_Vote_IsCurrentServer (const netadr_t *adr)
 	if (!adr || cls.state < ca_connected)
 		return false;
 	return NET_CompareAdr (*adr, cls.netchan.remote_address);
+}
+
+static qboolean CL_Vote_ServerSupportsLegacyVote (void)
+{
+	int i;
+
+	if (cl_vote.server_kpx)
+		return false;
+	if (cl_vote.server_legacy_vote || cl_vote.legacy_vote)
+		return true;
+	if (vote_status_legacy && cls.servername[0] && !Q_stricmp (cls.servername, vote_status_server))
+		return true;
+	if (!Com_ServerState () && cl.gamedir[0])
+	{
+		if (!Q_stricmp (cl.gamedir, "mmod")
+			|| !Q_stricmp (cl.gamedir, "monkey")
+			|| !Q_stricmp (cl.gamedir, "crash")
+			|| !Q_stricmp (cl.gamedir, "compbots")
+			|| !Q_stricmp (cl.gamedir, "bm"))
+			return true;
+	}
+	for (i = 0; i < vote_server_count; i++)
+	{
+		if (CL_Vote_IsCurrentServer (&vote_servers[i].adr))
+		{
+			if (VoteGametypeSupportsLegacyVote (vote_servers[i].info.gametype))
+				return true;
+			break;
+		}
+	}
+	return false;
 }
 
 static void CL_Vote_RebuildFilteredServers (qboolean preserve_sel)
@@ -644,8 +729,10 @@ static void CL_Vote_CallMap (const char *bsp)
 		return;
 	if (cl_vote.server_kpx)
 		CL_Vote_SendStringCmd (va ("\x7fp vcall map %s", bsp));
-	else
+	else if (CL_Vote_ServerSupportsLegacyVote ())
 		Cbuf_AddText (va ("cmd changemap %s\n", bsp));
+	else
+		Com_Printf ("Map voting is not supported on this server.\n");
 	CL_Vote_CloseMenu ();
 }
 
@@ -687,7 +774,7 @@ static void CL_Vote_CallRestart (void)
 {
 	if (cl_vote.server_kpx)
 		CL_Vote_SendStringCmd ("\x7fp vcall restart");
-	else if (cl.configstrings[CS_MODELS + 1][0])
+	else if (CL_Vote_ServerSupportsLegacyVote () && cl.configstrings[CS_MODELS + 1][0])
 	{
 		/* Legacy fallback: changemap to current map */
 		char mapname[MAX_QPATH];
@@ -699,6 +786,10 @@ static void CL_Vote_CallRestart (void)
 		if (len > 4 && Q_stricmp (mapname + len - 4, ".bsp") == 0)
 			mapname[len - 4] = 0;
 		Cbuf_AddText (va ("cmd changemap %s\n", mapname));
+	}
+	else
+	{
+		Com_Printf ("Map restart voting is not supported on this server.\n");
 	}
 	CL_Vote_CloseMenu ();
 }
@@ -725,6 +816,12 @@ static int CL_Vote_GetBotMode (void)
 
 static void CL_Vote_CallBotMode (int mode_wire)
 {
+	if (!cl_vote.server_kpx && !CL_Vote_ServerSupportsLegacyVote ())
+	{
+		Com_Printf ("Bot mode voting is not supported on this server.\n");
+		CL_Vote_CloseMenu ();
+		return;
+	}
 	if (mode_wire == 1)
 		Cbuf_AddText ("cmd vote nobots\n");
 	else if (mode_wire == 2)
@@ -918,10 +1015,11 @@ void CL_Vote_OpenMenu (void)
 	else if ((!cl_vote.maps_ready || cl_vote.maps_from_fallback
 		|| cl_vote.legacy_ml_mode != CL_Vote_DetectClientMode ()) && !cl_vote.maps_requested)
 	{
-		/* Query MonkeyMod / CompBots servers for their authoritative gamemode map list first */
+		/* Only query MonkeyMod / CompBots / Crash servers for "maplist"; never send unknown
+		 * commands on vanilla 1.21 / non-vote servers where they would leak into public chat. */
 		cl_vote.maps_ready = false;
 		cl_vote.maps_from_fallback = false;
-		if (!Com_ServerState () || (int)Cvar_VariableValue ("deathmatch") != 0)
+		if (CL_Vote_ServerSupportsLegacyVote ())
 		{
 			cl_vote.maps_requested = true;
 			cl_vote.legacy_ml_state = 1;
@@ -1333,6 +1431,8 @@ qboolean CL_Vote_KeyEvent (int key, qboolean down)
 
 		if (key == K_F4)
 		{
+			if (CL_Vote_IsSingleplayer ())
+				return false;
 			CL_Vote_OpenMenu ();
 			return true;
 		}
@@ -1819,6 +1919,7 @@ qboolean CL_Vote_ObservePrint (int print_level, const char *msg)
 			is_caller = KP_Vote_IsLegacyCaller (msg, cl.clientinfo[cl.playernum].name) ? true : false;
 
 		cl_vote.legacy_vote = true;
+		cl_vote.server_legacy_vote = true;
 		cl_vote.status = KP_VSTAT_ACTIVE;
 		cl_vote.yes_count = 1;
 		cl_vote.no_count = 0;

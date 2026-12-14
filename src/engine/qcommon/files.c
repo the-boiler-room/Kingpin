@@ -21,6 +21,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #define KPLOG_AREA	LA_FS		// this file's prints are in this log area (qcommon.h, kplog.h)
 #include "qcommon.h"
 #include "cl_votecore.h"
+#ifdef _WIN32
+#include <stdlib.h>
+#endif
 
 /* data defined in this file */
 
@@ -67,9 +70,13 @@ typedef struct pack_s
 } pack_t;
 
 char	fs_gamedir[MAX_OSPATH];
+static char	fs_read_gamedir[MAX_OSPATH];
+static char	fs_writedir_norm[MAX_OSPATH];
 cvar_t	*fs_basedir;
 cvar_t	*fs_cddir;
 cvar_t	*fs_gamedirvar;
+static cvar_t	*fs_writedir;
+qboolean	fs_exec_autoexec_as_stufftext = false;
 
 typedef struct filelink_s
 {
@@ -136,14 +143,20 @@ Creates any directories needed to store the given filename
 void	FS_CreatePath (char *path)
 {
 	char	*ofs;
-	
+
+	if (!path || !path[0])
+		return;
+
 	for (ofs = path+1 ; *ofs ; ofs++)
 	{
-		if (*ofs == '/')
-		{	// create the directory
+		if (*ofs == '/' || *ofs == '\\')
+		{	// create the directory (skip drive roots like "C:/" and duplicate slashes)
+			char saved = *ofs;
+			if (ofs[-1] == ':' || ofs[-1] == '/' || ofs[-1] == '\\')
+				continue;
 			*ofs = 0;
 			Sys_Mkdir (path);
-			*ofs = '/';
+			*ofs = saved;
 		}
 	}
 }
@@ -534,7 +547,60 @@ static void FS_ApplyPendingPak (const char *pakfile)
 		Com_Printf ("%s is now in use (downloaded earlier)\n", pakfile);
 }
 
-void FS_AddGameDirectory (char *dir)
+static void FS_NormalizePath (const char *in, char *out, int out_size)
+{
+	int	i, len;
+
+	if (!out || out_size <= 0)
+		return;
+	if (!in)
+	{
+		out[0] = 0;
+		return;
+	}
+
+	while (*in == ' ' || *in == '\t')
+		in++;
+
+	len = 0;
+	for (i = 0; in[i] && len + 1 < out_size; i++)
+		out[len++] = (in[i] == '\\') ? '/' : in[i];
+	out[len] = 0;
+
+	while (len > 0 && (out[len - 1] == ' ' || out[len - 1] == '\t' || out[len - 1] == '/'))
+	{
+		if (len == 1 && out[0] == '/')
+			break;
+		out[--len] = 0;
+	}
+}
+
+static qboolean FS_PathsEqual (const char *a, const char *b)
+{
+	char	na[MAX_OSPATH], nb[MAX_OSPATH];
+
+	FS_NormalizePath (a, na, sizeof(na));
+	FS_NormalizePath (b, nb, sizeof(nb));
+	if (!Q_stricmp (na, nb))
+		return true;
+
+#ifdef _WIN32
+	{
+		char	fa[512], fb[512], nfa[512], nfb[512];
+		if (_fullpath (fa, na[0] ? na : ".", sizeof(fa)) &&
+			_fullpath (fb, nb[0] ? nb : ".", sizeof(fb)))
+		{
+			FS_NormalizePath (fa, nfa, sizeof(nfa));
+			FS_NormalizePath (fb, nfb, sizeof(nfb));
+			if (!Q_stricmp (nfa, nfb))
+				return true;
+		}
+	}
+#endif
+	return false;
+}
+
+static void FS_AddGameDirectoryInternal (char *dir, qboolean bump_rank)
 {
 	int				i;
 	searchpath_t	*search;
@@ -547,7 +613,8 @@ void FS_AddGameDirectory (char *dir)
 	//
 	// add the directory to the search path
 	//
-	fs_gamedir_rank++;
+	if (bump_rank)
+		fs_gamedir_rank++;
 	search = Z_Malloc (sizeof(searchpath_t));
 	strcpy (search->filename, dir);
 	search->gamedir_rank = fs_gamedir_rank;
@@ -570,8 +637,30 @@ void FS_AddGameDirectory (char *dir)
 		search->next = fs_searchpaths;
 		fs_searchpaths = search;		
 	}
+}
 
+void FS_AddGameDirectory (char *dir)
+{
+	FS_AddGameDirectoryInternal (dir, true);
+}
 
+static void FS_AddBaseAndWriteGameDir (const char *subdir)
+{
+	char	read_path[MAX_OSPATH];
+
+	FS_CheckPathLength ("basedir", fs_basedir->string, 1 + (int)strlen (subdir));
+	Com_sprintf (read_path, sizeof(read_path), "%s/%s", fs_basedir->string, subdir);
+	FS_AddGameDirectoryInternal (read_path, true);
+	Com_sprintf (fs_read_gamedir, sizeof(fs_read_gamedir), "%s", read_path);
+
+	if (fs_writedir_norm[0])
+	{
+		char	write_path[MAX_OSPATH];
+
+		FS_CheckPathLength ("kp_writedir", fs_writedir_norm, 1 + (int)strlen (subdir));
+		Com_sprintf (write_path, sizeof(write_path), "%s/%s", fs_writedir_norm, subdir);
+		FS_AddGameDirectoryInternal (write_path, false);
+	}
 }
 
 /*
@@ -680,6 +769,11 @@ char *FS_Gamedir (void)
 	return fs_gamedir;
 }
 
+const char *FS_ReadGamedir (void)
+{
+	return fs_read_gamedir[0] ? fs_read_gamedir : fs_gamedir;
+}
+
 /*
 =============
 FS_ExecAutoexec
@@ -687,17 +781,32 @@ FS_ExecAutoexec
 */
 void FS_ExecAutoexec (void)
 {
-	char *dir;
-	char name [MAX_QPATH];
+	char		name[MAX_OSPATH + 32];
+	const char	*wdir = FS_Gamedir ();
+	const char	*rdir = FS_ReadGamedir ();
+	qboolean	found = false;
 
-	dir = Cvar_VariableString("gamedir");
-	if (*dir)
-		Com_sprintf(name, sizeof(name), "%s/%s/autoexec.cfg", fs_basedir->string, dir); 
-	else
-		Com_sprintf(name, sizeof(name), "%s/%s/autoexec.cfg", fs_basedir->string, BASEDIRNAME); 
-	if (Sys_FindFirst(name, 0, SFF_SUBDIR | SFF_HIDDEN | SFF_SYSTEM))
-		Cbuf_AddText ("exec autoexec.cfg\n");
-	Sys_FindClose();
+	if (wdir && wdir[0])
+	{
+		Com_sprintf (name, sizeof(name), "%s/autoexec.cfg", wdir);
+		if (Sys_FindFirst (name, 0, SFF_SUBDIR | SFF_HIDDEN | SFF_SYSTEM))
+			found = true;
+		Sys_FindClose ();
+	}
+	if (!found && rdir && rdir[0] && (!wdir || Q_stricmp ((char *)wdir, (char *)rdir) != 0))
+	{
+		Com_sprintf (name, sizeof(name), "%s/autoexec.cfg", rdir);
+		if (Sys_FindFirst (name, 0, SFF_SUBDIR | SFF_HIDDEN | SFF_SYSTEM))
+			found = true;
+		Sys_FindClose ();
+	}
+	if (found)
+	{
+		if (fs_exec_autoexec_as_stufftext)
+			Cbuf_AddStuffText ("exec autoexec.cfg\n");
+		else
+			Cbuf_AddText ("exec autoexec.cfg\n");
+	}
 }
 
 
@@ -752,18 +861,26 @@ void FS_SetGamedir (char *dir)
 	if (!strcmp(dir,BASEDIRNAME) || (*dir == 0))
 	{
 		FS_CheckPathLength ("basedir", fs_basedir->string, 1 + (int)strlen (BASEDIRNAME));
-		Com_sprintf (fs_gamedir, sizeof(fs_gamedir), "%s/%s", fs_basedir->string, BASEDIRNAME);
+		Com_sprintf (fs_read_gamedir, sizeof(fs_read_gamedir), "%s/%s", fs_basedir->string, BASEDIRNAME);
+		if (fs_writedir_norm[0])
+		{
+			FS_CheckPathLength ("kp_writedir", fs_writedir_norm, 1 + (int)strlen (BASEDIRNAME));
+			Com_sprintf (fs_gamedir, sizeof(fs_gamedir), "%s/%s", fs_writedir_norm, BASEDIRNAME);
+		}
+		else
+		{
+			Com_sprintf (fs_gamedir, sizeof(fs_gamedir), "%s", fs_read_gamedir);
+		}
 		Cvar_FullSet ("gamedir", "", CVAR_SERVERINFO|CVAR_NOSET);
 		Cvar_FullSet ("game", "", CVAR_LATCH|CVAR_SERVERINFO);
 	}
 	else
 	{
 		FS_CheckPathLength ("basedir", fs_basedir->string, 1 + (int)strlen (dir));
-		Com_sprintf (fs_gamedir, sizeof(fs_gamedir), "%s/%s", fs_basedir->string, dir);
 		Cvar_FullSet ("gamedir", dir, CVAR_SERVERINFO|CVAR_NOSET);
 		if (fs_cddir->string[0])
 			FS_AddGameDirectory (va("%s/%s", fs_cddir->string, dir) );
-		FS_AddGameDirectory (va("%s/%s", fs_basedir->string, dir) );
+		FS_AddBaseAndWriteGameDir (dir);
 	}
 	if (fs_server_modstack_active)
 		FS_MountPackList (fs_server_modstack);
@@ -779,6 +896,13 @@ static qboolean FS_PackDirSafe (const char *dir)
 const char *FS_Basedir (void)
 {
 	return (fs_basedir && fs_basedir->string[0]) ? fs_basedir->string : ".";
+}
+
+const char *FS_WriteBasedir (void)
+{
+	if (fs_writedir_norm[0])
+		return fs_writedir_norm;
+	return FS_Basedir ();
 }
 
 qboolean FS_ModDirSafe (const char *dir)
@@ -817,6 +941,7 @@ qboolean FS_ModDirSafe (const char *dir)
 static void FS_MountPackList (const char *pack_str)
 {
 	char		saved_gamedir[MAX_OSPATH];
+	char		saved_read_gamedir[MAX_OSPATH];
 	char		list[512];
 	char		mounted[32][64];
 	int			nmounted = 0;
@@ -826,6 +951,7 @@ static void FS_MountPackList (const char *pack_str)
 		return;
 
 	Com_sprintf (saved_gamedir, sizeof(saved_gamedir), "%s", fs_gamedir);
+	Com_sprintf (saved_read_gamedir, sizeof(saved_read_gamedir), "%s", fs_read_gamedir);
 	Com_sprintf (list, sizeof(list), "%s", pack_str);
 
 	p = list;
@@ -866,18 +992,20 @@ static void FS_MountPackList (const char *pack_str)
 		{
 			Com_sprintf (mounted[nmounted], sizeof(mounted[0]), "%s", p);
 			nmounted++;
-			FS_AddGameDirectory (va ("%s/%s", fs_basedir->string, p));
+			FS_AddGameDirectoryInternal (va ("%s/%s", fs_basedir->string, p), true);
+			if (fs_writedir_norm[0])
+				FS_AddGameDirectoryInternal (va ("%s/%s", fs_writedir_norm, p), false);
 		}
 		p = semi;
 	}
 
 	Com_sprintf (fs_gamedir, sizeof(fs_gamedir), "%s", saved_gamedir);
+	Com_sprintf (fs_read_gamedir, sizeof(fs_read_gamedir), "%s", saved_read_gamedir);
 }
 
 static void FS_RebuildGameSearchPaths (const char *dir)
 {
 	searchpath_t	*next;
-	const char		*effective = (dir && *dir) ? dir : BASEDIRNAME;
 
 	while (fs_searchpaths != fs_base_searchpaths)
 	{
@@ -894,14 +1022,25 @@ static void FS_RebuildGameSearchPaths (const char *dir)
 
 	fs_gamedir_rank = fs_base_gamedir_rank;
 
-	FS_CheckPathLength ("basedir", fs_basedir->string, 1 + (int)strlen (effective));
-	Com_sprintf (fs_gamedir, sizeof(fs_gamedir), "%s/%s", fs_basedir->string, effective);
-
-	if (dir && *dir && strcmp (dir, BASEDIRNAME))
+	if (!dir || !*dir || !strcmp (dir, BASEDIRNAME))
+	{
+		FS_CheckPathLength ("basedir", fs_basedir->string, 1 + (int)strlen (BASEDIRNAME));
+		Com_sprintf (fs_read_gamedir, sizeof(fs_read_gamedir), "%s/%s", fs_basedir->string, BASEDIRNAME);
+		if (fs_writedir_norm[0])
+		{
+			FS_CheckPathLength ("kp_writedir", fs_writedir_norm, 1 + (int)strlen (BASEDIRNAME));
+			Com_sprintf (fs_gamedir, sizeof(fs_gamedir), "%s/%s", fs_writedir_norm, BASEDIRNAME);
+		}
+		else
+		{
+			Com_sprintf (fs_gamedir, sizeof(fs_gamedir), "%s", fs_read_gamedir);
+		}
+	}
+	else
 	{
 		if (fs_cddir->string[0])
 			FS_AddGameDirectory (va ("%s/%s", fs_cddir->string, dir));
-		FS_AddGameDirectory (va ("%s/%s", fs_basedir->string, dir));
+		FS_AddBaseAndWriteGameDir (dir);
 	}
 
 	if (fs_server_modstack_active)
@@ -1456,6 +1595,25 @@ void FS_InitFilesystem (void)
 	FS_CheckPathLength ("basedir", fs_basedir->string, 5);
 
 	//
+	// kp_writedir <path>
+	// Option 1 separate write directory: keeps all KPX configs, profiles, saves,
+	// logs, screenshots, and downloads outside a read-only or separate Kingpin folder.
+	//
+	fs_writedir_norm[0] = 0;
+	fs_read_gamedir[0] = 0;
+	fs_writedir = Cvar_Get ("kp_writedir", "", CVAR_NOSET);
+	if (fs_writedir && fs_writedir->string[0])
+	{
+		char	norm[MAX_OSPATH];
+		FS_NormalizePath (fs_writedir->string, norm, sizeof(norm));
+		if (norm[0] && !FS_PathsEqual (norm, fs_basedir->string))
+		{
+			FS_CheckPathLength ("kp_writedir", norm, 5);
+			Com_sprintf (fs_writedir_norm, sizeof(fs_writedir_norm), "%s", norm);
+		}
+	}
+
+	//
 	// cddir <path>
 	// Logically concatenates the cddir after the basedir for 
 	// allows the game to run from outside the data tree
@@ -1467,9 +1625,9 @@ void FS_InitFilesystem (void)
 		FS_AddGameDirectory (va("%s/main", fs_cddir->string) );
 
 	//
-	// start up with baseq2 by default
+	// start up with main by default (base read-only dir, plus write overlay if kp_writedir active)
 	//
-	FS_AddGameDirectory (va("%s/main", fs_basedir->string) );
+	FS_AddBaseAndWriteGameDir (BASEDIRNAME);
 
 	// any set gamedirs will be freed up to here
 	fs_base_searchpaths = fs_searchpaths;

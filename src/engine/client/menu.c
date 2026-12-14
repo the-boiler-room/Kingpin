@@ -1111,14 +1111,27 @@ static void CrosshairSizeFunc( void *unused )
 	Cvar_SetValue( "crosshairsize", s_chsize_values[s_options_chsize_box.curvalue] );
 }
 
+static const char * const s_chcolor_values[10] = {
+	"",			/* 0: original */
+	"999",		/* 1: white */
+	"900",		/* 2: red */
+	"090",		/* 3: green */
+	"009",		/* 4: blue */
+	"990",		/* 5: yellow */
+	"909",		/* 6: magenta */
+	"099",		/* 7: cyan */
+	"090-900",	/* 8: health (green -> red) */
+	"999-900",	/* 9: health2 (white -> red) */
+};
+
 static void CrosshairColorFunc( void *unused )
 {
-	if ( s_options_chcolor_box.curvalue == 9 && s_chcolor_custom_buf[0] )
+	if ( s_options_chcolor_box.curvalue == 10 && s_chcolor_custom_buf[0] )
 		Cvar_Set( "crosshaircolor", s_chcolor_custom_buf );
-	else if ( s_options_chcolor_box.curvalue == 8 )
-		Cvar_Set( "crosshaircolor", "health" );
+	else if ( s_options_chcolor_box.curvalue >= 0 && s_options_chcolor_box.curvalue < 10 )
+		Cvar_Set( "crosshaircolor", (char *)s_chcolor_values[s_options_chcolor_box.curvalue] );
 	else
-		Cvar_SetValue( "crosshaircolor", s_options_chcolor_box.curvalue );
+		Cvar_Set( "crosshaircolor", "" );
 }
 
 static void CrosshairNamesFunc( void *unused )
@@ -1244,8 +1257,8 @@ static void ControlsSetMenuItemValues( void )
 	s_options_cdvolume_box.curvalue 		= !Cvar_VariableValue("cd_nocd");
 	s_options_focus_box.curvalue			= Cvar_Get( "s_focus", "1", CVAR_ARCHIVE )->value != 0;
 	s_options_models_box.curvalue			= Cvar_Get( "s_models", "1", CVAR_ARCHIVE )->value != 0;
-	i = (int)Cvar_Get( "s_reverb", "1", CVAR_ARCHIVE )->value;
-	s_options_reverb_box.curvalue			= ( i < 0 || i > 2 ) ? 1 : i;
+	i = (int)Cvar_Get( "s_reverb", "2", CVAR_ARCHIVE )->value;
+	s_options_reverb_box.curvalue			= ( i < 0 || i > 2 ) ? 2 : i;
 	s_options_mixahead_box.curvalue			= M_NearestIndex( s_mixahead_values, sizeof( s_mixahead_values ) / sizeof( s_mixahead_values[0] ),
 		Cvar_Get( "s_mixahead", "0.14", CVAR_ARCHIVE )->value );
 	s_options_sensitivity_slider.curvalue	= ( sensitivity->value ) * 2;
@@ -1264,7 +1277,7 @@ static void ControlsSetMenuItemValues( void )
 	Cvar_SetValue( "cl_run", ClampCvar( 0, 1, cl_run->value ) );
 	s_options_alwaysrun_box.curvalue		= cl_run->value;
 
-	s_options_rawmouse_box.curvalue			= ( Cvar_Get( "in_mouse", "1", CVAR_ARCHIVE )->value == 2 ) ? 1 : 0;
+	s_options_rawmouse_box.curvalue			= ( Cvar_Get( "in_mouse", "1", CVAR_ARCHIVE )->value >= 2 ) ? 1 : 0;
 
 	Cvar_SetValue( "in_joystick", ClampCvar( 0, 1, in_joystick->value ) );
 	s_options_joystick_box.curvalue		= in_joystick->value;
@@ -1285,29 +1298,55 @@ static void ControlsSetMenuItemValues( void )
 	s_options_chsize_box.curvalue = M_NearestIndex( s_chsize_values, sizeof( s_chsize_values ) / sizeof( s_chsize_values[0] ),
 		Cvar_Get( "crosshairsize", "1", CVAR_ARCHIVE )->value );
 	{
-		cvar_t *chcol = Cvar_Get( "crosshaircolor", "0", CVAR_ARCHIVE );
+		cvar_t *chcol = Cvar_Get( "crosshaircolor", "", CVAR_ARCHIVE );
 		const char *s = chcol->string;
-		qboolean is_custom = ( strchr( s, ' ' ) != NULL )
-			|| ( strlen( s ) == 3 && s[0] >= '0' && s[0] <= '9' && s[1] >= '0' && s[1] <= '9' && s[2] >= '0' && s[2] <= '9' );
-		if ( is_custom )
+		int idx = -1;
+
+		if ( !s[0] || !strcmp( s, "0" ) )
+			idx = 0;
+		else if ( !Q_stricmp( (char *)s, "health" ) || !strcmp( s, "8" ) || !strcmp( s, "090-900" ) )
+			idx = 8;
+		else if ( !strcmp( s, "999-900" ) )
+			idx = 9;
+		else if ( !strcmp( s, "1" ) )
+			idx = 1;	/* legacy white */
+		else if ( !strcmp( s, "2" ) )
+			idx = 3;	/* legacy green */
+		else if ( !strcmp( s, "3" ) )
+			idx = 4;	/* legacy blue */
+		else if ( !strcmp( s, "4" ) )
+			idx = 5;	/* legacy yellow */
+		else if ( !strcmp( s, "5" ) )
+			idx = 6;	/* legacy magenta */
+		else if ( !strcmp( s, "6" ) )
+			idx = 7;	/* legacy cyan */
+		else if ( !strcmp( s, "7" ) )
+			idx = 2;	/* legacy red */
+		else
 		{
-			Com_sprintf( s_chcolor_custom_buf, sizeof( s_chcolor_custom_buf ), "%s", s );
-			s_options_chcolor_box.curvalue = 9;
+			for ( i = 1; i < 10; i++ )
+			{
+				if ( !strcmp( s, s_chcolor_values[i] ) )
+				{
+					idx = i;
+					break;
+				}
+			}
 		}
-		else if ( !Q_stricmp( s, "health" ) )
+
+		if ( idx >= 0 )
 		{
 			s_chcolor_custom_buf[0] = 0;
-			s_options_chcolor_box.curvalue = 8;
+			s_options_chcolor_box.curvalue = idx;
 		}
 		else
 		{
-			s_chcolor_custom_buf[0] = 0;
-			i = (int)chcol->value;
-			s_options_chcolor_box.curvalue = ( i < 0 || i > 8 ) ? 0 : i;
+			Com_sprintf( s_chcolor_custom_buf, sizeof( s_chcolor_custom_buf ), "%s", s );
+			s_options_chcolor_box.curvalue = 10;
 		}
 	}
-	i = (int)Cvar_Get( "crosshairnames", "1", CVAR_ARCHIVE )->value;
-	s_options_chnames_box.curvalue = ( i < 0 || i > 2 ) ? 2 : i;
+	i = (int)Cvar_Get( "crosshairnames", "2", CVAR_ARCHIVE )->value;
+	s_options_chnames_box.curvalue = ( i < 0 || i > 3 ) ? 2 : i;
 
 	Cvar_SetValue( "hudtalk", ClampCvar( 0, 1, hudtalk->value ) );
 	s_options_hudtalk_box.curvalue = hudtalk->value;
@@ -1335,7 +1374,7 @@ static void ControlsSetMenuItemValues( void )
 	{
 		// the renderer registers these at the first screenshot (gl_rmisc.c); the same defaults
 		int		q = (int)Cvar_Get( "screenshot_quality", "95", CVAR_ARCHIVE )->value;
-		cvar_t	*fmt = Cvar_Get( "screenshot_format", "png", CVAR_ARCHIVE );
+		cvar_t	*fmt = Cvar_Get( "screenshot_format", "", CVAR_ARCHIVE );
 
 		if ( q > 0 )
 		{
@@ -1344,7 +1383,7 @@ static void ControlsSetMenuItemValues( void )
 			s_options_shotfmt_box.curvalue = 2 + M_NearestIndex( jpeg, 4, (float)q );
 		}
 		else
-			s_options_shotfmt_box.curvalue = !Q_stricmp( fmt->string, "tga" ) ? 1 : 0;
+			s_options_shotfmt_box.curvalue = !Q_stricmp( fmt->string, "png" ) ? 0 : 1;
 		s_options_shotname_box.curvalue = Cvar_Get( "screenshot_name", "0", CVAR_ARCHIVE )->value != 0;
 	}
 
@@ -1362,14 +1401,14 @@ void Options_MenuInit( void )
 
 	static const char *cd_music_items[] = { "disabled", "enabled", 0 };
 	static const char *yesno_names[] = { "no", "yes", 0 };
-	static const char *reverb_names[] = { "off", "water", "on", 0 };
+	static const char *reverb_names[] = { "off", "original", "on", 0 };
 	static const char *mixahead_names[] = { "50ms", "100ms", "140ms", "200ms", 0 };
 	static const char *f12quit_names[] = { "no", "confirm", "yes", 0 };
 	static const char *stock_ch_names[] = { "none", "cross", "dot", "angle" };
 	static const char *chsize_names[] = { "1x", "1.5x", "2x", "2.5x", "3x", "4x", 0 };
-	static const char *chcolor_names[] = { "original", "white", "green", "blue", "yellow", "magenta", "cyan", "red", "health", "custom", 0 };
-	static const char *chcolor_names_nocustom[] = { "original", "white", "green", "blue", "yellow", "magenta", "cyan", "red", "health", 0 };
-	static const char *chnames_names[] = { "above", "below", "bottom", 0 };
+	static const char *chcolor_names[] = { "original", "white", "red", "green", "blue", "yellow", "magenta", "cyan", "health", "health2", "custom", 0 };
+	static const char *chcolor_names_nocustom[] = { "original", "white", "red", "green", "blue", "yellow", "magenta", "cyan", "health", "health2", 0 };
+	static const char *chnames_names[] = { "off", "bottom", "below", "above", 0 };
 	static const char *conscale_names[] = { "auto", "100%", "125%", "150%", "175%", "200%", 0 };
 	static const char *conwidth_names[] = { "full", "40", "60", "80", "100", "120", "160", 0 };
 	static const char *notify_names[] = { "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", 0 };
@@ -1463,6 +1502,7 @@ void Options_MenuInit( void )
 	s_options_console_action.generic.callback = ConsoleFunc;
 
 	ControlsSetMenuItemValues();
+	s_options_chcolor_box.itemnames = s_chcolor_custom_buf[0] ? chcolor_names : chcolor_names_nocustom;
 
 	Options_Add( &s_options_sfxvolume_slider, false );
 	if ( !cl_parental_lock->value )		// the CD music item is hidden by the parental lock (as the original)
@@ -2329,11 +2369,23 @@ void Create_Savestrings (void)
 	int		i;
 	FILE	*f;
 	char	name[MAX_OSPATH];
+	const char *gd = FS_Gamedir();
+	const char *rgd = FS_ReadGamedir();
 
 	for (i=0 ; i<MAX_SAVEGAMES ; i++)
 	{
-		Com_sprintf (name, sizeof(name), "%s/save/save%i/server.ssv", FS_Gamedir(), i);
+		Com_sprintf (name, sizeof(name), "%s/kpx_save/save%i/server.ssv", gd, i);
 		f = fopen (name, "rb");
+		if (!f && rgd && rgd[0])
+		{
+			Com_sprintf (name, sizeof(name), "%s/save/save%i/server.ssv", rgd, i);
+			f = fopen (name, "rb");
+		}
+		if (!f && gd && rgd && Q_stricmp ((char *)gd, (char *)rgd) != 0)
+		{
+			Com_sprintf (name, sizeof(name), "%s/save/save%i/server.ssv", gd, i);
+			f = fopen (name, "rb");
+		}
 		if (!f)
 		{
 			strcpy (m_savestrings[i], "<EMPTY>");

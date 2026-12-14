@@ -885,8 +885,15 @@ void SCR_DrawCrosshair (void)
 =================
 SCR_CrosshairColor
 
-crosshaircolor: 0 = original, 1 white, 2 green, 3 blue, 4 yellow, 5 magenta, 6 cyan, 7 red, 8/"health" = health-based,
-"000".."999" or "r g b" = custom RGB. Alpha comes from crosshairalpha.
+MH Community Patch v12 parity + legacy KPX support:
+  "" or "0"        = original
+  "000".."999"     = MH 3-digit RGB ("999" white, "900" red, "090" green, "009" blue, "990" yellow, "909" magenta, "099" cyan)
+  "090-900"        = MH health (green -> yellow -> red)
+  "999-900"        = MH health2 (white -> red)
+  "ddd-ddd"        = general MH health gradient (high-HP RGB -> low-HP RGB)
+  "r g b"          = custom RGB (0..1 or 0..255)
+  "health" / "1".."8" = legacy KPX indices (1 white, 2 green, 3 blue, 4 yellow, 5 magenta, 6 cyan, 7 red, 8 health)
+Alpha comes from crosshairalpha.
 =================
 */
 static cvar_t	*crosshaircolor;
@@ -896,13 +903,13 @@ const float *SCR_CrosshairColor (void)
 	static const float	colors[8][3] =
 	{
 		{ 1, 1, 1 },		// original
-		{ 1, 1, 1 },		// white
-		{ 0, 1, 0 },		// green
-		{ 0, 0, 1 },		// blue
-		{ 1, 1, 0 },		// yellow
-		{ 1, 0, 1 },		// magenta
-		{ 0, 1, 1 },		// cyan
-		{ 1, 0, 0 },		// red
+		{ 1, 1, 1 },		// legacy 1: white
+		{ 0, 1, 0 },		// legacy 2: green
+		{ 0, 0, 1 },		// legacy 3: blue
+		{ 1, 1, 0 },		// legacy 4: yellow
+		{ 1, 0, 1 },		// legacy 5: magenta
+		{ 0, 1, 1 },		// legacy 6: cyan
+		{ 1, 0, 0 },		// legacy 7: red
 	};
 	static float out[4];
 	const char *s;
@@ -910,7 +917,7 @@ const float *SCR_CrosshairColor (void)
 	int i;
 
 	if (!crosshaircolor)
-		crosshaircolor = Cvar_Get ("crosshaircolor", "0", CVAR_ARCHIVE);
+		crosshaircolor = Cvar_Get ("crosshaircolor", "", CVAR_ARCHIVE);
 	if (!crosshairalpha)
 		crosshairalpha = Cvar_Get ("crosshairalpha", "1", CVAR_ARCHIVE);
 
@@ -920,8 +927,31 @@ const float *SCR_CrosshairColor (void)
 	out[3] = alpha;
 
 	s = crosshaircolor->string;
-	if (!Q_stricmp (s, "health"))
+	if (!s[0] || !strcmp (s, "0"))
+	{
+		if (alpha >= 1.0f)
+			return NULL;
+		out[0] = out[1] = out[2] = 1.0f;
+		return out;
+	}
+	if (!Q_stricmp ((char *)s, "health") || !strcmp (s, "090-900"))
 		i = 8;
+	else if (strlen (s) == 7 && s[3] == '-'
+		&& s[0] >= '0' && s[0] <= '9' && s[1] >= '0' && s[1] <= '9' && s[2] >= '0' && s[2] <= '9'
+		&& s[4] >= '0' && s[4] <= '9' && s[5] >= '0' && s[5] <= '9' && s[6] >= '0' && s[6] <= '9')
+	{
+		int hp = cl.frame.playerstate.stats[STAT_HEALTH];
+		float t = hp / 100.0f;
+		float r1 = (s[0] - '0') / 9.0f, g1 = (s[1] - '0') / 9.0f, b1 = (s[2] - '0') / 9.0f;
+		float r2 = (s[4] - '0') / 9.0f, g2 = (s[5] - '0') / 9.0f, b2 = (s[6] - '0') / 9.0f;
+
+		if (t < 0.0f) t = 0.0f;
+		if (t > 1.0f) t = 1.0f;
+		out[0] = r2 + (r1 - r2) * t;
+		out[1] = g2 + (g1 - g2) * t;
+		out[2] = b2 + (b1 - b2) * t;
+		return out;
+	}
 	else if (strlen (s) == 3 && s[0] >= '0' && s[0] <= '9' && s[1] >= '0' && s[1] <= '9' && s[2] >= '0' && s[2] <= '9')
 	{
 		out[0] = (s[0] - '0') / 9.0f;

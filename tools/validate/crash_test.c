@@ -152,7 +152,7 @@ int main (int argc, char **argv)
 	strcpy (crashdir, exe);
 	slash = strrchr (crashdir, '\\');
 	*slash = 0;
-	strcat (crashdir, "\\crash");
+	strcat (crashdir, "\\kpx_crash");
 	EmptyCrashDir ();
 
 	// ---- 1. caught, reported by hand ----

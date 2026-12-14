@@ -374,9 +374,12 @@ void CL_Record_f (void)
 	}
 
 	//
-	// open the demo file
+	// open the demo file (Protocol 33 demos go into kpx_demos/ so classic kingpin.exe never sees incompatible P33 demos)
 	//
-	Com_sprintf (name, sizeof(name), "%s/demos/%s.dm2", FS_Gamedir(), Cmd_Argv(1));
+	Com_sprintf (name, sizeof(name), "%s/%s/%s.dm2",
+		FS_Gamedir(),
+		(cls.serverProtocol == PROTOCOL_KPX) ? "kpx_demos" : "demos",
+		Cmd_Argv(1));
 
 	Com_Printf ("recording to %s.\n", name);		// the command's answer (the demo.record event comes when it stops)
 	FS_CreatePath (name);
@@ -626,22 +629,351 @@ void CL_Drop (void)
 }
 
 
+/* Remote server archived-cvar snapshot & KPX/kpded2 capability tracking */
+typedef struct cl_cvar_snap_s
+{
+	char		*name;
+	char		*saved_value;
+	char		*live_shadow;
+	qboolean	server_modified;
+} cl_cvar_snap_t;
+
+static cl_cvar_snap_t	*cl_cvar_snaps = NULL;
+static int				cl_cvar_snap_count = 0;
+static qboolean			cl_cvar_snap_active = false;
+static qboolean			cl_stuffed_queued = false;
+static qboolean			cl_server_is_extended = false;
+
+static char *CL_DupStr (const char *s)
+{
+	size_t	len;
+	char	*out;
+
+	if (!s)
+		s = "";
+	len = strlen (s) + 1;
+	out = (char *)malloc (len);
+	if (out)
+		memcpy (out, s, len);
+	return out;
+}
+
+void CL_MarkServerExtended (void)
+{
+	if (!cl_server_is_extended)
+	{
+		cl_server_is_extended = true;
+		if (cls.state >= ca_connected)
+			userinfo_modified = true;
+	}
+}
+
+void CL_MarkStuffedQueued (void)
+{
+	cl_stuffed_queued = true;
+}
+
+static qboolean CL_CmdBufHasStuffed (void)
+{
+	extern sizebuf_t	cmd_text;
+	extern byte			cmd_text_stuffed[];
+	int					i;
+
+	for (i = 0; i < cmd_text.cursize; i++)
+		if (cmd_text_stuffed[i])
+			return true;
+	return false;
+}
+
+void CL_SaveStartupCvars (void)
+{
+	cvar_t	*var;
+	int		count = 0, idx = 0;
+
+	if (cl_cvar_snap_active)
+		return;
+
+	for (var = cvar_vars; var; var = var->next)
+		if (var->flags & CVAR_ARCHIVE)
+			count++;
+
+	if (count > 0)
+	{
+		cl_cvar_snaps = (cl_cvar_snap_t *)calloc ((size_t)count, sizeof(cl_cvar_snap_t));
+		if (!cl_cvar_snaps)
+			return;
+		for (var = cvar_vars; var && idx < count; var = var->next)
+		{
+			if (!(var->flags & CVAR_ARCHIVE))
+				continue;
+			cl_cvar_snaps[idx].name = CL_DupStr (var->name);
+			cl_cvar_snaps[idx].saved_value = CL_DupStr (var->string);
+			cl_cvar_snaps[idx].live_shadow = CL_DupStr (var->string);
+			cl_cvar_snaps[idx].server_modified = false;
+			if (!cl_cvar_snaps[idx].name || !cl_cvar_snaps[idx].saved_value || !cl_cvar_snaps[idx].live_shadow)
+			{
+				free (cl_cvar_snaps[idx].name);
+				free (cl_cvar_snaps[idx].saved_value);
+				free (cl_cvar_snaps[idx].live_shadow);
+				continue;
+			}
+			idx++;
+		}
+		cl_cvar_snap_count = idx;
+	}
+	cl_cvar_snap_active = true;
+}
+
+static void CL_StartupCvarsObserveUserChanges (void)
+{
+	int	i;
+
+	if (!cl_cvar_snap_active)
+		return;
+
+	for (i = 0; i < cl_cvar_snap_count; i++)
+	{
+		cvar_t *var = Cvar_FindVar (cl_cvar_snaps[i].name);
+		if (!var || !(var->flags & CVAR_ARCHIVE))
+			continue;
+		if (strcmp (var->string, cl_cvar_snaps[i].live_shadow) != 0)
+		{
+			char *n_saved = CL_DupStr (var->string);
+			char *n_live = CL_DupStr (var->string);
+			if (n_saved && n_live)
+			{
+				free (cl_cvar_snaps[i].saved_value);
+				free (cl_cvar_snaps[i].live_shadow);
+				cl_cvar_snaps[i].saved_value = n_saved;
+				cl_cvar_snaps[i].live_shadow = n_live;
+				cl_cvar_snaps[i].server_modified = false;
+			}
+			else
+			{
+				free (n_saved);
+				free (n_live);
+			}
+		}
+	}
+}
+
+static void CL_StartupCvarsObserveServerChanges (void)
+{
+	int	i;
+
+	if (!cl_cvar_snap_active)
+		return;
+
+	for (i = 0; i < cl_cvar_snap_count; i++)
+	{
+		cvar_t *var = Cvar_FindVar (cl_cvar_snaps[i].name);
+		if (!var || !(var->flags & CVAR_ARCHIVE))
+			continue;
+		if (strcmp (var->string, cl_cvar_snaps[i].live_shadow) != 0)
+		{
+			char *n_live = CL_DupStr (var->string);
+			if (n_live)
+			{
+				free (cl_cvar_snaps[i].live_shadow);
+				cl_cvar_snaps[i].live_shadow = n_live;
+				cl_cvar_snaps[i].server_modified = true;
+			}
+		}
+	}
+}
+
+void CL_RestoreStartupCvars (qboolean discard)
+{
+	int	i;
+
+	if (!cl_cvar_snap_active)
+		return;
+
+	for (i = 0; i < cl_cvar_snap_count; i++)
+	{
+		if (cl_cvar_snaps[i].server_modified)
+		{
+			cvar_t *var = Cvar_FindVar (cl_cvar_snaps[i].name);
+			if (var && !(var->flags & CVAR_NOSET) && strcmp (var->string, cl_cvar_snaps[i].saved_value) != 0)
+				Cvar_Set (var->name, cl_cvar_snaps[i].saved_value);
+			if (!discard)
+			{
+				char *n_live = CL_DupStr (cl_cvar_snaps[i].saved_value);
+				if (n_live)
+				{
+					free (cl_cvar_snaps[i].live_shadow);
+					cl_cvar_snaps[i].live_shadow = n_live;
+				}
+			}
+			cl_cvar_snaps[i].server_modified = false;
+		}
+		if (discard)
+		{
+			free (cl_cvar_snaps[i].name);
+			free (cl_cvar_snaps[i].saved_value);
+			free (cl_cvar_snaps[i].live_shadow);
+		}
+	}
+	if (discard)
+	{
+		free (cl_cvar_snaps);
+		cl_cvar_snaps = NULL;
+		cl_cvar_snap_count = 0;
+		cl_cvar_snap_active = false;
+	}
+}
+
+qboolean CL_HasStartupCvars (void)
+{
+	return cl_cvar_snap_active;
+}
+
+static void CL_WriteStartupCvars (FILE *f)
+{
+	cvar_t	*var;
+	char	buffer[1024];
+
+	for (var = cvar_vars; var; var = var->next)
+	{
+		const char *val;
+		int i;
+
+		if (!(var->flags & CVAR_ARCHIVE))
+			continue;
+		val = var->string;
+		if (cl_cvar_snap_active)
+		{
+			for (i = 0; i < cl_cvar_snap_count; i++)
+			{
+				if (!strcmp (cl_cvar_snaps[i].name, var->name))
+				{
+					if (cl_cvar_snaps[i].server_modified)
+						val = cl_cvar_snaps[i].saved_value;
+					break;
+				}
+			}
+		}
+		Com_sprintf (buffer, sizeof(buffer), "set %s \"%s\"\n", var->name, val);
+		fprintf (f, "%s", buffer);
+	}
+}
+
+void CL_ExecuteCbuf (void)
+{
+	qboolean	had_stuffed;
+
+	if (!cl_cvar_snap_active)
+	{
+		cl_stuffed_queued = false;
+		Cbuf_Execute ();
+		return;
+	}
+
+	had_stuffed = (cl_stuffed_queued || CL_CmdBufHasStuffed ()) ? true : false;
+	cl_stuffed_queued = false;
+	CL_StartupCvarsObserveUserChanges ();
+	Cbuf_Execute ();
+	if (had_stuffed)
+		CL_StartupCvarsObserveServerChanges ();
+	else
+		CL_StartupCvarsObserveUserChanges ();
+}
+
+static void CL_FlushStuffedCommands (void)
+{
+	if (!cl_stuffed_queued && !CL_CmdBufHasStuffed ())
+		return;
+	CL_ExecuteCbuf ();
+}
+
+static cvar_t	*cl_pistol_no_autoswitch;	// KPX client feature, sent as userinfo key "pnas" on KPX/mod servers
+static cvar_t	*cl_pnas_userinfo;
+static cvar_t	*cl_zoom_sens_ui;			// KPX client feature, sent as userinfo key "clzs" on KPX/mod servers
+static cvar_t	*cl_clzs_userinfo;
+static cvar_t	*cl_crash_radar_ui;			// KPX client feature, sent as userinfo key "crdr" on KPX/mod servers
+static cvar_t	*cl_crdr_userinfo;
+
+static void CL_UserinfoAppendFit (char *info, const char *key, const char *val, size_t max_len)
+{
+	size_t	cur, add;
+
+	if (!key || !key[0] || !val || !val[0])
+		return;
+	cur = strlen (info);
+	add = 1 + strlen (key) + 1 + strlen (val);
+	if (cur + add > max_len)
+		return;
+	Info_SetValueForKey (info, (char *)key, (char *)val);
+}
+
+static qboolean CL_UserinfoIsPriorityKey (const char *k)
+{
+	return (!strcmp (k, "password") || !strcmp (k, "name") || !strcmp (k, "skin")
+		|| !strcmp (k, "extras") || !strcmp (k, "rate") || !strcmp (k, "fov")
+		|| !strcmp (k, "msg") || !strcmp (k, "hand") || !strcmp (k, "ver")) ? true : false;
+}
+
 char *CL_Userinfo (void)
 {
+	static const char * const prio_keys[] = {
+		"password", "name", "skin", "extras", "rate", "fov", "msg", "hand", "ver", NULL
+	};
 	static char	info[MAX_INFO_STRING];
+	cvar_t		*var;
+	qboolean	connected_extended;
+	size_t		max_len;
+	int			i;
 
-	strncpy (info, Cvar_Userinfo (), sizeof(info) - 1);
-	info[sizeof(info) - 1] = 0;
+	info[0] = 0;
+
+	/* Stock 1.21 kingpin.exe parses the connect packet's userinfo through COM_Parse
+	 * (MAX_TOKEN_CHARS = 128), so keep connect userinfo <= 126 bytes with core keys first.
+	 * Once connected (clc_userinfo), all servers accept up to MAX_INFO_STRING (512 bytes). */
+	connected_extended = (cls.state >= ca_connected
+		&& (cl_server_is_extended || Com_ServerState () || cl.gamedir[0])) ? true : false;
+	max_len = connected_extended ? (MAX_INFO_STRING - 1) : 126;
+
+	for (i = 0; prio_keys[i]; i++)
+	{
+		var = Cvar_FindVar ((char *)prio_keys[i]);
+		if (!var || !(var->flags & CVAR_USERINFO))
+			continue;
+		if ((!strcmp (var->name, "msg") || !strcmp (var->name, "hand")) && !strcmp (var->string, "0"))
+			continue;
+		CL_UserinfoAppendFit (info, var->name, var->string, MAX_INFO_STRING - 1);
+	}
+
+	for (var = cvar_vars; var; var = var->next)
+	{
+		if (!(var->flags & CVAR_USERINFO))
+			continue;
+		if (CL_UserinfoIsPriorityKey (var->name))
+			continue;
+		if (!strcmp (var->name, "pnas") || !strcmp (var->name, "clzs") || !strcmp (var->name, "crdr"))
+			continue;
+		CL_UserinfoAppendFit (info, var->name, var->string, max_len);
+	}
+
+	/* KPX-only mod feature keys: send over clc_userinfo once connected to a KPX/kpded2/mod server
+	 * so vanilla 1.21 connect tokens stay well under 120 bytes. */
+	if (connected_extended)
+	{
+		if (cl_pistol_no_autoswitch && cl_pistol_no_autoswitch->value)
+			CL_UserinfoAppendFit (info, "pnas", "1", max_len);
+		if (cl_zoom_sens_ui && cl_zoom_sens_ui->value)
+			CL_UserinfoAppendFit (info, "clzs", "1", max_len);
+		if (cl_crash_radar_ui && cl_crash_radar_ui->value)
+			CL_UserinfoAppendFit (info, "crdr", "1", max_len);
+	}
 
 	/* Report actual viewport dimensions in gl_mode (matching MH Patch's "<mode> (<W>x<H>)"
-	 * convention) without mutating the archived gl_mode cvar, so MonkeyMod 2.0 servers show
-	 * the 4x2 end-of-game map vote thumbnails instead of assuming 640px for gl_mode "0". */
+	 * convention) without mutating the archived gl_mode cvar, only when it fits within max_len. */
 	if (viddef.width > 0 && viddef.height > 0)
 	{
 		char		modebuf[48];
 		const char	*gm = Cvar_VariableString ("gl_mode");
 		Com_sprintf (modebuf, sizeof(modebuf), "%s (%dx%d)", (gm && gm[0]) ? gm : "0", viddef.width, viddef.height);
-		Info_SetValueForKey (info, "gl_mode", modebuf);
+		CL_UserinfoAppendFit (info, "gl_mode", modebuf, max_len);
 	}
 	return info;
 }
@@ -916,6 +1248,7 @@ void CL_ClearState (void)
 
 	SZ_Clear (&cls.netchan.message);
 
+	cl_server_is_extended = false;
 	cl_player_entity_ptr = NULL;
 }
 
@@ -1010,13 +1343,19 @@ void CL_Disconnect (void)
 	if (!Com_ServerState ())
 	{
 		FS_SetServerModStack (NULL);
-		if (cl_remote_gamedir_changed && !cl_redl_reconnecting &&
+		if (!cl_redl_reconnecting &&
 			(!cl_log_reconnect || (com_drop_reason && !strcmp (com_drop_reason, "user"))))
 		{
-			Key_RestoreStartupBindings (true);
-			cl_remote_gamedir_changed = false;
-			if (fs_gamedirvar && strcmp (fs_gamedirvar->string, cl_startup_gamedir) != 0)
-				Cvar_Set ("game", cl_startup_gamedir);
+			if (Key_HasStartupBindings ())
+				Key_RestoreStartupBindings (true);
+			if (CL_HasStartupCvars ())
+				CL_RestoreStartupCvars (true);
+			if (cl_remote_gamedir_changed)
+			{
+				cl_remote_gamedir_changed = false;
+				if (fs_gamedirvar && strcmp (fs_gamedirvar->string, cl_startup_gamedir) != 0)
+					Cvar_Set ("game", cl_startup_gamedir);
+			}
 		}
 	}
 	Netchan_FreeKPX (&cls.netchan);
@@ -1252,21 +1591,62 @@ void CL_ParseStatusMessage (void)
 
 /*
 =================
-The list file (cvar cl_serverlist, default servers.txt in the base directory): where servers.txt is read from and the master's list is saved to.
+The list file (cvar cl_serverlist, default kpx_servers.txt in the write base directory): where KPX saves the master's list without
+touching regular Kingpin / MH Patch's servers.txt. On read, falls back read-only to <basedir>/servers.txt if kpx_servers.txt is absent.
 Returns false when the list is turned off (empty value).
 =================
 */
-static qboolean CL_ServerListPath (char *path, int size)
+static qboolean CL_ServerListWritePath (char *path, int size)
 {
-	cvar_t	*cv = Cvar_Get ("cl_serverlist", "servers.txt", 0);
-	extern cvar_t	*fs_basedir;
+	cvar_t	*cv = Cvar_Get ("cl_serverlist", "kpx_servers.txt", 0);
 
 	if (!cv->string[0])
 		return false;
 	if (cv->string[0] == '/' || cv->string[0] == '\\' || (cv->string[0] && cv->string[1] == ':'))
 		Com_sprintf (path, size, "%s", cv->string);
 	else
-		Com_sprintf (path, size, "%s/%s", fs_basedir->string, cv->string);
+		Com_sprintf (path, size, "%s/%s", FS_WriteBasedir (), cv->string);
+	return true;
+}
+
+static qboolean CL_ServerListReadPath (char *path, int size)
+{
+	cvar_t	*cv = Cvar_Get ("cl_serverlist", "kpx_servers.txt", 0);
+	FILE	*f;
+
+	if (!CL_ServerListWritePath (path, size))
+		return false;
+	f = fopen (path, "rb");
+	if (f)
+	{
+		fclose (f);
+		return true;
+	}
+	if (!Q_stricmp (cv->string, "kpx_servers.txt"))
+	{
+		char legacy[MAX_OSPATH];
+		Com_sprintf (legacy, sizeof(legacy), "%s/servers.txt", FS_Basedir ());
+		f = fopen (legacy, "rb");
+		if (f)
+		{
+			fclose (f);
+			Com_sprintf (path, size, "%s", legacy);
+			return true;
+		}
+	}
+	else if (!(cv->string[0] == '/' || cv->string[0] == '\\' || (cv->string[0] && cv->string[1] == ':'))
+		&& Q_stricmp ((char *)FS_WriteBasedir (), (char *)FS_Basedir ()) != 0)
+	{
+		char basepath[MAX_OSPATH];
+		Com_sprintf (basepath, sizeof(basepath), "%s/%s", FS_Basedir (), cv->string);
+		f = fopen (basepath, "rb");
+		if (f)
+		{
+			fclose (f);
+			Com_sprintf (path, size, "%s", basepath);
+			return true;
+		}
+	}
 	return true;
 }
 
@@ -1304,14 +1684,14 @@ static void CL_PingServerList (void)
 	long		len;
 	int			n, total, i, sent = 0, dup = 0, bad = 0;
 	unsigned	sig;
-	cv = Cvar_Get ("cl_serverlist", "servers.txt", 0);
-	if (!CL_ServerListPath (path, sizeof(path)))
+	cv = Cvar_Get ("cl_serverlist", "kpx_servers.txt", 0);
+	if (!CL_ServerListReadPath (path, sizeof(path)))
 		return;
 
 	f = fopen (path, "rb");
 	if (!f)
 	{
-		if (strcmp (cv->string, "servers.txt"))		// the default file is optional; a name the player chose must exist
+		if (Q_stricmp (cv->string, "kpx_servers.txt"))		// the default file is optional; a name the player chose must exist
 			Com_Printf ("cl_serverlist: cannot open %s\n", path);
 		return;
 	}
@@ -1414,6 +1794,7 @@ static int CL_WriteServerListFile (const char *path, const char *text, int len)
 	}
 	if (CL_FileSame (path, text, len))
 		return 0;
+	FS_CreatePath ((char *)path);
 	sprintf (tmp, "%s.tmp", path);
 	sprintf (bak, "%s.bak", path);
 	f = fopen (tmp, "wb");
@@ -1483,7 +1864,7 @@ static void CL_MasterPoll (void)
 		Com_Printf ("master server: only the first %i are used\n", n);
 
 	// save it as the fallback copy, only a complete reply
-	if (final && CL_ServerListPath (path, sizeof(path)))
+	if (final && CL_ServerListWritePath (path, sizeof(path)))
 	{
 		w = SRVL_FormatList (text, sizeof(text), entries, n, spec);
 		if (w > 0)
@@ -1737,6 +2118,14 @@ void CL_ConnectionlessPacket (void)
 					len = sizeof(info) - 1;
 				memcpy (info, s, len);
 				info[len] = 0;
+
+				CL_Vote_ObserveServerInfo (info);
+				{
+					const char *sv_ver = Info_ValueForKey (info, "version");
+					const char *sv_kpx = Info_ValueForKey (info, "kpx_version");
+					if ((sv_kpx && sv_kpx[0]) || (sv_ver && (strstr (sv_ver, "kpded") || strstr (sv_ver, "KPX"))))
+						CL_MarkServerExtended ();
+				}
 
 				val = Info_ValueForKey (info, "kpx_minversion");
 				strncpy (minver_buf, val ? val : "", sizeof(minver_buf) - 1);
@@ -2524,8 +2913,8 @@ void CL_CheckSystem (void)
 	else
 		Cvar_Get ("gl_maxtexsize", "4096", CVAR_ARCHIVE);	// 4096 as the community patch (the original: 256)
 
-	// a config.cfg written by the original game or an older build archives gl_maxtexsize 128 or 256, the old defaults, which would
-	// keep the 256 cap. Ignored once, with a message; cfg_version (archived) records that the config has been through this
+	// a config.cfg written by the original game or an older build archives gl_maxtexsize 128 or 256 (and on >2GB RAM
+	// stock 1.21 wrote s_loadas8bit 1 / s_khz 11). Migrate once; cfg_version records that the config has been through this.
 	cfgver = Cvar_Get ("cfg_version", "0", CVAR_ARCHIVE);
 	if (cfgver->value < 1)
 	{
@@ -2536,8 +2925,24 @@ void CL_CheckSystem (void)
 			Com_Printf ("gl_maxtexsize %s from config.cfg ignored once: the default is now 4096. Set it again to keep a limit.\n", mts->string);
 			Cvar_Set ("gl_maxtexsize", "4096");
 		}
-		Cvar_Set ("cfg_version", "1");
 	}
+	if (cfgver->value < 2)
+	{
+		if (cl_physical_memory->value >= 128)
+		{
+			cvar_t	*l8 = Cvar_FindVar ("s_loadas8bit");
+			cvar_t	*khz = Cvar_FindVar ("s_khz");
+
+			if (l8 && khz && (int)l8->value == 1 && (int)khz->value == 11)
+			{
+				Com_Printf ("s_loadas8bit 1 / s_khz 11 from stock 1.21 config.cfg migrated once to 16-bit 22 kHz.\n");
+				Cvar_Set ("s_loadas8bit", "0");
+				Cvar_Set ("s_khz", "22");
+			}
+		}
+	}
+	if (cfgver->value < 4)
+		Cvar_Set ("cfg_version", "4");
 	Com_DPrintf ("%smb Physical Memory detected.\n", mem);
 	Com_Printf ("------------------------------------\n\n ");
 }
@@ -2558,12 +2963,6 @@ void CL_PrintTime (void)
 CL_InitLocal
 =================
 */
-static cvar_t	*cl_pistol_no_autoswitch;	// KPX client feature, sent as the userinfo key "pnas"
-static cvar_t	*cl_pnas_userinfo;
-static cvar_t	*cl_zoom_sens_ui;			// KPX client feature, sent as the userinfo key "clzs"
-static cvar_t	*cl_clzs_userinfo;
-static cvar_t	*cl_crash_radar_ui;			// KPX client feature, sent as the userinfo key "crdr"
-static cvar_t	*cl_crdr_userinfo;
 static void		CL_SyncKPXUserinfo (void);
 
 void CL_InitLocal (void)
@@ -2722,13 +3121,13 @@ void CL_InitLocal (void)
 
 	cl_vwep = Cvar_Get ("cl_vwep", "1", CVAR_ARCHIVE);
 
-	// KPX: \pnas\1, \clzs\1, \crdr\1 in userinfo while corresponding client features are on (CL_SyncKPXUserinfo)
+	// KPX: pnas, clzs, crdr are tracked without CVAR_USERINFO and appended by CL_Userinfo() on KPX/kpded2/mod servers
 	cl_pistol_no_autoswitch = Cvar_Get ("cl_pistol_no_autoswitch", "1", CVAR_ARCHIVE);
-	cl_pnas_userinfo = Cvar_Get ("pnas", cl_pistol_no_autoswitch->value ? "1" : "", CVAR_USERINFO | CVAR_NOSET);
+	cl_pnas_userinfo = Cvar_Get ("pnas", cl_pistol_no_autoswitch->value ? "1" : "", CVAR_NOSET);
 	cl_zoom_sens_ui = Cvar_Get ("cl_zoom_sens", "1", CVAR_ARCHIVE);
-	cl_clzs_userinfo = Cvar_Get ("clzs", cl_zoom_sens_ui->value ? "1" : "", CVAR_USERINFO | CVAR_NOSET);
+	cl_clzs_userinfo = Cvar_Get ("clzs", cl_zoom_sens_ui->value ? "1" : "", CVAR_NOSET);
 	cl_crash_radar_ui = Cvar_Get ("cl_crash_radar", "1", CVAR_ARCHIVE);
-	cl_crdr_userinfo = Cvar_Get ("crdr", cl_crash_radar_ui->value ? "1" : "", CVAR_USERINFO | CVAR_NOSET);
+	cl_crdr_userinfo = Cvar_Get ("crdr", cl_crash_radar_ui->value ? "1" : "", CVAR_NOSET);
 	CL_SyncKPXUserinfo ();
 
 
@@ -2831,7 +3230,7 @@ void CL_WriteConfiguration (void)
 	if (remote_mod)
 	{
 		const char *base_sub = cl_startup_gamedir[0] ? cl_startup_gamedir : BASEDIRNAME;
-		Com_sprintf (cfg_dir, sizeof(cfg_dir), "%s/%s", FS_Basedir(), base_sub);
+		Com_sprintf (cfg_dir, sizeof(cfg_dir), "%s/%s", FS_WriteBasedir(), base_sub);
 	}
 	else
 	{
@@ -2846,6 +3245,7 @@ void CL_WriteConfiguration (void)
 	Com_sprintf (tmp, sizeof(tmp), "%s/kpx_config.cfg.tmp", cfg_dir);
 #endif
 
+	FS_CreatePath (tmp);
 	f = fopen (tmp, "w");
 	if (!f)
 	{
@@ -2853,17 +3253,22 @@ void CL_WriteConfiguration (void)
 		return;
 	}
 
+	if (cl_cvar_snap_active && !cmd_from_server_stufftext)
+		CL_StartupCvarsObserveUserChanges ();
+
 	fprintf (f, "// generated by kingpin, do not modify\n");
-	if (remote_mod)
+	if (Key_HasStartupBindings ())
 		Key_WriteStartupBindings (f);
 	else
 		Key_WriteBindings (f);
+	if (cl_cvar_snap_active)
+		CL_WriteStartupCvars (f);
 	if (ferror (f))
 		ok = 0;
 	if (fclose (f) != 0)
 		ok = 0;
 
-	if (ok)
+	if (ok && !cl_cvar_snap_active)
 		Cvar_WriteVariables (tmp);
 
 	if (ok)
@@ -3011,19 +3416,28 @@ static void CL_SyncKPXUserinfo (void)
 	{
 		want = cl_pistol_no_autoswitch->value ? "1" : "";
 		if (strcmp (cl_pnas_userinfo->string, want))
+		{
 			Cvar_ForceSet ("pnas", (char *)want);
+			userinfo_modified = true;
+		}
 	}
 	if (cl_zoom_sens_ui && cl_clzs_userinfo)
 	{
 		want = cl_zoom_sens_ui->value ? "1" : "";
 		if (strcmp (cl_clzs_userinfo->string, want))
+		{
 			Cvar_ForceSet ("clzs", (char *)want);
+			userinfo_modified = true;
+		}
 	}
 	if (cl_crash_radar_ui && cl_crdr_userinfo)
 	{
 		want = cl_crash_radar_ui->value ? "1" : "";
 		if (strcmp (cl_crdr_userinfo->string, want))
+		{
 			Cvar_ForceSet ("crdr", (char *)want);
+			userinfo_modified = true;
+		}
 	}
 }
 
@@ -3044,7 +3458,7 @@ void CL_SendCommand (void)
 	IN_Commands ();
 
 	// process console commands
-	Cbuf_Execute ();
+	CL_ExecuteCbuf ();
 
 	// fix any cheating cvars
 	CL_FixCvarCheats ();
@@ -3717,6 +4131,7 @@ void CL_Frame (int msec)
 
 	// fetch results from server
 	CL_ReadPackets ();
+	CL_FlushStuffedCommands ();
 	CL_CheckUpdateRate ();
 	CL_ClockSync ();
 
@@ -3734,7 +4149,7 @@ void CL_Frame (int msec)
 		async_ms += frame_ms;
 		Sys_SendKeyEvents ();		// key events now, so a shot can go out in this frame
 		IN_Commands ();
-		Cbuf_Execute ();			// execute + / - key commands immediately so movement releases never lag a frame
+		CL_ExecuteCbuf ();			// execute + / - key commands immediately so movement releases never lag a frame
 		CL_AsyncInput ();			// mouse look at the render rate
 		if (CL_InputIdle () && interval < idle_ms)
 		{
@@ -3988,7 +4403,8 @@ void CL_Init (void)
 
 	// all archived variables will now be loaded
 
-	Con_Init ();	
+	Con_Init ();
+	Key_LoadConHistory ();
 	CL_CheckSystem ();	
 #if defined __linux__ || defined __sgi
 	S_Init ();	
@@ -4048,9 +4464,12 @@ void CL_Shutdown(void)
 	}
 	isdown = true;
 
+	if (Key_HasStartupBindings ())
+		Key_RestoreStartupBindings (true);
+	if (CL_HasStartupCvars ())
+		CL_RestoreStartupCvars (true);
 	if (cl_remote_gamedir_changed)
 	{
-		Key_RestoreStartupBindings (true);
 		cl_remote_gamedir_changed = false;
 		FS_SetGamedir (cl_startup_gamedir);
 	}

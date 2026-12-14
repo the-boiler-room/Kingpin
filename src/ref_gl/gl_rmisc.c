@@ -152,27 +152,27 @@ void GL_ScreenShot_f (void)
 	{
 		qualityCvar = ri.Cvar_Get ("screenshot_quality", "95", CVAR_ARCHIVE);
 		nameCvar = ri.Cvar_Get ("screenshot_name", "0", CVAR_ARCHIVE);
-		formatCvar = ri.Cvar_Get ("screenshot_format", "png", CVAR_ARCHIVE);
+		formatCvar = ri.Cvar_Get ("screenshot_format", "", CVAR_ARCHIVE);
 	}
 
 	quiet = (ri.Cmd_Argc () > 1 && !Q_stricmp (ri.Cmd_Argv (1), "nomsg"));
 
-	// output format: a quality above 0 asks for JPEG
+	// output format: quality > 0 = JPEG; quality == 0 = TGA (MH Patch v12 default) unless screenshot_format is explicitly "png"
 	quality = (int)qualityCvar->value;
 	if (quality > 0)
 	{
 		format = GL_IMG_JPG;
 		extension = "jpg";
 	}
-	else if (!Q_stricmp (formatCvar->string, "tga"))
-	{
-		format = GL_IMG_TGA;
-		extension = "tga";
-	}
-	else
+	else if (!Q_stricmp (formatCvar->string, "png"))
 	{
 		format = GL_IMG_PNG;
 		extension = "png";
+	}
+	else
+	{
+		format = GL_IMG_TGA;
+		extension = "tga";
 	}
 
 	// base name: "kingpin", or the map name when asked for

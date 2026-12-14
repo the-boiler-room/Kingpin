@@ -48,8 +48,21 @@ void SV_BeginDemoserver (void)
 	if (sv.demofile)
 		return;		// multi-map demo: keep streaming from the open demo file
 
-	Com_sprintf (name, sizeof(name), "demos/%s", sv.name);
-	FS_FOpenFile (name, &sv.demofile, 1);
+	if (!Q_strncasecmp (sv.name, "kpx_demos/", 10) || !Q_strncasecmp (sv.name, "demos/", 6))
+	{
+		Com_sprintf (name, sizeof(name), "%s", sv.name);
+		FS_FOpenFile (name, &sv.demofile, 1);
+	}
+	else
+	{
+		Com_sprintf (name, sizeof(name), "kpx_demos/%s", sv.name);
+		FS_FOpenFile (name, &sv.demofile, 0);
+		if (!sv.demofile)
+		{
+			Com_sprintf (name, sizeof(name), "demos/%s", sv.name);
+			FS_FOpenFile (name, &sv.demofile, 1);
+		}
+	}
 	if (!sv.demofile)
 		Com_Error (ERR_DROP, "Couldn't open %s\n", name);
 	SV_DemoResetIndex ();
