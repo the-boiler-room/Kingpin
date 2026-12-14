@@ -1712,10 +1712,58 @@ static void RM_SubmitMesh (rmodel_t *rm, entity_t *ent, int pass, float backlerp
 			}
 		}
 
-		draw->no_flashlight = (ent->flags & RF_WEAPONMODEL) ? 1 : 0;
+		draw->no_flashlight = (pass == 1 || (ent->flags & RF_WEAPONMODEL)) ? 1 : 0;
 		if (pass == 1 || draw->light == RMG_LIGHT_DIR || (!draw->no_flashlight && FL_ActiveCount () > 0))
 		{
-			if (ent->scale != 0.0f)
+			if (pass == 0 && !draw->no_flashlight && FL_ActiveCount () > 0)
+			{
+				/* Exact OpenGL entity transform matching R_RotateForEntity (with pitch negated) + RM_RigidApply + ent->scale */
+				const float d2r = (float)(M_PI / 180.0);
+				float yaw = ent->angles[YAW] * d2r;
+				float pitch = ent->angles[PITCH] * d2r;
+				float roll = -ent->angles[ROLL] * d2r;
+				float cy = cosf (yaw), sy = sinf (yaw);
+				float cp = cosf (pitch), sp = sinf (pitch);
+				float cr = cosf (roll), sr = sinf (roll);
+				float r[9], t[3];
+				int k;
+
+				r[0] = cy * cp;  r[1] = cy * sp * sr - sy * cr;  r[2] = cy * sp * cr + sy * sr;
+				r[3] = sy * cp;  r[4] = sy * sp * sr + cy * cr;  r[5] = sy * sp * cr - cy * sr;
+				r[6] = -sp;      r[7] = cp * sr;                 r[8] = cp * cr;
+				VectorCopy (ent->origin, t);
+
+				if (rm_rg_on)
+				{
+					float nr[9];
+					int row, col;
+					t[0] += r[0] * rm_rg_t[0] + r[1] * rm_rg_t[1] + r[2] * rm_rg_t[2];
+					t[1] += r[3] * rm_rg_t[0] + r[4] * rm_rg_t[1] + r[5] * rm_rg_t[2];
+					t[2] += r[6] * rm_rg_t[0] + r[7] * rm_rg_t[1] + r[8] * rm_rg_t[2];
+					for (row = 0; row < 3; row++)
+						for (col = 0; col < 3; col++)
+							nr[row * 3 + col] = r[row * 3 + 0] * rm_rg_r[col]
+								+ r[row * 3 + 1] * rm_rg_r[3 + col]
+								+ r[row * 3 + 2] * rm_rg_r[6 + col];
+					memcpy (r, nr, sizeof(r));
+				}
+
+				if (ent->scale != 0.0f)
+				{
+					float grow = ent->scale + 1.0f;
+					float zoff = (ent->renderfx2 & RF2_SCALE_NO_ZOFF) ? 0.0f : (ent->scale * 24.0f);
+					if (grow < 0.01f)
+						grow = 0.01f;
+					t[0] += r[2] * zoff * grow;
+					t[1] += r[5] * zoff * grow;
+					t[2] += r[8] * zoff * grow;
+					for (k = 0; k < 9; k++)
+						r[k] *= grow;
+				}
+				memcpy (draw->rot, r, sizeof(draw->rot));
+				VectorCopy (t, draw->trans);
+			}
+			else if (ent->scale != 0.0f)
 			{
 				float grow = ent->scale + 1.0f;
 				float zoff = (ent->renderfx2 & RF2_SCALE_NO_ZOFF) ? 0.0f : (ent->scale * 24.0f);
@@ -2851,7 +2899,9 @@ void RM_DrawShadowDepth (entity_t *ent)
 	}
 
 	qglPushMatrix ();
+	ent->angles[PITCH] = -ent->angles[PITCH];
 	R_RotateForEntity (ent);
+	ent->angles[PITCH] = -ent->angles[PITCH];
 	if (ent->scale != 0.0f)
 	{
 		float grow = ent->scale + 1.0f;

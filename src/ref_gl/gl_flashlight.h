@@ -41,6 +41,7 @@ int			FL_ActiveCount (void);
 void		FL_EvalPoint (const vec3_t pos, vec3_t out_rgb);
 void		FL_EvalPointN (const vec3_t pos, const vec3_t normal, vec3_t out_rgb);
 void		FL_RenderShadowMaps (void);
+void		FL_DrawVolumetricCones (void);
 const char	*FL_SnipFS (void);
 void		FL_QueryUniforms (glprog_t *prog, fl_uniforms_t *u);
 void		FL_ApplyUniforms (glprog_t *prog, fl_uniforms_t *u, int enabled);

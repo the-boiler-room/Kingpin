@@ -125,6 +125,8 @@ typedef refexport_retail_t	(*GetRefAPI_t) (refimport_retail_t);
 
 #define KP_MAX_FLASHLIGHTS	4
 #define RFL_LOCAL			0x00000001	// local player's flashlight (skip RF_VIEWERMODEL in shadow pass)
+#define RFL_FIRSTPERSON		0x00000002	// local flashlight viewed in 1st-person (subtle 7-o'clock cone from bezel)
+#define RFL_LEFTHAND		0x00000004	// viewmodel mirrored for r_lefthand 1 (5-o'clock mount)
 
 typedef struct rflashlight_s
 {

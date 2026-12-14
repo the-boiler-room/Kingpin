@@ -1261,6 +1261,7 @@ void R_RenderView (refdef_t *refdef)
 		R_DrawParticles ();
 		DRIP_Draw ();
 		WHL_Draw ();
+		FL_DrawVolumetricCones ();
 		PROF_END (PROF_PARTICLES);
 
 		PROF_BEGIN (PROF_MUZZLE);

@@ -44,6 +44,7 @@ static cvar_t	*r_flashlight_shadow_res;
 static cvar_t	*r_flashlight_fov;
 static cvar_t	*r_flashlight_range;
 static cvar_t	*r_flashlight_intensity;
+static cvar_t	*r_flashlight_volumetric;
 
 static int		fl_procs_tried;
 static int		fl_fbo_ok;
@@ -69,6 +70,17 @@ static int			fl_surf_u_xform = -1;
 static fl_uniforms_t	fl_surf_fl;
 static int			fl_surf_ready;
 static int			fl_surf_failed;
+
+/* Tasteful soft Fresnel volumetric cone & subtle 3rd-person lens glint shader */
+static glprog_t		fl_cone_prog;
+static int			fl_cone_u_eye = -1;
+static int			fl_cone_u_params = -1;
+static int			fl_cone_u_mat = -1;
+static int			fl_cone_u_atlas = -1;
+static int			fl_cone_u_shadow = -1;
+static int			fl_cone_u_fogon = -1;
+static int			fl_cone_ready;
+static int			fl_cone_failed;
 
 /* Per-frame submitted flashlights & computed GPU uniform buffers */
 static rflashlight_t	fl_lights[KP_MAX_FLASHLIGHTS];
@@ -248,6 +260,97 @@ static const char fl_surf_fs[] =
 	"\t\tout_rgb = fl_tonemap (out_rgb);\n"
 	"\tfloat out_a = (u_params.y > 0.0) ? base.a : (base.a * u_tint.a);\n"
 	"\tgl_FragColor = fog_apply (vec4 (out_rgb, out_a));\n"
+	"}\n";
+
+static const char fl_cone_vs[] =
+	"varying vec3 v_wpos;\n"
+	"varying vec3 v_wnrm;\n"
+	"varying vec2 v_st;\n"
+	"varying vec4 v_col;\n"
+	"varying float v_fog_z;\n"
+	"void main ()\n"
+	"{\n"
+	"\tvec4 mv = gl_ModelViewMatrix * gl_Vertex;\n"
+	"\tgl_Position = gl_ProjectionMatrix * mv;\n"
+	"\tv_wpos = gl_Vertex.xyz;\n"
+	"\tv_wnrm = gl_Normal;\n"
+	"\tv_st = gl_MultiTexCoord0.xy;\n"
+	"\tv_col = gl_Color;\n"
+	"\tv_fog_z = abs (mv.z);\n"
+	"}\n";
+
+static const char fl_cone_fs[] =
+	"uniform vec3 u_eye;\n"
+	"uniform vec4 u_params;\n"		/* x: mode (0=3p cone, 1=1p cone, 2=lens glint), y: has_shadow, z: near_fade0, w: near_fade1 */
+	"uniform vec4 u_mat[4];\n"
+	"uniform vec4 u_atlas;\n"
+	"uniform sampler2D u_shadow;\n"
+	"uniform float u_fogon;\n"
+	"varying vec3 v_wpos;\n"
+	"varying vec3 v_wnrm;\n"
+	"varying vec2 v_st;\n"
+	"varying vec4 v_col;\n"
+	"varying float v_fog_z;\n"
+	"void main ()\n"
+	"{\n"
+	"\tfloat fog_k = (u_fogon > 0.5) ? clamp (exp (-gl_Fog.density * v_fog_z), 0.0, 1.0) : 1.0;\n"
+	"\tif (u_params.x > 1.5)\n"
+	"\t{\n"
+	"\t\t/* Soft warm incandescent lens glow sprite for 3rd-person flashlights */\n"
+	"\t\tvec2 p = v_st * 2.0 - 1.0;\n"
+	"\t\tfloat r2 = dot (p, p);\n"
+	"\t\tif (r2 >= 1.0)\n"
+	"\t\t\tdiscard;\n"
+	"\t\tfloat r = sqrt (r2);\n"
+	"\t\tfloat core = exp (-r2 * 10.0) * 0.72;\n"
+	"\t\tfloat halo = pow (1.0 - r, 2.4) * 0.38;\n"
+	"\t\tfloat a = v_col.a * (core + halo) * fog_k;\n"
+	"\t\tgl_FragColor = vec4 (v_col.rgb * a, a);\n"
+	"\t\treturn;\n"
+	"\t}\n"
+	"\tvec3 V = u_eye - v_wpos;\n"
+	"\tfloat vdist = length (V);\n"
+	"\tV = (vdist > 1e-4) ? (V / vdist) : vec3 (0.0, 0.0, 1.0);\n"
+	"\tfloat nl = length (v_wnrm);\n"
+	"\tvec3 N = (nl > 1e-4) ? (v_wnrm / nl) : V;\n"
+	"\tfloat edge = clamp (abs (dot (N, V)), 0.0, 1.0);\n"
+	"\tfloat is_fp = (u_params.x > 0.5) ? 1.0 : 0.0;\n"
+	"\tfloat fres = (is_fp > 0.5) ? pow (edge, 1.12) : pow (edge, 1.75);\n"
+	"\tfloat t = clamp (v_st.x, 0.0, 1.0);\n"
+	"\tfloat fade_in = smoothstep (0.0, (is_fp > 0.5) ? 0.08 : 0.05, t);\n"
+	"\tfloat fade_out = pow (1.0 - t, (is_fp > 0.5) ? 2.10 : 1.85);\n"
+	"\tfloat cam_fade = smoothstep (u_params.z, u_params.w, vdist);\n"
+	"\tfloat occ = 1.0;\n"
+	"\tif (u_params.y > 0.5)\n"
+	"\t{\n"
+	"\t\tvec4 wp = vec4 (v_wpos, 1.0);\n"
+	"\t\tvec4 clip = vec4 (\n"
+	"\t\t\tdot (u_mat[0], wp),\n"
+	"\t\t\tdot (u_mat[1], wp),\n"
+	"\t\t\tdot (u_mat[2], wp),\n"
+	"\t\t\tdot (u_mat[3], wp));\n"
+	"\t\tif (clip.w > 0.0)\n"
+	"\t\t{\n"
+	"\t\t\tvec3 ndc = clip.xyz / clip.w;\n"
+	"\t\t\tif (abs (ndc.x) <= 1.0 && abs (ndc.y) <= 1.0 && ndc.z >= -1.0 && ndc.z <= 1.0)\n"
+	"\t\t\t{\n"
+	"\t\t\t\tvec2 uv = ndc.xy * 0.5 + 0.5;\n"
+	"\t\t\t\tfloat ts = u_atlas.w;\n"
+	"\t\t\t\tvec2 tmin = u_atlas.xy + vec2 (ts * 1.5);\n"
+	"\t\t\t\tvec2 tmax = u_atlas.xy + vec2 (u_atlas.z - ts * 1.5);\n"
+	"\t\t\t\tvec2 suv = clamp (u_atlas.xy + uv * u_atlas.z, tmin, tmax);\n"
+	"\t\t\t\tfloat z = ndc.z * 0.5 + 0.5 - 0.0009;\n"
+	"\t\t\t\tfloat o = ts * 1.5;\n"
+	"\t\t\t\tocc  = (z <= texture2D (u_shadow, suv).r) ? 0.36 : 0.0;\n"
+	"\t\t\t\tocc += (z <= texture2D (u_shadow, clamp (suv + vec2 (-o, -o), tmin, tmax)).r) ? 0.16 : 0.0;\n"
+	"\t\t\t\tocc += (z <= texture2D (u_shadow, clamp (suv + vec2 ( o, -o), tmin, tmax)).r) ? 0.16 : 0.0;\n"
+	"\t\t\t\tocc += (z <= texture2D (u_shadow, clamp (suv + vec2 (-o,  o), tmin, tmax)).r) ? 0.16 : 0.0;\n"
+	"\t\t\t\tocc += (z <= texture2D (u_shadow, clamp (suv + vec2 ( o,  o), tmin, tmax)).r) ? 0.16 : 0.0;\n"
+	"\t\t\t}\n"
+	"\t\t}\n"
+	"\t}\n"
+	"\tfloat a = v_col.a * fres * fade_in * fade_out * cam_fade * occ * fog_k;\n"
+	"\tgl_FragColor = vec4 (v_col.rgb * a, a);\n"
 	"}\n";
 
 static void *FL_Proc (const char *name)
@@ -475,6 +578,7 @@ void FL_Register (void)
 		ri.Cvar_Set ("r_flashlight_fov", "76");
 	r_flashlight_range = ri.Cvar_Get ("r_flashlight_range", "900", CVAR_ARCHIVE);
 	r_flashlight_intensity = ri.Cvar_Get ("r_flashlight_intensity", "1.65", CVAR_ARCHIVE);
+	r_flashlight_volumetric = ri.Cvar_Get ("r_flashlight_volumetric", "1", CVAR_ARCHIVE);
 }
 
 void FL_Shutdown (void)
@@ -488,6 +592,7 @@ void FL_Shutdown (void)
 	GLP_Free (&fl_depth_opaque_prog);
 	GLP_Free (&fl_depth_alpha_prog);
 	GLP_Free (&fl_surf_prog);
+	GLP_Free (&fl_cone_prog);
 
 	fl_fbo = 0;
 	fl_shadow_tex = 0;
@@ -497,6 +602,8 @@ void FL_Shutdown (void)
 	fl_depth_failed = 0;
 	fl_surf_ready = 0;
 	fl_surf_failed = 0;
+	fl_cone_ready = 0;
+	fl_cone_failed = 0;
 	fl_procs_tried = 0;
 	fl_fbo_ok = 0;
 	fl_count = 0;
@@ -709,12 +816,18 @@ void FL_BuildBrushXform (const entity_t *ent, float out_xform[12])
 	}
 	if (ent->angles[0] || ent->angles[1] || ent->angles[2])
 	{
-		vec3_t fwd, right, up, ang;
-		VectorCopy (ent->angles, ang);
-		AngleVectors (ang, fwd, right, up);
-		out_xform[0] = fwd[0]; out_xform[1] = -right[0]; out_xform[2] = up[0]; out_xform[3] = ent->origin[0];
-		out_xform[4] = fwd[1]; out_xform[5] = -right[1]; out_xform[6] = up[1]; out_xform[7] = ent->origin[1];
-		out_xform[8] = fwd[2]; out_xform[9] = -right[2]; out_xform[10] = up[2]; out_xform[11] = ent->origin[2];
+		/* Matches R_DrawBrushModel_: angles[0] and angles[2] negated before R_RotateForEntity -> Rz(yaw) * Ry(pitch) * Rx(+roll) */
+		const float d2r = (float)(M_PI / 180.0);
+		float yaw = ent->angles[YAW] * d2r;
+		float pitch = ent->angles[PITCH] * d2r;
+		float roll = ent->angles[ROLL] * d2r;
+		float cy = cosf (yaw), sy = sinf (yaw);
+		float cp = cosf (pitch), sp = sinf (pitch);
+		float cr = cosf (roll), sr = sinf (roll);
+
+		out_xform[0] = cy * cp;  out_xform[1] = cy * sp * sr - sy * cr;  out_xform[2] = cy * sp * cr + sy * sr;  out_xform[3] = ent->origin[0];
+		out_xform[4] = sy * cp;  out_xform[5] = sy * sp * sr + cy * cr;  out_xform[6] = sy * sp * cr - cy * sr;  out_xform[7] = ent->origin[1];
+		out_xform[8] = -sp;      out_xform[9] = cp * sr;                 out_xform[10] = cp * cr;                out_xform[11] = ent->origin[2];
 	}
 	else
 	{
@@ -1142,4 +1255,297 @@ void FL_RenderShadowMaps (void)
 	qglReadBuffer (GL_BACK);
 	qglViewport (0, 0, vid.width, vid.height);
 	gl_state.currenttextures[0] = gl_state.currenttextures[1] = -1;
+}
+
+static qboolean FL_EnsureConeShader (void)
+{
+	if (fl_cone_ready)
+		return true;
+	if (fl_cone_failed || !glcaps.gpu_ok)
+		return false;
+	if (!GLP_Build (&fl_cone_prog, "fl_cone", fl_cone_vs, fl_cone_fs, "", NULL, 0))
+	{
+		fl_cone_failed = 1;
+		return false;
+	}
+	fl_cone_u_eye = GLP_Uniform (&fl_cone_prog, "u_eye");
+	fl_cone_u_params = GLP_Uniform (&fl_cone_prog, "u_params");
+	fl_cone_u_mat = GLP_Uniform (&fl_cone_prog, "u_mat");
+	fl_cone_u_atlas = GLP_Uniform (&fl_cone_prog, "u_atlas");
+	fl_cone_u_shadow = GLP_Uniform (&fl_cone_prog, "u_shadow");
+	fl_cone_u_fogon = GLP_Uniform (&fl_cone_prog, "u_fogon");
+	fl_cone_ready = 1;
+	return true;
+}
+
+/* Emit one open tapered volumetric cone shell with CW outer winding (matches Quake2 GL_FRONT culling) */
+static void FL_EmitConeShell (const vec3_t origin, const vec3_t fwd, const vec3_t right, const vec3_t up,
+	float z_start, float length, float start_r, float tan_half, const float rgb[3], float alpha)
+{
+	const int segs = 28;
+	const int rings = 12;
+	float cs[29], sn[29];
+	int i, r;
+	float inv_nlen = 1.0f / sqrtf (1.0f + tan_half * tan_half);
+
+	if (length <= 4.0f || alpha <= 0.0005f)
+		return;
+
+	for (i = 0; i <= segs; i++)
+	{
+		float a = (float)i * (float)(2.0 * M_PI / segs);
+		cs[i] = cosf (a);
+		sn[i] = sinf (a);
+	}
+
+	qglColor4f (rgb[0], rgb[1], rgb[2], alpha);
+	qglBegin (GL_TRIANGLES);
+	for (r = 0; r < rings; r++)
+	{
+		float t0 = (float)r / (float)rings;
+		float t1 = (float)(r + 1) / (float)rings;
+		float z0 = z_start + t0 * length;
+		float z1 = z_start + t1 * length;
+		float ring_r0 = start_r + t0 * length * tan_half;
+		float ring_r1 = start_r + t1 * length * tan_half;
+
+		for (i = 0; i < segs; i++)
+		{
+			int i1 = i + 1;
+			vec3_t n0, n1, p00, p01, p10, p11;
+			int k;
+
+			for (k = 0; k < 3; k++)
+			{
+				float d0 = cs[i]  * right[k] + sn[i]  * up[k];
+				float d1 = cs[i1] * right[k] + sn[i1] * up[k];
+				n0[k] = (d0 - tan_half * fwd[k]) * inv_nlen;
+				n1[k] = (d1 - tan_half * fwd[k]) * inv_nlen;
+				p00[k] = origin[k] + z0 * fwd[k] + ring_r0 * d0;
+				p01[k] = origin[k] + z1 * fwd[k] + ring_r1 * d0;
+				p10[k] = origin[k] + z0 * fwd[k] + ring_r0 * d1;
+				p11[k] = origin[k] + z1 * fwd[k] + ring_r1 * d1;
+			}
+
+			/* Triangle 1: p00 -> p11 -> p01 (CW viewed from outside -> kept by Quake2 GL_FRONT culling) */
+			qglNormal3fv (n0); qglTexCoord2f (t0, 0.0f); qglVertex3fv (p00);
+			qglNormal3fv (n1); qglTexCoord2f (t1, 0.0f); qglVertex3fv (p11);
+			qglNormal3fv (n0); qglTexCoord2f (t1, 0.0f); qglVertex3fv (p01);
+
+			/* Triangle 2: p00 -> p10 -> p11 */
+			qglNormal3fv (n0); qglTexCoord2f (t0, 0.0f); qglVertex3fv (p00);
+			qglNormal3fv (n1); qglTexCoord2f (t0, 0.0f); qglVertex3fv (p10);
+			qglNormal3fv (n1); qglTexCoord2f (t1, 0.0f); qglVertex3fv (p11);
+		}
+	}
+	qglEnd ();
+}
+
+void FL_DrawVolumetricCones (void)
+{
+	float		vol_scale;
+	float		default_fov, default_range;
+	GLenum		saved_src, saved_dst;
+	qboolean	check_bsp;
+	int			i;
+
+	if (fl_active_count <= 0)
+		return;
+	if (r_newrefdef.rdflags & (RDF_NOWORLDMODEL | RDF_NOWORLDMODELALPHA))
+		return;
+	vol_scale = r_flashlight_volumetric ? r_flashlight_volumetric->value : 1.0f;
+	if (vol_scale <= 0.01f)
+		return;
+	if (vol_scale > 2.5f)
+		vol_scale = 2.5f;
+	if (!FL_EnsureConeShader ())
+		return;
+
+	default_fov = r_flashlight_fov ? r_flashlight_fov->value : 76.0f;
+	if (default_fov < 20.0f) default_fov = 20.0f;
+	else if (default_fov > 115.0f) default_fov = 115.0f;
+	default_range = r_flashlight_range ? r_flashlight_range->value : 900.0f;
+	if (default_range < 128.0f) default_range = 128.0f;
+
+	check_bsp = (r_worldmodel && r_worldmodel->nodes && r_worldmodel->submodels) ? true : false;
+
+	GLS_BlendFunc (&saved_src, &saved_dst);
+	qglLoadMatrixf (r_world_matrix);
+	GL_EnableMultitexture (false);
+	qglDisable (GL_TEXTURE_2D);
+	qglDisable (GL_ALPHA_TEST);
+	qglEnable (GL_DEPTH_TEST);
+	qglDepthMask (GL_FALSE);
+	qglEnable (GL_BLEND);
+	qglBlendFunc (GL_ONE, GL_ONE);
+	qglEnable (GL_CULL_FACE);
+	qglCullFace (GL_FRONT);
+
+	if (fl_glActiveTexture && fl_shadow_tex)
+	{
+		fl_glActiveTexture (GL_TEXTURE0_SGIS + FL_SHADOW_UNIT);
+		qglBindTexture (GL_TEXTURE_2D, fl_shadow_tex);
+		fl_glActiveTexture (gl_state.currenttmu ? GL_TEXTURE1_SGIS : GL_TEXTURE0_SGIS);
+	}
+
+	GLP_Use (&fl_cone_prog);
+	GLP_Set3fv (&fl_cone_prog, fl_cone_u_eye, r_newrefdef.vieworg);
+	GLP_Set1i (&fl_cone_prog, fl_cone_u_shadow, FL_SHADOW_UNIT);
+	GLP_Set1f (&fl_cone_prog, fl_cone_u_fogon, GLS_FogOn () ? 1.0f : 0.0f);
+
+	for (i = 0; i < fl_active_count; i++)
+	{
+		const rflashlight_t *L = &fl_lights[i];
+		vec3_t	fwd, right, up, cone_org;
+		float	fov = (L->fov_deg > 10.0f) ? L->fov_deg : default_fov;
+		float	rng = (L->range > 64.0f) ? L->range : default_range;
+		float	has_sh = (fl_u_col[i * 4 + 3] > 0.5f && fl_shadow_tex) ? 1.0f : 0.0f;
+		float	params[4];
+		float	core_rgb[3], spill_rgb[3];
+		float	max_len;
+		qboolean is_fp = (L->flags & RFL_FIRSTPERSON) ? true : false;
+
+		VectorCopy (L->forward, fwd);
+		if (VectorNormalize (fwd) < 0.01f)
+			continue;
+		VectorCopy (L->right, right);
+		if (VectorNormalize (right) < 0.01f)
+		{
+			vec3_t tmp = { 0.0f, 0.0f, 1.0f };
+			if (fabsf (fwd[2]) > 0.95f)
+				VectorSet (tmp, 1.0f, 0.0f, 0.0f);
+			CrossProduct (fwd, tmp, right);
+			VectorNormalize (right);
+		}
+		CrossProduct (right, fwd, up);
+		VectorNormalize (up);
+
+		GLP_Set4fvN (&fl_cone_prog, fl_cone_u_mat, 4, &fl_u_mat[i * 16]);
+		GLP_Set4fv (&fl_cone_prog, fl_cone_u_atlas, &fl_u_atlas[i * 4]);
+
+		core_rgb[0] = L->color[0] * 1.00f;
+		core_rgb[1] = L->color[1] * 0.95f;
+		core_rgb[2] = L->color[2] * 0.85f;
+		spill_rgb[0] = L->color[0] * 0.94f;
+		spill_rgb[1] = L->color[1] * 0.92f;
+		spill_rgb[2] = L->color[2] * 0.88f;
+
+		if (is_fp)
+		{
+			/* Place the 1st-person cone origin at the exact screen-projected bezel tip of the 7-o'clock flashlight
+			 * (compensating if gun_fov_y differs from world fov_y so it aligns across all FOVs). */
+			float side = (L->flags & RFL_LEFTHAND) ? 1.0f : -1.0f;
+			float gun_fovy = (r_newrefdef.gun_fov_y > 10.0f) ? r_newrefdef.gun_fov_y : r_newrefdef.fov_y;
+			float fov_ratio = 1.0f;
+			vec3_t endpt;
+
+			if (gun_fovy > 10.0f && r_newrefdef.fov_y > 10.0f)
+				fov_ratio = tanf (r_newrefdef.fov_y * (float)(M_PI / 360.0))
+					/ tanf (gun_fovy * (float)(M_PI / 360.0));
+
+			VectorCopy (r_newrefdef.vieworg, cone_org);
+			VectorMA (cone_org, 14.8f, vpn, cone_org);
+			VectorMA (cone_org, 3.5f * side * fov_ratio, vright, cone_org);
+			VectorMA (cone_org, -7.8f * fov_ratio, vup, cone_org);
+
+			max_len = (rng < 120.0f) ? rng : 120.0f;
+			if (check_bsp)
+			{
+				float frac;
+				VectorMA (cone_org, max_len, fwd, endpt);
+				frac = OVL_SolidFrac (r_worldmodel, cone_org, endpt);
+				if (frac < 1.0f)
+				{
+					float hit = frac * max_len + (has_sh > 0.5f ? 10.0f : 0.0f);
+					if (hit < max_len)
+						max_len = hit;
+				}
+			}
+
+			params[0] = 1.0f;
+			params[1] = has_sh;
+			params[2] = 6.0f;
+			params[3] = 15.0f;
+			GLP_Set4fv (&fl_cone_prog, fl_cone_u_params, params);
+
+			/* Delicate, faint atmospheric dust beam emerging from the 7-o'clock bezel */
+			FL_EmitConeShell (cone_org, fwd, right, up, 0.0f, max_len,
+				1.5f, tanf (fov * (float)(M_PI / 360.0) * 0.42f), spill_rgb, 0.048f * vol_scale);
+			FL_EmitConeShell (cone_org, fwd, right, up, 0.0f, max_len * 0.85f,
+				0.95f, tanf (fov * (float)(M_PI / 360.0) * 0.22f), core_rgb, 0.088f * vol_scale);
+		}
+		else
+		{
+			/* 3rd-person player flashlight: tasteful dual-shell dust shaft + subtle warm lens glint */
+			vec3_t endpt, to_eye;
+			float eye_dist, facing;
+
+			VectorCopy (L->origin, cone_org);
+			max_len = (rng < 235.0f) ? rng : 235.0f;
+			if (check_bsp)
+			{
+				float frac;
+				VectorMA (cone_org, max_len, fwd, endpt);
+				frac = OVL_SolidFrac (r_worldmodel, cone_org, endpt);
+				if (frac < 1.0f)
+				{
+					float hit = frac * max_len + (has_sh > 0.5f ? 16.0f : 0.0f);
+					if (hit < max_len)
+						max_len = hit;
+				}
+			}
+
+			params[0] = 0.0f;
+			params[1] = has_sh;
+			params[2] = 8.0f;
+			params[3] = 32.0f;
+			GLP_Set4fv (&fl_cone_prog, fl_cone_u_params, params);
+
+			FL_EmitConeShell (cone_org, fwd, right, up, 1.0f, max_len,
+				2.0f, tanf (fov * (float)(M_PI / 360.0) * 0.56f), spill_rgb, 0.068f * vol_scale);
+			FL_EmitConeShell (cone_org, fwd, right, up, 0.8f, max_len * 0.86f,
+				1.2f, tanf (fov * (float)(M_PI / 360.0) * 0.28f), core_rgb, 0.130f * vol_scale);
+
+			/* Restrained warm lens glint when other player aims roughly toward us */
+			VectorSubtract (r_newrefdef.vieworg, cone_org, to_eye);
+			eye_dist = VectorNormalize (to_eye);
+			facing = DotProduct (fwd, to_eye);
+			if (facing > 0.05f && eye_dist > 14.0f)
+			{
+				float glint_a = 0.36f * powf (facing, 1.35f) * FL_SmoothStep (14.0f, 44.0f, eye_dist) * vol_scale;
+				float r_g = 4.2f + 1.8f * facing;
+				vec3_t gpos, p0, p1, p2, p3;
+
+				VectorMA (cone_org, 1.5f, fwd, gpos);
+				params[0] = 2.0f;
+				params[1] = 0.0f;
+				params[2] = 0.0f;
+				params[3] = 1.0f;
+				GLP_Set4fv (&fl_cone_prog, fl_cone_u_params, params);
+
+				qglDisable (GL_CULL_FACE);
+				qglColor4f (core_rgb[0], core_rgb[1], core_rgb[2], glint_a);
+				VectorMA (gpos, -r_g, vright, p0); VectorMA (p0, -r_g, vup, p0);
+				VectorMA (gpos,  r_g, vright, p1); VectorMA (p1, -r_g, vup, p1);
+				VectorMA (gpos,  r_g, vright, p2); VectorMA (p2,  r_g, vup, p2);
+				VectorMA (gpos, -r_g, vright, p3); VectorMA (p3,  r_g, vup, p3);
+				qglBegin (GL_QUADS);
+				qglTexCoord2f (0.0f, 0.0f); qglVertex3fv (p0);
+				qglTexCoord2f (1.0f, 0.0f); qglVertex3fv (p1);
+				qglTexCoord2f (1.0f, 1.0f); qglVertex3fv (p2);
+				qglTexCoord2f (0.0f, 1.0f); qglVertex3fv (p3);
+				qglEnd ();
+				qglEnable (GL_CULL_FACE);
+			}
+		}
+	}
+
+	GLP_Use (NULL);
+	qglColor4f (1.0f, 1.0f, 1.0f, 1.0f);
+	qglEnable (GL_CULL_FACE);
+	qglCullFace (GL_FRONT);
+	qglBlendFunc (saved_src, saved_dst);
+	qglDisable (GL_BLEND);
+	qglDepthMask (GL_TRUE);
+	qglEnable (GL_TEXTURE_2D);
 }
