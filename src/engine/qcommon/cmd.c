@@ -768,7 +768,8 @@ void Cmd_TokenizeString (char *text, qboolean macroExpand)
 		{
 			int		l;
 
-			strcpy (cmd_args, text);
+			strncpy (cmd_args, text, sizeof(cmd_args) - 1);
+			cmd_args[sizeof(cmd_args) - 1] = 0;
 
 			// strip off any trailing whitespace
 			l = strlen(cmd_args) - 1;
@@ -779,7 +780,7 @@ void Cmd_TokenizeString (char *text, qboolean macroExpand)
 					break;
 		}
 			
-		com_token = COM_Parse (&text);
+		com_token = COM_ParseLong (&text);
 		if (!text)
 			return;
 

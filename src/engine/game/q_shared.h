@@ -248,6 +248,7 @@ void COM_DefaultExtension (char *path, char *extension);
 
 char *COM_Parse (char **data_p);
 char *COM_Parse256 (char **data_p);
+char *COM_ParseLong (char **data_p);
 // data is an in/out parm, returns a parsed out token
 
 void Com_sprintf (char *dest, int size, char *fmt, ...);

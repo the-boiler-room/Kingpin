@@ -1178,14 +1178,17 @@ skipwhite:
 		data++;
 		while (1)
 		{
-			c = *data++;
+			c = *data;
 			if (c=='\"' || !c)
 			{
+				if (c == '\"')
+					data++;
 				com_token[len] = 0;
 				*data_p = data;
 				return com_token;
 			}
-			if (len < MAX_TOKEN_CHARS)
+			data++;
+			if (len < MAX_TOKEN_CHARS - 1)
 			{
 				com_token[len] = c;
 				len++;
@@ -1214,6 +1217,92 @@ skipwhite:
 
 	*data_p = data;
 	return com_token;
+}
+
+
+/*
+==============
+COM_ParseLong
+
+Parse a token of up to MAX_STRING_CHARS - 1 characters out of a string (for Cmd_TokenizeString:
+connect userinfo strings up to MAX_INFO_STRING and long quoted bind commands).
+==============
+*/
+char *COM_ParseLong (char **data_p)
+{
+	static char	com_token_long[MAX_STRING_CHARS];
+	int			c;
+	int			len;
+	char		*data;
+
+	data = *data_p;
+	len = 0;
+	com_token_long[0] = 0;
+
+	if (!data)
+	{
+		*data_p = NULL;
+		return "";
+	}
+
+skipwhite:
+	while ( (c = *data) <= ' ')
+	{
+		if (c == 0)
+		{
+			*data_p = NULL;
+			return "";
+		}
+		data++;
+	}
+
+	if (c=='/' && data[1] == '/')
+	{
+		while (*data && *data != '\n')
+			data++;
+		goto skipwhite;
+	}
+
+	if (c == '\"')
+	{
+		data++;
+		while (1)
+		{
+			c = *data;
+			if (c=='\"' || !c)
+			{
+				if (c == '\"')
+					data++;
+				com_token_long[len] = 0;
+				*data_p = data;
+				return com_token_long;
+			}
+			data++;
+			if (len < MAX_STRING_CHARS - 1)
+			{
+				com_token_long[len] = c;
+				len++;
+			}
+		}
+	}
+
+	do
+	{
+		if (len < MAX_STRING_CHARS)
+		{
+			com_token_long[len] = c;
+			len++;
+		}
+		data++;
+		c = *data;
+	} while (c>32);
+
+	if (len == MAX_STRING_CHARS)
+		len = 0;
+	com_token_long[len] = 0;
+
+	*data_p = data;
+	return com_token_long;
 }
 
 
