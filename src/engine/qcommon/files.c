@@ -876,7 +876,8 @@ static void FS_MountPackList (const char *pack_str)
 
 static void FS_RebuildGameSearchPaths (const char *dir)
 {
-	searchpath_t *next;
+	searchpath_t	*next;
+	const char		*effective = (dir && *dir) ? dir : BASEDIRNAME;
 
 	while (fs_searchpaths != fs_base_searchpaths)
 	{
@@ -893,10 +894,10 @@ static void FS_RebuildGameSearchPaths (const char *dir)
 
 	fs_gamedir_rank = fs_base_gamedir_rank;
 
-	FS_CheckPathLength ("basedir", fs_basedir->string, 1 + (int)strlen (dir));
-	Com_sprintf (fs_gamedir, sizeof(fs_gamedir), "%s/%s", fs_basedir->string, dir);
+	FS_CheckPathLength ("basedir", fs_basedir->string, 1 + (int)strlen (effective));
+	Com_sprintf (fs_gamedir, sizeof(fs_gamedir), "%s/%s", fs_basedir->string, effective);
 
-	if (strcmp (dir, BASEDIRNAME) && (*dir != 0))
+	if (dir && *dir && strcmp (dir, BASEDIRNAME))
 	{
 		if (fs_cddir->string[0])
 			FS_AddGameDirectory (va ("%s/%s", fs_cddir->string, dir));

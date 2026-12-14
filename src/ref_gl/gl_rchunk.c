@@ -1620,14 +1620,14 @@ static void RC_DrawPass (int pass)
 
 			if (active_sh == sh_arr)
 			{
-				qglSelectTextureSGIS (GL_TEXTURE1_SGIS);
+				GL_SelectTexture (GL_TEXTURE1_SGIS);
 				qglBindTexture (GL_TEXTURE_2D_ARRAY, rc_lm_array);
 			}
 		}
 
 		if (active_sh == sh_arr)
 		{
-			qglSelectTextureSGIS (GL_TEXTURE0_SGIS);
+			GL_SelectTexture (GL_TEXTURE0_SGIS);
 			qglBindTexture (GL_TEXTURE_2D_ARRAY, rc_tex_arrays[bk->array_idx].gltex);
 		}
 		else
@@ -1659,14 +1659,13 @@ static void RC_DrawPass (int pass)
 
 	if (rc_built_texarray)
 	{
-		qglSelectTextureSGIS (GL_TEXTURE1_SGIS);
+		GL_SelectTexture (GL_TEXTURE1_SGIS);
 		qglBindTexture (GL_TEXTURE_2D_ARRAY, 0);
-		qglSelectTextureSGIS (GL_TEXTURE0_SGIS);
+		GL_SelectTexture (GL_TEXTURE0_SGIS);
 		qglBindTexture (GL_TEXTURE_2D_ARRAY, 0);
 	}
 	gl_state.currenttextures[0] = gl_state.currenttextures[1] = -1;
-	gl_state.currenttmu = 0;
-	qglSelectTextureSGIS (GL_TEXTURE0_SGIS);
+	GL_SelectTexture (GL_TEXTURE0_SGIS);
 
 	GLP_Use (NULL);
 	qglDisableVertexAttribArray (RC_A_LAYERS);
@@ -2007,7 +2006,7 @@ void RC_FlushTrans (void)
 					active_alpha = -1.0f;
 					if (active_sh == &rc_sh_arr_trans)
 					{
-						qglSelectTextureSGIS (GL_TEXTURE1_SGIS);
+						GL_SelectTexture (GL_TEXTURE1_SGIS);
 						qglBindTexture (GL_TEXTURE_2D_ARRAY, rc_lm_array);
 					}
 				}
@@ -2019,7 +2018,7 @@ void RC_FlushTrans (void)
 
 				if (active_sh == &rc_sh_arr_trans)
 				{
-					qglSelectTextureSGIS (GL_TEXTURE0_SGIS);
+					GL_SelectTexture (GL_TEXTURE0_SGIS);
 					qglBindTexture (GL_TEXTURE_2D_ARRAY, rc_tex_arrays[bk->array_idx].gltex);
 				}
 				else
@@ -2037,14 +2036,13 @@ void RC_FlushTrans (void)
 
 	if (rc_built_texarray)
 	{
-		qglSelectTextureSGIS (GL_TEXTURE1_SGIS);
+		GL_SelectTexture (GL_TEXTURE1_SGIS);
 		qglBindTexture (GL_TEXTURE_2D_ARRAY, 0);
-		qglSelectTextureSGIS (GL_TEXTURE0_SGIS);
+		GL_SelectTexture (GL_TEXTURE0_SGIS);
 		qglBindTexture (GL_TEXTURE_2D_ARRAY, 0);
 	}
 	gl_state.currenttextures[0] = gl_state.currenttextures[1] = -1;
-	gl_state.currenttmu = 0;
-	qglSelectTextureSGIS (GL_TEXTURE0_SGIS);
+	GL_SelectTexture (GL_TEXTURE0_SGIS);
 
 	GLP_Use (NULL);
 	qglDisableVertexAttribArray (RC_A_LAYERS);
@@ -2245,12 +2243,13 @@ qboolean RC_DrawShadowDepth (void)
 			{
 				GLP_Use (&rc_sh_arr_depth_alpha);
 				GLP_Set1i (&rc_sh_arr_depth_alpha, rc_sh_arr_depth_u_tex, 0);
-				qglSelectTextureSGIS (GL_TEXTURE0_SGIS);
+				GL_SelectTexture (GL_TEXTURE0_SGIS);
 				qglBindTexture (GL_TEXTURE_2D_ARRAY, rc_tex_arrays[bk->array_idx].gltex);
 			}
 			else
 			{
 				FL_UseDepthShader (1);
+				GL_SelectTexture (GL_TEXTURE0_SGIS);
 				GL_Bind (bk->texnum);
 			}
 			if (glcaps.multi_draw_elements && qglMultiDrawElements)
@@ -2263,7 +2262,7 @@ qboolean RC_DrawShadowDepth (void)
 		}
 		if (using_arr)
 		{
-			qglSelectTextureSGIS (GL_TEXTURE0_SGIS);
+			GL_SelectTexture (GL_TEXTURE0_SGIS);
 			qglBindTexture (GL_TEXTURE_2D_ARRAY, 0);
 		}
 		qglEnable (GL_CULL_FACE);

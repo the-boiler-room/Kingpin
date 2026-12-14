@@ -3410,8 +3410,8 @@ void OVL_BuildSurfaces (model_t *mod, int count)
 				tmax = ht;
 			}
 		}
-		s->extents[0] = (short)((smax - 1) * 16);
-		s->extents[1] = (short)((tmax - 1) * 16);
+		s->extents[0] = (smax - 1) * 16;
+		s->extents[1] = (tmax - 1) * 16;
 		nsamp += smax * tmax * 3 * pc->nstyles;
 	}
 	ovl.samples = (byte *)R_Malloc ((size_t)nsamp + 1, "OVL_BuildSurfaces");
@@ -3759,8 +3759,8 @@ static void OVL_Combine (msurface_t *s, byte *page, int W)
 			int		tw = min (16, smax - x0), th = min (16, tmax - y0);
 
 			t = *s;
-			t.extents[0] = (short)((tw - 1) * 16);
-			t.extents[1] = (short)((th - 1) * 16);
+			t.extents[0] = (tw - 1) * 16;
+			t.extents[1] = (th - 1) * 16;
 			for (k = 0; k < nst; k++)
 				for (y = 0; y < th; y++)
 					memcpy (tile + (k * tw * th + y * tw) * 3, s->samples + ((size_t)k * smax * tmax + (size_t)(y0 + y) * smax + x0) * 3, tw * 3);

@@ -95,8 +95,26 @@ typedef struct _TargaHeader {
 GL_ScreenShot_f
 ================== 
 */  
+static void GL_ScreenShotBaseDir (char *out, size_t out_size)
+{
+	const char	*gd = ri.FS_Gamedir ();
+	size_t		len;
+
+	if (!gd || !gd[0])
+	{
+		Com_sprintf (out, (int)out_size, "./main");
+		return;
+	}
+	Com_sprintf (out, (int)out_size, "%s", gd);
+	len = strlen (out);
+	while (len > 1 && (out[len - 1] == '/' || out[len - 1] == '\\'))
+		out[--len] = 0;
+	if (!strcmp (out, ".") || !strcmp (out, "/") || !strcmp (out, "\\"))
+		Com_sprintf (out, (int)out_size, "./main");
+}
+
 // true if a screenshot with this name and number exists in any of the formats
-static qboolean GL_ScreenShotTaken (const char *baseName, int number)
+static qboolean GL_ScreenShotTaken (const char *baseDir, const char *baseName, int number)
 {
 	static const char	*extensions[3] = { "tga", "png", "jpg" };
 	char		path[MAX_OSPATH];
@@ -105,7 +123,7 @@ static qboolean GL_ScreenShotTaken (const char *baseName, int number)
 
 	for (index = 0; index < 3; index++)
 	{
-		Com_sprintf (path, sizeof(path), "%s/scrnshot/%s%03i.%s", ri.FS_Gamedir (), baseName, number, extensions[index]);
+		Com_sprintf (path, sizeof(path), "%s/scrnshot/%s%03i.%s", baseDir, baseName, number, extensions[index]);
 		file = fopen (path, "rb");
 		if (file)
 		{
@@ -121,12 +139,14 @@ void GL_ScreenShot_f (void)
 	static cvar_t	*qualityCvar;
 	static cvar_t	*nameCvar;
 	static cvar_t	*formatCvar;
+	char		baseDir[MAX_OSPATH];
 	char		baseName[64];
 	char		fileName[80];
 	char		path[MAX_OSPATH];
 	const char	*extension;
 	byte		*pixels;
 	int			quality, format, number;
+	qboolean	quiet;
 
 	if (!qualityCvar)
 	{
@@ -134,6 +154,8 @@ void GL_ScreenShot_f (void)
 		nameCvar = ri.Cvar_Get ("screenshot_name", "0", CVAR_ARCHIVE);
 		formatCvar = ri.Cvar_Get ("screenshot_format", "png", CVAR_ARCHIVE);
 	}
+
+	quiet = (ri.Cmd_Argc () > 1 && !Q_stricmp (ri.Cmd_Argv (1), "nomsg"));
 
 	// output format: a quality above 0 asks for JPEG
 	quality = (int)qualityCvar->value;
@@ -169,14 +191,15 @@ void GL_ScreenShot_f (void)
 	}
 
 	// create the game and scrnshot directories if they don't exist
-	Sys_Mkdir (ri.FS_Gamedir ());
-	Com_sprintf (path, sizeof(path), "%s/scrnshot", ri.FS_Gamedir ());
+	GL_ScreenShotBaseDir (baseDir, sizeof(baseDir));
+	Sys_Mkdir (baseDir);
+	Com_sprintf (path, sizeof(path), "%s/scrnshot", baseDir);
 	Sys_Mkdir (path);
 
 	// find the first number not taken in any of the formats
 	for (number = 0; number < 1000; number++)
 	{
-		if (!GL_ScreenShotTaken (baseName, number))
+		if (!GL_ScreenShotTaken (baseDir, baseName, number))
 			break;
 	}
 	if (number == 1000)
@@ -186,7 +209,7 @@ void GL_ScreenShot_f (void)
 	}
 
 	Com_sprintf (fileName, sizeof(fileName), "%s%03i.%s", baseName, number, extension);
-	Com_sprintf (path, sizeof(path), "%s/scrnshot/%s", ri.FS_Gamedir (), fileName);
+	Com_sprintf (path, sizeof(path), "%s/scrnshot/%s", baseDir, fileName);
 
 	pixels = malloc (vid.width * vid.height * 3);
 	if (!pixels)
@@ -195,9 +218,10 @@ void GL_ScreenShot_f (void)
 	qglPixelStorei (GL_PACK_ALIGNMENT, 1);
 	qglReadPixels (0, 0, vid.width, vid.height, GL_RGB, GL_UNSIGNED_BYTE, pixels);
 
-	// a successful screenshot is silent; only a failure is reported
 	if (!GL_WriteImage (path, pixels, vid.width, vid.height, 1, format, quality))
 		ri.Con_Printf (PRINT_ALL, "SCR_ScreenShot_f: Couldn't write %s\n", fileName);
+	else if (!quiet)
+		ri.Con_Printf (PRINT_ALL, "Wrote %s\n", fileName);
 
 	free (pixels);
 }

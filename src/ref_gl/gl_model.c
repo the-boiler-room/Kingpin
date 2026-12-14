@@ -744,8 +744,8 @@ void CalcSurfaceExtents (msurface_t *s)
 	mtexinfo_t	*tex;
 	int		bmins[2], bmaxs[2];
 
-	mins[0] = mins[1] = 999999;
-	maxs[0] = maxs[1] = -99999;
+	mins[0] = mins[1] = 1e30f;
+	maxs[0] = maxs[1] = -1e30f;
 
 	tex = s->texinfo;
 	
