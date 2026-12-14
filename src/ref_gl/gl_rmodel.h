@@ -378,6 +378,7 @@ typedef struct rmodel_s
 	int				num_objects;		// as declared by the file (MDX num_subobjects), 0 for MD2
 	float			*object_bounds;		// [num_objects][num_frames][6], r_showbbox only
 	int				maxobj;				// highest sub-object number used by the cmds (-1 if none)
+	byte			dismember_block_mask;	// sub-object bits refused for invisible_objects (protects player torsos / non-standard custom models)
 
 	int				num_emitterdefs;	sfxdef_t		*emitterdefs;
 	int				num_emitters;		rm_emitter_t	*emitters;

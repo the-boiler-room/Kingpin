@@ -40,6 +40,7 @@ int		key_waiting;
 char	*keybindings[256];
 static char		*key_startup_bindings[256];
 static qboolean	key_startup_saved = false;
+static qboolean	key_restoring_startup = false;
 qboolean	consolekeys[256];	// if true, can't be rebound while in console
 qboolean	menubound[256];	// if true, can't be rebound while in menu
 int		keyshift[256];		// key to map to if shift held down in console
@@ -666,6 +667,23 @@ char *Key_KeynumToString (int keynum)
 }
 
 
+static void Key_UpdateStartupBinding (int keynum, const char *binding)
+{
+	if (!key_startup_saved || keynum < 0 || keynum >= 256)
+		return;
+
+	free (key_startup_bindings[keynum]);
+	key_startup_bindings[keynum] = NULL;
+
+	if (binding && binding[0])
+	{
+		size_t len = strlen (binding) + 1;
+		key_startup_bindings[keynum] = (char *)malloc (len);
+		if (key_startup_bindings[keynum])
+			memcpy (key_startup_bindings[keynum], binding, len);
+	}
+}
+
 /*
 ===================
 Key_SetBinding
@@ -691,7 +709,12 @@ void Key_SetBinding (int keynum, char *binding)
 	new = Z_Malloc (l+1);
 	strcpy (new, binding);
 	new[l] = 0;
-	keybindings[keynum] = new;	
+	keybindings[keynum] = new;
+
+	/* Persist user-initiated keybind edits (menu, console, local exec) even while
+	 * connected to a remote mod server; only server svc_stufftext binds stay temporary. */
+	if (key_startup_saved && !key_restoring_startup && !cmd_from_server_stufftext)
+		Key_UpdateStartupBinding (keynum, binding);
 }
 
 /*
@@ -821,6 +844,7 @@ void Key_RestoreStartupBindings (qboolean discard)
 	if (!key_startup_saved)
 		return;
 
+	key_restoring_startup = true;
 	for (i = 0; i < 256; i++)
 	{
 		Key_SetBinding (i, key_startup_bindings[i] ? key_startup_bindings[i] : "");
@@ -830,6 +854,7 @@ void Key_RestoreStartupBindings (qboolean discard)
 			key_startup_bindings[i] = NULL;
 		}
 	}
+	key_restoring_startup = false;
 	if (discard)
 		key_startup_saved = false;
 }

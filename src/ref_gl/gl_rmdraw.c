@@ -1177,6 +1177,8 @@ static void RM_SubmitRuns (const rmodel_t *rm, entity_t *e, rmg_draw_t *g, int h
 	rm_runs_t	r;
 	int			c;
 
+	mask &= ~(unsigned)rm->dismember_block_mask;
+
 	memset (&r, 0, sizeof(r));
 	r.rm = rm;
 	r.g = g;
@@ -1750,6 +1752,7 @@ static void RM_SubmitMesh (rmodel_t *rm, entity_t *ent, int pass, float backlerp
 	}
 
 	// 6. submission
+	hidden_mask &= ~(unsigned)rm->dismember_block_mask;
 	em_verts = (void *)frame_verts;
 	if (pass != 2)
 		RM_PropsDraw (rm, draw, pass);

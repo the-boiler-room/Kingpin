@@ -236,6 +236,33 @@ static int Ld_WalkGroups (const ldimage_t *im, int mdx, int ofs_glcmds, int num_
 //=============================================================================
 // the loader
 
+/* Returns 1 for players/<model>/body.mdx, 2 for players/<model>/legs.mdx, 0 otherwise. */
+static int RM_PlayerLimbModelKind (const char *name)
+{
+	char	lower[MAX_QPATH];
+	size_t	i;
+
+	if (!name || !name[0])
+		return 0;
+	for (i = 0; name[i] && i + 1 < sizeof(lower); i++)
+	{
+		unsigned char c = (unsigned char)name[i];
+		if (c == '\\')
+			c = '/';
+		else if (c >= 'A' && c <= 'Z')
+			c = (unsigned char)(c - 'A' + 'a');
+		lower[i] = (char)c;
+	}
+	lower[i] = '\0';
+	if (strncmp (lower, "players/", 8) != 0 && !strstr (lower, "/players/"))
+		return 0;
+	if (i >= 9 && strcmp (lower + i - 9, "/body.mdx") == 0)
+		return 1;
+	if (i >= 9 && strcmp (lower + i - 9, "/legs.mdx") == 0)
+		return 2;
+	return 0;
+}
+
 rmodel_t *RM_Load (rm_arena_t *arena, const char *name, const byte *file, int len, int verbose, rm_error_t *err)
 {
 	ldimage_t	im;
@@ -675,6 +702,44 @@ rmodel_t *RM_Load (rm_arena_t *arena, const char *name, const byte *file, int le
 	{
 		rm->meshes = (rm_mesh_t *)RM_Alloc (arena, nmesh * sizeof(rm_mesh_t));
 		memcpy (rm->meshes, meshes, nmesh * sizeof(rm_mesh_t));
+	}
+	rm->dismember_block_mask = 0;
+	if (mdx && rm->num_meshes > 0)
+	{
+		int limb_kind = RM_PlayerLimbModelKind (name);
+		if (limb_kind > 0)
+		{
+			unsigned int obj_idx[8];
+			unsigned int best_cnt = 0;
+			int best_obj = -1;
+			int m_i;
+
+			memset (obj_idx, 0, sizeof(obj_idx));
+			for (m_i = 0; m_i < rm->num_meshes; m_i++)
+			{
+				int ob = rm->meshes[m_i].object;
+				if (ob >= 0 && ob < 8)
+					obj_idx[ob] += (unsigned int)rm->meshes[m_i].num_indexes;
+			}
+			for (m_i = 0; m_i < 8; m_i++)
+			{
+				if (obj_idx[m_i] > best_cnt)
+				{
+					best_cnt = obj_idx[m_i];
+					best_obj = m_i;
+				}
+			}
+			/* Standard Kingpin player body.mdx / legs.mdx define 7 subobjects with torso/pelvis
+			 * in object 0 and limbs in 1..3 & 4..6. Custom models (<7 subobjects) or reordered
+			 * exports (e.g. dewobble/Kingpin-Central female_chick/body.mdx where object 5 is the
+			 * torso) must never let invisible_objects hide the torso or scrambled subobjects. */
+			if (rm->num_objects < 7 || obj_idx[0] == 0 ||
+				(limb_kind == 1 && best_obj != 0) ||
+				(limb_kind == 2 && obj_idx[0] * 2u < best_cnt))
+				rm->dismember_block_mask = 0xFF;
+			else
+				rm->dismember_block_mask = 0x01;
+		}
 	}
 	free (groups);
 	free (hash);

@@ -1881,6 +1881,102 @@ static void KP_HealBloatedStockConfig (const char *gamedir)
 #endif
 }
 
+#ifdef _WIN32
+/*
+=================
+KP_ImportVirtualStoreConfig
+
+Retail Kingpin 1.21 (unmanifested) writes main/config.cfg under Windows UAC
+VirtualStore when installed in Program Files (x86). KPX embeds an asInvoker
+manifest (bypassing VirtualStore), so on first run before kpx_config.cfg exists,
+check whether a newer/valid VirtualStore config.cfg exists and import it.
+Returns 1 if kpx_config.cfg was seeded, 2 if loaded directly into *out_inline
+(read-only gamedir), or 0 if not needed.
+=================
+*/
+static int KP_ImportVirtualStoreConfig (const char *gamedir, char **out_inline)
+{
+	char	stock_rel[512], stock_full[MAX_PATH], local_app[MAX_PATH], vs_path[MAX_PATH], kpx_path[512];
+	WIN32_FILE_ATTRIBUTE_DATA vs_attr, real_attr;
+	int		has_real = 0;
+	FILE	*src, *dst;
+	char	*buf;
+	size_t	sz, nr;
+
+	if (out_inline)
+		*out_inline = NULL;
+	if (!gamedir || !gamedir[0])
+		return 0;
+
+	Com_sprintf (stock_rel, sizeof(stock_rel), "%s/config.cfg", gamedir);
+	if (!GetFullPathNameA (stock_rel, sizeof(stock_full), stock_full, NULL))
+		return 0;
+	if (!stock_full[0] || stock_full[1] != ':' || (stock_full[2] != '\\' && stock_full[2] != '/'))
+		return 0;
+	if (!GetEnvironmentVariableA ("LOCALAPPDATA", local_app, sizeof(local_app)) || !local_app[0])
+		return 0;
+
+	Com_sprintf (vs_path, sizeof(vs_path), "%s\\VirtualStore\\%s", local_app, stock_full + 3);
+	if (!GetFileAttributesExA (vs_path, GetFileExInfoStandard, &vs_attr))
+		return 0;
+	if ((vs_attr.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+		vs_attr.nFileSizeHigh != 0 || vs_attr.nFileSizeLow <= 64 || vs_attr.nFileSizeLow > 262144)
+		return 0;
+
+	if (GetFileAttributesExA (stock_full, GetFileExInfoStandard, &real_attr) &&
+		!(real_attr.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+		real_attr.nFileSizeHigh == 0 && real_attr.nFileSizeLow > 64)
+	{
+		has_real = 1;
+	}
+	if (has_real && CompareFileTime (&vs_attr.ftLastWriteTime, &real_attr.ftLastWriteTime) <= 0)
+		return 0;
+
+	src = fopen (vs_path, "rb");
+	if (!src)
+		return 0;
+	sz = (size_t)vs_attr.nFileSizeLow;
+	buf = (char *)malloc (sz + 2);
+	if (!buf)
+	{
+		fclose (src);
+		return 0;
+	}
+	nr = fread (buf, 1, sz, src);
+	fclose (src);
+	if (nr <= 64)
+	{
+		free (buf);
+		return 0;
+	}
+	buf[nr] = '\n';
+	buf[nr + 1] = 0;
+
+	Com_sprintf (kpx_path, sizeof(kpx_path), "%s/kpx_config.cfg", gamedir);
+	dst = fopen (kpx_path, "wb");
+	if (dst)
+	{
+		int ok = (fwrite (buf, 1, nr, dst) == nr && fclose (dst) == 0);
+		if (ok)
+		{
+			free (buf);
+			Com_Printf ("KPX: imported VirtualStore config.cfg into kpx_config.cfg.\n");
+			return 1;
+		}
+		remove (kpx_path);
+	}
+
+	if (out_inline)
+	{
+		*out_inline = buf;
+		Com_Printf ("KPX: loaded VirtualStore config.cfg.\n");
+		return 2;
+	}
+	free (buf);
+	return 0;
+}
+#endif
+
 /*
 =================
 Qcommon_Init
@@ -1927,6 +2023,7 @@ void Qcommon_Init (int argc, char **argv)
 		long	kpx_cfg_sz = -1, kpx_bak_sz = -1, stock_cfg_sz = -1, stock_bak_sz = -1;
 		FILE	*chk;
 		const char *main_cfg = "config.cfg";
+		char	*vs_inline_cfg = NULL;
 
 		Com_sprintf (kpx_cfg_path, sizeof(kpx_cfg_path), "%s/kpx_config.cfg", FS_Gamedir());
 		chk = fopen (kpx_cfg_path, "rb");
@@ -1976,11 +2073,20 @@ void Qcommon_Init (int argc, char **argv)
 			}
 		}
 
+#ifdef _WIN32
+		if (kpx_cfg_sz <= 64)
+		{
+			int vs_res = KP_ImportVirtualStoreConfig (FS_Gamedir (), &vs_inline_cfg);
+			if (vs_res == 1)
+				kpx_cfg_sz = 128;
+		}
+#endif
+
 		if (kpx_cfg_sz > 64)
 		{
 			main_cfg = "kpx_config.cfg";
 		}
-		else
+		else if (!vs_inline_cfg)
 		{
 			Com_sprintf (stock_cfg_path, sizeof(stock_cfg_path), "%s/config.cfg", FS_Gamedir());
 			chk = fopen (stock_cfg_path, "rb");
@@ -2006,7 +2112,15 @@ void Qcommon_Init (int argc, char **argv)
 		}
 
 		Cbuf_AddText ("exec default.cfg\n");
-		Cbuf_AddText (va ("exec %s\n", main_cfg));
+		if (vs_inline_cfg)
+		{
+			Cbuf_AddText (vs_inline_cfg);
+			free (vs_inline_cfg);
+		}
+		else
+		{
+			Cbuf_AddText (va ("exec %s\n", main_cfg));
+		}
 	}
 
 	{
@@ -2118,7 +2232,10 @@ void Qcommon_Frame (int msec)
 	int		ts_skip = 0;
 
 	if (setjmp (abortframe) )
+	{
+		cmd_from_server_stufftext = false;
 		return;			// an ERR_DROP was thrown
+	}
 
 	Perf_FrameStart ();		// the last frame's time into the perf window (kpperf.c)
 	CL_LagFrameBegin (msec);

@@ -391,9 +391,15 @@ The game starts with a Cbuf_AddText ("exec quake.rc\n"); Cbuf_Execute ();
 void Cbuf_Init (void);
 // allocates an initial text buffer that will grow as needed
 
+extern qboolean cmd_from_server_stufftext;
+
 void Cbuf_AddText (char *text);
 // as new commands are generated from the console or keybindings,
 // the text is added to the end of the command buffer.
+
+void Cbuf_AddStuffText (const char *text);
+// queues server-stuffed (svc_stufftext) commands so temporary server binds
+// stay isolated from user-initiated keybind edits.
 
 void Cbuf_InsertText (char *text);
 // when a command wants to issue other commands immediately, the text is

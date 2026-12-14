@@ -2328,7 +2328,7 @@ static void CL_ParseMessages (void)
 				if (KP_OptEnabled ("cl_zoom_sens"))
 					s = CL_FilterStuffedSensitivity (s);	// the user's sensitivity is FOV-scaled locally (in_win.c)
 				if (s[0])
-					Cbuf_AddText (s);
+					Cbuf_AddStuffText (s);
 			}
 			break;
 			

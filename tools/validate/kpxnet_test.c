@@ -125,6 +125,7 @@ void Cvar_Init (void) {}
 int KPX_HealPollutedMainKpxConfig (const char *gamedir) { (void)gamedir; return 0; }
 
 void Cbuf_Init (void) {}
+qboolean cmd_from_server_stufftext = false;
 void Cbuf_AddText (char *text) { (void)text; }
 void Cbuf_Execute (void) {}
 void Cbuf_AddEarlyCommands (qboolean clear) { (void)clear; }
