@@ -35,7 +35,7 @@ cvar_t	*verbose;
 
 #define	MAXPRINTMSG	4096
 
-#define MAX_NUM_ARGVS	50
+#define MAX_NUM_ARGVS	256
 
 
 int		com_argc;

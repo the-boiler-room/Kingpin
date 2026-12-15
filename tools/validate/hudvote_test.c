@@ -630,6 +630,9 @@ static void Test_Voting (void)
 		CHECK (KP_Vote_IsSafeServerCvar ("sv_reload_cancel", "1") == 1, "sv_reload_cancel accepted");
 		CHECK (KP_Vote_IsSafeServerCvar ("g_weapon_cancel", "1") == 1, "g_weapon_cancel accepted");
 		CHECK (KP_Vote_IsSafeServerCvar ("sv_easy_ladders", "1") == 1, "sv_easy_ladders accepted");
+		CHECK (KP_Vote_IsSafeServerCvar ("sv_stealth_doors", "1") == 1, "sv_stealth_doors accepted");
+		CHECK (KP_Vote_IsSafeServerCvar ("sv_pull_doors", "1") == 1, "sv_pull_doors accepted");
+		CHECK (KP_Vote_IsSafeServerCvar ("sv_auto_balance", "1") == 1, "sv_auto_balance accepted");
 		CHECK (KP_Vote_IsSafeServerCvar ("dm_realmode", "1") == 1, "dm_realmode accepted");
 		CHECK (KP_Vote_IsSafeServerCvar ("dm_props", "0") == 1, "dm_props accepted");
 		CHECK (KP_Vote_IsSafeServerCvar ("jb_skill", "3") == 1, "jb_skill accepted");

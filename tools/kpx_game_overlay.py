@@ -470,6 +470,21 @@ def patch_g_local_h(text):
             'extern\tcvar_t\t*sv_activate_range;\nextern\tcvar_t\t*sv_stealth_doors;\nextern\tcvar_t\t*sv_pull_doors;\n',
             'g_local.h sv_stealth_doors/sv_pull_doors',
         )
+    if 'sv_auto_balance' not in text:
+        text = replace_once(
+            text,
+            'extern\tcvar_t\t*sv_pull_doors;\n',
+            'extern\tcvar_t\t*sv_pull_doors;\n'
+            'extern\tcvar_t\t*sv_auto_balance;\n'
+            'void KPX_StockBal_Init (void);\n'
+            'void KPX_StockBal_OnDisconnect (edict_t *ent);\n'
+            'void KPX_StockBal_NoteDeath (edict_t *ent);\n'
+            'void KPX_StockBal_NoteCash (edict_t *ent, int deposited, int stolen);\n'
+            'void KPX_StockBal_OnMatchEnd (void);\n'
+            'void KPX_StockBal_BetweenMatches (void);\n'
+            'int KPX_StockBal_PickJoinTeam (edict_t *self);\n',
+            'g_local.h sv_auto_balance',
+        )
     if 'ACTIVATE_STEALTH_OPEN' not in text:
         text = replace_once(
             text,
@@ -1035,6 +1050,29 @@ def patch_g_main_c(text):
             'cvar_t\t\t\t*sv_stealth_doors = NULL;\n'
             'cvar_t\t\t\t*sv_pull_doors = NULL;\n',
             'g_main.c sv_stealth_doors/sv_pull_doors',
+        )
+    if 'sv_auto_balance' not in text:
+        text = replace_once(
+            text,
+            'cvar_t\t\t\t*sv_pull_doors = NULL;\n',
+            'cvar_t\t\t\t*sv_pull_doors = NULL;\n'
+            'cvar_t\t\t\t*sv_auto_balance = NULL;\n',
+            'g_main.c sv_auto_balance',
+        )
+        text = replace_in_func(
+            text,
+            'void EndDMLevel (void)\n',
+            '\tBeginIntermission (ent);\n',
+            '\tKPX_StockBal_OnMatchEnd ();\n\tBeginIntermission (ent);\n',
+            'g_main.c EndDMLevel auto-balance record',
+        )
+        text = replace_in_func(
+            text,
+            'void ExitLevel (void)\n',
+            '\tCom_sprintf (command, sizeof(command), "gamemap \\"%s\\"\\n", level.changemap);\n',
+            '\tKPX_StockBal_BetweenMatches ();\n'
+            '\tCom_sprintf (command, sizeof(command), "gamemap \\"%s\\"\\n", level.changemap);\n',
+            'g_main.c ExitLevel auto-balance swap',
         )
     return text
 
@@ -2351,6 +2389,25 @@ def patch_p_client_c(text):
             '}\n',
             'p_client.c SP_info_box_intermission',
         )
+    if 'KPX_StockBal_NoteDeath' not in text:
+        text = replace_in_func(
+            text,
+            'void ClientObituary (edict_t *self, edict_t *inflictor, edict_t *attacker)\n',
+            '\t\tmod = meansOfDeath & ~MOD_FRIENDLY_FIRE;\n',
+            '\t\tmod = meansOfDeath & ~MOD_FRIENDLY_FIRE;\n'
+            '\t\tif (deathmatch->value && mod != MOD_TELEFRAG)\n'
+            '\t\t\tKPX_StockBal_NoteDeath (self);\n',
+            'p_client.c ClientObituary note death',
+        )
+    if 'KPX_StockBal_OnDisconnect' not in text:
+        text = replace_in_func(
+            text,
+            'void ClientDisconnect (edict_t *ent)\n',
+            '\tent->client->kpx_dm_spectator = false;\n',
+            '\tKPX_StockBal_OnDisconnect (ent);\n'
+            '\tent->client->kpx_dm_spectator = false;\n',
+            'p_client.c ClientDisconnect auto-balance reset',
+        )
     if 'KPX_PrintKillerStats' not in text:
         text = replace_once(
             text,
@@ -2827,6 +2884,15 @@ def patch_g_save_c(text):
             '\tbm_team_softcoll = gi.cvar ("bm_team_softcoll", "1", 0);\n'
             '\tsv_team_outline = gi.cvar ("sv_team_outline", "0", 0);\n',
             'g_save.c InitGame kpx gameplay cvars',
+        )
+    if 'sv_auto_balance' not in text:
+        text = replace_once(
+            text,
+            '\tsv_team_outline = gi.cvar ("sv_team_outline", "0", 0);\n',
+            '\tsv_team_outline = gi.cvar ("sv_team_outline", "0", 0);\n'
+            '\tsv_auto_balance = gi.cvar ("sv_auto_balance", "1", 0);\n'
+            '\tKPX_StockBal_Init ();\n',
+            'g_save.c InitGame sv_auto_balance',
         )
     if 'kpx_limits.max_edicts' in text:
         return text
@@ -8240,129 +8306,326 @@ def gp_bagman_patch_gp_bagman_g_items_c(text):
 
 
 def gp_bagman_patch_gp_bagman_g_teamplay_c(text):
-    if '/* KPX_GP_TEAMPLAY */' in text:
-        return text
-    text = replace_in_func(
-        text,
-        'void safebag_touch(',
-        '\t\t\tother->client->pers.currentcash = 0;\n'
-        '\t\t\tother->client->pers.bagcash = 0;\n',
-        '\t\t\tother->client->pers.currentcash = 0;\n'
-        '\t\t\tother->client->pers.bagcash = 0;\n'
-        '\t\t\tother->client->kpx_bag_source_team = 0;\n',
-        'gp_bagman g_teamplay.c safebag_touch clear source team on deposit',
-    )
-    text = replace_in_func(
-        text,
-        'void safebag_touch(',
-        '\t\t\t// let everyone know how much was stolen\n'
-        '\t\t\tamount = precash - team_cash[self->style];\n',
-        '\t\t\tother->client->kpx_bag_source_team = self->style;\n\n'
-        '\t\t\t// let everyone know how much was stolen\n'
-        '\t\t\tamount = precash - team_cash[self->style];\n',
-        'gp_bagman g_teamplay.c safebag_touch record source team on steal',
-    )
-    text = replace_in_func(
-        text,
-        'void safebag_touch(',
-        '\t\t\t// let everyone know how much was deposited\n'
-        '\t\t\tamount = team_cash[self->style] - precash;\n'
-        '\t\t\tgi.bprintf( PRINT_MEDIUM, "%s deposited $%i\\n", other->client->pers.netname, amount );\n',
-        '\t\t\t// let everyone know how much was deposited\n'
-        '\t\t\tamount = team_cash[self->style] - precash;\n'
-        '\t\t\tgi.bprintf( PRINT_MEDIUM, "%s deposited $%i\\n", other->client->pers.netname, amount );\n'
-        '\t\t\t{\n'
-        '\t\t\t\tchar kpx_tot[32];\n'
-        '\t\t\t\tint tot = team_cash[self->style];\n'
-        '\t\t\t\tif (tot >= 1000)\n'
-        '\t\t\t\t\tCom_sprintf (kpx_tot, sizeof(kpx_tot), "%i,%03i", tot / 1000, tot % 1000);\n'
-        '\t\t\t\telse\n'
-        '\t\t\t\t\tCom_sprintf (kpx_tot, sizeof(kpx_tot), "%i", tot);\n'
-        '\t\t\t\tgi.centerprintf (other, "You deposited $%i\\n%s: $%s\\n", amount, team_names[self->style], kpx_tot);\n'
-        '\t\t\t}\n',
-        'gp_bagman g_teamplay.c safebag_touch deposit centerprintf',
-    )
-    bag_helpers = (
-        '\n/* KPX_GP_TEAMPLAY */\n'
-        'static void KPX_ReturnStolenBag (edict_t *bag, edict_t *safe)\n'
-        '{\n'
-        '\tint amount = -bag->currentcash;\n'
-        '\tif (amount > 0 && (bag->style == 1 || bag->style == 2))\n'
-        '\t{\n'
-        '\t\tteam_cash[bag->style] += amount;\n'
-        '\t\tlast_safe_deposit[bag->style] = level.time;\n'
-        '\t\tif (safe)\n'
-        '\t\t\tgi.positioned_sound (safe->s.origin, safe, CHAN_ITEM, gi.soundindex ("world/doors/dr1_end.wav"), 1, 1, 0);\n'
-        '\t}\n'
-        '\tG_FreeEdict (bag);\n'
-        '}\n\n'
-        'static void KPX_StolenBagThink (edict_t *self)\n'
-        '{\n'
-        '\tedict_t *safe = NULL;\n'
-        '\tfloat dt, dist;\n'
-        '\tvec3_t probe;\n'
-        '\tint pc;\n'
-        '\tqboolean in_hazard;\n'
-        '\tif (!self->inuse)\n'
-        '\t\treturn;\n'
-        '\tif (self->currentcash >= 0)\n'
-        '\t{\n'
-        '\t\tG_FreeEdict (self);\n'
-        '\t\treturn;\n'
-        '\t}\n'
-        '\tdt = self->count ? 0.5f : 0.2f;\n'
-        '\tif (!self->count && level.time >= self->timestamp + 1.0f)\n'
-        '\t{\n'
-        '\t\tself->touch = Touch_Item;\n'
-        '\t\tself->nav_data.flags |= ND_STATIC;\n'
-        '\t\tself->count = 1;\n'
-        '\t}\n'
-        '\tif (self->style == 1 || self->style == 2)\n'
-        '\t{\n'
-        '\t\twhile ((safe = G_Find (safe, FOFS(classname), "dm_safebag")) != NULL)\n'
-        '\t\t{\n'
-        '\t\t\tif (safe->style == self->style)\n'
-        '\t\t\t\tbreak;\n'
-        '\t\t}\n'
-        '\t}\n'
-        '\tif (safe)\n'
-        '\t{\n'
-        '\t\tdist = VectorDistance (self->s.origin, safe->s.origin);\n'
-        '\t\tif (bm_bag_return_auto && bm_bag_return_auto->value && dist <= 120.0f)\n'
-        '\t\t{\n'
-        '\t\t\tKPX_ReturnStolenBag (self, safe);\n'
-        '\t\t\treturn;\n'
-        '\t\t}\n'
-        '\t\tVectorCopy (self->s.origin, probe);\n'
-        '\t\tprobe[2] -= 16.0f;\n'
-        '\t\tpc = gi.pointcontents (self->s.origin) | gi.pointcontents (probe);\n'
-        '\t\tin_hazard = (pc & (CONTENTS_WATER | CONTENTS_SLIME | CONTENTS_LAVA)) != 0;\n'
-        '\t\tif (bm_bag_return_near && bm_bag_return_near->value && (dist <= 400.0f || in_hazard))\n'
-        '\t\t{\n'
-        '\t\t\tself->delay += in_hazard ? (dt * 4.0f) : dt;\n'
-        '\t\t\tif (self->delay >= 60.0f)\n'
-        '\t\t\t{\n'
-        '\t\t\t\tKPX_ReturnStolenBag (self, safe);\n'
-        '\t\t\t\treturn;\n'
-        '\t\t\t}\n'
-        '\t\t}\n'
-        '\t}\n'
-        '\tself->nextthink = level.time + (self->count ? 0.5f : 0.2f);\n'
-        '}\n\n'
-        'void KPX_SetupStolenBag (edict_t *bag, int src_team)\n'
-        '{\n'
-        '\tif (!bag)\n'
-        '\t\treturn;\n'
-        '\tif (src_team == 1 || src_team == 2)\n'
-        '\t\tbag->style = src_team;\n'
-        '\tbag->delay = 0.0f;\n'
-        '\tbag->timestamp = level.time;\n'
-        '\tbag->count = (bag->touch == Touch_Item) ? 1 : 0;\n'
-        '\tbag->think = KPX_StolenBagThink;\n'
-        '\tbag->nextthink = level.time + 0.2f;\n'
-        '}\n'
-    )
-    text = text + bag_helpers
+    if '/* KPX_GP_TEAMPLAY */' not in text:
+        text = replace_in_func(
+            text,
+            'void safebag_touch(',
+            '\t\t\tother->client->pers.currentcash = 0;\n'
+            '\t\t\tother->client->pers.bagcash = 0;\n',
+            '\t\t\tother->client->pers.currentcash = 0;\n'
+            '\t\t\tother->client->pers.bagcash = 0;\n'
+            '\t\t\tother->client->kpx_bag_source_team = 0;\n',
+            'gp_bagman g_teamplay.c safebag_touch clear source team on deposit',
+        )
+        text = replace_in_func(
+            text,
+            'void safebag_touch(',
+            '\t\t\t// let everyone know how much was stolen\n'
+            '\t\t\tamount = precash - team_cash[self->style];\n',
+            '\t\t\tother->client->kpx_bag_source_team = self->style;\n\n'
+            '\t\t\t// let everyone know how much was stolen\n'
+            '\t\t\tamount = precash - team_cash[self->style];\n',
+            'gp_bagman g_teamplay.c safebag_touch record source team on steal',
+        )
+        text = replace_in_func(
+            text,
+            'void safebag_touch(',
+            '\t\t\t// let everyone know how much was deposited\n'
+            '\t\t\tamount = team_cash[self->style] - precash;\n'
+            '\t\t\tgi.bprintf( PRINT_MEDIUM, "%s deposited $%i\\n", other->client->pers.netname, amount );\n',
+            '\t\t\t// let everyone know how much was deposited\n'
+            '\t\t\tamount = team_cash[self->style] - precash;\n'
+            '\t\t\tgi.bprintf( PRINT_MEDIUM, "%s deposited $%i\\n", other->client->pers.netname, amount );\n'
+            '\t\t\t{\n'
+            '\t\t\t\tchar kpx_tot[32];\n'
+            '\t\t\t\tint tot = team_cash[self->style];\n'
+            '\t\t\t\tif (tot >= 1000)\n'
+            '\t\t\t\t\tCom_sprintf (kpx_tot, sizeof(kpx_tot), "%i,%03i", tot / 1000, tot % 1000);\n'
+            '\t\t\t\telse\n'
+            '\t\t\t\t\tCom_sprintf (kpx_tot, sizeof(kpx_tot), "%i", tot);\n'
+            '\t\t\t\tgi.centerprintf (other, "You deposited $%i\\n%s: $%s\\n", amount, team_names[self->style], kpx_tot);\n'
+            '\t\t\t}\n',
+            'gp_bagman g_teamplay.c safebag_touch deposit centerprintf',
+        )
+        bag_helpers = (
+            '\n/* KPX_GP_TEAMPLAY */\n'
+            'static void KPX_ReturnStolenBag (edict_t *bag, edict_t *safe)\n'
+            '{\n'
+            '\tint amount = -bag->currentcash;\n'
+            '\tif (amount > 0 && (bag->style == 1 || bag->style == 2))\n'
+            '\t{\n'
+            '\t\tteam_cash[bag->style] += amount;\n'
+            '\t\tlast_safe_deposit[bag->style] = level.time;\n'
+            '\t\tif (safe)\n'
+            '\t\t\tgi.positioned_sound (safe->s.origin, safe, CHAN_ITEM, gi.soundindex ("world/doors/dr1_end.wav"), 1, 1, 0);\n'
+            '\t}\n'
+            '\tG_FreeEdict (bag);\n'
+            '}\n\n'
+            'static void KPX_StolenBagThink (edict_t *self)\n'
+            '{\n'
+            '\tedict_t *safe = NULL;\n'
+            '\tfloat dt, dist;\n'
+            '\tvec3_t probe;\n'
+            '\tint pc;\n'
+            '\tqboolean in_hazard;\n'
+            '\tif (!self->inuse)\n'
+            '\t\treturn;\n'
+            '\tif (self->currentcash >= 0)\n'
+            '\t{\n'
+            '\t\tG_FreeEdict (self);\n'
+            '\t\treturn;\n'
+            '\t}\n'
+            '\tdt = self->count ? 0.5f : 0.2f;\n'
+            '\tif (!self->count && level.time >= self->timestamp + 1.0f)\n'
+            '\t{\n'
+            '\t\tself->touch = Touch_Item;\n'
+            '\t\tself->nav_data.flags |= ND_STATIC;\n'
+            '\t\tself->count = 1;\n'
+            '\t}\n'
+            '\tif (self->style == 1 || self->style == 2)\n'
+            '\t{\n'
+            '\t\twhile ((safe = G_Find (safe, FOFS(classname), "dm_safebag")) != NULL)\n'
+            '\t\t{\n'
+            '\t\t\tif (safe->style == self->style)\n'
+            '\t\t\t\tbreak;\n'
+            '\t\t}\n'
+            '\t}\n'
+            '\tif (safe)\n'
+            '\t{\n'
+            '\t\tdist = VectorDistance (self->s.origin, safe->s.origin);\n'
+            '\t\tif (bm_bag_return_auto && bm_bag_return_auto->value && dist <= 120.0f)\n'
+            '\t\t{\n'
+            '\t\t\tKPX_ReturnStolenBag (self, safe);\n'
+            '\t\t\treturn;\n'
+            '\t\t}\n'
+            '\t\tVectorCopy (self->s.origin, probe);\n'
+            '\t\tprobe[2] -= 16.0f;\n'
+            '\t\tpc = gi.pointcontents (self->s.origin) | gi.pointcontents (probe);\n'
+            '\t\tin_hazard = (pc & (CONTENTS_WATER | CONTENTS_SLIME | CONTENTS_LAVA)) != 0;\n'
+            '\t\tif (bm_bag_return_near && bm_bag_return_near->value && (dist <= 400.0f || in_hazard))\n'
+            '\t\t{\n'
+            '\t\t\tself->delay += in_hazard ? (dt * 4.0f) : dt;\n'
+            '\t\t\tif (self->delay >= 60.0f)\n'
+            '\t\t\t{\n'
+            '\t\t\t\tKPX_ReturnStolenBag (self, safe);\n'
+            '\t\t\t\treturn;\n'
+            '\t\t\t}\n'
+            '\t\t}\n'
+            '\t}\n'
+            '\tself->nextthink = level.time + (self->count ? 0.5f : 0.2f);\n'
+            '}\n\n'
+            'void KPX_SetupStolenBag (edict_t *bag, int src_team)\n'
+            '{\n'
+            '\tif (!bag)\n'
+            '\t\treturn;\n'
+            '\tif (src_team == 1 || src_team == 2)\n'
+            '\t\tbag->style = src_team;\n'
+            '\tbag->delay = 0.0f;\n'
+            '\tbag->timestamp = level.time;\n'
+            '\tbag->count = (bag->touch == Touch_Item) ? 1 : 0;\n'
+            '\tbag->think = KPX_StolenBagThink;\n'
+            '\tbag->nextthink = level.time + 0.2f;\n'
+            '}\n'
+        )
+        text = text + bag_helpers
+    if 'KPX_StockBal_Init' not in text:
+        text = replace_once(
+            text,
+            '#include "g_local.h"\n',
+            '#include "g_local.h"\n#include "kpx_balance.h"\n',
+            'gp_bagman g_teamplay.c include kpx_balance.h',
+        )
+        text = replace_in_func(
+            text,
+            'void safebag_touch(',
+            '\t\t\t// let everyone know how much was stolen\n'
+            '\t\t\tamount = precash - team_cash[self->style];\n',
+            '\t\t\t// let everyone know how much was stolen\n'
+            '\t\t\tamount = precash - team_cash[self->style];\n'
+            '\t\t\tKPX_StockBal_NoteCash (other, 0, amount);\n',
+            'gp_bagman g_teamplay.c safebag_touch note stolen cash',
+        )
+        text = replace_in_func(
+            text,
+            'void safebag_touch(',
+            '\t\t\t// let everyone know how much was deposited\n'
+            '\t\t\tamount = team_cash[self->style] - precash;\n'
+            '\t\t\tgi.bprintf( PRINT_MEDIUM, "%s deposited $%i\\n", other->client->pers.netname, amount );\n',
+            '\t\t\t// let everyone know how much was deposited\n'
+            '\t\t\tamount = team_cash[self->style] - precash;\n'
+            '\t\t\tKPX_StockBal_NoteCash (other, amount, 0);\n'
+            '\t\t\tgi.bprintf( PRINT_MEDIUM, "%s deposited $%i\\n", other->client->pers.netname, amount );\n',
+            'gp_bagman g_teamplay.c safebag_touch note deposited cash',
+        )
+        text = replace_in_func(
+            text,
+            'void Teamplay_AutoJoinTeam(',
+            '\t// count number of players on each team, assign the team with least players\n',
+            '\tif (sv_auto_balance && sv_auto_balance->value)\n'
+            '\t{\n'
+            '\t\tself->client->pers.team = KPX_StockBal_PickJoinTeam (self);\n'
+            '\t\tTeamplay_ValidateJoinTeam (self, self->client->pers.team);\n'
+            '\t\treturn;\n'
+            '\t}\n\n'
+            '\t// count number of players on each team, assign the team with least players\n',
+            'gp_bagman g_teamplay.c Teamplay_AutoJoinTeam balance tiebreaker',
+        )
+        bal_helpers = (
+            '\nstatic kpx_bal_store_t s_stock_bal;\n'
+            'static int s_stock_dep[KPX_BAL_MAX_SLOTS];\n'
+            'static int s_stock_stole[KPX_BAL_MAX_SLOTS];\n'
+            'static qboolean s_stock_recorded = false;\n\n'
+            'void KPX_StockBal_Init (void)\n'
+            '{\n'
+            '\tcvar_t *gd = gi.cvar ("game", "", 0);\n'
+            '\tcvar_t *wd = gi.cvar ("kp_writedir", "", 0);\n'
+            '\tcvar_t *bd = gi.cvar ("basedir", "", 0);\n'
+            '\tconst char *dir = (gd && gd->string && gd->string[0]) ? gd->string : "main";\n'
+            '\tconst char *root = (wd && wd->string && wd->string[0]) ? wd->string\n'
+            '\t\t: ((bd && bd->string && bd->string[0] && strcmp (bd->string, ".") != 0) ? bd->string : "");\n'
+            '\tchar path[260];\n'
+            '\tif (root[0])\n'
+            '\t\tCom_sprintf (path, sizeof(path), "%s/%s/kpx_balance.dat", root, dir);\n'
+            '\telse\n'
+            '\t\tCom_sprintf (path, sizeof(path), "%s/kpx_balance.dat", dir);\n'
+            '\tKPX_Bal_Init (&s_stock_bal, path);\n'
+            '\tKPX_Bal_Load (&s_stock_bal, path);\n'
+            '\tmemset (s_stock_dep, 0, sizeof(s_stock_dep));\n'
+            '\tmemset (s_stock_stole, 0, sizeof(s_stock_stole));\n'
+            '\ts_stock_recorded = false;\n'
+            '}\n\n'
+            'void KPX_StockBal_OnDisconnect (edict_t *ent)\n'
+            '{\n'
+            '\tint slot;\n'
+            '\tif (!ent || !ent->client) return;\n'
+            '\tslot = (int)(ent - g_edicts - 1);\n'
+            '\tKPX_Bal_ResetSlot (&s_stock_bal, slot);\n'
+            '\tif (slot >= 0 && slot < KPX_BAL_MAX_SLOTS) { s_stock_dep[slot] = 0; s_stock_stole[slot] = 0; }\n'
+            '}\n\n'
+            'void KPX_StockBal_NoteDeath (edict_t *ent)\n'
+            '{\n'
+            '\tint slot;\n'
+            '\tif (!ent || !ent->client) return;\n'
+            '\tslot = (int)(ent - g_edicts - 1);\n'
+            '\tKPX_Bal_NoteDeath (&s_stock_bal, slot, ent->client->pers.netname);\n'
+            '}\n\n'
+            'void KPX_StockBal_NoteCash (edict_t *ent, int deposited, int stolen)\n'
+            '{\n'
+            '\tint slot;\n'
+            '\tif (!ent || !ent->client) return;\n'
+            '\tslot = (int)(ent - g_edicts - 1);\n'
+            '\tif (slot >= 0 && slot < KPX_BAL_MAX_SLOTS)\n'
+            '\t{\n'
+            '\t\tif (deposited > 0) s_stock_dep[slot] += deposited;\n'
+            '\t\tif (stolen > 0) s_stock_stole[slot] += stolen;\n'
+            '\t}\n'
+            '}\n\n'
+            'void KPX_StockBal_OnMatchEnd (void)\n'
+            '{\n'
+            '\tint i, winner = 0, recorded = 0;\n'
+            '\tif (!deathmatch->value || !teamplay->value || s_stock_recorded)\n'
+            '\t\treturn;\n'
+            '\tif (level.framenum < 150)\n'
+            '\t\treturn;\n'
+            '\tif (!s_stock_bal.loaded)\n'
+            '\t\tKPX_StockBal_Init ();\n'
+            '\tif (team_cash[1] > team_cash[2]) winner = 1;\n'
+            '\telse if (team_cash[2] > team_cash[1]) winner = 2;\n'
+            '\tfor (i = 0; i < (int)maxclients->value && i < KPX_BAL_MAX_SLOTS; i++)\n'
+            '\t{\n'
+            '\t\tedict_t *ent = g_edicts + 1 + i;\n'
+            '\t\tint team, frags, deaths, dep, stole, won;\n'
+            '\t\tfloat minutes, perf;\n'
+            '\t\tif (!ent->inuse || !ent->client || !ent->client->pers.connected)\n'
+            '\t\t\tcontinue;\n'
+            '\t\tteam = ent->client->pers.team;\n'
+            '\t\tif (team != 1 && team != 2)\n'
+            '\t\t\tcontinue;\n'
+            '\t\tfrags = ent->client->resp.score;\n'
+            '\t\tdeaths = s_stock_bal.slots[i].deaths_accum;\n'
+            '\t\tdep = s_stock_dep[i];\n'
+            '\t\tstole = s_stock_stole[i];\n'
+            '\t\tminutes = (float)(level.framenum - ent->client->resp.enterframe) / 600.0f;\n'
+            '\t\tif (minutes < 0.5f && frags == 0 && deaths == 0 && dep == 0 && stole == 0)\n'
+            '\t\t\tcontinue;\n'
+            '\t\tif (minutes < 0.5f) minutes = 0.5f;\n'
+            '\t\twon = (winner == 0) ? 0 : ((team == winner) ? 1 : -1);\n'
+            '\t\tif ((int)teamplay->value == 1)\n'
+            '\t\t\tperf = KPX_Bal_ComputePerfBagman (frags, deaths, dep, stole, minutes, won);\n'
+            '\t\telse\n'
+            '\t\t\tperf = KPX_Bal_ComputePerfTDM (frags, deaths, minutes, won);\n'
+            '\t\tKPX_Bal_RecordPerformance (&s_stock_bal, i, ent->client->pers.netname, 0, perf, frags, deaths, dep + stole, won, 0);\n'
+            '\t\trecorded++;\n'
+            '\t}\n'
+            '\ts_stock_recorded = true;\n'
+            '\tif (recorded > 0)\n'
+            '\t\tKPX_Bal_Save (&s_stock_bal);\n'
+            '}\n\n'
+            'void KPX_StockBal_BetweenMatches (void)\n'
+            '{\n'
+            '\tkpx_bal_player_t list[KPX_BAL_MAX_SLOTS];\n'
+            '\tedict_t *ents[KPX_BAL_MAX_SLOTS];\n'
+            '\tkpx_bal_result_t res;\n'
+            '\tint i, n = 0, swaps;\n'
+            '\ts_stock_recorded = false;\n'
+            '\tfor (i = 0; i < KPX_BAL_MAX_SLOTS; i++) { s_stock_bal.slots[i].deaths_accum = 0; s_stock_dep[i] = 0; s_stock_stole[i] = 0; }\n'
+            '\tif (!deathmatch->value || !teamplay->value || !sv_auto_balance || !sv_auto_balance->value)\n'
+            '\t\treturn;\n'
+            '\tif (!s_stock_bal.loaded)\n'
+            '\t\tKPX_StockBal_Init ();\n'
+            '\tfor (i = 0; i < (int)maxclients->value && n < KPX_BAL_MAX_SLOTS; i++)\n'
+            '\t{\n'
+            '\t\tedict_t *ent = g_edicts + 1 + i;\n'
+            '\t\tif (!ent->inuse || !ent->client || !ent->client->pers.connected)\n'
+            '\t\t\tcontinue;\n'
+            '\t\tif (ent->client->pers.team != 1 && ent->client->pers.team != 2)\n'
+            '\t\t\tcontinue;\n'
+            '\t\tmemset (&list[n], 0, sizeof(list[n]));\n'
+            '\t\tlist[n].slot = i;\n'
+            '\t\tlist[n].name = ent->client->pers.netname;\n'
+            '\t\tlist[n].team = ent->client->pers.team;\n'
+            '\t\tlist[n].is_bot = KPX_Bal_IsBotName (ent->client->pers.netname);\n'
+            '\t\tents[n] = ent;\n'
+            '\t\tn++;\n'
+            '\t}\n'
+            '\tif (n < 2)\n'
+            '\t\treturn;\n'
+            '\tswaps = KPX_Bal_ComputeBalance (&s_stock_bal, list, n, &res);\n'
+            '\tif (swaps <= 0)\n'
+            '\t\treturn;\n'
+            '\tfor (i = 0; i < n; i++)\n'
+            '\t{\n'
+            '\t\tif (!list[i].swapped)\n'
+            '\t\t\tcontinue;\n'
+            '\t\tents[i]->client->pers.team = list[i].team;\n'
+            '\t\tClientUserinfoChanged (ents[i], ents[i]->client->pers.userinfo);\n'
+            '\t\tgi.bprintf (PRINT_HIGH, "Auto-balance: moved %s to %s\\n", ents[i]->client->pers.netname, team_names[list[i].team]);\n'
+            '\t}\n'
+            '}\n\n'
+            'int KPX_StockBal_PickJoinTeam (edict_t *self)\n'
+            '{\n'
+            '\tkpx_bal_player_t existing[KPX_BAL_MAX_SLOTS];\n'
+            '\tint i, n = 0;\n'
+            '\tif (!s_stock_bal.loaded)\n'
+            '\t\tKPX_StockBal_Init ();\n'
+            '\tfor (i = 1; i <= (int)maxclients->value && n < KPX_BAL_MAX_SLOTS; i++)\n'
+            '\t{\n'
+            '\t\tedict_t *ent = &g_edicts[i];\n'
+            '\t\tif (!ent->inuse || !ent->client || ent == self)\n'
+            '\t\t\tcontinue;\n'
+            '\t\tif (ent->client->pers.team != 1 && ent->client->pers.team != 2)\n'
+            '\t\t\tcontinue;\n'
+            '\t\tmemset (&existing[n], 0, sizeof(existing[n]));\n'
+            '\t\texisting[n].slot = i - 1;\n'
+            '\t\texisting[n].name = ent->client->pers.netname;\n'
+            '\t\texisting[n].team = ent->client->pers.team;\n'
+            '\t\texisting[n].is_bot = KPX_Bal_IsBotName (ent->client->pers.netname);\n'
+            '\t\tn++;\n'
+            '\t}\n'
+            '\treturn KPX_Bal_PickJoinTeam (&s_stock_bal, existing, n, self->client->pers.netname, KPX_Bal_IsBotName (self->client->pers.netname));\n'
+            '}\n'
+        )
+        text = text + bal_helpers
     return text
 
 

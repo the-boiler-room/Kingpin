@@ -11,6 +11,7 @@ __pycache__/
 build-p12/
 build-nocd-p12/
 build-opt/
+build-linux/
 
 # Internal design logs, plans and research: kept locally, never committed (owner decision 2026-12-05)
 /docs/

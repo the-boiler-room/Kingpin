@@ -773,7 +773,7 @@ RAGDOLL_DIR = ..\ragdoll
 GRDEFS = /D KP_RAGDOLL_HUMANOIDS=1 /D KP_RAGDOLL_CANONICAL_CLIPS=1 /D KP_RAGDOLL_STOCK_VARIANTS=1 /D KP_RAGDOLL_STOCK_FULL_DEATHS=1 /D KP_RAGDOLL_VARIANTS=1 /D KP_RAGDOLL_SEATED_BUM=1 /D KP_RAGDOLL_WHORE=1 /D KP_RAGDOLL_WHORE_HEADS=1
 GRCFLAGS = /nologo /TC /O2 /Oi /GS- /MT /W3 /arch:SSE2 /fp:precise /Z7 /Gy \
 	/D NDEBUG /D WIN32 /D _WINDOWS /D _CRT_SECURE_NO_WARNINGS /D _CRT_NONSTDC_NO_DEPRECATE \
-	/wd4244 /wd4305 /wd4018 /wd4996 /wd4101 /wd4102 /wd4715 /wd5287 $(GRDEFS) /I$(GRSDK) /Isrc\game_compat /I"$(RAGDOLL_DIR)\src"
+	/wd4244 /wd4305 /wd4018 /wd4996 /wd4101 /wd4102 /wd4715 /wd5287 $(GRDEFS) /I$(GRSDK) /Isrc\game_compat /Isrc\engine\qcommon /I"$(RAGDOLL_DIR)\src"
 GRLFLAGS = $(GLFLAGS) /EXPORT:GetGameAPIEx /EXPORT:KP_RagdollGameAPI
 
 GRBASE_OBJS = \
@@ -788,7 +788,7 @@ GRBASE_OBJS = \
 	$(GROBJ)\g_target.obj $(GROBJ)\g_teamplay.obj $(GROBJ)\g_trigger.obj $(GROBJ)\g_utils.obj $(GROBJ)\g_weapon.obj \
 	$(GROBJ)\m_bbox.obj $(GROBJ)\m_move.obj $(GROBJ)\p_client.obj $(GROBJ)\p_hud.obj $(GROBJ)\p_view.obj \
 	$(GROBJ)\q_shared.obj $(GROBJ)\vehicles.obj $(GROBJ)\voice.obj $(GROBJ)\voice_bitch.obj $(GROBJ)\voice_punk.obj \
-	$(GROBJ)\p_weapon.obj $(GROBJ)\retail_save_bindings.obj \
+	$(GROBJ)\p_weapon.obj $(GROBJ)\retail_save_bindings.obj $(GROBJ)\kpx_balance.obj \
 	$(GROBJ)\rd_game_sdk.obj $(GROBJ)\rd_game_corpse.obj $(GROBJ)\rd_bridge.obj $(GROBJ)\rd_events.obj $(GROBJ)\rd_corpse.obj
 
 GRNAV_OBJS = $(GROBJ)\g_nav_misc.obj $(GROBJ)\g_nav.obj $(GROBJ)\g_nav_io.obj $(GROBJ)\g_nav_cells.obj
@@ -819,6 +819,9 @@ $(GROBJ)\p_weapon.obj: $(GRGEN)\p_weapon.c src\game_compat\retail_flame_frames.h
 
 $(GROBJ)\retail_save_bindings.obj: src\game_compat\retail_save_bindings.c src\game_compat\retail_save_bindings.h
 	cl $(GRCFLAGS) /Fo$@ /c src\game_compat\retail_save_bindings.c
+
+$(GROBJ)\kpx_balance.obj: src\engine\qcommon\kpx_balance.c src\engine\qcommon\kpx_balance.h
+	cl $(GRCFLAGS) /Fo$@ /c src\engine\qcommon\kpx_balance.c
 
 $(GROBJ)\rd_game_sdk.obj: "$(RAGDOLL_DIR)\src\rd_game_sdk.c" "$(RAGDOLL_DIR)\src\rd_game_sdk.h" "$(RAGDOLL_DIR)\src\rd_blast_services.h" "$(RAGDOLL_DIR)\src\rd_events.h"
 	cl $(GRCFLAGS) /Fo$@ /c "$(RAGDOLL_DIR)\src\rd_game_sdk.c"
@@ -879,3 +882,13 @@ hudvotetest: $(HVOUT)\hudvote_test.exe
 $(HVOUT)\hudvote_test.exe: tools\validate\hudvote_test.c src\engine\client\cl_hudcore.c src\engine\client\cl_hudcore.h src\engine\qcommon\cl_votecore.c src\engine\qcommon\cl_votecore.h
 	@if not exist $(HVOUT) mkdir $(HVOUT)
 	cl $(CFLAGS) /GL- $(GTX) /Isrc\engine\client /Isrc\engine\qcommon /Fo$(HVOUT)\ /Fe$@ tools\validate\hudvote_test.c src\engine\client\cl_hudcore.c src\engine\qcommon\cl_votecore.c
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Offline test of KPX persistent historical + last-round skill auto-balancer (tools\validate\balance_test.c).
+BALOUT = build-opt\balancetest
+
+balancetest: $(BALOUT)\balance_test.exe
+
+$(BALOUT)\balance_test.exe: tools\validate\balance_test.c src\engine\qcommon\kpx_balance.c src\engine\qcommon\kpx_balance.h
+	@if not exist $(BALOUT) mkdir $(BALOUT)
+	cl $(CFLAGS) /GL- $(GTX) /Isrc\engine\qcommon /Fo$(BALOUT)\ /Fe$@ tools\validate\balance_test.c src\engine\qcommon\kpx_balance.c

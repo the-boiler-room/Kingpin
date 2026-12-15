@@ -133,6 +133,7 @@ static void test_presets_and_normalization (void)
             "sv_killer_armor",
             "sv_stealth_doors",
             "sv_pull_doors",
+            "sv_auto_balance",
             "crash_kick"
         };
         const char *patched_mp_feats[] = {

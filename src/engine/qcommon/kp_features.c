@@ -10,6 +10,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef _WIN32
+#define _snprintf snprintf
+#endif
+
 #define PM_VANILLA  (1u << KP_PRESET_VANILLA)
 #define PM_MODERN   (1u << KP_PRESET_MODERN_ONLINE)
 #define PM_EXTFULL  (1u << KP_PRESET_EXT_FULL)
@@ -829,6 +833,14 @@ static const kp_feature_t kp_feature_table[] = {
         "Joyeuse",
         KP_SCOPE_BOTH, KP_APPLY_LIVE, COMPAT_ALL,
         "0", "1", 0u, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_SERVER_OPT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "sv_auto_balance", "Auto-Balance Teams Between Rounds", "Multiplayer",
+        "Automatically rebalances teams between rounds and matches using persistent historical skill ratings blended with last-round performance.",
+        "Joyeuse",
+        KP_SCOPE_BOTH, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
         KP_FEAT_BOOL, KP_SYNC_SERVER_OPT, NULL, 0.0f, 1.0f, 1.0f
     },
 
