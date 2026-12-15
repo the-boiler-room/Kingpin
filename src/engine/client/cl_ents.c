@@ -1978,11 +1978,23 @@ typedef struct
 	vec3_t		smooth_pos;
 	vec3_t		last_dir;
 	vec3_t		last_owner_eye;
+	vec3_t		last_owner_org;
+	qboolean	have_owner_org;
 	int			owner_entnum;
 	int			missed;
 	float		raise;
+	float		bob_phase;
+	float		bob_amp;
 	int			last_seen_ms;
 } cl_fl_ext_t;
+
+typedef struct
+{
+	float		pos_x;		/* lateral hand sway (1P gun-space units) */
+	float		pos_z;		/* vertical hand bounce (1P gun-space units) */
+	float		yaw_rad;	/* barrel horizontal sway (radians, + = right) */
+	float		pitch_rad;	/* barrel vertical bounce (radians, + = up) */
+} cl_fl_bob_t;
 
 static cvar_t		*cl_flashlight_smooth = NULL;
 static cl_fl_pose_t	fl_pose_hist[FL_HIST_MAX];
@@ -2930,13 +2942,45 @@ static qboolean CL_GetPlayerEyeByEntnum (const frame_t *frame, int entnum, vec3_
 	return true;
 }
 
-static void CL_AddViewFlashlight (const player_state_t *ps, float raise, float dt, float crouch_delta_z)
+static void CL_FL_StepBob (float *phase, float *amp, float hspeed, qboolean on_ground,
+	float dt, int time_ms, float idle_seed, cl_fl_bob_t *out)
+{
+	float target_amp = on_ground ? (hspeed / 280.0f) : 0.0f;
+	float stride_z, stride_x, breath;
+
+	if (target_amp > 1.0f)
+		target_amp = 1.0f;
+
+	if (dt > 0.0f)
+	{
+		float blend = dt * (on_ground ? 9.0f : 6.0f);
+		if (blend > 1.0f)
+			blend = 1.0f;
+		*amp += (target_amp - *amp) * blend;
+		*phase += dt * (4.4f + (*amp) * 5.6f);
+		if (*phase > 628.3185f)
+			*phase -= 628.3185f;
+	}
+
+	/* Synchronized figure-8 stride bounce shared identically by flashlight model, cone, and cookie:
+	 * vertical bounce runs at 2x stride frequency (one dip per footstep), lateral sway at 1x. */
+	stride_z = sinf ((*phase) * 2.0f + 0.6f) * (*amp);
+	stride_x = cosf ((*phase) + 0.6f) * (*amp);
+	breath   = sinf ((float)time_ms * 0.0023f + idle_seed);
+
+	out->pos_z     = stride_z * 0.28f + breath * 0.04f;
+	out->pos_x     = stride_x * 0.20f;
+	out->pitch_rad = stride_z * 0.032f + breath * 0.0025f;
+	out->yaw_rad   = stride_x * 0.022f;
+}
+
+static void CL_AddViewFlashlight (const player_state_t *ps, float raise,
+	const cl_fl_bob_t *bob, float crouch_nudge, float crouch_pitch)
 {
 	extern int		scr_shot_flags;
 	struct model_s	*mod;
 	entity_t		fl_ent;
-	float			ease, down, raise_drop, raise_back, crouch_nudge;
-	float			vx, vy, hspeed, target_amp, bob_x, bob_z;
+	float			ease, down, raise_drop, raise_back;
 	vec3_t			tip_pos, base_fwd, beam_fwd, beam_right, beam_up, neg_fwd;
 	const float		grow = 0.44f;
 	const float		tip_dist = 14.94f * grow;	/* models/pu_icon/f_light/tris.md2 bezel front is at local Z = -14.94 */
@@ -2944,7 +2988,7 @@ static void CL_AddViewFlashlight (const player_state_t *ps, float raise, float d
 	if (!cl_flashlight_model)
 		cl_flashlight_model = Cvar_Get ("cl_flashlight_model", "1", CVAR_ARCHIVE);
 
-	if (!ps || raise <= 0.001f || (scr_shot_flags & 4) || !cl_flashlight_model->value || cl.attractloop
+	if (!ps || !bob || raise <= 0.001f || (scr_shot_flags & 4) || !cl_flashlight_model->value || cl.attractloop
 		|| ps->pmove.pm_type >= PM_DEAD || ps->stats[STAT_HEALTH] <= 0
 		|| (ps->pmove.pm_flags & PMF_CHASECAM)
 		|| (int)Cvar_VariableValue ("hand") == 2)
@@ -2961,48 +3005,18 @@ static void CL_AddViewFlashlight (const player_state_t *ps, float raise, float d
 	raise_drop = -6.8f * down;
 	raise_back = -3.4f * down;
 
-	crouch_nudge = crouch_delta_z * 0.12f;
-	if (crouch_nudge > 1.5f) crouch_nudge = 1.5f;
-	else if (crouch_nudge < -1.5f) crouch_nudge = -1.5f;
-
-	vx = (float)cl.frame.kpx_pm_velocity[0] * 0.125f;
-	vy = (float)cl.frame.kpx_pm_velocity[1] * 0.125f;
-	if (vx == 0.0f && vy == 0.0f)
-	{
-		vx = (float)ps->pmove.velocity[0] * 0.125f;
-		vy = (float)ps->pmove.velocity[1] * 0.125f;
-	}
-	hspeed = sqrtf (vx * vx + vy * vy);
-	target_amp = hspeed / 280.0f;
-	if (target_amp > 1.0f)
-		target_amp = 1.0f;
-
-	if (dt > 0.0f)
-	{
-		float blend = dt * 8.0f;
-		if (blend > 1.0f)
-			blend = 1.0f;
-		fl_view_bob_amp += (target_amp - fl_view_bob_amp) * blend;
-		fl_view_bob_phase += dt * (4.4f + fl_view_bob_amp * 5.6f);
-		if (fl_view_bob_phase > 628.3185f)
-			fl_view_bob_phase -= 628.3185f;
-	}
-	bob_z = sinf (fl_view_bob_phase * 2.0f + 0.6f) * (0.20f * fl_view_bob_amp)
-		+ sinf (cl.time * 0.0023f + 1.1f) * 0.04f;
-	bob_x = cosf (fl_view_bob_phase + 0.6f) * (0.14f * fl_view_bob_amp);
-
 	/* Position just the front bezel at ~7-o'clock (right of carried Bagman bags, left of weapon).
-	 * Lower & pitch smoothly downward when off, swinging upward into aim on enable.
+	 * Uses the exact same stride bob & crouch lag as the 1P projected cookie and volumetric cone.
 	 * RF_WEAPONMODEL automatically mirrors X when hand == 1. */
 	VectorCopy (cl.refdef.vieworg, tip_pos);
 	VectorMA (tip_pos, 14.5f + raise_back, cl.v_forward, tip_pos);
-	VectorMA (tip_pos, -3.7f + bob_x, cl.v_right, tip_pos);
-	VectorMA (tip_pos, -8.1f + raise_drop + crouch_nudge + bob_z, cl.v_up, tip_pos);
+	VectorMA (tip_pos, -3.7f + bob->pos_x, cl.v_right, tip_pos);
+	VectorMA (tip_pos, -8.1f + raise_drop + crouch_nudge + bob->pos_z, cl.v_up, tip_pos);
 
-	/* Aim barrel gently inward & slightly up toward the crosshair, then apply raise/lower downward pitch */
+	/* Aim barrel gently inward & slightly up toward the crosshair, synced to stride pitch/yaw & crouch lag */
 	VectorCopy (cl.v_forward, base_fwd);
-	VectorMA (base_fwd, 0.14f, cl.v_right, base_fwd);
-	VectorMA (base_fwd, 0.16f, cl.v_up, base_fwd);
+	VectorMA (base_fwd, 0.14f + bob->yaw_rad, cl.v_right, base_fwd);
+	VectorMA (base_fwd, 0.16f + bob->pitch_rad + crouch_pitch, cl.v_up, base_fwd);
 	CL_FL_ApplyRaisePitch (base_fwd, cl.v_up, down, beam_fwd, beam_right, beam_up);
 	VectorNegate (beam_fwd, neg_fwd);
 
@@ -3235,8 +3249,11 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 		vec3_t			local_pitched_fwd;
 		qboolean		have_local_pitched = false;
 		float			local_lit = 0.0f;
+		cl_fl_bob_t		local_bob;
+		float			crouch_nudge, crouch_pitch;
 
 		memset (ext_projected, 0, sizeof(ext_projected));
+		memset (&local_bob, 0, sizeof(local_bob));
 
 		if (fl_view_last_rt == 0 || cl_paused->value)
 			dt_ms = (int)(dt * 1000.0f);
@@ -3246,6 +3263,35 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 		if (dt_ms < 0) dt_ms = 0;
 		if (dt_ms > 50) dt_ms = 50;
 		anim_dt = cl_paused->value ? 0.0f : (dt_ms * 0.001f);
+
+		/* Step shared local stride bounce + crouch lag once per frame for model, cone, and cookie */
+		crouch_nudge = crouch_delta_z * 0.12f;
+		if (crouch_nudge > 1.5f) crouch_nudge = 1.5f;
+		else if (crouch_nudge < -1.5f) crouch_nudge = -1.5f;
+		crouch_pitch = crouch_delta_z * 0.003f;
+		if (crouch_pitch > 0.055f) crouch_pitch = 0.055f;
+		else if (crouch_pitch < -0.055f) crouch_pitch = -0.055f;
+
+		if (local_alive)
+		{
+			float vx = (float)cl.frame.kpx_pm_velocity[0] * 0.125f;
+			float vy = (float)cl.frame.kpx_pm_velocity[1] * 0.125f;
+			float vz = (float)cl.frame.kpx_pm_velocity[2] * 0.125f;
+			qboolean on_ground;
+			if (vx == 0.0f && vy == 0.0f && vz == 0.0f)
+			{
+				vx = (float)ps->pmove.velocity[0] * 0.125f;
+				vy = (float)ps->pmove.velocity[1] * 0.125f;
+				vz = (float)ps->pmove.velocity[2] * 0.125f;
+			}
+			on_ground = ((ps->pmove.pm_flags & PMF_ON_GROUND) || fabsf (vz) < 24.0f) ? true : false;
+			CL_FL_StepBob (&fl_view_bob_phase, &fl_view_bob_amp, sqrtf (vx * vx + vy * vy),
+				on_ground, anim_dt, cl.time, 1.1f, &local_bob);
+		}
+		else
+		{
+			fl_view_bob_amp = 0.0f;
+		}
 
 		/* Step local flashlight raise/lower animation (0.0 = off/pointed down .. 1.0 = raised/aimed) */
 		local_on = (local_alive && fl_local_active_until >= cls.realtime) ? true : false;
@@ -3297,7 +3343,6 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 				VectorCopy (cl.v_right, view_right);
 				VectorCopy (cl.v_up, view_up);
 				VectorCopy (cl.refdef.vieworg, eye);
-				eye[2] += crouch_delta_z;
 				if (cl.refdef.gun_fov_y > 10.0f && cl.refdef.fov_y > 10.0f)
 					fov_ratio = tanf (cl.refdef.fov_y * (float)(M_PI / 360.0))
 						/ tanf (cl.refdef.gun_fov_y * (float)(M_PI / 360.0));
@@ -3311,21 +3356,23 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 				eye[2] += fl_smooth_viewz;
 			}
 
-			/* Exact world-space position matching the screen-projected 7-o'clock flashlight bezel lens */
+			/* Exact world-space position matching the screen-projected 7-o'clock flashlight bezel lens
+			 * (including identical stride bounce & crouch lag so model, cone, and cookie move as one) */
 			if (!in_chase)
 			{
-				VectorMA (eye, 3.7f * side_sign * fov_ratio, view_right, bezel_tip);
-				VectorMA (bezel_tip, (-8.1f + raise_drop) * fov_ratio, view_up, bezel_tip);
+				VectorMA (eye, (3.7f - local_bob.pos_x) * side_sign * fov_ratio, view_right, bezel_tip);
+				VectorMA (bezel_tip, (-8.1f + raise_drop + crouch_nudge + local_bob.pos_z) * fov_ratio, view_up, bezel_tip);
 				VectorMA (bezel_tip, 14.5f + raise_back, view_fwd, bezel_tip);
 			}
 			else
 			{
-				VectorMA (eye, 5.2f * side_sign, view_right, bezel_tip);
-				VectorMA (bezel_tip, -6.0f + raise_drop, view_up, bezel_tip);
+				VectorMA (eye, 5.2f * side_sign + (-side_sign) * local_bob.pos_x * 2.5f, view_right, bezel_tip);
+				VectorMA (bezel_tip, -6.0f + raise_drop + local_bob.pos_z * 3.0f, view_up, bezel_tip);
 				VectorMA (bezel_tip, 12.0f + raise_back, view_fwd, bezel_tip);
 			}
 
-			/* Aim from the bezel lens directly toward the crosshair hit surface, then apply raise/lower pitch sweep */
+			/* Aim from the bezel lens directly toward the crosshair hit surface, apply synced stride bounce
+			 * & crouch pitch lag, then apply raise/lower pitch sweep */
 			{
 				vec3_t mins = { 0.0f, 0.0f, 0.0f };
 				vec3_t maxs = { 0.0f, 0.0f, 0.0f };
@@ -3343,6 +3390,10 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 			}
 			VectorMA (eye, aim_dist, view_fwd, aim_pt);
 			VectorSubtract (aim_pt, bezel_tip, base_fwd);
+			if (VectorNormalize (base_fwd) < 0.01f)
+				VectorCopy (view_fwd, base_fwd);
+			VectorMA (base_fwd, (-side_sign) * local_bob.yaw_rad, view_right, base_fwd);
+			VectorMA (base_fwd, local_bob.pitch_rad + (in_chase ? 0.0f : crouch_pitch), view_up, base_fwd);
 			if (VectorNormalize (base_fwd) < 0.01f)
 				VectorCopy (view_fwd, base_fwd);
 
@@ -3391,8 +3442,8 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 			}
 		}
 
-		/* Render the 1st-person 7-o'clock flashlight front model (synced to exact fl_view_raise) */
-		CL_AddViewFlashlight (ps, fl_view_raise, anim_dt, crouch_delta_z);
+		/* Render the 1st-person 7-o'clock flashlight front model (synced to exact fl_view_raise & local_bob) */
+		CL_AddViewFlashlight (ps, fl_view_raise, &local_bob, crouch_nudge, crouch_pitch);
 
 		/* Step external flashlight trackers with smooth raise/lower and attach projected cones to owning players */
 		for (i = 0; i < FL_MAX_SPOTS; i++)
@@ -3453,6 +3504,8 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 						len = VectorNormalize (base_dir);
 						if (len > 12.0f)
 						{
+							if (fl_ext_slots[i].owner_entnum != owner_ent)
+								fl_ext_slots[i].have_owner_org = false;
 							fl_ext_slots[i].owner_entnum = owner_ent;
 							VectorCopy (owner_eye, fl_ext_slots[i].last_owner_eye);
 							VectorCopy (base_dir, fl_ext_slots[i].last_dir);
@@ -3477,14 +3530,46 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 					vec3_t world_up = { 0.0f, 0.0f, 1.0f };
 					vec3_t mins = { -2.0f, -2.0f, -2.0f };
 					vec3_t maxs = {  2.0f,  2.0f,  2.0f };
+					vec3_t ext_right;
+					cl_fl_bob_t ext_bob;
+					float ext_hspeed = 0.0f;
+					qboolean ext_on_ground = true;
 					trace_t tr;
+
+					memset (&ext_bob, 0, sizeof(ext_bob));
+					if (owner_ent >= 1 && owner_ent <= CL_MAX_CLIENTS ())
+					{
+						centity_t *ocent = &cl_entities[owner_ent];
+						if (fl_ext_slots[i].have_owner_org && anim_dt > 0.0005f)
+						{
+							float dx = ocent->lerp_origin[0] - fl_ext_slots[i].last_owner_org[0];
+							float dy = ocent->lerp_origin[1] - fl_ext_slots[i].last_owner_org[1];
+							float dz = ocent->lerp_origin[2] - fl_ext_slots[i].last_owner_org[2];
+							float d3 = sqrtf (dx * dx + dy * dy + dz * dz);
+							if (d3 < 96.0f)
+							{
+								ext_hspeed = sqrtf (dx * dx + dy * dy) / anim_dt;
+								ext_on_ground = (fabsf (dz) / anim_dt < 90.0f) ? true : false;
+							}
+						}
+						VectorCopy (ocent->lerp_origin, fl_ext_slots[i].last_owner_org);
+						fl_ext_slots[i].have_owner_org = true;
+						CL_FL_StepBob (&fl_ext_slots[i].bob_phase, &fl_ext_slots[i].bob_amp,
+							ext_hspeed, ext_on_ground, anim_dt, cl.time, (float)owner_ent * 1.7f, &ext_bob);
+					}
+
+					CrossProduct (base_dir, world_up, ext_right);
+					if (VectorNormalize (ext_right) > 0.01f)
+						VectorMA (base_dir, ext_bob.yaw_rad, ext_right, base_dir);
+					VectorMA (base_dir, ext_bob.pitch_rad, world_up, base_dir);
+					VectorNormalize (base_dir);
 
 					memset (L, 0, sizeof(*L));
 					CL_FL_ApplyRaisePitch (base_dir, world_up, ext_down, L->forward, L->right, L->up);
 
-					VectorMA (owner_eye, 8.0f, L->right, L->origin);
+					VectorMA (owner_eye, 8.0f + ext_bob.pos_x * 2.5f, L->right, L->origin);
 					VectorMA (L->origin, 10.0f - 3.0f * ext_down, L->forward, L->origin);
-					VectorMA (L->origin, -6.0f * ext_down, world_up, L->origin);
+					VectorMA (L->origin, -6.0f * ext_down + ext_bob.pos_z * 3.0f, world_up, L->origin);
 					tr = CM_BoxTrace (owner_eye, L->origin, mins, maxs, 0, MASK_SOLID);
 					if (tr.fraction < 1.0f)
 						VectorCopy (tr.endpos, L->origin);
