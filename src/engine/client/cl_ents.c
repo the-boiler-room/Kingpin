@@ -3350,7 +3350,7 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 			VectorCopy (L->forward, local_pitched_fwd);
 			have_local_pitched = true;
 
-			/* Place the frustum apex behind the bezel lens by d_apex = r_lens / (tan(fov/2) * 0.84)
+			/* Place the frustum apex behind the bezel lens by d_apex = r_lens / (tan(fov/2) * 0.90)
 			 * so the projected cookie AND the volumetric cone share the exact same 3D cone surface! */
 			if (!in_chase)
 			{
@@ -3358,8 +3358,8 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 				float tan_edge, d_apex;
 				if (fl_fov < 20.0f) fl_fov = 60.0f;
 				else if (fl_fov > 115.0f) fl_fov = 115.0f;
-				tan_edge = tanf (fl_fov * (float)(M_PI / 360.0)) * 0.84f;
-				d_apex = (tan_edge > 0.05f) ? ((1.25f * fov_ratio) / tan_edge) : 2.58f;
+				tan_edge = tanf (fl_fov * (float)(M_PI / 360.0)) * 0.90f;
+				d_apex = (tan_edge > 0.05f) ? ((1.55f * fov_ratio) / tan_edge) : 2.98f;
 				VectorMA (bezel_tip, -d_apex, L->forward, L->origin);
 			}
 			else

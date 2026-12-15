@@ -320,18 +320,18 @@ static const char fl_cone_fs[] =
 	"\tvec3 N = (nl > 1e-4) ? (v_wnrm / nl) : V;\n"
 	"\tfloat edge = clamp (abs (dot (N, V)), 0.0, 1.0);\n"
 	"\tfloat is_fp = (u_params.x > 0.5) ? 1.0 : 0.0;\n"
-	"\t/* 1P cone is viewed nearly along its own axis (~8u off-axis), so dot(N,V) scales as ~1/vdist;\n"
-	"\t * compensate by vdist/13.5 (min 2.0) and apply smoothstep so the cone fills out to the cookie\n"
-	"\t * edges while keeping zero derivative (zero hard silhouette line) at dot(N,V)==0. */\n"
-	"\tfloat edge_fp = clamp (edge * max (2.0, vdist / 13.5), 0.0, 1.0);\n"
+	"\t/* 1P cone is viewed nearly along its own axis (~8u off-axis), so dot(N,V) scales as ~1/vdist\n"
+	"\t * and rises much more shallowly along the right flank than the left. Compensate by max(3.5, vdist/7.5)\n"
+	"\t * with a single smoothstep so both flanks fill out to the 0.90 cookie rim with zero hard silhouette. */\n"
+	"\tfloat edge_fp = clamp (edge * max (3.5, vdist / 7.5), 0.0, 1.0);\n"
 	"\tfloat fres_fp = edge_fp * edge_fp * (3.0 - 2.0 * edge_fp);\n"
-	"\tfloat fres = (is_fp > 0.5) ? (fres_fp * fres_fp * 0.35 + fres_fp * 0.65) : pow (edge, 1.15);\n"
+	"\tfloat fres = (is_fp > 0.5) ? fres_fp : pow (edge, 1.15);\n"
 	"\tfloat t = clamp (v_st.x, 0.0, 1.0);\n"
 	"\tfloat fade_in = smoothstep (0.0, (is_fp > 0.5) ? 0.008 : 0.04, t);\n"
 	"\t/* Physical inverse-square concentration near the 1P lens so the cone visibly emerges from the bezel\n"
 	"\t * and stays subtle/unobtrusive around the crosshair while widening out to meet the cookie edges. */\n"
 	"\tfloat fade_out = (is_fp > 0.5)\n"
-	"\t\t? (pow (1.0 - t, 1.25) / (1.0 + t * 4.8))\n"
+	"\t\t? (pow (1.0 - t, 1.20) / (1.0 + t * 3.8))\n"
 	"\t\t: pow (1.0 - t, 1.35);\n"
 	"\tfloat cam_fade = smoothstep (u_params.z, u_params.w, vdist);\n"
 	"\tfloat occ = 1.0;\n"
@@ -355,11 +355,20 @@ static const char fl_cone_fs[] =
 	"\t\t\t\tvec2 suv = clamp (u_atlas.xy + uv * u_atlas.z, tmin, tmax);\n"
 	"\t\t\t\tfloat z = ndc.z * 0.5 + 0.5 - 0.0009;\n"
 	"\t\t\t\tfloat o = ts * 1.5;\n"
-	"\t\t\t\tocc  = (z <= texture2D (u_shadow, suv).r) ? 0.36 : 0.0;\n"
+	"\t\t\t\tfloat d_c = texture2D (u_shadow, suv).r;\n"
+	"\t\t\t\tocc  = (z <= d_c) ? 0.36 : 0.0;\n"
 	"\t\t\t\tocc += (z <= texture2D (u_shadow, clamp (suv + vec2 (-o, -o), tmin, tmax)).r) ? 0.16 : 0.0;\n"
 	"\t\t\t\tocc += (z <= texture2D (u_shadow, clamp (suv + vec2 ( o, -o), tmin, tmax)).r) ? 0.16 : 0.0;\n"
 	"\t\t\t\tocc += (z <= texture2D (u_shadow, clamp (suv + vec2 (-o,  o), tmin, tmax)).r) ? 0.16 : 0.0;\n"
 	"\t\t\t\tocc += (z <= texture2D (u_shadow, clamp (suv + vec2 ( o,  o), tmin, tmax)).r) ? 0.16 : 0.0;\n"
+	"\t\t\t\tif (is_fp > 0.5 && u_params.y > 10.0)\n"
+	"\t\t\t\t{\n"
+	"\t\t\t\t\tfloat zf = u_params.y;\n"
+	"\t\t\t\t\tfloat zn = 3.0;\n"
+	"\t\t\t\t\tfloat z_wall = (2.0 * zn * zf) / max (0.001, (zf + zn) - (d_c * 2.0 - 1.0) * (zf - zn));\n"
+	"\t\t\t\t\tfloat fade_span = clamp (z_wall * 0.24, 3.0, 16.0);\n"
+	"\t\t\t\t\tocc *= smoothstep (0.0, fade_span, z_wall - clip.w);\n"
+	"\t\t\t\t}\n"
 	"\t\t\t}\n"
 	"\t\t}\n"
 	"\t}\n"
@@ -1458,9 +1467,9 @@ void FL_DrawVolumetricCones (void)
 			float gun_fovy = (r_newrefdef.gun_fov_y > 10.0f) ? r_newrefdef.gun_fov_y : r_newrefdef.fov_y;
 			float fov_ratio = 1.0f;
 			float tan_full = tanf (fov * (float)(M_PI / 360.0));
-			float tan_outer = tan_full * 0.84f;
-			float tan_inner = tan_full * 0.50f;
-			float tan_edge = tan_full * 0.84f;
+			float tan_outer = tan_full * 0.92f;
+			float tan_inner = tan_full * 0.62f;
+			float tan_edge = tan_full * 0.90f;
 			float z_start;
 			vec3_t endpt;
 
@@ -1468,7 +1477,7 @@ void FL_DrawVolumetricCones (void)
 				fov_ratio = tanf (r_newrefdef.fov_y * (float)(M_PI / 360.0))
 					/ tanf (gun_fovy * (float)(M_PI / 360.0));
 
-			z_start = (tan_edge > 0.05f) ? ((1.25f * fov_ratio) / tan_edge) : 2.58f;
+			z_start = (tan_edge > 0.05f) ? ((1.55f * fov_ratio) / tan_edge) : 2.98f;
 			VectorCopy (L->origin, cone_org);
 
 			max_len = (rng * 0.45f < 260.0f) ? (rng * 0.45f) : 260.0f;
@@ -1486,16 +1495,17 @@ void FL_DrawVolumetricCones (void)
 			}
 
 			params[0] = 1.0f;
-			params[1] = has_sh;
+			params[1] = (has_sh > 0.5f) ? rng : 0.0f;
 			params[2] = 6.0f;
 			params[3] = 14.0f;
 			GLP_Set4fv (&fl_cone_prog, fl_cone_u_params, params);
 
-			/* Co-apical cone shells: outer rim (0.84) matches the visible cookie edge (~0.78-0.85) at every distance */
+			/* Co-apical cone shells: 0.92 outer shell matches the exact 0.90 cookie rim cleanly on both flanks
+			 * without overhanging above the cookie, with shadow-depth wall feathering erasing the intersection seam. */
 			FL_EmitConeShell (cone_org, fwd, right, up, z_start, max_len,
-				z_start * tan_outer, tan_outer, spill_rgb, 0.095f * vol_scale);
+				z_start * tan_outer, tan_outer, spill_rgb, 0.090f * vol_scale);
 			FL_EmitConeShell (cone_org, fwd, right, up, z_start, max_len * 0.85f,
-				z_start * tan_inner, tan_inner, core_rgb, 0.044f * vol_scale);
+				z_start * tan_inner, tan_inner, core_rgb, 0.022f * vol_scale);
 		}
 		else
 		{
