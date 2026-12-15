@@ -315,10 +315,17 @@ static const char fl_cone_fs[] =
 	"\tvec3 N = (nl > 1e-4) ? (v_wnrm / nl) : V;\n"
 	"\tfloat edge = clamp (abs (dot (N, V)), 0.0, 1.0);\n"
 	"\tfloat is_fp = (u_params.x > 0.5) ? 1.0 : 0.0;\n"
-	"\tfloat fres = (is_fp > 0.5) ? pow (edge, 1.05) : pow (edge, 1.15);\n"
+	"\t/* 1P cone is viewed nearly along its own axis (~8.5u off-axis), so dot(N,V) scales as ~1/vdist;\n"
+	"\t * compensate by vdist/11.5 (min 1.9 near bezel) while keeping dot(N,V)==0 feathered to zero at silhouette. */\n"
+	"\tfloat edge_fp = clamp (edge * max (1.9, vdist / 11.5), 0.0, 1.0);\n"
+	"\tfloat fres = (is_fp > 0.5) ? pow (edge_fp, 1.55) : pow (edge, 1.15);\n"
 	"\tfloat t = clamp (v_st.x, 0.0, 1.0);\n"
-	"\tfloat fade_in = smoothstep (0.0, (is_fp > 0.5) ? 0.07 : 0.04, t);\n"
-	"\tfloat fade_out = pow (1.0 - t, (is_fp > 0.5) ? 1.55 : 1.35);\n"
+	"\tfloat fade_in = smoothstep (0.0, (is_fp > 0.5) ? 0.010 : 0.04, t);\n"
+	"\t/* Physical inverse-square concentration near the 1P lens so the cone visibly emerges from the bezel\n"
+	"\t * and stays subtle/unobtrusive around the crosshair while widening out to meet the cookie edges. */\n"
+	"\tfloat fade_out = (is_fp > 0.5)\n"
+	"\t\t? (pow (1.0 - t, 1.20) / (1.0 + t * 5.2))\n"
+	"\t\t: pow (1.0 - t, 1.35);\n"
 	"\tfloat cam_fade = smoothstep (u_params.z, u_params.w, vdist);\n"
 	"\tfloat occ = 1.0;\n"
 	"\tif (u_params.y > 0.5)\n"
@@ -1286,7 +1293,7 @@ static void FL_EmitConeShell (const vec3_t origin, const vec3_t fwd, const vec3_
 	float z_start, float length, float start_r, float tan_half, const float rgb[3], float alpha)
 {
 	const int segs = 28;
-	const int rings = 12;
+	const int rings = 18;
 	float cs[29], sn[29];
 	int i, r;
 	float inv_nlen = 1.0f / sqrtf (1.0f + tan_half * tan_half);
@@ -1305,8 +1312,10 @@ static void FL_EmitConeShell (const vec3_t origin, const vec3_t fwd, const vec3_
 	qglBegin (GL_TRIANGLES);
 	for (r = 0; r < rings; r++)
 	{
-		float t0 = (float)r / (float)rings;
-		float t1 = (float)(r + 1) / (float)rings;
+		float u0 = (float)r / (float)rings;
+		float u1 = (float)(r + 1) / (float)rings;
+		float t0 = u0 * (0.25f + 0.75f * u0);
+		float t1 = u1 * (0.25f + 0.75f * u1);
 		float z0 = z_start + t0 * length;
 		float z1 = z_start + t1 * length;
 		float ring_r0 = start_r + t0 * length * tan_half;
@@ -1456,7 +1465,7 @@ void FL_DrawVolumetricCones (void)
 			VectorMA (cone_org, 3.5f * side * fov_ratio, vright, cone_org);
 			VectorMA (cone_org, (-7.8f - 6.8f * raise_down) * fov_ratio, vup, cone_org);
 
-			max_len = (rng * 0.42f < 240.0f) ? (rng * 0.42f) : 240.0f;
+			max_len = (rng * 0.45f < 260.0f) ? (rng * 0.45f) : 260.0f;
 			if (check_bsp && has_sh < 0.5f)
 			{
 				float frac;
@@ -1476,11 +1485,11 @@ void FL_DrawVolumetricCones (void)
 			params[3] = 15.0f;
 			GLP_Set4fv (&fl_cone_prog, fl_cone_u_params, params);
 
-			/* Delicate atmospheric dust beam whose outer/inner shells match the exact cookie rim (0.95) & hotspot (0.56) */
+			/* Tasteful atmospheric dust beam whose outer/inner shells match the exact cookie rim (0.95) & hotspot (0.56) */
 			FL_EmitConeShell (cone_org, fwd, right, up, 0.0f, max_len,
-				1.5f, tan_full * 0.95f, spill_rgb, 0.024f * vol_scale);
-			FL_EmitConeShell (cone_org, fwd, right, up, 0.0f, max_len * 0.85f,
-				0.95f, tan_full * 0.56f, core_rgb, 0.040f * vol_scale);
+				1.45f, tan_full * 0.95f, spill_rgb, 0.068f * vol_scale);
+			FL_EmitConeShell (cone_org, fwd, right, up, 0.0f, max_len * 0.88f,
+				0.90f, tan_full * 0.56f, core_rgb, 0.130f * vol_scale);
 		}
 		else
 		{
