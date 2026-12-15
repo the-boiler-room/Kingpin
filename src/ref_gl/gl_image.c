@@ -1223,10 +1223,26 @@ qboolean GL_UploadAlphaWall (unsigned *data, int width, int height, image_t *ima
 	samples = GL_UploadSamples (data, width * height);
 	if (image)
 		image->alpha_border = samples == gl_alpha_format && GL_AlphaBorder (data, width, height);
-	GL_BleedAlpha (data, width, height, samples);
 
 	if (scaled_width == width && scaled_height == height)
-		memcpy (scaled, data, width * height * 4);
+	{
+		memcpy (scaled, data, (size_t)width * height * 4);
+		GL_BleedAlpha (scaled, scaled_width, scaled_height, samples);
+	}
+	else if (samples == gl_alpha_format)
+	{
+		unsigned	*bled = (unsigned *)malloc ((size_t)width * height * 4);
+
+		if (bled)
+		{
+			memcpy (bled, data, (size_t)width * height * 4);
+			GL_BleedAlpha (bled, width, height, samples);
+			GL_ResampleTexture (bled, width, height, scaled, scaled_width, scaled_height);
+			free (bled);
+		}
+		else
+			GL_ResampleTexture (data, width, height, scaled, scaled_width, scaled_height);
+	}
 	else
 		GL_ResampleTexture (data, width, height, scaled, scaled_width, scaled_height);
 
@@ -1270,13 +1286,34 @@ static qboolean GL_Upload32 (unsigned *data, int width, int height, qboolean mip
 	GL_UploadSize (width, height, mipmap, &scaled_width, &scaled_height);
 	heap = GL_UploadScratch (scaled_width, scaled_height, fixed, &scaled);
 	samples = GL_UploadSamples (data, width * height);
-	GL_BleedAlpha (data, width, height, samples);
+
+	if (scaled_width == width && scaled_height == height)
+	{
+		memcpy (scaled, data, (size_t)width * height * 4);
+		GL_BleedAlpha (scaled, scaled_width, scaled_height, samples);
+	}
+	else if (samples == gl_alpha_format)
+	{
+		unsigned	*bled = (unsigned *)malloc ((size_t)width * height * 4);
+
+		if (bled)
+		{
+			memcpy (bled, data, (size_t)width * height * 4);
+			GL_BleedAlpha (bled, width, height, samples);
+			GL_ResampleTexture (bled, width, height, scaled, scaled_width, scaled_height);
+			free (bled);
+		}
+		else
+			GL_ResampleTexture (data, width, height, scaled, scaled_width, scaled_height);
+	}
+	else
+		GL_ResampleTexture (data, width, height, scaled, scaled_width, scaled_height);
 
 	// specular test: an opaque world texture gets an alpha channel from its brightness
 	if (gl_test_specular && gl_test_specular->value && tex_spec_alpha && samples == gl_solid_format)
 	{
-		texelcount = width * height;
-		for (texelindex = 0, texel = (byte *)data ; texelindex < texelcount ; texelindex++, texel += 4)
+		texelcount = scaled_width * scaled_height;
+		for (texelindex = 0, texel = (byte *)scaled ; texelindex < texelcount ; texelindex++, texel += 4)
 		{
 			brightest = texel[0];
 			if (texel[1] > brightest)
@@ -1288,11 +1325,6 @@ static qboolean GL_Upload32 (unsigned *data, int width, int height, qboolean mip
 		}
 		samples = gl_alpha_format;
 	}
-
-	if (scaled_width == width && scaled_height == height)
-		memcpy (scaled, data, width * height * 4);
-	else
-		GL_ResampleTexture (data, width, height, scaled, scaled_width, scaled_height);
 
 	if (gl_upload_clarity_scope)
 		GL_UploadClarity (scaled, scaled_width, scaled_height);

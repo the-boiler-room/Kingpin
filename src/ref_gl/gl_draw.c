@@ -386,8 +386,16 @@ image_t	*Draw_FindPic (char *name)
 		base = base ? (base + 1) : name;
 		if (!Q_stricmp (base, "kpx_logo.tga"))
 		{
-			const char *key = (name[0] == '/' || name[0] == '\\') ? (name + 1) : fullname;
-			gl = GL_LoadPic ((char *)key, (byte *)kpx_logo_rgba, KPX_LOGO_WIDTH, KPX_LOGO_HEIGHT, it_pic, 32);
+			const char	*key = (name[0] == '/' || name[0] == '\\') ? (name + 1) : fullname;
+			size_t		nbytes = (size_t)KPX_LOGO_WIDTH * KPX_LOGO_HEIGHT * 4;
+			byte		*tmp = (byte *)malloc (nbytes);
+
+			if (tmp)
+			{
+				memcpy (tmp, kpx_logo_rgba, nbytes);
+				gl = GL_LoadPic ((char *)key, tmp, KPX_LOGO_WIDTH, KPX_LOGO_HEIGHT, it_pic, 32);
+				free (tmp);
+			}
 		}
 		else
 		{
@@ -413,8 +421,11 @@ image_t	*Draw_FindPic (char *name)
 				if (!Q_stricmp (base, (char *)kpx_hud_icons[ic].tga_name)
 					|| !Q_stricmp (base, (char *)kpx_hud_icons[ic].stem_name))
 				{
-					const char *key = (name[0] == '/' || name[0] == '\\') ? (name + 1) : fullname;
-					gl = GL_LoadPic ((char *)key, (byte *)kpx_hud_icons[ic].rgba,
+					const char	*key = (name[0] == '/' || name[0] == '\\') ? (name + 1) : fullname;
+					byte		tmp[KPX_HUD_ICON_WIDTH * KPX_HUD_ICON_HEIGHT * 4];
+
+					memcpy (tmp, kpx_hud_icons[ic].rgba, sizeof(tmp));
+					gl = GL_LoadPic ((char *)key, tmp,
 						KPX_HUD_ICON_WIDTH, KPX_HUD_ICON_HEIGHT, it_pic, 32);
 					if (gl)
 					{
