@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026 The kp-refgl contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -22,6 +22,7 @@ See the GNU General Public License for more details.
 #define R_LOG_AREA	LA_VIDEO		// this file's prints are in this log area (R_Printf, gl_local.h)
 #include "gl_local.h"
 #include "gl_core.h"
+#include "gl_rmodel.h"
 
 glcaps_t glcaps;
 
@@ -69,33 +70,58 @@ void   (APIENTRY *qglGenerateMipmap) (GLenum);
 /* optional entry points: only their presence is recorded for now, no client calls them yet */
 static void *opt_bind_vertex_array, *opt_draw_elements_base_vertex, *opt_vertex_attrib_divisor, *opt_draw_elements_instanced;
 
-/* wglGetProcAddress returns small integers (1, 2, 3, -1) instead of NULL on some drivers */
-static void *GLC_Proc (const char *name)
-{
-	size_t p;
+/* glGetStringi (GL 3.0): the extension list one name at a time, loaded by GLC_Init when the version has it */
+static const GLubyte * (APIENTRY *qglGetStringi) (GLenum, GLuint);
+#define GLC_NUM_EXTENSIONS	0x821D
 
-	if (!qwglGetProcAddress)
-		return NULL;
-	p = (size_t) qwglGetProcAddress (name);
-	if (p <= 3 || p == (size_t) -1)
-		return NULL;
-	return (void *) p;
+qboolean GLC_NameInList (const char *list, const char *name)
+{
+	const char *s = list;
+	size_t n = strlen (name);
+
+	if (!s)
+		return false;
+	while ((s = strstr (s, name)) != NULL)
+	{
+		if ((s == list || s[-1] == ' ') && (s[n] == ' ' || s[n] == 0))
+			return true;
+		s += n;
+	}
+	return false;
 }
 
 static int GLC_HaveExt (const char *name)
 {
-	const char *s = gl_config.extensions_string;
-	size_t n = strlen (name);
+	return GLC_NameInList (gl_config.extensions_string, name);
+}
 
-	if (!s)
-		return 0;
-	while ((s = strstr (s, name)) != NULL)
+/* GLC_Extension (gl_core.h): the extension string first, then on GL 3.0 and later the list that glGetStringi gives (a driver may
+   cut the string short for an old game; the list is complete) */
+qboolean GLC_Extension (const char *name)
+{
+	GLint	n = 0, i;
+
+	if (GLC_HaveExt (name))
+		return true;
+	if (!qglGetStringi)
+		return false;
+	qglGetIntegerv (GLC_NUM_EXTENSIONS, &n);
+	if (qglGetError () != GL_NO_ERROR)
+		return false;
+	for (i = 0; i < n; i++)
 	{
-		if ((s == gl_config.extensions_string || s[-1] == ' ') && (s[n] == ' ' || s[n] == 0))
-			return 1;
-		s += n;
+		const char	*e = (const char *) qglGetStringi (GL_EXTENSIONS, (GLuint) i);
+
+		if (e && !strcmp (e, name))
+			return true;
 	}
-	return 0;
+	return false;
+}
+
+/* GLC_Version (gl_core.h): the context's GL_VERSION is major.minor or later */
+qboolean GLC_Version (int major, int minor)
+{
+	return glcaps.version_major > major || (glcaps.version_major == major && glcaps.version_minor >= minor);
 }
 
 static void GLC_ParseVersion (const char *s, int *major, int *minor)
@@ -125,7 +151,7 @@ static int GLC_GetInt (GLenum pname, int fallback)
 	return v;
 }
 
-#define LOAD(var, name)	do { *(void **) &(var) = GLC_Proc (name); if (!(var)) missing++; } while (0)
+#define LOAD(var, name)	do { *(void **) &(var) = QGL_GetProcAddress (name); if (!(var)) missing++; } while (0)
 
 void GLC_Init (void)
 {
@@ -139,6 +165,7 @@ void GLC_Init (void)
 	GLC_ParseVersion (ver, &glcaps.version_major, &glcaps.version_minor);
 	ver_num = glcaps.version_major * 10 + glcaps.version_minor;
 	glcaps.gl21 = ver_num >= 21;
+	*(void **) &qglGetStringi = ver_num >= 30 ? QGL_GetProcAddress ("glGetStringi") : NULL;
 
 	if (glcaps.version_major >= 2)
 	{
@@ -195,7 +222,6 @@ void GLC_Init (void)
 		glcaps.max_vertex_uniform_components = GLC_GetInt (GLC_MAX_VERTEX_UNIFORM_COMPONENTS, 512);
 		{
 			// joints per draw of a skeletal model: 12 uniform components each, minus what the rest of the model program uses (<= 640)
-			extern int	rm_palette_size_gpu;
 			int			n = (glcaps.max_vertex_uniform_components - 640) / 12;
 
 			rm_palette_size_gpu = n < 8 ? 8 : (n > 128 ? 128 : n);
@@ -214,28 +240,28 @@ void GLC_Init (void)
 	{
 		if (ver_num >= 30 || GLC_HaveExt ("GL_ARB_map_buffer_range"))
 		{
-			*(void **) &qglMapBufferRange = GLC_Proc ("glMapBufferRange");
+			*(void **) &qglMapBufferRange = QGL_GetProcAddress ("glMapBufferRange");
 			glcaps.map_buffer_range = qglMapBufferRange != NULL;
 		}
 		if (ver_num >= 30 || GLC_HaveExt ("GL_ARB_vertex_array_object"))
 		{
-			opt_bind_vertex_array = GLC_Proc ("glBindVertexArray");
-			glcaps.vertex_array_object = opt_bind_vertex_array != NULL && GLC_Proc ("glGenVertexArrays") != NULL;
+			opt_bind_vertex_array = QGL_GetProcAddress ("glBindVertexArray");
+			glcaps.vertex_array_object = opt_bind_vertex_array != NULL && QGL_GetProcAddress ("glGenVertexArrays") != NULL;
 		}
 		if (ver_num >= 32 || GLC_HaveExt ("GL_ARB_draw_elements_base_vertex"))
 		{
-			opt_draw_elements_base_vertex = GLC_Proc ("glDrawElementsBaseVertex");
+			opt_draw_elements_base_vertex = QGL_GetProcAddress ("glDrawElementsBaseVertex");
 			glcaps.draw_elements_base_vertex = opt_draw_elements_base_vertex != NULL;
 		}
 		if (ver_num >= 33 || GLC_HaveExt ("GL_ARB_instanced_arrays"))
 		{
 			// ARB names carry a suffix here, the one place where a name other than the core one is looked up
-			opt_vertex_attrib_divisor = GLC_Proc ("glVertexAttribDivisor");
+			opt_vertex_attrib_divisor = QGL_GetProcAddress ("glVertexAttribDivisor");
 			if (!opt_vertex_attrib_divisor)
-				opt_vertex_attrib_divisor = GLC_Proc ("glVertexAttribDivisorARB");
-			opt_draw_elements_instanced = GLC_Proc ("glDrawElementsInstanced");
+				opt_vertex_attrib_divisor = QGL_GetProcAddress ("glVertexAttribDivisorARB");
+			opt_draw_elements_instanced = QGL_GetProcAddress ("glDrawElementsInstanced");
 			if (!opt_draw_elements_instanced)
-				opt_draw_elements_instanced = GLC_Proc ("glDrawElementsInstancedARB");
+				opt_draw_elements_instanced = QGL_GetProcAddress ("glDrawElementsInstancedARB");
 			glcaps.instanced_arrays = opt_vertex_attrib_divisor != NULL && opt_draw_elements_instanced != NULL;
 		}
 	}
@@ -249,22 +275,22 @@ void GLC_Init (void)
 			glcaps.max_anisotropy = a;
 	}
 
-	*(void **) &qglMultiDrawElements = GLC_Proc ("glMultiDrawElements");
+	*(void **) &qglMultiDrawElements = QGL_GetProcAddress ("glMultiDrawElements");
 	if (!qglMultiDrawElements)
-		*(void **) &qglMultiDrawElements = GLC_Proc ("glMultiDrawElementsEXT");
+		*(void **) &qglMultiDrawElements = QGL_GetProcAddress ("glMultiDrawElementsEXT");
 	glcaps.multi_draw_elements = qglMultiDrawElements != NULL;
 
 	if (ver_num >= 30 || GLC_HaveExt ("GL_EXT_texture_array"))
 	{
-		*(void **) &qglTexImage3D = GLC_Proc ("glTexImage3D");
+		*(void **) &qglTexImage3D = QGL_GetProcAddress ("glTexImage3D");
 		if (!qglTexImage3D)
-			*(void **) &qglTexImage3D = GLC_Proc ("glTexImage3DEXT");
-		*(void **) &qglTexSubImage3D = GLC_Proc ("glTexSubImage3D");
+			*(void **) &qglTexImage3D = QGL_GetProcAddress ("glTexImage3DEXT");
+		*(void **) &qglTexSubImage3D = QGL_GetProcAddress ("glTexSubImage3D");
 		if (!qglTexSubImage3D)
-			*(void **) &qglTexSubImage3D = GLC_Proc ("glTexSubImage3DEXT");
-		*(void **) &qglGenerateMipmap = GLC_Proc ("glGenerateMipmap");
+			*(void **) &qglTexSubImage3D = QGL_GetProcAddress ("glTexSubImage3DEXT");
+		*(void **) &qglGenerateMipmap = QGL_GetProcAddress ("glGenerateMipmap");
 		if (!qglGenerateMipmap)
-			*(void **) &qglGenerateMipmap = GLC_Proc ("glGenerateMipmapEXT");
+			*(void **) &qglGenerateMipmap = QGL_GetProcAddress ("glGenerateMipmapEXT");
 		if (qglTexImage3D && qglTexSubImage3D)
 		{
 			GLint layers = 0;
@@ -324,6 +350,7 @@ void GLC_Shutdown (void)
 	qglTexImage3D = NULL;
 	qglTexSubImage3D = NULL;
 	qglGenerateMipmap = NULL;
+	qglGetStringi = NULL;
 }
 
 qboolean GLC_OkForGpuPath (void)

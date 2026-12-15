@@ -23,24 +23,26 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include <windows.h>
 
-#include <dsound.h>
-
-#define	WINDOW_STYLE	(WS_OVERLAPPED|WS_BORDER|WS_CAPTION|WS_VISIBLE)
-
 extern	HINSTANCE	global_hInstance;
-
-extern LPDIRECTSOUND pDS;
-extern LPDIRECTSOUNDBUFFER pDSBuf;
-
-extern DWORD gSndBufSize;
 
 extern HWND			cl_hwnd;
 extern qboolean		ActiveApp, Minimized;
+extern unsigned		sys_msg_time;	// the time of the window message being handled (sys_win.c)
+extern qboolean		s_win95;
+extern int			cd_check_skip;	// set when the CD check is to be skipped (cd_win.c)
 
 void IN_Activate (qboolean active);
 void IN_MouseEvent (int mstate);
 void IN_RawInput (HRAWINPUT hri);
 void IN_RawShutdown (void);
 
-extern int		window_center_x, window_center_y;
-extern RECT		window_rect;
+// win_focus.c: the game window's focus (keyboard hook, Alt+Tab, focus log events)
+void WIN_FocusInit (void);				// win_allowalttab, vid_front, vid_winstate, minimize; installs the keyboard hook
+void WIN_FocusShutdown (void);			// removes the keyboard hook
+void WIN_FocusFrame (void);				// once a frame: a pending Alt+Tab's outcome, a changed win_allowalttab
+void WIN_FocusActivate (qboolean active);	// after the game became active or inactive (blocks Alt+Tab while active)
+void WIN_FocusEvent (int change, HWND other, DWORD now);	// WM_ACTIVATE's "win.focus" event (change: WA_*)
+void VID_WinState (int level);			// the "win.state" event at that log level
+
+LONG CDAudio_MessageHandler (HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam);	// cd_win.c: MM_MCINOTIFY
+

@@ -1,6 +1,6 @@
 /*
 Copyright (C) 1997-2001 Id Software, Inc.
-Copyright (C) 2026 The kp-refgl contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -33,8 +33,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include <xmmintrin.h>	// _mm_prefetch
 #endif
 
-void R_Clear (void);
-
 viddef_t	vid;
 
 refimport_t	ri;
@@ -52,6 +50,7 @@ glstate_t  gl_state;
 
 image_t		*r_notexture;		// use for bad textures
 image_t		*r_particletexture;	// little dot for particles
+image_t		*r_lasertexture;	// the rail trail: a 32 x 16 strip (left half) and flare (right half), their shape in the alpha
 
 entity_t	*currententity;
 model_t		*currentmodel;
@@ -64,8 +63,6 @@ int			r_framecount;		// used for dlight push checking
 int			c_brush_polys, c_alias_polys;
 
 float		v_blend[4];			// final blending color
-
-void GL_Strings_f( void );
 
 //
 // view origin
@@ -104,12 +101,12 @@ float R_GetZFar (void)
 	float	zf;
 
 	if (!kp_extlimits_world || !kp_extlimits_world->value || !kp_zfar)
-		return 4096.0f;
+		return (float)R_ZFAR;
 	zf = kp_zfar->value;
-	if (zf < 4096.0f)
-		zf = 4096.0f;
-	else if (zf > 65536.0f)
-		zf = 65536.0f;
+	if (zf < (float)R_ZFAR)
+		zf = (float)R_ZFAR;
+	else if (zf > 131072.0f)
+		zf = 131072.0f;
 	return zf;
 }
 
@@ -137,6 +134,7 @@ cvar_t	*gl_drawbuffer;
 cvar_t  *gl_driver;
 cvar_t	*gl_lightmap;
 cvar_t	*gl_shadows;
+cvar_t	*gl_shadowstyle;
 cvar_t	*gl_mode;
 cvar_t	*gl_dynamic;
 cvar_t	*gl_generatemipmap;
@@ -162,8 +160,8 @@ cvar_t	*gl_texturemode;
 cvar_t	*gl_texturealphamode;
 cvar_t	*gl_texturesolidmode;
 cvar_t	*gl_lockpvs;
-
 cvar_t	*gl_3dlabs_broken;
+
 
 cvar_t	*vid_fullscreen;
 cvar_t	*vid_size;		// engine-owned: "WxH" overrides gl_mode
@@ -207,17 +205,6 @@ double	refclock;			// seconds, full precision
 int		refclock_game;		// refclock is the game time
 float	framerate;			// frames per second
 image_t		*fire_overlay_image;						// screen fire overlay (sprites/firescreen.tga)
-
-// functions defined further down
-void R_DrawBeam (entity_t *e);
-void SPR_DrawAll (void);
-void R_RenderFrame (refdef_t *refdef);
-void GL_DrawStereoPattern (void);
-void Sys_Error (char *error, ...);
-
-// module entry points
-refexport_retail_t GetRefAPI (refimport_retail_t imports);
-int GetRefAPIEx (const refimport_t *imports, refexport_t *exports);
 
 // gl_fog (the user's switch) and the map overlay's fog key ("off" turns the fog off while that map is loaded)
 qboolean R_FogOn (void)
@@ -317,6 +304,7 @@ static void R_DrawSpriteModel_ (entity_t *ent)
 	vec3_t		point, forward, ent_right, ent_up;
 	float		*up, *right;
 	float		width, height, origin_x, origin_y;
+	int			framenum;
 	dsprframe_t	*frame;
 	dsprite_t	*sprite;
 	const fx_props_t	*props = (const fx_props_t *)currentmodel->fxprops;
@@ -326,8 +314,12 @@ static void R_DrawSpriteModel_ (entity_t *ent)
 
 	sprite = (dsprite_t *)currentmodel->extradata;
 
-	ent->frame %= sprite->numframes;
-	frame = &sprite->frames[ent->frame];
+	framenum = ent->frame % sprite->numframes;
+	if (framenum < 0)
+		framenum += sprite->numframes;
+	if (!currentmodel->skins[framenum])
+		return;		// the frame's picture was not found
+	frame = &sprite->frames[framenum];
 
 	AngleVectors (ent->angles, forward, ent_right, ent_up);
 	if (ent->flags & RF_FACING)
@@ -356,7 +348,7 @@ static void R_DrawSpriteModel_ (entity_t *ent)
 	FX_Enable (GL_BLEND);
 	FX_BlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 	FX_Color4f (1, 1, 1, alpha);
-	FX_Bind (currentmodel->skins[ent->frame]->texnum);
+	FX_Bind (currentmodel->skins[framenum]->texnum);
 	FX_TexEnv (GL_MODULATE);
 	FX_Disable (GL_ALPHA_TEST);
 
@@ -456,16 +448,6 @@ void R_DrawNullModel (void)
 
 //==================================================================================
 
-extern int		em_pass;		// bumped for every entity drawn
-
-// sprite effect timing (gl_draw.c)
-extern float	spr_tick_005;
-extern float	spr_tick_010;
-extern float	spr_tick_020;
-extern float	spr_tick_050;
-extern float	spr_tick_100;
-extern int		spr_ticks;
-
 // sets flag when interval seconds have passed since *last
 static void R_TimingFlag (float *last, float interval, int flag)
 {
@@ -476,19 +458,264 @@ static void R_TimingFlag (float *last, float interval, int flag)
 	}
 }
 
+r_transent_t	r_transents[MAX_ENTITIES];
+int				r_num_transents;
+
+// the entities of a player model drawn at the same distance: the body before the legs
+static int R_TransEntCompare (const void *a, const void *b)
+{
+	const r_transent_t	*ta = a, *tb = b;
+	int					a_body, a_legs, b_body, b_legs;
+
+	if (ta->dist != tb->dist)
+		return ta->dist < tb->dist ? 1 : -1;
+
+	a_body = ta->ent->model && strstr (((model_t *)ta->ent->model)->name, "body.mdx");
+	a_legs = ta->ent->model && strstr (((model_t *)ta->ent->model)->name, "legs.mdx");
+	b_body = tb->ent->model && strstr (((model_t *)tb->ent->model)->name, "body.mdx");
+	b_legs = tb->ent->model && strstr (((model_t *)tb->ent->model)->name, "legs.mdx");
+	if (a_legs && b_body)
+		return 1;
+	if (a_body && b_legs)
+		return -1;
+
+	// the same distance: the order of the entity list
+	return ta->ent < tb->ent ? -1 : (ta->ent > tb->ent);
+}
+
+/*
+=============
+R_DrawTranslucentEntity
+
+One entity that waits for the translucent pass (not a beam): a model, a sprite or the null model. Draws without depth writes
+when the caller has turned them off.
+=============
+*/
+void R_DrawTranslucentEntity (entity_t *ent)
+{
+	currententity = ent;
+	ent->drawn = 1;
+
+	currentmodel = ent->model;
+	if (!currentmodel)
+	{
+		R_DrawNullModel ();
+		return;
+	}
+	switch (currentmodel->type)
+	{
+	case mod_alias:
+		R_DrawMeshModel (ent, 0);
+		break;
+	case mod_brush:
+		R_DrawBrushModel (ent);
+		break;
+	case mod_sprite:
+		R_DrawSpriteModel (ent);
+		break;
+	default:
+		ri.Sys_Error (ERR_DROP, "Bad modeltype");
+		break;
+	}
+}
+
+/*
+=============
+R_TrailPassBegin
+
+The state of the rail trail's textured quads: blended, without depth writes, the texture's alpha times the entity's colour
+(skinnum, 0x00BBGGRR) and alpha.
+=============
+*/
+static void R_TrailPassBegin (const entity_t *ent)
+{
+	FX_Begin ("trail");
+	FX_Enable (GL_TEXTURE_2D);
+	FX_Bind (r_lasertexture->texnum);
+	FX_TexEnv (GL_MODULATE);
+	FX_Enable (GL_BLEND);
+	FX_Disable (GL_ALPHA_TEST);
+	FX_Disable (GL_CULL_FACE);
+	FX_DepthMask (GL_FALSE);
+	FX_Color4f ((ent->skinnum & 0xFF) / 255.0F, ((ent->skinnum >> 8) & 0xFF) / 255.0F, ((ent->skinnum >> 16) & 0xFF) / 255.0F, ent->alpha);
+}
+
+static void R_TrailPassEnd (void)
+{
+	FX_Enable (GL_CULL_FACE);
+	FX_TexEnv (GL_REPLACE);
+	FX_Disable (GL_BLEND);
+	FX_DepthMask (GL_TRUE);
+	FX_End ();
+}
+
+/*
+=============
+R_DrawTrailBeam
+
+The rail trail: a strip from origin to oldorigin turned to face the viewer, drawn twice. A narrow pass (1.25 units each side)
+blends normally; a wide pass (scale units each side, starting that much further back) adds. The strip is a 5 unit lead-in
+that rises, then the rest of the way.
+=============
+*/
+static void R_DrawTrailBeam (entity_t *ent)
+{
+	vec3_t	toward_start, toward_end, side, dir, a, b, lead_a, lead_b, end_a, end_b, start;
+	float	halfwidth;
+	int		pass;
+
+	VectorSubtract (ent->origin, r_origin, toward_start);
+	VectorSubtract (ent->oldorigin, r_origin, toward_end);
+	VectorNormalize (toward_start);
+	VectorNormalize (toward_end);
+	CrossProduct (toward_start, toward_end, side);
+	VectorSubtract (ent->oldorigin, ent->origin, dir);
+	if (VectorNormalize (side) == 0 || VectorNormalize (dir) == 0)
+		return;
+
+	PROF_COUNT (PROFC_BEAMS, 1);
+	PROF_COUNT (PROFC_FX_OTHER_DRAWS, 1);
+	R_TrailPassBegin (ent);
+	for (pass = 0; pass < 2; pass++)
+	{
+		halfwidth = pass ? ent->scale : 1.25F;
+		FX_BlendFunc (GL_SRC_ALPHA, pass ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA);
+
+		VectorMA (ent->origin, 1.25F - halfwidth, dir, start);
+		VectorMA (start, halfwidth, side, a);
+		VectorMA (start, -halfwidth, side, b);
+		VectorMA (a, 5, dir, lead_a);
+		VectorMA (b, 5, dir, lead_b);
+		VectorMA (ent->oldorigin, halfwidth, side, end_a);
+		VectorMA (ent->oldorigin, -halfwidth, side, end_b);
+
+		FX_BeginPrim (FXP_QUADIDX, FXV_F);
+		FX_TexCoord2f (0.015625F, 0);
+		FX_Vertex3fv (a);
+		FX_TexCoord2f (0.015625F, 1);
+		FX_Vertex3fv (b);
+		FX_TexCoord2f (0.234375F, 1);
+		FX_Vertex3fv (lead_b);
+		FX_TexCoord2f (0.234375F, 0);
+		FX_Vertex3fv (lead_a);
+
+		FX_TexCoord2f (0.265625F, 0);
+		FX_Vertex3fv (lead_a);
+		FX_TexCoord2f (0.265625F, 1);
+		FX_Vertex3fv (lead_b);
+		FX_TexCoord2f (0.484375F, 1);
+		FX_Vertex3fv (end_b);
+		FX_TexCoord2f (0.484375F, 0);
+		FX_Vertex3fv (end_a);
+		FX_EndPrim ();
+	}
+	R_TrailPassEnd ();
+}
+
+/*
+=============
+R_DrawTrailFlare
+
+The rail trail's flare: a square of scale units each side of origin, in the plane that has the unit vector in oldorigin as
+its normal, added.
+=============
+*/
+static void R_DrawTrailFlare (entity_t *ent)
+{
+	static const float	across[4] = {-1, 1, 1, -1}, along[4] = {-1, -1, 1, 1}, s[4] = {0.515625F, 0.984375F, 0.984375F, 0.515625F};
+	vec3_t	right, up, corner;
+	float	d;
+	int		i;
+
+	// two axes in the plane (the same pair MakeNormalVectors gives)
+	right[0] = ent->oldorigin[2];
+	right[1] = -ent->oldorigin[0];
+	right[2] = ent->oldorigin[1];
+	d = DotProduct (right, ent->oldorigin);
+	VectorMA (right, -d, ent->oldorigin, right);
+	if (VectorNormalize (right) == 0)
+		return;
+	CrossProduct (right, ent->oldorigin, up);
+
+	PROF_COUNT (PROFC_FX_OTHER_DRAWS, 1);
+	R_TrailPassBegin (ent);
+	FX_BlendFunc (GL_SRC_ALPHA, GL_ONE);
+	FX_BeginPrim (FXP_QUADIDX, FXV_F);
+	for (i = 0; i < 4; i++)
+	{
+		VectorMA (ent->origin, across[i] * ent->scale, right, corner);
+		VectorMA (corner, along[i] * ent->scale, up, corner);
+		FX_TexCoord2f (s[i], along[i] > 0);
+		FX_Vertex3fv (corner);
+	}
+	FX_EndPrim ();
+	R_TrailPassEnd ();
+}
+
+// a beam entity: the rail trail's strip or flare when the host asked for them, else the plain beam
+static void R_DrawBeamEntity (entity_t *ent)
+{
+	if (ri.caps & REFEX_HOST_TRAIL_FX)
+	{
+		if (ent->renderfx2 & RF2_TRAIL_BEAM)
+		{
+			R_DrawTrailBeam (ent);
+			return;
+		}
+		if (ent->renderfx2 & RF2_TRAIL_FLARE)
+		{
+			R_DrawTrailFlare (ent);
+			return;
+		}
+	}
+	R_DrawBeam (ent);
+}
+
+/*
+=============
+R_DrawBeams
+
+Every beam that is not drawn yet (all but the ones that are not translucent), after the sprites and before the
+particles, added to what is behind them. Not drawn in a view with RDF_NOWORLDMODELALPHA.
+=============
+*/
+static void R_DrawBeams (void)
+{
+	int			index;
+	entity_t	*ent;
+
+	if (!r_drawentities->value)
+		return;
+
+	qglBlendFunc (GL_SRC_ALPHA, GL_ONE);
+	for (index = 0; index < r_newrefdef.num_entities; index++)
+	{
+		currententity = ent = &r_newrefdef.entities[index];
+		if (!(ent->flags & RF_BEAM) || ent->drawn)
+			continue;
+		ent->drawn = 1;
+		R_DrawBeamEntity (ent);
+	}
+	qglBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+}
+
 /*
 =============
 R_DrawEntitiesOnList
 
-Opaque (and reflective) entities first with depth writes, then everything left over (translucent, blended and sprite
-models) without.
+Opaque (and reflective) entities first with depth writes. The beams that are not opaque wait for R_DrawBeams; the models
+and sprites left over (translucent, blended) are only listed here, far to near: R_DrawAlphaSurfaces draws them between
+the translucent faces of the map by depth.
 =============
 */
 void R_DrawEntitiesOnList (void)
 {
 	int			index;
 	entity_t	*ent;
+	r_transent_t	*te;
+	vec3_t		offset;
 
+	r_num_transents = 0;
 	if (!r_drawentities->value)
 		return;
 
@@ -523,7 +750,6 @@ void R_DrawEntitiesOnList (void)
 		currentmodel = ent->model;
 		if (currentmodel && currentmodel->type == mod_brush)
 		{
-			em_pass++;
 			ent->drawn = 1;
 			R_DrawBrushModel (ent);
 		}
@@ -572,7 +798,6 @@ void R_DrawEntitiesOnList (void)
 		currententity = ent = &r_newrefdef.entities[index];
 		if (ent->drawn)
 			continue;
-		em_pass++;
 
 		if (ent->renderfx2 & (RF2_SURF_ALPHA | RF2_PASSALPHA))
 			continue;
@@ -584,7 +809,7 @@ void R_DrawEntitiesOnList (void)
 		if (ent->flags & RF_BEAM)
 		{
 			ent->drawn = 1;
-			R_DrawBeam (ent);
+			R_DrawBeamEntity (ent);
 			continue;
 		}
 
@@ -615,93 +840,46 @@ void R_DrawEntitiesOnList (void)
 		}
 	}
 
-	// then the rest, sorted back-to-front, without z writes
+	// then the rest, without z writes: listed for R_DrawAlphaSurfaces
 	qglDepthMask (0);
+	for (index = 0; index < r_newrefdef.num_entities; index++)
 	{
-		int		stack_idx[2048];
-		float	stack_dist[2048];
-		int		*order = stack_idx;
-		float	*dists = stack_dist;
-		int		n = r_newrefdef.num_entities;
-		int		count = 0, i, j;
+		currententity = ent = &r_newrefdef.entities[index];
 
-		if (n > 2048)
+		if (ent->drawn || (ent->flags & RF_BEAM))
+			continue;
+
+		// a host with a longer entity list than ours: the ones past the list are drawn now, in list order
+		if (r_num_transents == MAX_ENTITIES)
 		{
-			order = (int *)malloc ((size_t)n * sizeof (int));
-			dists = (float *)malloc ((size_t)n * sizeof (float));
+			R_DrawTranslucentEntity (ent);
+			continue;
 		}
 
-		for (index = 0; index < n; index++)
+		te = &r_transents[r_num_transents++];
+		te->ent = ent;
+		VectorCopy (ent->origin, te->center);
+		if (ent->model)
 		{
-			vec3_t	d;
-			float	dist2;
+			const model_t	*mod = ent->model;
+			int				axis;
 
-			ent = &r_newrefdef.entities[index];
-			if (ent->drawn)
-				continue;
-			ent->drawn = 1;
-
-			if (ent->flags & (RF_WEAPONMODEL | RF_DEPTHHACK))
-				dist2 = -1.0f;
-			else
-			{
-				VectorSubtract (ent->origin, r_newrefdef.vieworg, d);
-				dist2 = DotProduct (d, d);
-			}
-
-			j = count++;
-			while (j > 0 && dists[j - 1] < dist2)
-			{
-				order[j] = order[j - 1];
-				dists[j] = dists[j - 1];
-				j--;
-			}
-			order[j] = index;
-			dists[j] = dist2;
+			for (axis = 0; axis < 3; axis++)
+				te->center[axis] += (mod->mins[axis] + mod->maxs[axis]) * 0.5f;
 		}
-
-		for (i = 0; i < count; i++)
+		if (ent->flags & (RF_WEAPONMODEL | RF_DEPTHHACK))
+			te->dist = -1.0f;
+		else
 		{
-			currententity = ent = &r_newrefdef.entities[order[i]];
-			em_pass++;
-
-			if (ent->flags & RF_BEAM)
-			{
-				R_DrawBeam (ent);
-				continue;
-			}
-
-			currentmodel = ent->model;
-			if (!currentmodel)
-			{
-				R_DrawNullModel ();
-				continue;
-			}
-			switch (currentmodel->type)
-			{
-			case mod_alias:
-				R_DrawMeshModel (ent, 0);
-				break;
-			case mod_brush:
-				R_DrawBrushModel (ent);
-				break;
-			case mod_sprite:
-				R_DrawSpriteModel (ent);
-				break;
-			default:
-				ri.Sys_Error (ERR_DROP, "Bad modeltype");
-				break;
-			}
-		}
-
-		if (order != stack_idx)
-		{
-			free (order);
-			free (dists);
+			VectorSubtract (te->center, r_origin, offset);
+			te->dist = DotProduct (offset, offset);
 		}
 	}
 
 	qglDepthMask (1);		// back to writing
+
+	// far to near
+	qsort (r_transents, r_num_transents, sizeof (r_transent_t), R_TransEntCompare);
 }
 
 
@@ -753,8 +931,8 @@ void R_PolyBlend (void)
 		qglEnd ();
 
 		qglDisable (GL_BLEND);
+		qglBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 		qglEnable (GL_TEXTURE_2D);
-		qglEnable (GL_ALPHA_TEST);
 
 		qglColor4f (1, 1, 1, 1);
 		return;
@@ -781,7 +959,6 @@ void R_PolyBlend (void)
 
 	qglDisable (GL_BLEND);
 	qglEnable (GL_TEXTURE_2D);
-	qglEnable (GL_ALPHA_TEST);
 
 	qglColor4f (1, 1, 1, 1);
 }
@@ -963,8 +1140,8 @@ R_GunNear / R_GunPerspective
 
 The view weapon's projection: the field of view it had (gun_fov_y when the client gives one, else fov_y), far 4096, the near plane given
 (r_gunnear for the weapon's own draws, 4 for the muzzle flash). The stereo shift is scaled so that the picture moves between the eyes as
-the 1999 expression moves it at near 4: -(2 sep) / 4 near-plane units at near 4 is -(2 sep) n / 16 at near n. Multiplies the current
-(projection) matrix, as MYgluPerspective does.
+the view's does: -(2 sep) / R_ZNEAR near-plane units at near R_ZNEAR is -(2 sep) n / R_ZNEAR^2 at near n. Multiplies the current (projection)
+matrix, as MYgluPerspective does.
 =============
 */
 cvar_t	*r_gunnear;
@@ -999,7 +1176,7 @@ void R_GunPerspective (float zNear)
 	float	fovy = ( r_newrefdef.gun_fov_y > 0 && r_newrefdef.gun_fov_y != r_newrefdef.fov_y ) ? r_newrefdef.gun_fov_y : r_newrefdef.fov_y;
 
 	R_PerspectiveShift (fovy, ( float ) r_newrefdef.width / r_newrefdef.height, zNear, R_GetZFar (),
-		-( 2 * gl_state.camera_separation ) / 4.0 * ( zNear / 4.0 ));
+		-( 2 * gl_state.camera_separation ) / R_ZNEAR * ( zNear / R_ZNEAR ));
 }
 
 
@@ -1012,24 +1189,12 @@ void R_SetupGL (void)
 {
 	float	screenaspect;
 //	float	yfov;
-	int		x, x2, y2, y, w, h;
 
 	//
 	// set up viewport
 	//
-	{
-		int vh = (int)vid.height;
-		x = r_newrefdef.x;
-		x2 = r_newrefdef.x + r_newrefdef.width;
-		y = vh - r_newrefdef.y;
-		y2 = vh - (r_newrefdef.y + r_newrefdef.height);
-	}
-
-	w = x2 - x;
-	h = y - y2;
-
 	PROF_BEGIN (PROF_SETUP_VPPROJ);
-	qglViewport (x, y2, w, h);
+	qglViewport (r_newrefdef.x, vid.height - r_newrefdef.height - r_newrefdef.y, r_newrefdef.width, r_newrefdef.height);
 
 	//
 	// set up projection matrix
@@ -1038,7 +1203,7 @@ void R_SetupGL (void)
 //	yfov = 2*atan((float)r_newrefdef.height/r_newrefdef.width)*180/M_PI;
 	qglMatrixMode(GL_PROJECTION);
     qglLoadIdentity ();
-    MYgluPerspective (r_newrefdef.fov_y,  screenaspect,  4,  R_GetZFar ());
+    MYgluPerspective (r_newrefdef.fov_y,  screenaspect,  R_ZNEAR,  R_GetZFar ());
 
 	qglCullFace(GL_FRONT);
 	PROF_END (PROF_SETUP_VPPROJ);
@@ -1086,14 +1251,14 @@ void R_SetupGL (void)
 R_Clear
 =============
 */
-void R_Clear (void)
+static void R_Clear (void)
 {
+	// the stencil buffer (the model shadows' once-per-pixel test) is cleared with every frame; without one the bit does nothing
 	if (gl_ztrick->value)
 	{
 		static int trickframe;
 
-		if (gl_clear->value)
-			qglClear (GL_COLOR_BUFFER_BIT);
+		qglClear (gl_clear->value ? (GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT) : GL_STENCIL_BUFFER_BIT);
 
 		trickframe++;
 		if (trickframe & 1)
@@ -1112,9 +1277,9 @@ void R_Clear (void)
 	else
 	{
 		if (gl_clear->value)
-			qglClear (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+			qglClear (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
 		else
-			qglClear (GL_DEPTH_BUFFER_BIT);
+			qglClear (GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
 		gldepthmin = 0;
 		gldepthmax = 1;
 		qglDepthFunc (GL_LEQUAL);
@@ -1188,6 +1353,13 @@ void R_RenderView (refdef_t *refdef)
 		memset ((byte *)&r_newrefdef + copy_size, 0, sizeof (r_newrefdef) - copy_size);
 	}
 
+	if (r_newrefdef.num_dlights > MAX_DLIGHTS)
+		r_newrefdef.num_dlights = MAX_DLIGHTS;
+
+	// a host without light styles gets every style at full
+	if (!r_newrefdef.lightstyles)
+		r_newrefdef.lightstyles = GL_NeutralStyles ();
+
 	if (!r_worldmodel && !( r_newrefdef.rdflags & ( RDF_NOWORLDMODEL | RDF_NOWORLDMODELALPHA ) ) )
 		ri.Sys_Error (ERR_DROP, "R_RenderView: NULL worldmodel");
 
@@ -1207,10 +1379,6 @@ void R_RenderView (refdef_t *refdef)
 	FL_RenderShadowMaps ();
 
 	POST_Begin ();
-
-	// 3dfx drivers only
-	if (gl_finish->value && gl_driver->string[0] == '3')
-		qglFinish ();
 
 	PROF_BEGIN (PROF_SETUP);
 	PROF_BEGIN (PROF_SETUP_FRAME);
@@ -1257,6 +1425,10 @@ void R_RenderView (refdef_t *refdef)
 		SPR_DrawAll ();
 		PROF_END (PROF_SFXSPRITES);
 
+		PROF_BEGIN (PROF_ALPHA);
+		R_DrawBeams ();
+		PROF_END (PROF_ALPHA);
+
 		PROF_BEGIN (PROF_PARTICLES);
 		R_DrawParticles ();
 		DRIP_Draw ();
@@ -1280,6 +1452,8 @@ void R_RenderView (refdef_t *refdef)
 		// the fps is an average over 15 frames, refreshed every 16th
 		static float	fps_sum, fps_avg;
 		static int		fps_count;
+		static char		last[128];		// the line printed last: the same line is not printed again
+		char			line[128];
 
 		if (fps_count == 15)
 		{
@@ -1293,20 +1467,17 @@ void R_RenderView (refdef_t *refdef)
 			fps_count++;
 		}
 
+		Com_sprintf (line, sizeof(line), "%4i wpoly %4i epoly %i tex %i lmaps %i sprt %i fps\n",
+			c_brush_polys,
+			c_alias_polys,
+			c_visible_textures,
+			c_visible_lightmaps,
+			SPR_Count (),
+			(int)fps_avg);
+		if (strcmp (line, last))
 		{
-			static char last_speeds[128];
-			char speeds_buf[128];
-			Com_sprintf (speeds_buf, sizeof(speeds_buf), "%4i wpoly %4i epoly %i tex %i lmaps %i fps",
-				c_brush_polys,
-				c_alias_polys,
-				c_visible_textures,
-				c_visible_lightmaps,
-				(int)fps_avg);
-			if (strcmp (speeds_buf, last_speeds) != 0)
-			{
-				strcpy (last_speeds, speeds_buf);
-				ri.Con_Printf (PRINT_ALL, "%s\n", speeds_buf);
-			}
+			ri.Con_Printf (PRINT_ALL, "%s", line);
+			strcpy (last, line);
 		}
 	}
 }
@@ -1349,7 +1520,7 @@ void	R_SetGL2D (void)
 	qglDisable (GL_DEPTH_TEST);
 	qglDisable (GL_CULL_FACE);
 	qglDisable (GL_BLEND);
-	qglEnable (GL_ALPHA_TEST);
+	qglDisable (GL_ALPHA_TEST);
 	qglColor4f (1,1,1,1);
 }
 
@@ -1362,14 +1533,21 @@ void R_SetLightLevel (void)
 {
 	vec3_t		shadelight;
 	entity_t	*saved_entity = currententity;
+	model_t		*saved_model;
 
 	if (r_newrefdef.rdflags & (RDF_NOWORLDMODEL | RDF_NOWORLDMODELALPHA))
 		return;
 
 	// save off light value for server to look at (BIG HACK!)
 
+	// the light at the view is the map's, whatever model was drawn last, without the dynamic lights
 	currententity = NULL;
+	saved_model = currentmodel;
+	currentmodel = NULL;
+	r_lp_dlights = 0;
 	R_LightPoint (r_newrefdef.vieworg, shadelight);
+	r_lp_dlights = 1;
+	currentmodel = saved_model;
 	currententity = saved_entity;
 
 	// pick the greatest component, which should be the same
@@ -1402,13 +1580,6 @@ void R_RenderFrame (refdef_t *refdef)
 }
 
 
-// cvars owned by other files that R_Register creates
-extern cvar_t	*gl_pow2;		// gl_image.c
-extern cvar_t	*r_gltf;		// gl_rmgltf.c
-extern cvar_t	*r_md3;			// gl_rmmd3.c
-extern cvar_t	*r_dewobble;	// gl_rmhd.c
-extern cvar_t	*r_hires;		// gl_image.c
-extern cvar_t	*r_pbr;			// gl_model.c
 cvar_t	*r_worldshader;		// 1: the world lighting shader (gl_rworld.c)
 cvar_t	*r_worldfast;		// 1: chunked static world renderer (gl_rchunk.c)
 cvar_t	*r_worldtexarray;	// 1: pack world textures & lightmaps into 2D texture arrays
@@ -1459,12 +1630,13 @@ static const struct
 	{ &gl_particle_att_c,			"gl_particle_att_c",		"0.01",		0 },
 
 	// drawing
-	{ &gl_modulate,					"gl_modulate",				"1",		CVAR_ARCHIVE },
+	{ &gl_modulate,					"gl_modulate",				"1",		0 },
 	{ &gl_log,						"gl_log",					"0",		0 },
 	{ &gl_bitdepth,					"gl_bitdepth",				"0",		0 },
-	{ &gl_mode,						"gl_mode",					"3",		CVAR_ARCHIVE },
+	{ &gl_mode,						"gl_mode",					"3",		0 },
 	{ &gl_lightmap,					"gl_lightmap",				"0",		0 },
 	{ &gl_shadows,					"gl_shadows",				"2",		CVAR_ARCHIVE },
+	{ &gl_shadowstyle,				"gl_shadowstyle",			"1",		CVAR_ARCHIVE },
 	{ &gl_dynamic,					"gl_dynamic",				"1",		CVAR_ARCHIVE },
 	{ &gl_generatemipmap,			"gl_generatemipmap",		"1",		CVAR_ARCHIVE },
 	{ &gl_nobind,					"gl_nobind",				"0",		0 },
@@ -1474,7 +1646,7 @@ static const struct
 	{ &gl_showtris,					"gl_showtris",				"0",		0 },
 	{ &gl_ztrick,					"gl_ztrick",				"0",		0 },
 	{ &r_gunnear,					"r_gunnear",				"4",		CVAR_ARCHIVE },	// the view weapon's near plane (4: as in 1999)
-	{ &gl_finish,					"gl_finish",				"0",		CVAR_ARCHIVE },
+	{ &gl_finish,					"gl_finish",				"0",		0 },
 	{ &gl_clear,					"gl_clear",					"0",		0 },
 	{ &gl_cull,						"gl_cull",					"1",		0 },
 	{ &gl_polyblend,				"gl_polyblend",				"1",		0 },
@@ -1482,17 +1654,17 @@ static const struct
 	{ &gl_playermip,				"gl_playermip",				"0",		0 },
 	{ &gl_monolightmap,				"gl_monolightmap",			"0",		0 },
 	{ &gl_driver,					"gl_driver",				"opengl32",	CVAR_ARCHIVE },
-	{ &gl_texturemode,				"gl_texturemode",			"GL_LINEAR_MIPMAP_NEAREST",	CVAR_ARCHIVE },
+	{ &gl_texturemode,				"gl_texturemode",			"GL_LINEAR_MIPMAP_NEAREST",	0 },
 	{ &gl_lockpvs,					"gl_lockpvs",				"0",		0 },
 
-	{ &gl_vertex_arrays,			"gl_vertex_arrays",			"0",		CVAR_ARCHIVE },
+	{ &gl_vertex_arrays,			"gl_vertex_arrays",			"0",		0 },
 
 	// OpenGL extensions
-	{ &gl_ext_swapinterval,			"gl_ext_swapinterval",		"1",		CVAR_ARCHIVE },
-	{ &gl_ext_palettedtexture,		"gl_ext_palettedtexture",	"0",		CVAR_ARCHIVE },
-	{ &gl_ext_multitexture,			"gl_ext_multitexture",		"1",		CVAR_ARCHIVE },
-	{ &gl_ext_pointparameters,		"gl_ext_pointparameters",	"1",		CVAR_ARCHIVE },
-	{ &gl_ext_compiled_vertex_array,	"gl_ext_compiled_vertex_array",	"1",	CVAR_ARCHIVE },
+	{ &gl_ext_swapinterval,			"gl_ext_swapinterval",		"1",		0 },
+	{ &gl_ext_palettedtexture,		"gl_ext_palettedtexture",	"0",		0 },
+	{ &gl_ext_multitexture,			"gl_ext_multitexture",		"1",		0 },
+	{ &gl_ext_pointparameters,		"gl_ext_pointparameters",	"1",		0 },
+	{ &gl_ext_compiled_vertex_array,	"gl_ext_compiled_vertex_array",	"1",	0 },
 
 	// buffers and filtering
 	{ &gl_drawbuffer,				"gl_drawbuffer",			"GL_BACK",	0 },
@@ -1501,8 +1673,8 @@ static const struct
 	{ &gl_multisample,				"gl_multisample",			"0",		CVAR_ARCHIVE },
 
 	{ &gl_saturatelighting,			"gl_saturatelighting",		"0",		0 },
+	{ &gl_3dlabs_broken,			"gl_3dlabs_broken",			"1",		0 },
 
-	{ &gl_3dlabs_broken,			"gl_3dlabs_broken",			"1",		CVAR_ARCHIVE },
 
 	// Kingpin: fog, surfaces, sprites, models and images
 	{ &gl_fog,						"gl_fog",					"1",		CVAR_ARCHIVE },
@@ -1521,7 +1693,7 @@ static const struct
 	{ &r_painskins,					"r_painskins",				"1",		CVAR_ARCHIVE },
 	{ &gl_maxtexsize,				"gl_maxtexsize",			"4096",		CVAR_ARCHIVE },
 	{ &kp_extlimits_world,			"kp_extlimits_world",		"0",		CVAR_NOSET },
-	{ &kp_zfar,						"kp_zfar",					"4096",		CVAR_ARCHIVE },
+	{ &kp_zfar,						"kp_zfar",					"57344",	CVAR_ARCHIVE },
 	{ &r_hires,						"r_hires",					"1",		CVAR_ARCHIVE },	// the hires/ overlay (vid_restart)
 	{ &gl_pow2,						"gl_pow2",					"0",		CVAR_ARCHIVE },	// 0: images at their own size (GL 2.0); 1: every image rescaled to a power of two (vid_restart)
 
@@ -1569,6 +1741,57 @@ void R_Register (void)
 
 /*
 ==================
+R_SetDisplayMode
+
+glimp->SetMode, then the mode that took effect goes into r_logstats (gl_logstats.c). The engine's startup /
+video.init event carries the first one; a later change of mode (the video menu) is its own wide event, with all the
+video fields.
+==================
+*/
+static rserr_t R_SetDisplayMode (int *pwidth, int *pheight, int mode, qboolean fullscreen)
+{
+	static int	sets;
+	rserr_t		err;
+	char		fields[1024];
+
+	r_logstats.msaa = 0;
+	err = glimp->SetMode (pwidth, pheight, mode, fullscreen);
+	if (err == rserr_ok)
+	{
+		r_logstats.mode_w = *pwidth;
+		r_logstats.mode_h = *pheight;
+		r_logstats.fullscreen = fullscreen ? 1 : 0;
+		if (sets++ && RLOG_ON (LA_VIDEO, LL_INFO))
+		{
+			R_LogFields (0, fields, sizeof(fields));
+			RLOG (LA_VIDEO, LL_INFO, "video.mode", "vid_mode=%d %s", mode, fields);
+		}
+	}
+	else
+		RLOG (LA_VIDEO, LL_WARN, "video.mode.failed", "mode=%d fullscreen=%d err=%d", mode, fullscreen ? 1 : 0, (int)err);
+	return err;
+}
+
+// both window paths: a windowed vid_nativefs window has a new client size w x h. The render size follows it (no new
+// context) and vid_size remembers it
+void R_WindowResized (int w, int h)
+{
+	char	buf[32];
+
+	if (w < 320 || h < 240 || (w == vid.width && h == vid.height))
+		return;
+
+	vid.width = w;
+	vid.height = h;
+	ri.Vid_NewWindow (w, h);
+
+	Com_sprintf (buf, sizeof(buf), "%dx%d", w, h);
+	ri.Cvar_Set ("vid_size", buf);
+	vid_size->modified = false;
+}
+
+/*
+==================
 R_SetMode
 ==================
 */
@@ -1576,13 +1799,6 @@ qboolean R_SetMode (void)
 {
 	rserr_t err;
 	qboolean fullscreen;
-
-	if ( vid_fullscreen->modified && !gl_config.allow_cds )
-	{
-		ri.Con_Printf( PRINT_ALL, "R_SetMode() - CDS not allowed with this driver\n" );
-		ri.Cvar_SetValue( "vid_fullscreen", !vid_fullscreen->value );
-		vid_fullscreen->modified = false;
-	}
 
 	fullscreen = vid_fullscreen->value;
 
@@ -1592,7 +1808,7 @@ qboolean R_SetMode (void)
 	vid_nativefs->modified = false;
 	gl_multisample->modified = false;
 
-	if ( ( err = GLimp_SetMode( &vid.width, &vid.height, gl_mode->value, fullscreen ) ) == rserr_ok )
+	if ( ( err = R_SetDisplayMode( &vid.width, &vid.height, gl_mode->value, fullscreen ) ) == rserr_ok )
 	{
 		gl_state.prev_mode = gl_mode->value;
 	}
@@ -1603,7 +1819,7 @@ qboolean R_SetMode (void)
 			ri.Cvar_SetValue( "vid_fullscreen", 0);
 			vid_fullscreen->modified = false;
 			ri.Con_Printf( PRINT_ALL, "ref_gl::R_SetMode() - fullscreen unavailable in this mode\n" );
-			if ( ( err = GLimp_SetMode( &vid.width, &vid.height, gl_mode->value, false ) ) == rserr_ok )
+			if ( ( err = R_SetDisplayMode( &vid.width, &vid.height, gl_mode->value, false ) ) == rserr_ok )
 				return true;
 		}
 		else if ( err == rserr_invalid_mode )
@@ -1614,7 +1830,7 @@ qboolean R_SetMode (void)
 		}
 
 		// try setting it back to something safe
-		if ( ( err = GLimp_SetMode( &vid.width, &vid.height, gl_state.prev_mode, false ) ) != rserr_ok )
+		if ( ( err = R_SetDisplayMode( &vid.width, &vid.height, gl_state.prev_mode, false ) ) != rserr_ok )
 		{
 			ri.Con_Printf( PRINT_ALL, "ref_gl::R_SetMode() - could not revert to safe mode\n" );
 			return false;
@@ -1628,13 +1844,10 @@ qboolean R_SetMode (void)
 R_Init
 ===============
 */
-int R_Init (void *hinstance, void *hWnd)
+qboolean R_Init (void *hinstance, void *hWnd)
 {
-	char		renderer_buffer[1000];
-	const char	*extensions;
 	int			gl_error;
 	int			index;
-	extern float r_turbsin[256];
 
 	for ( index = 0; index < 256; index++ )
 	{
@@ -1662,7 +1875,7 @@ int R_Init (void *hinstance, void *hWnd)
 	GLS_Reset ();
 
 	// initialize OS-specific parts of OpenGL
-	if ( !GLimp_Init( hinstance, hWnd ) )
+	if ( !glimp->Init( hinstance, hWnd ) )
 	{
 		QGL_Shutdown();
 		return -1;
@@ -1693,101 +1906,14 @@ int R_Init (void *hinstance, void *hWnd)
 	CR_SetGLStrings (gl_config.vendor_string, gl_config.renderer_string, gl_config.version_string);
 	gl_config.extensions_string = (const char *)qglGetString (GL_EXTENSIONS);
 	RLOGF (LA_VIDEO, LL_DEBUG, "GL_EXTENSIONS: %s\n", gl_config.extensions_string ? gl_config.extensions_string : "");
-	extensions = gl_config.extensions_string ? gl_config.extensions_string : "";
-
-	Com_sprintf (renderer_buffer, sizeof (renderer_buffer), "%s", gl_config.renderer_string ? gl_config.renderer_string : "");
-	strlwr( renderer_buffer );
-
-	if ( strstr( renderer_buffer, "voodoo" ) )
-	{
-		if ( !strstr( renderer_buffer, "rush" ) )
-			gl_config.renderer = GL_RENDERER_VOODOO;
-		else
-			gl_config.renderer = GL_RENDERER_VOODOO_RUSH;
-	}
-	else if ( strstr( renderer_buffer, "permedia" ) )
-		gl_config.renderer = GL_RENDERER_PERMEDIA2;
-	else if ( strstr( renderer_buffer, "glint" ) )
-		gl_config.renderer = GL_RENDERER_GLINT_MX;
-	else if ( strstr( renderer_buffer, "glzicd" ) )
-		gl_config.renderer = GL_RENDERER_REALIZM;
-	else if ( strstr( renderer_buffer, "gdi" ) )
-		gl_config.renderer = GL_RENDERER_MCD;
-	else if ( strstr( renderer_buffer, "pcx2" ) )
-		gl_config.renderer = GL_RENDERER_PCX2;
-	else if ( strstr( renderer_buffer, "verite" ) )
-		gl_config.renderer = GL_RENDERER_RENDITION;
-	else if ( strstr( renderer_buffer, "riva" ) )
-		gl_config.renderer = 0x30000000;
-	else
-		gl_config.renderer = GL_RENDERER_OTHER;
-
-	if ( toupper( gl_monolightmap->string[1] ) != 'F' )
-	{
-		if ( gl_config.renderer == GL_RENDERER_PERMEDIA2 )
-		{
-			ri.Cvar_Set( "gl_monolightmap", "A" );
-			ri.Con_Printf( PRINT_ALL, "...using gl_monolightmap 'a'\n" );
-		}
-		else
-		{
-			ri.Cvar_Set( "gl_monolightmap", "0" );
-		}
-	}
-
-	// power vr can't have anything stay in the framebuffer, so
-	// the screen needs to redraw the tiled background every frame
-	if ( gl_config.renderer & GL_RENDERER_POWERVR )
-	{
-		ri.Cvar_Set( "scr_drawall", "1" );
-	}
-	else
-	{
-		ri.Cvar_Set( "scr_drawall", "0" );
-	}
-
-	// MCD has buffering issues
-	if ( gl_config.renderer == GL_RENDERER_MCD )
-	{
-		ri.Cvar_SetValue( "gl_finish", 1 );
-	}
-
-	if ( gl_config.renderer & GL_RENDERER_3DLABS )
-	{
-		if ( gl_3dlabs_broken->value )
-			gl_config.allow_cds = false;
-		else
-			gl_config.allow_cds = true;
-	}
-	else
-	{
-		gl_config.allow_cds = true;
-	}
-
-	if ( gl_config.allow_cds )
-		ri.Con_Printf( PRINT_ALL, "...allowing CDS\n" );
-	else
-		ri.Con_Printf( PRINT_ALL, "...disabling CDS\n" );
 
 	/*
-	** grab extensions
+	** grab extensions: each entry point is fetched only inside its extension test (QGL_Init cleared them)
 	*/
 #ifdef _WIN32
-	if ( strstr( extensions, "GL_EXT_compiled_vertex_array" ) ||
-		 strstr( extensions, "GL_SGI_compiled_vertex_array" ) )
+	*( void ** ) &qwglSwapIntervalEXT = QGL_GetProcAddress( "wglSwapIntervalEXT" );
+	if ( qwglSwapIntervalEXT )
 	{
-		ri.Con_Printf( PRINT_ALL, "...enabling GL_EXT_compiled_vertex_array\n" );
-		qglLockArraysEXT = ( void * ) qwglGetProcAddress( "glLockArraysEXT" );
-		qglUnlockArraysEXT = ( void * ) qwglGetProcAddress( "glUnlockArraysEXT" );
-	}
-	else
-	{
-		ri.Con_Printf( PRINT_ALL, "...GL_EXT_compiled_vertex_array not found\n" );
-	}
-
-	if ( strstr( extensions, "WGL_EXT_swap_control" ) )
-	{
-		qwglSwapIntervalEXT = ( BOOL (WINAPI *)(int)) qwglGetProcAddress( "wglSwapIntervalEXT" );
 		ri.Con_Printf( PRINT_ALL, "...enabling WGL_EXT_swap_control\n" );
 		if ( qwglSwapIntervalEXT )
 		{
@@ -1799,13 +1925,14 @@ int R_Init (void *hinstance, void *hWnd)
 	{
 		ri.Con_Printf( PRINT_ALL, "...WGL_EXT_swap_control not found\n" );
 	}
+#endif
 
-	if ( strstr( extensions, "GL_EXT_point_parameters" ) )
+	if ( GLC_NameInList( gl_config.extensions_string, "GL_EXT_point_parameters" ) )
 	{
 		if ( gl_ext_pointparameters->value )
 		{
-			qglPointParameterfEXT = ( void (APIENTRY *)( GLenum, GLfloat ) ) qwglGetProcAddress( "glPointParameterfEXT" );
-			qglPointParameterfvEXT = ( void (APIENTRY *)( GLenum, const GLfloat * ) ) qwglGetProcAddress( "glPointParameterfvEXT" );
+			*( void ** ) &qglPointParameterfEXT = QGL_GetProcAddress( "glPointParameterfEXT" );
+			*( void ** ) &qglPointParameterfvEXT = QGL_GetProcAddress( "glPointParameterfvEXT" );
 			ri.Con_Printf( PRINT_ALL, "...using GL_EXT_point_parameters\n" );
 		}
 		else
@@ -1818,32 +1945,14 @@ int R_Init (void *hinstance, void *hWnd)
 		ri.Con_Printf( PRINT_ALL, "...GL_EXT_point_parameters not found\n" );
 	}
 
-	if ( strstr( extensions, "GL_EXT_paletted_texture" ) &&
-		 strstr( extensions, "GL_EXT_shared_texture_palette" ) )
-	{
-		if ( gl_ext_palettedtexture->value )
-		{
-			ri.Con_Printf( PRINT_ALL, "...using GL_EXT_shared_texture_palette\n" );
-			qglColorTableEXT = ( void ( APIENTRY * ) ( int, int, int, int, int, const void * ) ) qwglGetProcAddress( "glColorTableEXT" );
-		}
-		else
-		{
-			ri.Con_Printf( PRINT_ALL, "...ignoring GL_EXT_shared_texture_palette\n" );
-		}
-	}
-	else
-	{
-		ri.Con_Printf( PRINT_ALL, "...GL_EXT_shared_texture_palette not found\n" );
-	}
-
-	if ( strstr( extensions, "GL_ARB_multitexture" ) )
+	if ( GLC_NameInList( gl_config.extensions_string, "GL_ARB_multitexture" ) )
 	{
 		if ( gl_ext_multitexture->value )
 		{
 			ri.Con_Printf( PRINT_ALL, "...using GL_ARB_multitexture\n" );
-			qglMTexCoord2fSGIS = ( void * ) qwglGetProcAddress( "glMultiTexCoord2fARB" );
-			qglSelectTextureSGIS = ( void * ) qwglGetProcAddress( "glActiveTextureARB" );
-			qglClientActiveTextureARB = ( void * ) qwglGetProcAddress( "glClientActiveTextureARB" );
+			*( void ** ) &qglMTexCoord2fSGIS = QGL_GetProcAddress( "glMultiTexCoord2fARB" );
+			*( void ** ) &qglSelectTextureSGIS = QGL_GetProcAddress( "glActiveTextureARB" );
+			*( void ** ) &qglClientActiveTextureARB = QGL_GetProcAddress( "glClientActiveTextureARB" );
 			gl_texture0 = 0x84C0;		// GL_TEXTURE0_ARB
 			gl_texture1 = 0x84C1;		// GL_TEXTURE1_ARB
 		}
@@ -1852,38 +1961,20 @@ int R_Init (void *hinstance, void *hWnd)
 			ri.Con_Printf( PRINT_ALL, "...ignoring GL_ARB_multitexture\n" );
 		}
 	}
-	else if ( strstr( extensions, "GL_SGIS_multitexture" ) )
-	{
-		if ( gl_ext_multitexture->value )
-		{
-			ri.Con_Printf( PRINT_ALL, "...using GL_SGIS_multitexture\n" );
-			qglMTexCoord2fSGIS = ( void * ) qwglGetProcAddress( "glMTexCoord2fSGIS" );
-			qglSelectTextureSGIS = ( void * ) qwglGetProcAddress( "glSelectTextureSGIS" );
-			gl_texture0 = 0x835E;		// TEXTURE0_SGIS
-			gl_texture1 = 0x835F;		// TEXTURE1_SGIS
-		}
-		else
-		{
-			ri.Con_Printf( PRINT_ALL, "...ignoring GL_SGIS_multitexture\n" );
-		}
-	}
 	else
 	{
 		ri.Con_Printf( PRINT_ALL, "...Multi-Texture support not found\n" );
 	}
-#endif
 
 	// the GL 2.1 core entry points, buffers and programs
 	GLC_Init ();
 	if ( !GLC_OkForGpuPath () )
+	{
 		ri.Sys_Error (ERR_FATAL, "%s", GLC_RequirementText ());
+		return -1;
+	}
 
 	GL_SetDefaultState();
-
-	/*
-	** draw our stereo patterns
-	*/
-	GL_DrawStereoPattern();
 
 	GL_InitImages ();
 	Mod_Init ();
@@ -1895,60 +1986,6 @@ int R_Init (void *hinstance, void *hWnd)
 		ri.Con_Printf (PRINT_ALL, "glGetError() = 0x%x\n", gl_error);
 
 	return true;
-}
-
-static void GL_DrawColoredStereoLinePair (float red, float green, float blue, float y)
-{
-	qglColor3f( red, green, blue );
-	qglVertex2f( 0, y );
-	qglVertex2f( vid.width, y );
-	qglColor3f( 0, 0, 0 );
-	qglVertex2f( 0, y + 1 );
-	qglVertex2f( vid.width, y + 1 );
-}
-
-void GL_DrawStereoPattern (void)
-{
-	int pass;
-
-	if ( !( gl_config.renderer & GL_RENDERER_INTERGRAPH ) )
-		return;
-
-	if ( !gl_state.stereo_enabled )
-		return;
-
-	R_SetGL2D();
-
-	qglDrawBuffer( GL_BACK_LEFT );
-
-	for ( pass = 0; pass < 20; pass++ )
-	{
-		qglBegin( GL_LINES );
-			GL_DrawColoredStereoLinePair( 1, 0, 0, 0 );
-			GL_DrawColoredStereoLinePair( 1, 0, 0, 2 );
-			GL_DrawColoredStereoLinePair( 1, 0, 0, 4 );
-			GL_DrawColoredStereoLinePair( 1, 0, 0, 6 );
-			GL_DrawColoredStereoLinePair( 0, 1, 0, 8 );
-			GL_DrawColoredStereoLinePair( 1, 1, 0, 10);
-			GL_DrawColoredStereoLinePair( 1, 1, 0, 12);
-			GL_DrawColoredStereoLinePair( 0, 1, 0, 14);
-		qglEnd();
-
-		GLimp_EndFrame();
-	}
-}
-
-// the same line pair as GL_DrawColoredStereoLinePair, callable from outside this file
-void R_StereoLinePairCopy (float red, float green, float blue, float y)
-{
-	float	width = (float)vid.width;
-
-	qglColor3f( red, green, blue );
-	qglVertex2f( 0, y );
-	qglVertex2f( width, y );
-	qglColor3f( 0, 0, 0 );
-	qglVertex2f( 0, y + 1 );
-	qglVertex2f( width, y + 1 );
 }
 
 /*
@@ -1978,8 +2015,7 @@ void R_Shutdown (void)
 	ri.Cmd_RemoveCommand ("gl_strings");
 	ri.Cmd_RemoveCommand ("burn_pickcolor");
 
-	Mod_FreeAll ();				// releases the models' vertex buffers: before the GL layer goes
-	Mod_Shutdown ();
+	Mod_Shutdown ();			// calls Mod_FreeAll (releases vertex buffers before the GL layer goes)
 	RMG_Shutdown ();
 	RM_DrawShutdown ();
 	RW_Shutdown ();
@@ -1999,7 +2035,7 @@ void R_Shutdown (void)
 	/*
 	** shut down OS specific OpenGL stuff like contexts, etc.
 	*/
-	GLimp_Shutdown();
+	glimp->Shutdown();
 
 	/*
 	** shutdown our QGL subsystem
@@ -2023,17 +2059,14 @@ void R_BeginFrame (float camera_separation)
 	gl_state.camera_separation = camera_separation;
 
 	GL_ClarityCheckCvars ();
-	GLimp_CheckResize ();
+	glimp->CheckResize ();
 
 	/*
 	** change modes if necessary
 	*/
 	if ( gl_mode->modified || vid_fullscreen->modified || vid_size->modified || vid_nativefs->modified || gl_multisample->modified )
 	{	// FIXME: only restart if CDS is required
-		cvar_t	*vidref;
-
-		vidref = ri.Cvar_Get ("vid_ref", "gl", 0);
-		vidref->modified = true;
+		vid_ref->modified = true;
 	}
 
 	if ( gl_log->modified )
@@ -2047,28 +2080,15 @@ void R_BeginFrame (float camera_separation)
 		GLimp_LogNewFrame();
 	}
 
-	/*
-	** update 3Dfx gamma -- it is expected that a user will do a vid_restart
-	** after tweaking this value
-	*/
-	if ( vid_gamma->modified )
-	{
-		vid_gamma->modified = false;
+	vid_gamma->modified = false;
 
-		if ( !qwglSetDeviceGammaRampEXT && !Q_stricmp( gl_driver->string, "3dfxgl" ) )
-		{
-			char envbuffer[1024];
-			float gamma;
-
-			gamma = 2.00 * ( 0.8 - ( vid_gamma->value - 0.5 ) ) + 1.0F;
-			Com_sprintf( envbuffer, sizeof(envbuffer), "SSTV2_GAMMA=%f", gamma );
-			putenv( envbuffer );
-			Com_sprintf( envbuffer, sizeof(envbuffer), "SST_GAMMA=%f", gamma );
-			putenv( envbuffer );
-		}
-	}
-
-	GLimp_BeginFrame( camera_separation );
+	// draw into the back buffer, or one eye's with cl_stereo
+	if ( camera_separation < 0 && gl_state.stereo_enabled )
+		qglDrawBuffer( GL_BACK_LEFT );
+	else if ( camera_separation > 0 && gl_state.stereo_enabled )
+		qglDrawBuffer( GL_BACK_RIGHT );
+	else
+		qglDrawBuffer( GL_BACK );
 
 	/*
 	** go into 2D mode
@@ -2083,13 +2103,19 @@ void R_BeginFrame (float camera_separation)
 	qglDisable (GL_DEPTH_TEST);
 	qglDisable (GL_CULL_FACE);
 	qglDisable (GL_BLEND);
-	qglEnable (GL_ALPHA_TEST);
+	qglBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	qglDisable (GL_ALPHA_TEST);
 	qglColor4f (1,1,1,1);
+	r_alpha_surfaces = NULL;
+	GL_EnableMultitexture (false);
 
 	// fixed-function drawing on texture unit 0, whatever a map load left bound
 	if ( glcaps.entry_points )
 		GLV_Reset ();
 	GL_SelectTexture( GL_TEXTURE0_SGIS );
+	// no texture bound on unit 0 at the start of a frame: its first picture is always bound
+	qglBindTexture (GL_TEXTURE_2D, 0);
+	gl_state.currenttextures[0] = 0;
 
 	/*
 	** draw buffer stuff
@@ -2163,7 +2189,6 @@ void R_SetPalette ( const unsigned char *palette)
 			rp[i*4+3] = 0xff;
 		}
 	}
-	GL_SetTexturePalette( r_rawpalette );
 
 	qglClearColor (0,0,0,0);
 	qglClear (GL_COLOR_BUFFER_BIT);
@@ -2289,7 +2314,7 @@ void R_EndFrame (void)
 		qglEnable (GL_TEXTURE_2D);
 	}
 
-	GLimp_EndFrame ();
+	glimp->EndFrame ();
 }
 
 /*
@@ -2303,6 +2328,7 @@ GetRefAPIEx is the extended entry point: both tables by pointer, each with its s
 @@@@@@@@@@@@@@@@@@@@@
 */
 qboolean	ref_retail_host;		// 1 = loaded through GetRefAPI
+const glimp_t	*glimp;				// the window path, chosen by the entry point (gl_local.h)
 
 // slot 32: retail kingpin.exe calls it for TE_FOG_BRUSH, but retail ref_gl never set it (its call jumped to stack garbage).
 // Fog brushes were never implemented; a no-op makes the message harmless.
@@ -2393,7 +2419,7 @@ int R_KPXHmgFlashActive (void)
 
 static void R_FillExports (refexport_t *exports)
 {
-	exports->Init = (qboolean (*) (void *, void *))R_Init;
+	exports->Init = R_Init;
 	exports->Shutdown = R_Shutdown;
 	exports->BeginRegistration = R_BeginRegistration;
 	exports->RegisterModel = R_RegisterModel;
@@ -2414,8 +2440,7 @@ static void R_FillExports (refexport_t *exports)
 	exports->DrawChar = Draw_Char;
 	exports->DrawNewChar = Draw_AltChar;
 	exports->DrawCharNote = Draw_NoteChar;
-	// the engine passes the colour pointer in an int-typed argument
-	exports->DrawCharScoreboard = (void (*) (int, int, int, int, float, float))Draw_ScoreChar;
+	exports->DrawCharScoreboard = Draw_ScoreChar;
 	exports->DrawTileClear = Draw_TileClear;
 	exports->DrawFill = Draw_Fill;
 	exports->DrawFillRGBAlpha = Draw_FillColor;
@@ -2425,7 +2450,7 @@ static void R_FillExports (refexport_t *exports)
 	exports->CinematicSetPalette = R_SetPalette;
 	exports->BeginFrame = R_BeginFrame;
 	exports->EndFrame = R_EndFrame;
-	exports->AppActivate = GLimp_AppActivate;
+	exports->AppActivate = glimp->AppActivate;		// glimp is chosen before this runs
 	exports->SFXSpritesNew = SPR_Spawn;
 	exports->AddFogBrush = R_AddFogBrush;
 
@@ -2446,6 +2471,7 @@ static void R_FillExports (refexport_t *exports)
 	exports->DrawCharColor = Draw_CharColor;
 	exports->LogFields = R_LogFields;
 	exports->DrawPicColor = Draw_PicColor;
+	exports->FreeImages = GL_FreeImages;
 	exports->DrawQuadRGBA = Draw_QuadRGBA;
 	exports->SetFlashlights = FL_SetFlashlights;
 
@@ -2460,6 +2486,11 @@ refexport_retail_t GetRefAPI (refimport_retail_t imports )
 	refexport_retail_t	exports;
 
 	ref_retail_host = true;
+#ifdef _WIN32
+	glimp = &glimp_wgl;		// the original kingpin.exe gives Init its instance and window procedure
+#else
+	glimp = &glimp_sdl;
+#endif
 
 	memset (&ri, 0, sizeof(ri));
 	memcpy (&ri.Sys_Error, &imports, sizeof(imports));		// the retail slots, same order (REF_IMPORTS_RETAIL)
@@ -2498,6 +2529,7 @@ int GetRefAPIEx (const refimport_t *imports, refexport_t *exports)
 {
 	refexport_t	table;
 	size_t		copy_size;
+	qboolean	sdl;
 
 	if (!imports || !exports || imports->abi != REFEX_ABI
 		|| (size_t)imports->size < REFIMPORT_SIZE_RETAIL || (size_t)exports->size < REFEXPORT_SIZE_RETAIL)
@@ -2512,11 +2544,24 @@ int GetRefAPIEx (const refimport_t *imports, refexport_t *exports)
 	RefEx_FillImports ();
 	CR_HookImports ();
 
+	// an SDL3 window when the host offers it (when built with SDL3 support); otherwise Win32 wgl
+#ifdef KP_WITH_SDL
+	sdl = (ri.caps & REFEX_HOST_SDL) && GLimp_SDLUsable ();
+#ifdef _WIN32
+	glimp = sdl ? &glimp_sdl : &glimp_wgl;
+#else
+	glimp = &glimp_sdl;
+#endif
+#else
+	sdl = false;
+	glimp = &glimp_wgl;
+#endif
+
 	memset (&table, 0, sizeof(table));
 	R_FillExports (&table);
 	CR_WrapExports (&table);
 	table.abi = REFEX_ABI;
-	table.caps = 0;
+	table.caps = sdl ? REFEX_REF_SDL : 0;
 
 	copy_size = (size_t)exports->size < sizeof(table) ? (size_t)exports->size : sizeof(table);
 	table.size = (int)copy_size;
@@ -2538,6 +2583,7 @@ void Sys_Error (char *error, ...)
 	va_end (argptr);
 
 	ri.Sys_Error (ERR_FATAL, "%s", text);
+	abort ();
 }
 
 void Com_Printf (char *fmt, ...)

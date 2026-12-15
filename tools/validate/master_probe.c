@@ -17,7 +17,7 @@ int main (int argc, char **argv)
 	static srvl_entry_t	e[256];
 
 	WSAStartup (MAKEWORD (1, 1), &wsa);
-	CL_MasterStart (argc > 1 ? argv[1] : "master.kingpin.info");
+	CL_MasterStart (argc > 1 ? argv[1] : "master.kingpin.info", "1.22");
 	while (!(r = CL_MasterResult (&data, &len, err, sizeof(err))) && waited < 20000)
 	{
 		Sleep (50);

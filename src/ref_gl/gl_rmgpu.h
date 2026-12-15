@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026 The kp-refgl contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -84,7 +84,7 @@ typedef struct
 	float		pbr_envp[4];				// env strength, 1 / the environment's mean linear luminance (0: env = none), its mip levels - 1, occlusion strength
 	// the light mapping of the draw (RM_PbrLights, gl_rmdraw.c): one block of uniforms
 	int			pbr_lmode;					// 0 table (A per pixel from peak and ldir0), 1 directional, 2 flat
-	int			pbr_noceil;					// development (r_pbrlightalt, sheet (a) of 22.8): no 1999 ceiling
+	int			pbr_noceil;					// development (r_pbrlightalt): no 1999 ceiling
 	float		pbr_peak[3];				// table: min (2 s, 1)
 	float		pbr_amb[3];					// directional / flat: A
 	float		pbr_aside[3];				// A at the terminator (the ambient level of the environment term)

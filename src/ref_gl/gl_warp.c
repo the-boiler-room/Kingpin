@@ -1,6 +1,6 @@
 /*
 Copyright (C) 1997-2001 Id Software, Inc.
-Copyright (C) 2026 The kp-refgl contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -22,8 +22,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "gl_local.h"
 #include "gl_prof.h"
-
-extern	model_t	*loadmodel;
 
 char	skyname[MAX_QPATH];
 float	skyrotate;
@@ -236,19 +234,12 @@ static void EmitWaterPolys_ (msurface_t *fa)
 			os = v[3];
 			ot = v[4];
 
-#if !id386
-			s = os + r_turbsin[(int)((ot*0.125+r_newrefdef.time) * TURBSCALE) & 255];
-#else
+			// the wave table index is rounded to nearest on every build, as in the original game (not truncated)
 			s = os + r_turbsin[Q_ftol( ((ot*0.125+rdt) * TURBSCALE) ) & 255];
-#endif
 			s += scroll;
 			s *= (1.0/64);
 
-#if !id386
-			t = ot + r_turbsin[(int)((os*0.125+rdt) * TURBSCALE) & 255];
-#else
 			t = ot + r_turbsin[Q_ftol( ((os*0.125+rdt) * TURBSCALE) ) & 255];
-#endif
 			t *= (1.0/64);
 
 			qglTexCoord2f (s, t);
@@ -487,7 +478,7 @@ void MakeSkyVec (float s, float t, int axis)
 {
 	vec3_t		v, b;
 	int			j, k;
-	float		dist = R_GetZFar () * (2300.0f / 4096.0f);
+	float		dist = R_GetZFar () * ((float)R_SKYSIZE / (float)R_ZFAR);
 
 	b[0] = s * dist;
 	b[1] = t * dist;
@@ -563,24 +554,15 @@ char	*suf[6] = {"rt", "bk", "lf", "ft", "up", "dn"};
 
 void R_SetSky (char *name, float rotate, vec3_t axis)
 {
-	int		i, face;
+	int		face;
 	char	path[MAX_QPATH];
-	char	renderer[1000];
 
 	strncpy (skyname, name, sizeof (skyname) - 1);
 
 	for (face = 0; face < 6; face++)
 	{
-		if (qglColorTableEXT && gl_ext_palettedtexture->value)
-		{
-			Com_sprintf (path, sizeof (path), "env/%s%s.pcx", skyname, suf[face]);
-			sky_images[face] = GL_FindImage (path, (imagetype_t)IT_SKY_PCX);
-		}
-		else
-		{
-			Com_sprintf (path, sizeof (path), "env/%s%s.tga", skyname, suf[face]);
-			sky_images[face] = GL_FindImage (path, it_sky);
-		}
+		Com_sprintf (path, sizeof (path), "env/%s%s.tga", skyname, suf[face]);
+		sky_images[face] = GL_FindImage (path, it_sky);
 		if (!sky_images[face])
 			sky_images[face] = r_notexture;
 	}
@@ -588,19 +570,9 @@ void R_SetSky (char *name, float rotate, vec3_t axis)
 	sky_min = 1.0 / 512;
 	sky_max = 511.0 / 512;
 
-	// the window reflections of this sky; a Riva 128 draws none (the renderer string is compared in lower case)
-	strncpy (renderer, gl_config.renderer_string ? gl_config.renderer_string : "", sizeof (renderer) - 1);
-	renderer[sizeof (renderer) - 1] = 0;
-	for (i = 0; renderer[i]; i++)
-		renderer[i] = tolower ((unsigned char)renderer[i]);
-
-	if (!strstr (renderer, "riva 128"))
-	{
-		Com_sprintf (path, sizeof (path), "env/%swinrefl.tga", skyname);
-		refl_window_image = GL_FindImage (path, it_sky);
-		if (!refl_window_image)
-			refl_window_image = r_notexture;
-	}
-	else
-		refl_window_image = NULL;
+	// the window reflections of this sky
+	Com_sprintf (path, sizeof (path), "env/%swinrefl.tga", skyname);
+	refl_window_image = GL_FindImage (path, it_sky);
+	if (!refl_window_image)
+		refl_window_image = r_notexture;
 }

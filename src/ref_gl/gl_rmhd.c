@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026 The kp-refgl contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -42,9 +42,6 @@ See the GNU General Public License for more details.
 #include "gl_local.h"
 #include "gl_rmodel.h"
 
-#define NUMVERTEXNORMALS	162
-extern float	r_avertexnormals[NUMVERTEXNORMALS][3];
-
 cvar_t	*r_dewobble;
 
 #define HD_RADIUS			2			// frames on each side the time smoothing looks at (5 in all)
@@ -60,14 +57,14 @@ void RM_HdFrames (const byte *file, int len, int ofs_frames, int framesize, int 
 
 	for (f = 0; f < num_frames; f++)
 	{
-		__int64				hd = (__int64)ofs_frames + (__int64)f * framesize + 40 + (__int64)num_xyz * 4;
+		int64_t				hd = (int64_t)ofs_frames + (int64_t)f * framesize + 40 + (int64_t)num_xyz * 4;
 		const dtrivertx_t	*fv = vframes + (size_t)f * num_xyz;
 		float				*o = fpos + (size_t)f * num_xyz * 3;
 
 		for (v = 0; v < num_xyz; v++)
 			for (k = 0; k < 3; k++)
 			{
-				__int64	at = hd + v * 3 + k;
+				int64_t	at = hd + v * 3 + k;
 				int		frac = (at >= 0 && at < len) ? (signed char)file[at] : 0;		// beyond the file: no fraction
 
 				float	p = fv[v].v[k] + frac / 256.0f;

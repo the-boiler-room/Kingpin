@@ -50,9 +50,13 @@ void SV_FreeLevelBuffers (void)
 	sv.objectbounds_names = NULL;
 	free (sv.objectbounds_index);
 	sv.objectbounds_index = NULL;
+	free (sv.objectbounds_refused);
+	sv.objectbounds_refused = NULL;
 	free (sv.dlnames);
 	sv.dlnames = NULL;
 	sv.num_dlnames = 0;
+	free (sv.skins_full);
+	sv.skins_full = NULL;
 }
 
 void SV_AllocLevelBuffers (qboolean kpx_active)
@@ -76,11 +80,14 @@ void SV_AllocLevelBuffers (qboolean kpx_active)
 	cache_max = kpx_active ? (int)caps.max_models : 256;
 	sv.objectbounds_names = (char (*)[MAX_QPATH])calloc ((size_t)cache_max, MAX_QPATH);
 	sv.objectbounds_index = (int (*)[8])calloc ((size_t)cache_max, sizeof(int[8]));
+	sv.objectbounds_refused = (qboolean *)calloc ((size_t)cache_max, sizeof(qboolean));
 	sv.dlnames = (char (*)[MAX_QPATH])calloc ((size_t)caps.max_images, MAX_QPATH);
 	sv.num_dlnames = 0;
+	sv.skins_full = (qboolean *)calloc ((size_t)caps.max_models, sizeof(qboolean));
 
 	if (!sv.models || !sv.configstrings || !sv.baselines || !sv.multicast_buf
-		|| !sv.objectbounds_names || !sv.objectbounds_index || !sv.dlnames)
+		|| !sv.objectbounds_names || !sv.objectbounds_index || !sv.objectbounds_refused
+		|| !sv.dlnames || !sv.skins_full)
 	{
 		Com_Error (ERR_FATAL, "SV_AllocLevelBuffers: out of memory");
 	}
@@ -134,26 +141,47 @@ int SV_FindIndex (char *name, int start, int max, qboolean create)
 }
 
 
-int SV_ModelIndex (char *name)
-{
-	int cs_base = sv.kpx_active ? sv.kpx_caps.cs_models : CS_MODELS;
-	int max_models = sv.kpx_active ? (int)sv.kpx_caps.max_models : MAX_MODELS;
+/*
+================
+SV_IndexName
 
+Copies the name the game library passes to a *Index function into index_name, lower case. A name that does not fit is
+refused (NULL, which SV_FindIndex turns into index 0).
+================
+*/
+static char *SV_IndexName (char *name)
+{
+	if (!name)
+		return NULL;
+	if (strlen (name) >= sizeof(index_name))
+	{
+		Com_Printf ("WARNING: name too long, no index: %.*s...\n", MAX_QPATH - 1, name);
+		return NULL;
+	}
 	strcpy (index_name, name);
 	kp_strlwr (index_name);
-	if (sv.kpx_active && strcmp (index_name, KPX_RESERVED_PLAYER_MODEL_NAME) == 0)
+	return index_name;
+}
+
+int SV_ModelIndex (char *name)
+{
+	int		cs_base = sv.kpx_active ? sv.kpx_caps.cs_models : CS_MODELS;
+	int		max_models = sv.kpx_active ? (int)sv.kpx_caps.max_models : MAX_MODELS;
+	char	*n = SV_IndexName (name);
+
+	if (!n)
+		return 0;
+	if (sv.kpx_active && strcmp (n, KPX_RESERVED_PLAYER_MODEL_NAME) == 0)
 		return KPX_RESERVED_PLAYER_MODEL_INDEX;
-	return SV_FindIndex (index_name, cs_base, max_models, true);
+	return SV_FindIndex (n, cs_base, max_models, true);
 }
 
 int SV_SoundIndex (char *name)
 {
-	int cs_base = sv.kpx_active ? sv.kpx_caps.cs_sounds : CS_SOUNDS;
-	int max_sounds = sv.kpx_active ? (int)sv.kpx_caps.max_sounds : MAX_SOUNDS;
+	int		cs_base = sv.kpx_active ? sv.kpx_caps.cs_sounds : CS_SOUNDS;
+	int		max_sounds = sv.kpx_active ? (int)sv.kpx_caps.max_sounds : MAX_SOUNDS;
 
-	strcpy (index_name, name);
-	kp_strlwr (index_name);
-	return SV_FindIndex (index_name, cs_base, max_sounds, true);
+	return SV_FindIndex (SV_IndexName (name), cs_base, max_sounds, true);
 }
 
 /*
@@ -162,21 +190,17 @@ SV_DownloadIndex
 
 kpded2's download list (server.h, sv.dlnames): a file a game written for kpded2 names with imageindex while the level loads is offered
 to connecting clients in the image configstrings, which every client downloads (SV_Configstrings_f; the image names follow at begin,
-SV_Begin_f). Not: paths with "..", programs, files outside a directory, files in a PAK.
+SV_Begin_f). Not: a type of file the game does not download (FS_DownloadAllowed: programs, scripts), files outside a directory, files in a PAK.
 ================
 */
 static void SV_DownloadIndex (const char *name)
 {
-	extern int		file_from_pak;		// files.c: the last file loaded came from a PAK
-	extern cvar_t	*allow_download;	// sv_main.c
-	int				max_images = sv.kpx_active ? (int)sv.kpx_caps.max_images : MAX_IMAGES;
-	const char		*ext;
-	int				i;
+	int		max_images = sv.kpx_active ? (int)sv.kpx_caps.max_images : MAX_IMAGES;
+	int		i;
 
 	if (sv.state != ss_loading || !allow_download->value || !name[0] || !sv.dlnames)
 		return;
-	ext = strrchr (name, '.');
-	if (strstr (name, "..") || !strchr (name, '/') || (ext && (!Q_stricmp ((char *)ext, ".dll") || !Q_stricmp ((char *)ext, ".so") || !Q_stricmp ((char *)ext, ".exe"))))
+	if (!FS_DownloadAllowed (name) || !strchr (name, '/'))
 	{
 		Com_Printf ("WARNING: %s will not be offered for download\n", name);
 		return;
@@ -198,67 +222,66 @@ static void SV_DownloadIndex (const char *name)
 
 int SV_ImageIndex (char *name)
 {
-	int cs_base = sv.kpx_active ? sv.kpx_caps.cs_images : CS_IMAGES;
-	int max_images = sv.kpx_active ? (int)sv.kpx_caps.max_images : MAX_IMAGES;
+	int		cs_base = sv.kpx_active ? sv.kpx_caps.cs_images : CS_IMAGES;
+	int		max_images = sv.kpx_active ? (int)sv.kpx_caps.max_images : MAX_IMAGES;
+	int		i;
 
 	if (svs.game_features && name && name[0])
 	{	// a game written for kpded2: imageindex makes an image only of "/pics/..." (every Kingpin image) and offers any file for
 		// download
-		int		i;
-
-		if (strlen (name) >= MAX_QPATH || !strchr (name + 1, '/'))
+		if (!strchr (name + 1, '/') || !SV_IndexName (name))
 			return 0;
-		strcpy (index_name, name);
-		kp_strlwr (index_name);
 		i = !strncmp (index_name, "/pics/", 6) ? SV_FindIndex (index_name, cs_base, max_images, true) : 0;
 		SV_DownloadIndex (index_name[0] == '/' ? index_name + 1 : index_name);
 		return i;
 	}
-	strcpy (index_name, name);
-	kp_strlwr (index_name);
-	return SV_FindIndex (index_name, cs_base, max_images, true);
+	return SV_FindIndex (SV_IndexName (name), cs_base, max_images, true);
 }
 
 int SV_SkinIndex (int modelindex, char *name)
 {
-	char	tmp[64];
-	int		len;
+	char	*skins;
+	int		i, len, slen;
+	int		cs_models = sv.kpx_active ? sv.kpx_caps.cs_models : CS_MODELS;
 	int		cs_skins = sv.kpx_active ? sv.kpx_caps.cs_modelskins : CS_MODELSKINS;
+	int		max_models = sv.kpx_active ? (int)sv.kpx_caps.max_models : MAX_MODELS;
 
-	strcpy (index_name, name);
+	if (modelindex < 0 || modelindex >= max_models)
+		Com_Error (ERR_DROP, "SV_SkinIndex: bad modelindex %i", modelindex);
+	if (!name || !name[0])
+		return 0;
+
 	kp_strlwr (name);
 	len = strlen (name);
-	memset (tmp, 0, sizeof(tmp));
-	{
-	int		slen;
-	slen = strlen (sv.configstrings[cs_skins+modelindex]);
+	skins = sv.configstrings[cs_skins+modelindex];
+	slen = strlen (skins);
 
-	{
-	int		i;
 	for (i=0 ; i<slen ; i+=len)
-	{
-		int		j;
-		for (j=0 ; j<len ; j++)
-			tmp[j] = sv.configstrings[cs_skins+modelindex][i+j];
-		if (!strcmp (tmp, name))
+		if (!strncmp (skins+i, name, len))
 			return i;
+
+	if (slen + len >= MAX_QPATH)
+	{
+		if (sv.skins_full && !sv.skins_full[modelindex])
+			Com_Printf ("WARNING: no room for skin %s of %s\n", name, sv.configstrings[cs_models+modelindex]);
+		if (sv.skins_full)
+			sv.skins_full[modelindex] = true;
+		return 0;
 	}
 
-	strcat (sv.configstrings[cs_skins+modelindex], name);
+	strcat (skins, name);
 
 	if (sv.state != ss_loading)
 	{	// send the update to everyone
 		SZ_Clear (&sv.multicast);
 		MSG_WriteChar (&sv.multicast, svc_configstring);
 		MSG_WriteShort (&sv.multicast, cs_skins+modelindex);
-		MSG_WriteString (&sv.multicast, sv.configstrings[cs_skins+modelindex]);
-		MSG_WriteByte (&sv.multicast, strlen (name));
+		MSG_WriteString (&sv.multicast, skins);
+		MSG_WriteByte (&sv.multicast, len);
 		SV_Multicast (vec3_origin, MULTICAST_ALL_R);
 	}
 
 	return i;
-	}
-	}
 }
 
 
@@ -312,7 +335,7 @@ void SV_CheckForSavegame (void)
 		return;
 
 	Com_sprintf (name, sizeof(name), "%s/kpx_save/current/%s.sav", FS_Gamedir(), sv.name);
-	f = fopen (name, "rb");
+	f = FS_fopen (name, "rb");
 	if (!f)
 		return;		// no savegame
 
@@ -611,7 +634,7 @@ void SV_SpawnServer (char *server, char *spawnpoint, server_state_t serverstate,
 
 		airaccel = 121;
 
-		Com_sprintf (sv.configstrings[29], MAX_QPATH,
+		Com_sprintf (sv.configstrings[CS_AIRACCEL], MAX_QPATH,
 			"%i", airaccel);
 
 		//
@@ -705,10 +728,10 @@ void SV_SpawnServer (char *server, char *spawnpoint, server_state_t serverstate,
 ==============
 SV_InitGame
 
-A brand new game has been started
+A brand new game has been started; nogame is for a cinematic, a demo or a picture (SV_InitGameProgs)
 ==============
 */
-void SV_InitGame (void)
+void SV_InitGame (qboolean nogame)
 {
 	edict_t	*ent;
 	int		i;
@@ -773,7 +796,8 @@ void SV_InitGame (void)
 				Sys_CopyProtect ();
 		}
 
-		svs.spawncount = rand();
+		SV_StepClientRand ();
+		svs.spawncount = SV_Rand ();
 		svs.clients = Z_Malloc (sizeof(client_t)*(int)maxclients->value);
 		svs.num_client_entities = (int)maxclients->value * UPDATE_BACKUP * ents_per_frame;
 		svs.client_entities = Z_Malloc (sizeof(entity_state_t)*svs.num_client_entities);
@@ -800,7 +824,7 @@ void SV_InitGame (void)
 	}
 
 	// init game
-	SV_InitGameProgs ();
+	SV_InitGameProgs (nogame);
 	for (i=0 ; i<maxclients->value ; i++)
 	{
 		ent = EDICT_NUM(i+1);
@@ -810,6 +834,31 @@ void SV_InitGame (void)
 	}
 }
 
+
+/*
+======================
+SV_MapState
+
+The server state a map name asks for: a cinematic, demo or picture by its extension (in any case), else a game
+======================
+*/
+static server_state_t SV_MapState (char *level)
+{
+	int		l = strlen (level);
+
+	if (l > 4)
+	{
+		char	*ext = level + l - 4;
+
+		if (!Q_stricmp (ext, ".cin"))
+			return ss_cinematic;
+		if (!Q_stricmp (ext, ".dm2"))
+			return ss_demo;
+		if (!Q_stricmp (ext, ".pcx") || !Q_stricmp (ext, ".tga"))
+			return ss_pic;
+	}
+	return ss_game;
+}
 
 /*
 ======================
@@ -825,22 +874,22 @@ Nextserver is used to allow a cinematic to play, then proceed to
 another level:
 
 	map tram.cin+jail_e3
+
+A cinematic, a demo or a picture runs without the game library, so the game is started again (SV_InitGame) when
+the new map is of the other kind than the one the server is running.
 ======================
 */
 void SV_Map (qboolean attractloop, char *levelstring, qboolean loadgame)
 {
 	char	level[MAX_QPATH];
 	char	*ch;
-	int		l;
 	char	spawnpoint[MAX_QPATH];
+	server_state_t	state;
 
 	sv.loadgame = loadgame;
 	sv.attractloop = attractloop;
 
-	if (sv.state == ss_dead && !sv.loadgame)
-		SV_InitGame ();	// the game is just starting
-
-	strcpy (level, levelstring);
+	Com_sprintf (level, sizeof(level), "%s", levelstring);
 
 	// if there is a + in the map, set nextserver to the remainder
 	ch = strstr(level, "+");
@@ -864,41 +913,37 @@ void SV_Map (qboolean attractloop, char *levelstring, qboolean loadgame)
 
 	// skip the end-of-unit flag if necessary
 	if (level[0] == '*')
-		strcpy (level, level+1);
+		memmove (level, level + 1, strlen (level + 1) + 1);	// the strings overlap
 
-	l = strlen(level);
-	if (l > 4 && !strcmp (level+l-4, ".cin") )
-	{
-		SCR_BeginLoadingPlaque ();			// for local system
-		SV_BroadcastCommand ("changing\n");
-		SV_SpawnServer (level, spawnpoint, ss_cinematic, attractloop, loadgame);
-	}
-	else if (l > 4 && !strcmp (level+l-4, ".dm2") )
-	{
-		SCR_BeginLoadingPlaque ();			// for local system
-		SV_BroadcastCommand ("changing\n");
-		SV_SpawnServer (level, spawnpoint, ss_demo, attractloop, loadgame);
-	}
-	else if (l > 4 && !strcmp (level+l-4, ".pcx") )
-	{
-		SCR_BeginLoadingPlaque ();			// for local system
-		SV_BroadcastCommand ("changing\n");
-		SV_SpawnServer (level, spawnpoint, ss_pic, attractloop, loadgame);
-	}
-	else if (l > 4 && !strcmp (level+l-4, ".tga") )
-	{
-		SCR_BeginLoadingPlaque ();			// for local system
-		SV_BroadcastCommand ("changing\n");
-		SV_SpawnServer (level, spawnpoint, ss_pic, attractloop, loadgame);
-	}
-	else
-	{
-		SCR_BeginLoadingPlaque ();			// for local system
-		SV_BroadcastCommand ("changing\n");
+	state = SV_MapState (level);
+
+	if (!sv.loadgame && (sv.state == ss_dead || SV_GameLoaded () != (state == ss_game)))
+		SV_InitGame (state != ss_game);
+
+	SCR_BeginLoadingPlaque ();			// for local system
+	SV_BroadcastCommand ("changing\n");
+	if (state == ss_game)
 		SV_SendClientMessages ();
-		SV_SpawnServer (level, spawnpoint, ss_game, attractloop, loadgame);
+	SV_SpawnServer (level, spawnpoint, state, attractloop, loadgame);
+	if (state == ss_game)
 		Cbuf_CopyToDefer ();
-	}
 
 	SV_BroadcastCommand ("reconnect\n");
+}
+
+
+/*
+================
+SV_CopyConfigstrings
+
+Copies the configstring table of the server running in this process into dest: what the client playing on it (single
+player) takes in place of the configstrings one by one. False when no server runs.
+================
+*/
+qboolean SV_CopyConfigstrings (char dest[MAX_CONFIGSTRINGS][MAX_QPATH])
+{
+	if (sv.state == ss_dead || !sv.configstrings || sv.kpx_active)
+		return false;
+	memcpy (dest, sv.configstrings, MAX_CONFIGSTRINGS * MAX_QPATH);
+	return true;
 }

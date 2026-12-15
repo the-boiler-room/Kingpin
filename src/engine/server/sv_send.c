@@ -76,7 +76,7 @@ void SV_ClientPrintf (client_t *cl, int level, char *fmt, ...)
 		return;
 	
 	va_start (argptr,fmt);
-	vsprintf (string, fmt,argptr);
+	vsnprintf (string, sizeof(string), fmt, argptr);
 	va_end (argptr);
 	
 	MSG_WriteByte (&cl->netchan.message, svc_print);
@@ -99,7 +99,7 @@ void SV_BroadcastPrintf (int level, char *fmt, ...)
 	int			i;
 
 	va_start (argptr,fmt);
-	vsprintf (string, fmt,argptr);
+	vsnprintf (string, sizeof(string), fmt, argptr);
 	va_end (argptr);
 	
 	// echo to console
@@ -142,7 +142,7 @@ void SV_BroadcastCommand (char *fmt, ...)
 	if (!sv.state)
 		return;
 	va_start (argptr,fmt);
-	vsprintf (string, fmt,argptr);
+	vsnprintf (string, sizeof(string), fmt, argptr);
 	va_end (argptr);
 
 	MSG_WriteByte (&sv.multicast, svc_stufftext);
@@ -1034,9 +1034,9 @@ void SV_StartSound (vec3_t origin, edict_t *entity, int channel,
 	}
 
 	if (timeofs > 0)
-		flags |= 0x10;		// SND_OFFSET
+		flags |= SND_OFFSET;
 	else if (timeofs < 0)
-		flags |= 0x20;		// negative offset
+		flags |= SND_OFFSET_NEG;
 
 	// use the entity origin unless it is a bmodel or explicitly specified
 	if (!origin)
@@ -1067,7 +1067,7 @@ void SV_StartSound (vec3_t origin, edict_t *entity, int channel,
 	if (flags & SND_OFFSET)
 		MSG_WriteByte (&sv.multicast, timeofs*1000);
 
-	if (flags & 0x20)
+	if (flags & SND_OFFSET_NEG)
 		MSG_WriteByte (&sv.multicast, -timeofs*64);
 
 	if (flags & SND_ENT)
@@ -1844,7 +1844,7 @@ void SV_SendClientMessages (void)
 		if (!sv_demo_scanned)
 			SV_DemoScanSegments ();
 
-		if (sv_demo_eof || (sv_paused->value && sv_demo_step <= 0))
+		if (sv_demo_eof || (SV_DemoHold () && sv_demo_step <= 0))
 			msglen = 0;
 		else
 		{
@@ -1896,14 +1896,24 @@ void SV_SendClientMessages (void)
 				if (!timedemo->value && demowait->value)
 				{
 					sv_demo_eof = true;
+					SV_DemoWait ();
 					Cvar_SetValue ("paused", 1);
 					msglen = 0;
 				}
-				else
+				else if (!SV_DemoWait ())
 				{
 					SV_DemoCompleted ();
 					return;
 				}
+				else
+				{
+					sv_demo_eof = true;
+					msglen = 0;
+				}
+			}
+			else
+			{
+				SV_DemoCount ();
 			}
 		}
 	}

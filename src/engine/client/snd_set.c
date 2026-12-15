@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026 The kp-engine contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -17,7 +17,7 @@ See the GNU General Public License for more details.
  *
  * Syntax: `key = value[, value]` per line, `#` starts a comment, keys are words separated by single spaces (case and extra
  * spaces ignored), `layer NAME:` starts a block. Keys outside a block are the set keys (`use`, `variation`) and the defaults of every layer;
- * a file without blocks is one layer. At most 256 lines and 64 KB, an optional UTF-8 byte order mark. Error policy (18.2): every error is
+ * a file without blocks is one layer. At most 256 lines and 64 KB, an optional UTF-8 byte order mark. Every error is
  * reported once with its line, and a file with an error is rejected whole (the caller says so and plays the original).
  */
 #include <ctype.h>
@@ -26,13 +26,8 @@ See the GNU General Public License for more details.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../qcommon/q_platform.h"
 #include "snd_set.h"
-
-#ifndef _WIN32
-#define _stricmp	strcasecmp
-#define _snprintf	snprintf
-#define _vsnprintf	vsnprintf
-#endif
 
 static const struct { unsigned bit; const char *name; } ss_keys[] =
 {
@@ -220,6 +215,7 @@ static const char *LayerValue (ss_layer_t *L, unsigned key, char *v)
 			{
 				_snprintf (why, sizeof(why), "'%s' is not a sound name: a .wav or .ogg name below sound/, relative, no '..', drive, '*' or '#', printable, under %i characters",
 					it[i], SS_MAX_PATH);
+				why[sizeof(why) - 1] = 0;		// (_snprintf leaves a cut-off text without its end)
 				return why;
 			}
 			strcpy (L->files[i], it[i]);
@@ -316,7 +312,7 @@ int SS_Parse (const char *text, int len, const char *label, const char *self, ss
 	const char	*p = text, *end = text + len;
 	int			lineno = 0, block = -1, nblocks = 0, i, k;
 	ss_layer_t	defaults;
-	unsigned	def_keys = 0, block_keys = 0;
+	unsigned	def_keys = 0;
 	ss_layer_t	*blocks;
 
 	memset (set, 0, sizeof(*set));
@@ -504,11 +500,8 @@ int SS_Parse (const char *text, int len, const char *label, const char *self, ss
 			}
 			*have |= bit;
 			set->keys |= bit;
-			if (block >= 0)
-				block_keys |= bit;
 		}
 	}
-	(void)block_keys;
 
 	// the layers: the defaults, overlaid by each block's own keys
 	if (!nblocks)

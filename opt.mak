@@ -6,7 +6,7 @@ OUT  = build-opt\ref_gl
 OBJ  = $(OUT)\obj
 SRC  = src\ref_gl
 
-CFLAGS = /nologo /O2 /Oi /GL /GS /MT /W3 /arch:SSE2 /fp:precise /Z7 /Brepro /I$(OUT)\gen /D NDEBUG /D WIN32 /D _WINDOWS \
+CFLAGS = /nologo /std:c11 /experimental:c11atomics /O2 /Oi /GL /GS /MT /W3 /arch:SSE2 /fp:precise /Z7 /Brepro /I$(OUT)\gen /D NDEBUG /D WIN32 /D _WINDOWS \
 	/D _CRT_SECURE_NO_WARNINGS /D _CRT_NONSTDC_NO_DEPRECATE /D KP_OPTIONAL_RAGDOLL /wd4244 /wd4305 /wd4018 /wd4996
 LFLAGS = /nologo /dll /LTCG /OPT:REF /OPT:ICF /DEBUG /INCREMENTAL:NO /RELEASE /DYNAMICBASE /NXCOMPAT /PDBALTPATH:ref_kpx.pdb /Brepro /machine:X86 /safeseh:no /def:$(SRC)\ref_gl.def /EXPORT:KP_RagdollRendererAPI
 LIBS   = kernel32.lib user32.lib gdi32.lib winmm.lib advapi32.lib
@@ -17,6 +17,7 @@ OBJS = \
 	$(OBJ)\q_shared.obj $(OBJ)\q_shwin.obj $(OBJ)\qgl_win.obj $(OBJ)\gl_envmap.obj $(OBJ)\gl_sprfx.obj $(OBJ)\gl_part.obj $(OBJ)\gl_mlight.obj $(OBJ)\gl_refl.obj $(OBJ)\gl_lpaint.obj \
 	$(OBJ)\gl_prof.obj $(OBJ)\gl_fx.obj $(OBJ)\gl_glstate.obj $(OBJ)\gl_fxtest.obj $(OBJ)\gl_mdigest.obj $(OBJ)\gl_imgdec.obj $(OBJ)\gl_imgenc.obj $(OBJ)\gl_rmload.obj $(OBJ)\gl_rmhd.obj $(OBJ)\gl_rmgltf.obj $(OBJ)\gl_rmmd3.obj $(OBJ)\gl_rmskel.obj $(OBJ)\gl_rmanim.obj $(OBJ)\gl_rmprops.obj $(OBJ)\gl_cgltf.obj $(OBJ)\gl_rmdraw.obj $(OBJ)\gl_rmgpu.obj $(OBJ)\gl_rworld.obj $(OBJ)\gl_rchunk.obj $(OBJ)\gl_rovl.obj $(OBJ)\gl_rdrip.obj $(OBJ)\gl_post.obj $(OBJ)\gl_flashlight.obj $(OBJ)\gl_handskin.obj $(OBJ)\gl_armorskin.obj $(OBJ)\gl_wheels.obj $(OBJ)\gl_rmtest.obj \
 	$(OBJ)\gl_caps.obj $(OBJ)\gl_buffer.obj $(OBJ)\gl_program.obj $(OBJ)\gl_vstate.obj $(OBJ)\gl_selftest.obj $(OBJ)\mikktspace.obj $(OBJ)\gl_logstats.obj $(OBJ)\gl_clarity.obj $(OBJ)\gl_crash.obj \
+	$(OBJ)\sha256.obj \
 	$(OBJ)\rd_bridge.obj $(OBJ)\rd_renderer_bridge_joy.obj
 
 !IFDEF SDKZIP
@@ -61,6 +62,9 @@ $(OBJ)\ref_gl.res: $(SRC)\ref_gl.rc $(SRC)\ref_version.h $(OUT)\gen\ref_build.h
 
 $(OBJ)\gl_crash.obj: $(OUT)\gen\ref_build.h
 
+$(OBJ)\sha256.obj: src\engine\qcommon\sha256.c src\engine\qcommon\sha256.h
+	cl $(CFLAGS) /Fo$@ /c src\engine\qcommon\sha256.c
+
 {$(SRC)}.c{$(OBJ)}.obj::
 	cl $(CFLAGS) /Fo$(OBJ)\ /c $<
 
@@ -78,9 +82,9 @@ GTX   =
 
 gltftest: $(GTOUT)\rmgltf_test.exe
 
-$(GTOUT)\rmgltf_test.exe: tools\models\rmgltf_test.c tools\models\rmgltf_test_props.c tools\models\rmgltf_test_tan.c $(SRC)\gl_rmload.c $(SRC)\gl_rmgltf.c $(SRC)\gl_rmskel.c $(SRC)\gl_rmanim.c $(SRC)\gl_rmprops.c src\engine\client\cl_animcore.c $(SRC)\gl_cgltf.c $(SRC)\mikktspace.c $(SRC)\gl_mdigest.c $(SRC)\gl_rmodel.h $(SRC)\cgltf.h
+$(GTOUT)\rmgltf_test.exe: tools\models\rmgltf_test.c tools\models\rmgltf_test_props.c tools\models\rmgltf_test_tan.c $(SRC)\gl_rmload.c $(SRC)\gl_rmhd.c $(SRC)\gl_rmgltf.c $(SRC)\gl_rmmd3.c $(SRC)\gl_rmskel.c $(SRC)\gl_rmanim.c $(SRC)\gl_rmprops.c src\engine\client\cl_animcore.c $(SRC)\gl_cgltf.c $(SRC)\mikktspace.c $(SRC)\gl_mdigest.c $(SRC)\gl_rmodel.h $(SRC)\cgltf.h
 	@if not exist $(GTOUT) mkdir $(GTOUT)
-	cl $(CFLAGS) $(GTX) /I$(SRC) /Fo$(GTOUT)\ /Fe$@ tools\models\rmgltf_test.c $(SRC)\gl_rmload.c $(SRC)\gl_rmgltf.c $(SRC)\gl_rmskel.c $(SRC)\gl_rmanim.c $(SRC)\gl_rmprops.c src\engine\client\cl_animcore.c $(SRC)\gl_cgltf.c $(SRC)\mikktspace.c $(SRC)\gl_mdigest.c
+	cl $(CFLAGS) $(GTX) /I$(SRC) /Fo$(GTOUT)\ /Fe$@ tools\models\rmgltf_test.c $(SRC)\gl_rmload.c $(SRC)\gl_rmhd.c $(SRC)\gl_rmgltf.c $(SRC)\gl_rmmd3.c $(SRC)\gl_rmskel.c $(SRC)\gl_rmanim.c $(SRC)\gl_rmprops.c src\engine\client\cl_animcore.c $(SRC)\gl_cgltf.c $(SRC)\mikktspace.c $(SRC)\gl_mdigest.c
 
 # ---------------------------------------------------------------------------------------------------------------------
 # kpvalidate: the modder-format validator (tools\validate\kpvalidate.c). Links the engine's own parsers. Test corpus: tools\validate\corpus.py
@@ -116,7 +120,7 @@ EOUT  = build-opt\engine
 EOBJ  = $(EOUT)\obj
 ECFLAGS = $(CFLAGS) /I$(EOUT)\gen /Isrc\ref_gl /D KP_NO_CDCHECK /D KP_TIMEDEMO_UNCAPPED
 ELFLAGS = /nologo /subsystem:windows /LTCG /OPT:REF /OPT:ICF /DEBUG /INCREMENTAL:NO /RELEASE /DYNAMICBASE /NXCOMPAT /MANIFEST:EMBED /MANIFESTUAC:"level='asInvoker' uiAccess='false'" /PDBALTPATH:kingpin_kpx.pdb /Brepro /machine:X86 /safeseh:no /LARGEADDRESSAWARE
-ELIBS = winmm.lib ws2_32.lib kernel32.lib user32.lib gdi32.lib advapi32.lib ole32.lib
+ELIBS = winmm.lib ws2_32.lib kernel32.lib user32.lib gdi32.lib advapi32.lib ole32.lib bcrypt.lib
 !IFDEF RESEXE
 ERES = $(EOUT)\original-windows.res
 !ELSE
@@ -130,6 +134,7 @@ EOBJS = \
 	$(EOBJ)\cl_casings.obj \
 	$(EOBJ)\cl_netstats.obj \
 	$(EOBJ)\cl_cin.obj \
+	$(EOBJ)\cl_demoplay.obj \
 	$(EOBJ)\cl_ents.obj \
 	$(EOBJ)\cl_fx.obj \
 	$(EOBJ)\cl_hudcore.obj \
@@ -166,6 +171,8 @@ EOBJS = \
 	$(EOBJ)\kp_features.obj \
 	$(EOBJ)\kp_svopts.obj \
 	$(EOBJ)\kpx_version.obj \
+	$(EOBJ)\in_joy.obj \
+	$(EOBJ)\in_main.obj \
 	$(EOBJ)\in_win.obj \
 	$(EOBJ)\keys.obj \
 	$(EOBJ)\m_flash.obj \
@@ -177,15 +184,19 @@ EOBJS = \
 	$(EOBJ)\q_shared.obj \
 	$(EOBJ)\q_shwin.obj \
 	$(EOBJ)\qmenu.obj \
+	$(EOBJ)\sha256.obj \
+	$(EOBJ)\snd_async.obj \
 	$(EOBJ)\snd_codec.obj \
 	$(EOBJ)\snd_dma.obj \
 	$(EOBJ)\snd_mem.obj \
 	$(EOBJ)\snd_mix.obj \
+	$(EOBJ)\snd_reverb.obj \
 	$(EOBJ)\snd_set.obj \
 	$(EOBJ)\snd_setplay.obj \
 	$(EOBJ)\snd_music.obj \
 	$(EOBJ)\snd_win.obj \
 	$(EOBJ)\sv_ccmds.obj \
+	$(EOBJ)\sv_demo.obj \
 	$(EOBJ)\sv_ents.obj \
 	$(EOBJ)\sv_game.obj \
 	$(EOBJ)\sv_gamespy.obj \
@@ -195,9 +206,11 @@ EOBJS = \
 	$(EOBJ)\sv_user.obj \
 	$(EOBJ)\sv_vote.obj \
 	$(EOBJ)\sv_world.obj \
+	$(EOBJ)\sys_tcp.obj \
 	$(EOBJ)\sys_win.obj \
 	$(EOBJ)\vid_dll.obj \
 	$(EOBJ)\vid_menu.obj \
+	$(EOBJ)\win_focus.obj \
 	$(EOBJ)\cl_ragdoll_loader.obj
 
 engine: edirs engine_buildid $(EOUT)\kingpin.exe
@@ -282,6 +295,9 @@ $(EOBJ)\cl_master.obj: src\engine\client\cl_master.c src\engine\client\cl_master
 
 $(EOBJ)\cl_cin.obj: src\engine\client\cl_cin.c
 	cl $(ECFLAGS) /Fo$@ /c src\engine\client\cl_cin.c
+
+$(EOBJ)\cl_demoplay.obj: src\engine\client\cl_demoplay.c
+	cl $(ECFLAGS) /Fo$@ /c src\engine\client\cl_demoplay.c
 
 $(EOBJ)\cl_ents.obj: src\engine\client\cl_ents.c
 	cl $(ECFLAGS) /Fo$@ /c src\engine\client\cl_ents.c
@@ -376,6 +392,12 @@ $(EOBJ)\kp_svopts.obj: src\engine\qcommon\kp_svopts.c src\engine\qcommon\kp_svop
 $(EOBJ)\kpx_version.obj: src\engine\qcommon\kpx_version.c src\engine\qcommon\kpx_version.h
 	cl $(ECFLAGS) /Fo$@ /c src\engine\qcommon\kpx_version.c
 
+$(EOBJ)\in_joy.obj: src\engine\win32\in_joy.c
+	cl $(ECFLAGS) /Fo$@ /c src\engine\win32\in_joy.c
+
+$(EOBJ)\in_main.obj: src\engine\client\in_main.c
+	cl $(ECFLAGS) /Fo$@ /c src\engine\client\in_main.c
+
 $(EOBJ)\in_win.obj: src\engine\win32\in_win.c
 	cl $(ECFLAGS) /Fo$@ /c src\engine\win32\in_win.c
 
@@ -409,6 +431,12 @@ $(EOBJ)\q_shwin.obj: src\engine\win32\q_shwin.c
 $(EOBJ)\qmenu.obj: src\engine\client\qmenu.c
 	cl $(ECFLAGS) /Fo$@ /c src\engine\client\qmenu.c
 
+$(EOBJ)\sha256.obj: src\engine\qcommon\sha256.c src\engine\qcommon\sha256.h
+	cl $(ECFLAGS) /Fo$@ /c src\engine\qcommon\sha256.c
+
+$(EOBJ)\snd_async.obj: src\engine\client\snd_async.c
+	cl $(ECFLAGS) /Fo$@ /c src\engine\client\snd_async.c
+
 $(EOBJ)\snd_codec.obj: src\engine\client\snd_codec.c src\engine\client\stb_vorbis.c src\engine\client\dr_mp3.h
 	cl $(ECFLAGS) /Fo$@ /c src\engine\client\snd_codec.c
 
@@ -424,6 +452,9 @@ $(EOBJ)\snd_mem.obj: src\engine\client\snd_mem.c
 $(EOBJ)\snd_mix.obj: src\engine\client\snd_mix.c
 	cl $(ECFLAGS) /Fo$@ /c src\engine\client\snd_mix.c
 
+$(EOBJ)\snd_reverb.obj: src\engine\client\snd_reverb.c
+	cl $(ECFLAGS) /Fo$@ /c src\engine\client\snd_reverb.c
+
 $(EOBJ)\snd_set.obj: src\engine\client\snd_set.c
 	cl $(ECFLAGS) /Fo$@ /c src\engine\client\snd_set.c
 
@@ -435,6 +466,9 @@ $(EOBJ)\snd_win.obj: src\engine\win32\snd_win.c
 
 $(EOBJ)\sv_ccmds.obj: src\engine\server\sv_ccmds.c
 	cl $(ECFLAGS) /Fo$@ /c src\engine\server\sv_ccmds.c
+
+$(EOBJ)\sv_demo.obj: src\engine\server\sv_demo.c
+	cl $(ECFLAGS) /Fo$@ /c src\engine\server\sv_demo.c
 
 $(EOBJ)\sv_ents.obj: src\engine\server\sv_ents.c
 	cl $(ECFLAGS) /Fo$@ /c src\engine\server\sv_ents.c
@@ -463,14 +497,20 @@ $(EOBJ)\sv_vote.obj: src\engine\server\sv_vote.c src\engine\server\sv_vote.h src
 $(EOBJ)\sv_world.obj: src\engine\server\sv_world.c
 	cl $(ECFLAGS) /Fo$@ /c src\engine\server\sv_world.c
 
+$(EOBJ)\sys_tcp.obj: src\engine\win32\sys_tcp.c
+	cl $(ECFLAGS) /Fo$@ /c src\engine\win32\sys_tcp.c
+
 $(EOBJ)\sys_win.obj: src\engine\win32\sys_win.c
 	cl $(ECFLAGS) /Fo$@ /c src\engine\win32\sys_win.c
 
 $(EOBJ)\vid_dll.obj: src\engine\win32\vid_dll.c
 	cl $(ECFLAGS) /Fo$@ /c src\engine\win32\vid_dll.c
 
-$(EOBJ)\vid_menu.obj: src\engine\win32\vid_menu.c
-	cl $(ECFLAGS) /Fo$@ /c src\engine\win32\vid_menu.c
+$(EOBJ)\vid_menu.obj: src\engine\client\vid_menu.c
+	cl $(ECFLAGS) /Fo$@ /c src\engine\client\vid_menu.c
+
+$(EOBJ)\win_focus.obj: src\engine\win32\win_focus.c
+	cl $(ECFLAGS) /Fo$@ /c src\engine\win32\win_focus.c
 
 $(EOBJ)\cl_ragdoll_loader.obj: src\engine\client\cl_ragdoll_loader.c src\engine\client\kpx_ragdoll_plugin.h src\engine\client\rd_engine_joy.h
 	cl $(ECFLAGS) /Fo$@ /c src\engine\client\cl_ragdoll_loader.c
@@ -500,9 +540,9 @@ LTOUT = build-opt\logtest
 
 logtest: $(LTOUT)\kplog_test.exe
 
-$(LTOUT)\kplog_test.exe: tools\validate\kplog_test.c src\engine\qcommon\kplog.c src\engine\qcommon\kplog.h
+$(LTOUT)\kplog_test.exe: tools\validate\kplog_test.c src\engine\qcommon\kplog.c src\engine\qcommon\kplog.h src\engine\qcommon\sha256.c src\engine\qcommon\sha256.h
 	@if not exist $(LTOUT) mkdir $(LTOUT)
-	cl $(CFLAGS) /GL- $(GTX) /Fo$(LTOUT)\ /Fe$@ tools\validate\kplog_test.c src\engine\qcommon\kplog.c advapi32.lib
+	cl $(CFLAGS) /GL- $(GTX) /Fo$(LTOUT)\ /Fe$@ tools\validate\kplog_test.c src\engine\qcommon\kplog.c src\engine\qcommon\sha256.c advapi32.lib
 
 # Offline test of the crash reports (tools\validate\crash_test.c): a caught and an unhandled access violation. No game.
 #   build-opt.cmd crashtest   then   build-opt\crashtest\crash_test.exe
@@ -510,9 +550,9 @@ CRTOUT = build-opt\crashtest
 
 crashtest: $(CRTOUT)\crash_test.exe
 
-$(CRTOUT)\crash_test.exe: tools\validate\crash_test.c src\engine\win32\sys_crash.c src\engine\qcommon\kplog.c src\engine\qcommon\kplog.h
+$(CRTOUT)\crash_test.exe: tools\validate\crash_test.c src\engine\win32\sys_crash.c src\engine\qcommon\kplog.c src\engine\qcommon\kplog.h src\engine\qcommon\sha256.c src\engine\qcommon\sha256.h
 	@if not exist $(CRTOUT) mkdir $(CRTOUT)
-	cl $(CFLAGS) /GL- $(GTX) /Fo$(CRTOUT)\ /Fe$@ tools\validate\crash_test.c src\engine\win32\sys_crash.c src\engine\qcommon\kplog.c advapi32.lib
+	cl $(CFLAGS) /GL- $(GTX) /Fo$(CRTOUT)\ /Fe$@ tools\validate\crash_test.c src\engine\win32\sys_crash.c src\engine\qcommon\kplog.c src\engine\qcommon\sha256.c advapi32.lib
 
 # ---------------------------------------------------------------------------------------------------------------------
 # Offline test of the sound-set parser, picker and gain arithmetic (tools\validate\sndset_test.c, design log 21). No game.
@@ -576,9 +616,9 @@ MPOUT = build-opt\masterprobe
 
 masterprobe: $(MPOUT)\master_probe.exe
 
-$(MPOUT)\master_probe.exe: tools\validate\master_probe.c src\engine\client\cl_master.c src\engine\client\cl_srvlist.c
+$(MPOUT)\master_probe.exe: tools\validate\master_probe.c src\engine\client\cl_master.c src\engine\client\cl_srvlist.c src\engine\win32\sys_tcp.c
 	@if not exist $(MPOUT) mkdir $(MPOUT)
-	cl $(CFLAGS) /GL- $(GTX) /Fo$(MPOUT)\ /Fe$@ tools\validate\master_probe.c src\engine\client\cl_master.c src\engine\client\cl_srvlist.c ws2_32.lib
+	cl $(CFLAGS) /GL- $(GTX) /Fo$(MPOUT)\ /Fe$@ tools\validate\master_probe.c src\engine\client\cl_master.c src\engine\client\cl_srvlist.c src\engine\win32\sys_tcp.c ws2_32.lib
 
 # ---------------------------------------------------------------------------------------------------------------------
 # Offline test of retail savegame binding lookup and validation (tools\validate\retailsave_test.c). No game, no SDK.
@@ -640,19 +680,10 @@ $(KNOUT)\kpxnet_test.exe: tools\validate\kpxnet_test.c src\engine\qcommon\common
 	cl $(CFLAGS) /GL- $(GTX) /I$(EOUT)\gen /Isrc\engine\qcommon /Isrc\engine\game /Fo$(KNOUT)\ /Fe$@ tools\validate\kpxnet_test.c src\engine\qcommon\common.c src\engine\qcommon\net_chan.c src\engine\qcommon\pmove.c src\engine\game\q_shared.c src\engine\qcommon\md4.c src\engine\qcommon\kp_features.c
 
 # ---------------------------------------------------------------------------------------------------------------------
-# Modern MSVC gamex86.dll built from your external Kingpin 1.21 SDK (SDKZIP=... or SDKDIR=...) + SDK NavLib.lib and the
+# Modern MSVC gamex86.dll built from your external Kingpin 1.21 SDK (SDKZIP=... or SDKDIR=...), plus src\navlib and the
 # compiler-independent retail 1.21 savegame reader (src\game_compat + tools\retail_save_gen.py).
-#   build-opt.cmd game SDKZIP=C:\path\to\Kingpin-SDK-v1.21-master.zip NAVLIB=C:\path\to\NavLib.lib
-#   build-opt.cmd game SDKDIR=C:\path\to\kingpin-sdk NAVLIB=C:\path\to\NavLib.lib
-!IFNDEF NAVLIB
-!IF EXIST("$(SDKDIR)\NavLib\NavLib.lib")
-NAVLIB = $(SDKDIR)\NavLib\NavLib.lib
-!ELSEIF EXIST("..\monkey-mod\navlib\navlib.lib")
-NAVLIB = ..\monkey-mod\navlib\navlib.lib
-!ELSE
-NAVLIB = navlib.lib
-!ENDIF
-!ENDIF
+#   build-opt.cmd game SDKZIP=C:\path\to\Kingpin-SDK-v1.21-master.zip
+#   build-opt.cmd game SDKDIR=C:\path\to\kingpin-sdk
 GOUT   = build-opt\game
 GOBJ   = $(GOUT)\obj
 GSDK   = $(GOUT)\sdk
@@ -667,8 +698,8 @@ GCFLAGS = /nologo /TC /O2 /Oi /GS- /MT /W3 /arch:SSE2 /fp:precise /Z7 /Gy \
 	/D NDEBUG /D WIN32 /D _WINDOWS /D _CRT_SECURE_NO_WARNINGS /D _CRT_NONSTDC_NO_DEPRECATE \
 	/wd4244 /wd4305 /wd4018 /wd4996 /wd4101 /wd4102 /wd4715 /wd5287 /I$(GSDK) /Isrc\game_compat
 GLFLAGS = /nologo /DLL /MACHINE:X86 /SUBSYSTEM:WINDOWS /BASE:0x20000000 \
-	/INCREMENTAL:NO /OPT:REF /OPT:NOICF /RELEASE /DYNAMICBASE:NO /SAFESEH:NO /NODEFAULTLIB:LIBC /EXPORT:GetGameAPI
-GLIBS   = legacy_stdio_definitions.lib oldnames.lib kernel32.lib user32.lib winmm.lib
+	/INCREMENTAL:NO /OPT:REF /OPT:NOICF /RELEASE /DYNAMICBASE:NO /SAFESEH:NO /EXPORT:GetGameAPI
+GLIBS   = kernel32.lib user32.lib winmm.lib
 
 GBASE_OBJS = \
 	$(GOBJ)\ai_bitch.obj $(GOBJ)\ai_bum_sit.obj $(GOBJ)\ai_dog.obj $(GOBJ)\ai_punk.obj $(GOBJ)\ai_runt.obj \
@@ -683,6 +714,8 @@ GBASE_OBJS = \
 	$(GOBJ)\m_bbox.obj $(GOBJ)\m_move.obj $(GOBJ)\p_client.obj $(GOBJ)\p_hud.obj $(GOBJ)\p_view.obj \
 	$(GOBJ)\q_shared.obj $(GOBJ)\vehicles.obj $(GOBJ)\voice.obj $(GOBJ)\voice_bitch.obj $(GOBJ)\voice_punk.obj \
 	$(GOBJ)\p_weapon.obj $(GOBJ)\retail_save_bindings.obj
+
+GNAV_OBJS = $(GOBJ)\g_nav_misc.obj $(GOBJ)\g_nav.obj $(GOBJ)\g_nav_io.obj $(GOBJ)\g_nav_cells.obj
 
 game: game_prepare $(GOUT)\gamex86.dll
 
@@ -699,21 +732,27 @@ game_prepare:
 {$(GSDK)}.c{$(GOBJ)}.obj::
 	cl $(GCFLAGS) /Fo$(GOBJ)\ /c $<
 
+{src\navlib}.c{$(GOBJ)}.obj::
+	cl $(GCFLAGS) /Fo$(GOBJ)\ /c $<
+
 $(GOBJ)\p_weapon.obj: $(GGEN)\p_weapon.c src\game_compat\retail_flame_frames.h
 	cl $(GCFLAGS) /Fo$@ /c $(GGEN)\p_weapon.c
 
 $(GOBJ)\retail_save_bindings.obj: src\game_compat\retail_save_bindings.c src\game_compat\retail_save_bindings.h
 	cl $(GCFLAGS) /Fo$@ /c src\game_compat\retail_save_bindings.c
 
-$(GOUT)\gamex86.dll: $(GBASE_OBJS) $(GGEN)\g_save.c src\game_compat\retail_save_reader.inc src\game_compat\retail_save_targets.json src\game_compat\retail_save_retention.json tools\retail_save_gen.py
+$(GOUT)\navlib.lib: $(GNAV_OBJS)
+	lib /nologo /MACHINE:X86 /OUT:$@ $(GNAV_OBJS)
+
+$(GOUT)\gamex86.dll: $(GBASE_OBJS) $(GOUT)\navlib.lib $(GGEN)\g_save.c src\game_compat\retail_save_reader.inc src\game_compat\retail_save_targets.json src\game_compat\retail_save_retention.json tools\retail_save_gen.py
 	cl $(GCFLAGS) /I$(GSEED) /Fo$(GOBJ)\g_save_seed.obj /c $(GGEN)\g_save.c
 	link $(GLFLAGS) /map:$(GOUT)\gamex86_seed.map /out:$(GOUT)\gamex86_seed.dll @$(GGEN)\retention.rsp @<<
-$(GBASE_OBJS) $(GOBJ)\g_save_seed.obj "$(NAVLIB)" $(GLIBS)
+$(GBASE_OBJS) $(GOBJ)\g_save_seed.obj $(GOUT)\navlib.lib $(GLIBS)
 <<
 	python tools\retail_save_gen.py bind --map $(GOUT)\gamex86_seed.map --dll $(GOUT)\gamex86_seed.dll --out $(GFINAL)\retail_save_map.h --date "$(GAMEDATE)"
 	cl $(GCFLAGS) /I$(GFINAL) /Fo$(GOBJ)\g_save.obj /c $(GGEN)\g_save.c
 	link $(GLFLAGS) /map:$(GOUT)\gamex86.map /out:$@ @$(GGEN)\retention.rsp @<<
-$(GBASE_OBJS) $(GOBJ)\g_save.obj "$(NAVLIB)" $(GLIBS)
+$(GBASE_OBJS) $(GOBJ)\g_save.obj $(GOUT)\navlib.lib $(GLIBS)
 <<
 	python tools\retail_save_gen.py verify --map $(GOUT)\gamex86.map --dll $(GOUT)\gamex86.dll --header $(GFINAL)\retail_save_map.h --date "$(GAMEDATE)"
 
@@ -752,6 +791,8 @@ GRBASE_OBJS = \
 	$(GROBJ)\p_weapon.obj $(GROBJ)\retail_save_bindings.obj \
 	$(GROBJ)\rd_game_sdk.obj $(GROBJ)\rd_game_corpse.obj $(GROBJ)\rd_bridge.obj $(GROBJ)\rd_events.obj $(GROBJ)\rd_corpse.obj
 
+GRNAV_OBJS = $(GROBJ)\g_nav_misc.obj $(GROBJ)\g_nav.obj $(GROBJ)\g_nav_io.obj $(GROBJ)\g_nav_cells.obj
+
 game_ragdoll: game_ragdoll_prepare $(GROUT)\gamex86_kpx.dll
 
 game_ragdoll_prepare:
@@ -768,6 +809,9 @@ game_ragdoll_prepare:
 	python tools\kpx_game_overlay.py --sdk $(GRSDK) --save $(GRGEN)\g_save.c --pweapon $(GRGEN)\p_weapon.c
 
 {$(GRSDK)}.c{$(GROBJ)}.obj::
+	cl $(GRCFLAGS) /Fo$(GROBJ)\ /c $<
+
+{src\navlib}.c{$(GROBJ)}.obj::
 	cl $(GRCFLAGS) /Fo$(GROBJ)\ /c $<
 
 $(GROBJ)\p_weapon.obj: $(GRGEN)\p_weapon.c src\game_compat\retail_flame_frames.h
@@ -791,15 +835,18 @@ $(GROBJ)\rd_events.obj: "$(RAGDOLL_DIR)\src\rd_events.c" "$(RAGDOLL_DIR)\src\rd_
 $(GROBJ)\rd_corpse.obj: "$(RAGDOLL_DIR)\src\rd_corpse.c" "$(RAGDOLL_DIR)\src\rd_corpse.h"
 	cl $(GRCFLAGS) /Fo$@ /c "$(RAGDOLL_DIR)\src\rd_corpse.c"
 
-$(GROUT)\gamex86_kpx.dll: $(GRBASE_OBJS) $(GRGEN)\g_save.c src\game_compat\retail_save_reader.inc src\game_compat\retail_save_targets.json src\game_compat\retail_save_retention.json src\game_compat\kpx_game_api.h tools\retail_save_gen.py tools\kpx_game_overlay.py
+$(GROUT)\navlib.lib: $(GRNAV_OBJS)
+	lib /nologo /MACHINE:X86 /OUT:$@ $(GRNAV_OBJS)
+
+$(GROUT)\gamex86_kpx.dll: $(GRBASE_OBJS) $(GROUT)\navlib.lib $(GRGEN)\g_save.c src\game_compat\retail_save_reader.inc src\game_compat\retail_save_targets.json src\game_compat\retail_save_retention.json src\game_compat\kpx_game_api.h tools\retail_save_gen.py tools\kpx_game_overlay.py
 	cl $(GRCFLAGS) /I$(GRSEED) /Fo$(GROBJ)\g_save_seed.obj /c $(GRGEN)\g_save.c
 	link $(GRLFLAGS) /map:$(GROUT)\gamex86_seed.map /out:$(GROUT)\gamex86_seed.dll @$(GRGEN)\retention.rsp @<<
-$(GRBASE_OBJS) $(GROBJ)\g_save_seed.obj "$(NAVLIB)" $(GLIBS)
+$(GRBASE_OBJS) $(GROBJ)\g_save_seed.obj $(GROUT)\navlib.lib $(GLIBS)
 <<
 	python tools\retail_save_gen.py bind --map $(GROUT)\gamex86_seed.map --dll $(GROUT)\gamex86_seed.dll --out $(GRFINAL)\retail_save_map.h --date "$(GAMEDATE)"
 	cl $(GRCFLAGS) /I$(GRFINAL) /Fo$(GROBJ)\g_save.obj /c $(GRGEN)\g_save.c
 	link $(GRLFLAGS) /map:$(GROUT)\gamex86_kpx.map /out:$@ @$(GRGEN)\retention.rsp @<<
-$(GRBASE_OBJS) $(GROBJ)\g_save.obj "$(NAVLIB)" $(GLIBS)
+$(GRBASE_OBJS) $(GROBJ)\g_save.obj $(GROUT)\navlib.lib $(GLIBS)
 <<
 	python tools\retail_save_gen.py verify --map $(GROUT)\gamex86_kpx.map --dll $(GROUT)\gamex86_kpx.dll --header $(GRFINAL)\retail_save_map.h --date "$(GAMEDATE)"
 

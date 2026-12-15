@@ -1,6 +1,6 @@
 /*
 Copyright (C) 1997-2001 Id Software, Inc.
-Copyright (C) 2026 The kp-refgl contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -40,6 +40,47 @@ byte	dottexture[8][8] =
 	{0,0,0,0,0,0,0,0},
 };
 
+/*
+==================
+R_InitLaserTexture
+
+The rail trail's texture, white with its shape in the alpha (a sine squared along the strip and across it). Left half, 16
+columns by 16 rows: the strip, rising over the first 8 columns and flat after them. Right half: the flare, a bump that
+peaks in the middle, brightened by half and clamped.
+==================
+*/
+static void R_InitLaserTexture (void)
+{
+	int		column, row, a, strip;
+	float	across, along;
+	byte	pixels[16][32][4];
+
+	for (row = 0; row < 16; row++)
+	{
+		across = sin (row * M_PI / 15);
+		across *= across;
+		strip = (int)(255 * across);
+		for (column = 0; column < 32; column++)
+		{
+			along = sin ((column & 15) * M_PI / 15);
+			along *= along;
+			if (column < 8)
+				a = (int)(along * across * 255);
+			else if (column < 16)
+				a = strip;
+			else
+				a = (int)(along * across * 255 * 1.5f);
+			pixels[row][column][0] = 255;
+			pixels[row][column][1] = 255;
+			pixels[row][column][2] = 255;
+			pixels[row][column][3] = (byte)(a > 255 ? 255 : a);
+		}
+	}
+	r_lasertexture = GL_LoadPic ("***r_laser***", (byte *)pixels, 32, 16, it_kp_1, 32);
+	GL_Bind (r_lasertexture->texnum);
+	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F /* GL_CLAMP_TO_EDGE */);
+}
+
 void R_InitParticleTexture (void)
 {
 	int		column, row;
@@ -70,6 +111,8 @@ void R_InitParticleTexture (void)
 		}
 	}
 	r_notexture = GL_LoadPic ("***r_notexture***", (byte *)pixels, 8, 8, it_wall, 32);
+
+	R_InitLaserTexture ();
 }
 
 
@@ -246,7 +289,7 @@ void GL_SetDefaultState (void)
 	qglCullFace (GL_FRONT);
 	qglEnable (GL_TEXTURE_2D);
 
-	qglEnable (GL_ALPHA_TEST);
+	qglDisable (GL_ALPHA_TEST);
 	qglAlphaFunc (GL_GREATER, 0.60f);
 
 	qglDisable (GL_DEPTH_TEST);
@@ -284,12 +327,6 @@ void GL_SetDefaultState (void)
 		qglPointParameterfvEXT (GL_DISTANCE_ATTENUATION_EXT, attenuations);
 	}
 
-	if (qglColorTableEXT && gl_ext_palettedtexture->value)
-	{
-		qglEnable (GL_SHARED_TEXTURE_PALETTE_EXT);
-		GL_SetTexturePalette (d_8to24table);
-	}
-
 	GL_UpdateSwapInterval ();
 }
 
@@ -301,10 +338,13 @@ void GL_UpdateSwapInterval( void )
 
 		if ( !gl_state.stereo_enabled ) 
 		{
-#ifdef _WIN32
-			if ( qwglSwapIntervalEXT )
-				qwglSwapIntervalEXT( gl_swapinterval->value );
-#endif
+			int interval = (int)gl_swapinterval->value;
+
+			if ( !QGL_SetSwapInterval( interval ) && interval < 0 )
+			{
+				ri.Con_Printf( PRINT_ALL, "gl_swapinterval %d (adaptive) needs " QGL_SWAP_CONTROL_TEAR ", using 1\n", interval );
+				QGL_SetSwapInterval( 1 );
+			}
 		}
 	}
 }

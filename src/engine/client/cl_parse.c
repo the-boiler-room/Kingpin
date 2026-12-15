@@ -27,7 +27,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "cl_xdl.h"
 #include "cl_kpx_fx.h"
 #include "../qcommon/kp_svopts.h"
-#include <io.h>
+#include "cl_sys.h"
 #ifdef KP_OPTIONAL_RAGDOLL
 #include "rd_engine_joy.h"
 #endif
@@ -73,6 +73,20 @@ char	cl_server_rgt[MAX_QPATH];	// Joyeuse: server-advertised .rgt ragdoll tuning
 static int			cl_parse_depth;		// 1 while the content of an svc_cpacket is parsed
 static sizebuf_t	cl_parse_saved;		// net_message of the packet around it
 
+/*
+As the community patch: players/ and models/actors/ are always downloaded to main; with download_main also maps/, textures/, env/
+and sound/. A leading "hires/" is ignored when the file is classified (the name asked for is unchanged).
+*/
+static qboolean CL_DownloadToMain (const char *fn)
+{
+	if (!strncmp (fn, "hires/", 6))
+		fn += 6;
+	if (!strncmp (fn, "players/", 8) || !strncmp (fn, "models/actors/", 14))
+		return true;
+	return download_main->value &&
+		(!strncmp (fn, "maps/", 5) || !strncmp (fn, "textures/", 9) || !strncmp (fn, "env/", 4) || !strncmp (fn, "sound/", 6));
+}
+
 void CL_DownloadFileName(char *dest, int destlen, char *fn)
 {
 	if (fn && fn[0] == '@')
@@ -87,8 +101,8 @@ void CL_DownloadFileName(char *dest, int destlen, char *fn)
 	}
 	if (!download_main)
 		download_main = Cvar_Get ("download_main", "1", CVAR_ARCHIVE);
-	if (strncmp(fn, "players", 7) == 0 || (download_main->value && strncmp(fn, "maps/", 5) == 0))
-		Com_sprintf (dest, destlen, "%s/%s/%s", FS_WriteBasedir (), BASEDIRNAME, fn);
+	if (CL_DownloadToMain (fn))
+		Com_sprintf (dest, destlen, "%s/%s", FS_BaseGamedir (), fn);
 	else
 		Com_sprintf (dest, destlen, "%s/%s", FS_Gamedir(), fn);
 }
@@ -110,8 +124,7 @@ static void CL_DownloadAddMissing (const char *name)
 {
 	if (dl_nummissing < DL_MAX_MISSING && name[0])
 	{
-		strncpy (dl_missing[dl_nummissing], name, MAX_QPATH - 1);
-		dl_missing[dl_nummissing++][MAX_QPATH - 1] = 0;
+		CL_CopyString (dl_missing[dl_nummissing++], name, MAX_QPATH);
 	}
 }
 
@@ -191,7 +204,7 @@ static int	dl_pak_deferred;		// the PAK being downloaded replaces one in use: it
 
 static int CL_FileExistsCtx (void *ctx, const char *name)
 {
-	FILE	*f = fopen (name, "rb");
+	FILE	*f = FS_fopen (name, "rb");
 
 	if (!f)
 		return 0;
@@ -218,7 +231,7 @@ static int CL_DownloadBackup (const char *path)
 		Com_Printf ("redownload: no free backup name for %s; it is left as it is\n", path);
 		return 0;
 	}
-	if (rename (path, bak))
+	if (FS_rename (path, bak))
 		return 0;
 	Com_Printf ("redownload: %s kept as %s\n", path, bak);
 	return 1;
@@ -316,21 +329,39 @@ static qboolean CL_DownloadHaveFile (const char *filename)
 /* the downloaded temp file becomes the file: a PAK that replaces one in use is kept as <name>.new (files.c applies it at the next start) */
 static void CL_DownloadInstall (char *oldn, char *newn)
 {
+	if (DLS_IsPakName (newn) && !FS_MarkDownloadedPak (newn))		// the files in it are filtered by type when it is mounted
+	{
+		FS_remove (oldn);		// without the mark it would be mounted whole
+		dl_pak_deferred = 0;
+		return;
+	}
 	if (dl_pak_deferred && DLS_IsPakName (newn))
 	{
 		char	alt[MAX_OSPATH + 8];
 
 		dl_pak_deferred = 0;
 		Com_sprintf (alt, sizeof(alt), "%s.new", newn);
-		remove (alt);
-		if (rename (oldn, alt))
+		FS_remove (alt);
+		if (FS_rename (oldn, alt))
 			Com_Printf ("failed to rename %s to %s.\n", oldn, alt);
 		else
 			Com_Printf ("%s downloaded; restart Kingpin to use it (the old one is kept as a .bak file then)\n", alt);
 		return;
 	}
-	if (rename (oldn, newn))
+	if (FS_rename (oldn, newn))
 		Com_Printf ("failed to rename.\n");
+}
+
+/* frees the chunk bookkeeping and the whole-file buffer of a 1 KB-chunk download */
+static void CL_FreePushDownload (void)
+{
+	free ((void *)cls.dl_got);
+	cls.dl_got = 0;
+	free ((void *)cls.dl_reqtime);
+	cls.dl_reqtime = 0;
+	free ((void *)cls.dl_data);
+	cls.dl_data = 0;
+	cls.dl_nblocks = 0;
 }
 
 /*
@@ -341,7 +372,6 @@ Returns true if the file exists, otherwise it attempts
 to start a download from the server.
 ===============
 */
-extern cvar_t *allow_download_players;	// local declaration (cl_main.c); client.h does not declare it
 qboolean	CL_CheckOrDownloadFile (char *filename)
 {
 	long	len;
@@ -368,33 +398,25 @@ qboolean	CL_CheckOrDownloadFile (char *filename)
 		return true;
 	}
 
+	if (!FS_DownloadAllowed (filename))
+	{
+		Com_Printf ("Refusing to download %s: the game does not download a file of that name or type\n", filename);
+		return true;
+	}
+
 	if (CL_DownloadIsMissing (filename))
 		return true;		// N2: the server said it does not have it
 
 	strcpy (cls.downloadname, filename);
 
 	XDL_Free (&dl_xdl);
-	if (cls.dl_got)
-	{
-		free ((void *)cls.dl_got);
-		cls.dl_got = 0;
-	}
-	if (cls.dl_reqtime)
-	{
-		free ((void *)cls.dl_reqtime);
-		cls.dl_reqtime = 0;
-	}
-	if (cls.dl_data)
-	{
-		free ((void *)cls.dl_data);
-		cls.dl_data = 0;
-	}
+	CL_FreePushDownload ();
 
 	// download to a temp name, and only rename
 	// to the real name when done, so if interrupted
 	// a runt file wont be left
 	COM_StripExtension (cls.downloadname, cls.downloadtempname);
-	if (cl.configstrings[29][0] && atoi (cl.configstrings[29]) > 119)
+	if (cl.configstrings[CS_AIRACCEL][0] && atoi (cl.configstrings[CS_AIRACCEL]) > 119)
 		strcat (cls.downloadtempname, ".tm2");
 	else
 		strcat (cls.downloadtempname, ".tmp");
@@ -406,7 +428,7 @@ qboolean	CL_CheckOrDownloadFile (char *filename)
 	// and the directories are made when the first data arrives (CL_ParseDownload, CL_ParsePushDownload)
 	CL_DownloadFileName(name, sizeof(name), cls.downloadtempname);
 
-	fp = fopen (name, "r+b");
+	fp = FS_fopen (name, "r+b");
 	if (fp) {
 		fseek(fp, 0, SEEK_END);
 		len = ftell(fp);
@@ -417,16 +439,16 @@ qboolean	CL_CheckOrDownloadFile (char *filename)
 			// patch starts such a file again: CL_CheckOrDownloadFile.)
 			len -= len % 1024;
 			fflush (fp);
-			if (_chsize (_fileno (fp), len))
+			if (Sys_TruncateFile (fp, len))
 				len = 0;
 			fseek (fp, len, SEEK_SET);
 		}
 
 		cls.download = fp;
-		if (cl.configstrings[29][0] && atoi (cl.configstrings[29]) > 119)
+		if (cl.configstrings[CS_AIRACCEL][0] && atoi (cl.configstrings[CS_AIRACCEL]) > 119)
 		{
 			cls.dl_start = cls.realtime;
-			Com_Printf ("Resuming %s at %i\n", cls.downloadname, len);
+			Com_Printf ("Resuming %s at %i\n", cls.downloadname, (int)len);
 			MSG_WriteByte (&cls.netchan.message, clc_stringcmd);
 			MSG_WriteString (&cls.netchan.message,
 				va("download5 %s %i %i", CL_DownloadArg (cls.downloadname), cls.dl_start, (int)len / 1024));
@@ -438,9 +460,9 @@ qboolean	CL_CheckOrDownloadFile (char *filename)
 		Com_Printf ("Resuming %s\n", cls.downloadname);
 		MSG_WriteByte (&cls.netchan.message, clc_stringcmd);
 		MSG_WriteString (&cls.netchan.message,
-			va("download %s %i", CL_DownloadArg (cls.downloadname), len));
+			va("download %s %i", CL_DownloadArg (cls.downloadname), (int)len));
 	} else {
-		if (cl.configstrings[29][0] && atoi (cl.configstrings[29]) > 119)
+		if (cl.configstrings[CS_AIRACCEL][0] && atoi (cl.configstrings[CS_AIRACCEL]) > 119)
 		{
 			cls.dl_start = cls.realtime;
 			Com_Printf ("Requesting Download: %s\n", cls.downloadname);
@@ -473,21 +495,7 @@ void	CL_Download_f (void)
 {
 	char filename[MAX_OSPATH];
 
-	if (cls.dl_got)
-	{
-		free ((void *)cls.dl_got);
-		cls.dl_got = 0;
-	}
-	if (cls.dl_reqtime)
-	{
-		free ((void *)cls.dl_reqtime);
-		cls.dl_reqtime = 0;
-	}
-	if (cls.dl_data)
-	{
-		free ((void *)cls.dl_data);
-		cls.dl_data = 0;
-	}
+	CL_FreePushDownload ();
 
 	XDL_Free (&dl_xdl);
 	if (Cmd_Argc() != 2) {
@@ -500,6 +508,12 @@ void	CL_Download_f (void)
 	if (strstr (filename, ".."))
 	{
 		Com_Printf ("Refusing to download a path with ..\n");
+		return;
+	}
+
+	if (!FS_DownloadAllowed (filename))
+	{
+		Com_Printf ("Refusing to download %s: the game does not download a file of that name or type\n", filename);
 		return;
 	}
 
@@ -754,6 +768,26 @@ int CL_PushDownloadScan (int len)
 =====================================================================
 */
 
+/* the running download is given up: its buffers are freed and its temp file closed and removed, then the next file is asked for */
+static void CL_DownloadFail (const char *why)
+{
+	char	name[MAX_OSPATH];
+
+	Com_Printf ("Download of %s failed: %s\n", cls.downloadname, why);
+	XDL_Free (&dl_xdl);
+	CL_FreePushDownload ();
+	if (cls.download)
+	{
+		fclose (cls.download);
+		cls.download = NULL;
+		CL_DownloadFileName (name, sizeof(name), cls.downloadtempname);
+		FS_remove (name);		// what was written may be wrong: it is not resumed from
+	}
+	cls.downloadpercent = 0;
+	cls.dl_start = -1;
+	CL_RequestNextDownload ();
+}
+
 /*
 =====================
 CL_ParsePushDownload
@@ -765,10 +799,12 @@ chunk "received", [2] int per chunk "time requested", [3] the data (1K per chunk
 [5] chunks received, [6] id of the running download (-1 none).
 =====================
 */
+static int		dl_push_size;		// the file's size as the first chunk gave it
+
 void CL_ParsePushDownload (void)
 {
 	int		size, total, id, chunk;
-	int		have, rem;
+	int		have, rem, nblocks;
 	char	buf[1024];
 	char	name[MAX_OSPATH];
 	char	name2[MAX_OSPATH];
@@ -778,7 +814,8 @@ void CL_ParsePushDownload (void)
 	if (size == 0)
 	{
 		chunk = MSG_ReadLong (&net_message);
-		((int *)cls.dl_reqtime)[chunk] = 0;
+		if (cls.dl_reqtime && chunk >= 0 && chunk < cls.dl_nblocks)
+			((int *)cls.dl_reqtime)[chunk] = 0;
 		return;
 	}
 	if (size == -1)
@@ -804,8 +841,30 @@ void CL_ParsePushDownload (void)
 	memcpy (buf, net_message.data + net_message.readcount, size);
 	net_message.readcount += size;
 
-	if (id != cls.dl_start)
+	if (!CL_DownloadActive () || cls.dl_start < 0 || id != cls.dl_start)
+		return;			// another download's, or none running
+
+	if (cls.dl_got)
+	{
+		if (total != dl_push_size)
+		{
+			Com_Printf ("Bad download size %d (the file is %d bytes), chunk ignored\n", total, dl_push_size);
+			return;
+		}
+	}
+	else if (total <= 0 || total > XDL_MAX_STREAM)
+	{
+		CL_DownloadFail (va ("the server gives its size as %i bytes", total));
 		return;
+	}
+	nblocks = (total + 1023) / 1024;
+
+	// every chunk is 1024 bytes but the last, which ends at the end of the file
+	if (chunk < 0 || chunk >= nblocks || size != (chunk < nblocks - 1 ? 1024 : total - chunk * 1024))
+	{
+		Com_Printf ("Bad download chunk %d (%d bytes) of %d, ignored\n", chunk, size, nblocks);
+		return;
+	}
 
 	have = 0;
 	if (chunk == 0 && cls.dl_nblocks < 0)
@@ -816,15 +875,26 @@ void CL_ParsePushDownload (void)
 		// first chunk: allocate the bookkeeping (a negative count is a number of chunks already on disk)
 		if (cls.dl_nblocks < 0)
 			have = -cls.dl_nblocks;
+		if (have > total / 1024)
+		{
+			CL_DownloadFail (va ("the file is smaller than the %i KB already received", have));
+			return;
+		}
 		cls.dl_recvd = have;
-		cls.dl_nblocks = (int)ceil (total * 0.0009765625);
-		cls.dl_got = (int)malloc (cls.dl_nblocks);
-		memset ((void *)cls.dl_got, 0, cls.dl_nblocks);
-		cls.dl_reqtime = (int)malloc (cls.dl_nblocks * 4);
-		memset ((void *)cls.dl_reqtime, 0, cls.dl_nblocks * 4);
-		cls.dl_written = -1;
-		cls.dl_data = (int)malloc (total);
+		cls.dl_nblocks = nblocks;
+		dl_push_size = total;
+		cls.dl_got = malloc (nblocks);
+		cls.dl_reqtime = malloc (nblocks * 4);
+		cls.dl_data = malloc (total);
+		if (!cls.dl_got || !cls.dl_reqtime || !cls.dl_data)
+		{
+			CL_DownloadFail (va ("not enough memory for %i bytes", total));
+			return;
+		}
+		memset ((void *)cls.dl_got, 0, nblocks);
+		memset ((void *)cls.dl_reqtime, 0, nblocks * 4);
 		memset ((void *)cls.dl_data, 0, total);
+		cls.dl_written = -1;
 		if (have)
 		{
 			cls.dl_written = have - 1;
@@ -842,7 +912,7 @@ void CL_ParsePushDownload (void)
 	{
 		CL_DownloadFileName (name, sizeof(name), cls.downloadtempname);
 		FS_CreatePath (name);
-		cls.download = fopen (name, "wb");
+		cls.download = FS_fopen (name, "wb");
 		if (!cls.download)
 		{
 			// fast-downloads: the data was skipped above already (the original game skipped it twice and lost its place in the packet; the community
@@ -853,11 +923,6 @@ void CL_ParsePushDownload (void)
 		}
 	}
 
-	if (chunk < 0 || chunk >= cls.dl_nblocks || size > 1024 || (chunk < cls.dl_nblocks - 1 && size != 1024))
-	{
-		Com_Printf ("Bad download chunk %d (%d bytes) of %d, ignored\n", chunk, size, cls.dl_nblocks);
-		return;
-	}
 	if (((char *)cls.dl_got)[chunk])
 	{
 		Com_DPrintf ("Duplicate chunk received (%d), ignoring.\n", chunk);
@@ -889,19 +954,13 @@ void CL_ParsePushDownload (void)
 	// every chunk is here: write what is left, free everything and move the temp file into place
 	if (cls.dl_written < cls.dl_nblocks - 1)
 	{
-		rem = total % 1024;
+		rem = dl_push_size % 1024;
 		if (rem == 0)
 			rem = 1024;
 		fwrite ((char *)cls.dl_data + (cls.dl_written + 1) * 1024, 1,
 			(cls.dl_nblocks - cls.dl_written - 2) * 1024 + rem, cls.download);
 	}
-	free ((void *)cls.dl_got);
-	cls.dl_got = 0;
-	free ((void *)cls.dl_reqtime);
-	cls.dl_reqtime = 0;
-	free ((void *)cls.dl_data);
-	cls.dl_data = 0;
-	cls.dl_nblocks = 0;
+	CL_FreePushDownload ();
 	fclose (cls.download);
 
 	CL_DownloadFileName (name2, sizeof(name2), cls.downloadtempname);
@@ -932,24 +991,6 @@ static int CL_XDownloadSink (void *ctx, const unsigned char *data, int len)
 	return fwrite (data, 1, len, cls.download) == (size_t)len;
 }
 
-static void CL_XDownloadFail (const char *why)
-{
-	char	name[MAX_OSPATH];
-
-	Com_Printf ("Download of %s failed: %s\n", cls.downloadname, why);
-	XDL_Free (&dl_xdl);
-	if (cls.download)
-	{
-		fclose (cls.download);
-		cls.download = NULL;
-		CL_DownloadFileName (name, sizeof(name), cls.downloadtempname);
-		remove (name);		// what was written may be wrong: it is not resumed from
-	}
-	cls.downloadpercent = 0;
-	cls.dl_start = -1;
-	CL_RequestNextDownload ();
-}
-
 /* the temp file, open and positioned at the transfer's resume point */
 static qboolean CL_XDownloadOpen (int offset)
 {
@@ -962,7 +1003,7 @@ static qboolean CL_XDownloadOpen (int offset)
 			return false;		// the server resumes a file this client does not have
 		CL_DownloadFileName (name, sizeof(name), cls.downloadtempname);
 		FS_CreatePath (name);
-		cls.download = fopen (name, "wb");
+		cls.download = FS_fopen (name, "wb");
 		return cls.download != NULL;
 	}
 	fseek (cls.download, 0, SEEK_END);
@@ -972,7 +1013,7 @@ static qboolean CL_XDownloadOpen (int offset)
 	if (have > offset)
 	{
 		fflush (cls.download);
-		if (_chsize (_fileno (cls.download), offset))
+		if (Sys_TruncateFile (cls.download, offset))
 			return false;
 	}
 	return fseek (cls.download, offset, SEEK_SET) == 0;
@@ -1004,12 +1045,12 @@ void CL_ParseXDownload (void)
 		// the first packet of the file
 		if (XDL_Begin (&dl_xdl, id, blk, size, usize, err, sizeof(err)) < 0)
 		{
-			CL_XDownloadFail (err);
+			CL_DownloadFail (err);
 			return;
 		}
 		if (!CL_XDownloadOpen (dl_xdl.offset))
 		{
-			CL_XDownloadFail (va ("cannot write %s at %i", cls.downloadtempname, dl_xdl.offset));
+			CL_DownloadFail (va ("cannot write %s at %i", cls.downloadtempname, dl_xdl.offset));
 			return;
 		}
 		xdl_start_ms = Sys_Milliseconds ();
@@ -1027,7 +1068,7 @@ void CL_ParseXDownload (void)
 	ret = XDL_Chunk (&dl_xdl, blk > 0 ? blk : 0, data, len, Sys_Milliseconds (), CL_XDownloadSink, NULL, err, sizeof(err));
 	if (ret == XDL_ERROR)
 	{
-		CL_XDownloadFail (err);
+		CL_DownloadFail (err);
 		return;
 	}
 	cls.downloadpercent = XDL_Percent (&dl_xdl);
@@ -1070,6 +1111,7 @@ void CL_ResetServerRate (void)
 	cls.snapfix = false;
 	cl_upd_asked = 0;
 	cls.frame_msec = 100;
+	SV_DemoSetFrameMsec (100);
 }
 
 void CL_SetUpdateRate (int fps)
@@ -1085,6 +1127,7 @@ void CL_SetUpdateRate (int fps)
 		Com_Printf ("kpded2: %i updates a second\n", fps);
 	cls.update_fps = fps;
 	cls.frame_msec = msec;
+	SV_DemoSetFrameMsec (msec);		// a demo server plays a recorded message at that interval
 }
 
 void CL_RequestUpdateRate (void)
@@ -1306,9 +1349,10 @@ void CL_ParseDownload (void)
 	// read the data
 	size = MSG_ReadShort (&net_message);
 	percent = MSG_ReadByte (&net_message);
-	if (size == -1)
+	if (size < 0)
 	{
-		Com_Printf ("File not found.\n");
+		if (size == -1)
+			Com_Printf ("File not found.\n");
 		CL_DownloadAddMissing (cls.downloadname);
 		if (cls.download)
 		{
@@ -1327,7 +1371,7 @@ void CL_ParseDownload (void)
 
 		FS_CreatePath (name);
 
-		cls.download = fopen (name, "wb");
+		cls.download = FS_fopen (name, "wb");
 		if (!cls.download)
 		{
 			net_message.readcount += size;
@@ -1397,6 +1441,7 @@ CL_ParseServerData
 void CL_ParseServerData (void)
 {
 	char	*str;
+	const char	*problem;
 	int		i;
 	
 	Com_DPrintf ("Serverdata packet received.\n");
@@ -1463,6 +1508,9 @@ void CL_ParseServerData (void)
 
 	// game directory
 	str = MSG_ReadString (&net_message);
+	problem = FS_GamedirProblem (str);
+	if (problem)
+		Com_Error (ERR_DROP, "The server's game directory is not usable: %s", problem);
 	strncpy (cl.gamedir, str, sizeof(cl.gamedir)-1);
 
 	/* Snapshot user binds and archived cvars before ANY remote server (same-gamedir OR
@@ -1476,9 +1524,10 @@ void CL_ParseServerData (void)
 	// set gamedir
 	if ((*str && (!fs_gamedirvar->string || !*fs_gamedirvar->string || strcmp(fs_gamedirvar->string, str))) || (!*str && (fs_gamedirvar->string && *fs_gamedirvar->string)))
 	{
+		qboolean returning_to_startup = false;
 		if (!Com_ServerState () && !cl.attractloop)
 		{
-			qboolean returning_to_startup = (strcmp (str, cl_startup_gamedir) == 0);
+			returning_to_startup = (strcmp (str, cl_startup_gamedir) == 0);
 			if (!cl_remote_gamedir_changed)
 			{
 				if (!returning_to_startup)
@@ -1487,19 +1536,13 @@ void CL_ParseServerData (void)
 					cl_remote_gamedir_changed = true;
 				}
 			}
-			else if (returning_to_startup)
-			{
-				Key_RestoreStartupBindings (false);
-				CL_RestoreStartupCvars (false);
-				cl_remote_gamedir_changed = false;
-			}
 			else
 			{
 				Key_RestoreStartupBindings (false);
 				CL_RestoreStartupCvars (false);
 			}
 		}
-		if (!Com_ServerState () && !cl.attractloop && cl_remote_gamedir_changed)
+		if (!Com_ServerState () && !cl.attractloop && cl_remote_gamedir_changed && !returning_to_startup)
 		{
 			fs_exec_autoexec_as_stufftext = true;
 			CL_MarkStuffedQueued ();
@@ -1509,6 +1552,8 @@ void CL_ParseServerData (void)
 		else
 		{
 			Cvar_Set ("game", str);
+			if (!Com_ServerState () && !cl.attractloop && returning_to_startup)
+				cl_remote_gamedir_changed = false;
 		}
 	}
 
@@ -1552,9 +1597,10 @@ void CL_ParseBaseline (void)
 
 	memset (&nullstate, 0, sizeof(nullstate));
 
-	newnum = CL_ParseEntityBits (&bits);
+	newnum = CL_ParseEntityBits ((unsigned *)&bits);
 	es = &cl_entities[newnum].baseline;
 	CL_ParseDelta (&nullstate, es, newnum, bits);
+	CL_LiftGrenadeFromSolid (&nullstate, es);
 }
 
 
@@ -1617,8 +1663,7 @@ qboolean CL_ReadExtras (const char *dir, char names[512])
 					break;
 			if (j < 8)
 			{
-				strncpy (&names[(j + part * 8) * 16], tok, 15);
-				names[(j + part * 8) * 16 + 15] = 0;
+				CL_CopyString (&names[(j + part * 8) * 16], tok, 16);
 			}
 		}
 	}
@@ -1629,6 +1674,7 @@ qboolean CL_ReadExtras (const char *dir, char names[512])
 // zeroes ci->model[], loads head/legs/body .mdx and the variant models listed in extras.txt
 void CL_LoadClientModelParts (clientinfo_t *ci, char *dir, char *variant)
 {
+	static const char	*const part_files[3] = { "head.mdx", "legs.mdx", "body.mdx" };
 	char	names[512];
 	char	path[64];
 	char	*vp;
@@ -1636,17 +1682,12 @@ void CL_LoadClientModelParts (clientinfo_t *ci, char *dir, char *variant)
 
 	memset (ci->model, 0, sizeof(ci->model));
 
-	strcpy (path, dir);
-	strcat (path, "head.mdx");
-	ci->model[0] = re.RegisterModel (path);
-
-	strcpy (path, dir);
-	strcat (path, "legs.mdx");
-	ci->model[1] = re.RegisterModel (path);
-
-	strcpy (path, dir);
-	strcat (path, "body.mdx");
-	ci->model[2] = re.RegisterModel (path);
+	// a model whose folder name leaves no room for its files is not loaded
+	for (i = 0; i < 3; i++)
+	{
+		if (snprintf (path, sizeof(path), "%s%s", dir, part_files[i]) < (int)sizeof(path))
+			ci->model[i] = re.RegisterModel (path);
+	}
 
 	for (j = 0; j < 4; j++)
 	{
@@ -1668,10 +1709,11 @@ found:
 	{
 		if (!*vp)
 			return;
-		if (*vp > '0')
+		if (*vp >= '1' && *vp <= '8')		// the group's eight entries
 		{
-			Com_sprintf (path, 64, va ("%s%s.mdx", dir, &names[(*vp - '1' + i) * 16]));
-			ci->model[k++] = re.RegisterModel (path);
+			if (snprintf (path, sizeof(path), "%s%s.mdx", dir, &names[(*vp - '1' + i) * 16]) < (int)sizeof(path))
+				ci->model[k] = re.RegisterModel (path);
+			k++;
 		}
 	}
 }
@@ -1684,7 +1726,7 @@ void CL_GetSkinFolders (char *dir, char **parts)
 	char	path[MAX_QPATH];
 	char	*line, *p;
 	char	*buf, *text;
-	int		len;
+	int		len, i;
 
 	// as the community patch: <dir>skinfolder.txt through the file system (any game directory, .pak files, cddir), so player
 	// models shipped in a .pak work; the original game opened basedir/main/<dir>skinfolder.txt, then cddir/main/..., with fopen
@@ -1716,9 +1758,10 @@ void CL_GetSkinFolders (char *dir, char **parts)
 		}
 		else
 		{
-			for (p = cl_skinfolders + 5; (int)p < (int)cl_skinfolders + 197; p += 64)
+			for (i = 0; i < 3; i++)
 			{
-				line = p - 5;
+				line = cl_skinfolders + i * 64;
+				p = line + 5;
 				if (strstr (line, "body:"))
 					parts[0] = p;
 				else if (strstr (line, "head:"))
@@ -1737,43 +1780,37 @@ void CL_GetSkinFolders (char *dir, char **parts)
 		strcat (parts[2], "/");
 }
 
-// head%i.mdx skins into ci->skin[]
+// the head, body and legs skins of the three-digit groups of skins ("018 016 010", 11 characters) into ci->skin[]; a string of
+// another length loads no skin
 void CL_LoadClientSkins (clientinfo_t *ci, char *skins, char *dir)
 {
 	char	*parts[3];
 	char	path[64];
 	char	mdx[64];
 
+	ci->skin[0] = ci->skin[1] = ci->skin[2] = NULL;
+	if (strlen (skins) != 11)
+		return;
+
 	CL_GetSkinFolders (dir, parts);
 
 	skins[3] = 0;
 	skins[7] = 0;
 
-	strcpy (path, parts[1]);
-	strcat (path, "head_");
-	strcat (path, skins);
-	strcat (path, ".tga");
-	ci->skin[0] = re.RegisterSkin (path);
+	if (snprintf (path, sizeof(path), "%shead_%s.tga", parts[1], skins) < (int)sizeof(path))
+		ci->skin[0] = re.RegisterSkin (path);
 
 	if (ci->skin[0] && skins[0] >= '5' && skins[0] <= '9')
 	{
-		strcpy (mdx, dir);
-		strcat (mdx, va ("head%i.mdx", skins[0] - '4'));
-		if (re.RegisterModel (mdx))
+		if (snprintf (mdx, sizeof(mdx), "%shead%i.mdx", dir, skins[0] - '4') < (int)sizeof(mdx) && re.RegisterModel (mdx))
 			ci->model[0] = re.RegisterModel (mdx);
 	}
 
-	strcpy (path, parts[2]);
-	strcat (path, "legs_");
-	strcat (path, skins + 8);
-	strcat (path, ".tga");
-	ci->skin[1] = re.RegisterSkin (path);
+	if (snprintf (path, sizeof(path), "%slegs_%s.tga", parts[2], skins + 8) < (int)sizeof(path))
+		ci->skin[1] = re.RegisterSkin (path);
 
-	strcpy (path, parts[0]);
-	strcat (path, "body_");
-	strcat (path, skins + 4);
-	strcat (path, ".tga");
-	ci->skin[2] = re.RegisterSkin (path);
+	if (snprintf (path, sizeof(path), "%sbody_%s.tga", parts[0], skins + 4) < (int)sizeof(path))
+		ci->skin[2] = re.RegisterSkin (path);
 
 	skins[3] = ' ';
 	skins[7] = ' ';
@@ -1797,7 +1834,7 @@ CL_LoadClientinfo
 */
 void CL_LoadClientinfo (clientinfo_t *ci, char *s)
 {
-	int i;
+	int i, n;
 	char		*t;
 	char		weapon_filename[MAX_QPATH];
 	char		skin_name[MAX_QPATH];
@@ -1808,19 +1845,17 @@ void CL_LoadClientinfo (clientinfo_t *ci, char *s)
 	qboolean	bad;
 
 	// isolate the player's name
-	strcpy(ci->name, s);
 	t = strstr (s, "\\");
+	n = t ? (int)(t - s) + 1 : (int)sizeof(ci->name);
+	CL_CopyString (ci->name, s, n < (int)sizeof(ci->name) ? n : (int)sizeof(ci->name));
 	if (t)
-	{
-		ci->name[t-s] = 0;
 		s = t+1;
-	}
 
 	if (!cl_noskins->value && *s != 0)
 	{
 		bad = false;
 		// isolate the model name
-		strcpy (model_name, s);
+		CL_CopyString (model_name, s, sizeof(model_name));
 		t = strstr(model_name, "/");
 		if (!t)
 			t = strstr(model_name, "\\");
@@ -1828,25 +1863,30 @@ void CL_LoadClientinfo (clientinfo_t *ci, char *s)
 			t = model_name;
 		*t = 0;
 
-		// isolate the skin name
-		strcpy (skin_name, s + strlen(model_name) + 1);
+		// isolate the skin name: the three skin numbers (11 characters), then the variant; a shorter skin is the default
+		CL_CopyString (skin_name, s + strlen(model_name) + 1, sizeof(skin_name));
 
 		if (strlen(skin_name) > 11)
 		{
 			skin_name[11] = 0;
-			Com_sprintf (variant, sizeof(variant), skin_name + 12);
+			Com_sprintf (variant, sizeof(variant), "%s", skin_name + 12);
 		}
 		else
-			Com_sprintf (variant, sizeof(variant), "0");
-
-		if (strlen(model_name) < 4)
 		{
-			Com_sprintf (model_name, sizeof(model_name), "male_thug");
-			Com_sprintf (skin_name, sizeof(skin_name), "018 016 010");
+			if (strlen(skin_name) < 11)
+				Com_sprintf (skin_name, sizeof(skin_name), DEFAULT_PLAYER_SKINS);
 			Com_sprintf (variant, sizeof(variant), "0");
 		}
 
-		Com_sprintf (model_dir, sizeof(model_dir), "players/%s/", model_name);
+		// a model name too short, or too long for its folder name, is the default model
+		if (strlen(model_name) < 4 || snprintf (model_dir, sizeof(model_dir), "players/%s/", model_name) >= (int)sizeof(model_dir))
+		{
+			Com_sprintf (model_name, sizeof(model_name), "male_thug");
+			Com_sprintf (skin_name, sizeof(skin_name), DEFAULT_PLAYER_SKINS);
+			Com_sprintf (variant, sizeof(variant), "0");
+			Com_sprintf (model_dir, sizeof(model_dir), "players/male_thug/");
+		}
+
 		CL_LoadClientModelParts (ci, model_dir, variant);
 		if (!ci->model[0] || !ci->model[1] || !ci->model[2])
 		{
@@ -1861,7 +1901,7 @@ void CL_LoadClientinfo (clientinfo_t *ci, char *s)
 			{
 				strcpy (model_name, "male_thug");
 				Com_sprintf (model_dir, sizeof(model_dir), "players/male_thug/");
-				Com_sprintf (skin_names, sizeof(skin_names), "018 016 010");
+				Com_sprintf (skin_names, sizeof(skin_names), DEFAULT_PLAYER_SKINS);
 				Com_sprintf (variant, sizeof(variant), "0");
 				CL_LoadClientModelParts (ci, model_dir, variant);
 			}
@@ -1912,8 +1952,8 @@ void CL_LoadClientinfo (clientinfo_t *ci, char *s)
 
 		// weapon file
 		for (i = 0; i < num_cl_weaponmodels; i++) {
-			Com_sprintf (weapon_filename, sizeof(weapon_filename), "players/%s/%s", model_name, cl_weaponmodels[i]);
-			ci->weaponmodel[i] = re.RegisterModel(weapon_filename);
+			if (snprintf (weapon_filename, sizeof(weapon_filename), "players/%s/%s", model_name, cl_weaponmodels[i]) < (int)sizeof(weapon_filename))
+				ci->weaponmodel[i] = re.RegisterModel(weapon_filename);
 			if (!cl_vwep->value)
 				break; // only one when vwep is off
 		}
@@ -1923,7 +1963,7 @@ void CL_LoadClientinfo (clientinfo_t *ci, char *s)
 		Com_sprintf (model_dir, sizeof(model_dir), "players/male_thug/");
 				// try male
 				Com_sprintf (weapon_filename, sizeof(weapon_filename), "players/male_thug/gun.mdx");
-		Com_sprintf (skin_names, sizeof(skin_names), "018 016 010");
+		Com_sprintf (skin_names, sizeof(skin_names), DEFAULT_PLAYER_SKINS);
 		Com_sprintf (variant, sizeof(variant), "0");
 		CL_LoadClientModelParts (ci, model_dir, variant);
 		memset (ci->weaponmodel, 0, sizeof(ci->weaponmodel));
@@ -1953,28 +1993,64 @@ void CL_ParseClientinfo (int player)
 		CL_LoadClientinfo (ci, s);
 }
 
-// entries of 0x14 bytes (CS_LIGHTFLARES strings "%i %i %f %f %f %f"), declared locally
-typedef struct
+/*
+As the community patch: an image configstring is registered only when it starts with '/' (a full path); any other name is
+blanked and not registered.
+*/
+struct image_s *CL_RegisterConfigImage (char *name)
 {
-	byte	a, b;
-	short	pad;
-	float	v[4];
-} kp_lightflare_t;
-extern kp_lightflare_t	*cl_lightflare_pool;
+	if (name[0] != '/')
+	{
+		name[0] = 0;
+		return NULL;
+	}
+	return re.RegisterPic (name);
+}
 
-// entries of 0x20 bytes (CS_JUNIORS strings "%f %f %f %f %f %f %i %i"), declared locally
-typedef struct
+/*
+The configstrings that name a file (the sky, the map and the models, sounds and images, the player models) are looked up in the game
+folders by whatever registers them. True unless the name leaves them (FS_NameInGame; a sky and a sound, read under env/ and sound/,
+may use ".." while the name stays inside: FS_NameInGameUnder). A leading '*' or '#' (an inline model, a sexed or
+full-path sound) and the '/' an image starts with are not part of the name; a player's configstring is the player's name, a backslash
+and the model and skins, and only that part is a name of files.
+*/
+static qboolean CL_ConfigNameInGame (int i)
 {
-	float	v[6];
-	float	f;
-	byte	b;
-	byte	pad[3];
-} kp_junior_t;
-extern kp_junior_t	*cl_junior_pool;
+	const char	*s = cl.configstrings[i];
+	const char	*t;
+	int			cs_models = CL_CS_MODELS ();
+	int			cs_sounds = CL_CS_SOUNDS ();
+	int			cs_images = CL_CS_IMAGES ();
+	int			cs_playerskins = CL_CS_PLAYERSKINS ();
+	int			max_models = CL_MAX_MODELS ();
+	int			max_sounds = CL_MAX_SOUNDS ();
+	int			max_images = CL_MAX_IMAGES ();
+	int			max_clients = CL_MAX_CLIENTS ();
+
+	if (i >= cs_playerskins && i < cs_playerskins + max_clients)
+	{
+		t = strchr (s, '\\');
+		if (t)
+			s = t + 1;
+	}
+	else if (i == CS_SKY)
+		return FS_NameInGameUnder ("env/", s);
+	else if ((i >= cs_sounds && i < cs_sounds + max_sounds) && *s != '*' && *s != '#')
+		return FS_NameInGameUnder ("sound/", s);
+	else if ((i >= cs_models && i < cs_models + max_models) || (i >= cs_sounds && i < cs_sounds + max_sounds)
+		|| (i >= cs_images && i < cs_images + max_images))
+	{
+		if (*s == '*' || *s == '#' || ((*s == '/' || *s == '@') && i >= cs_images && i < cs_images + max_images))
+			s++;
+	}
+	else
+		return true;
+	return FS_NameInGame (s);
+}
 
 void CL_UpdateConfigString (char *s, int i)
 {
-	int		n, k;
+	int		n, k, len;
 	int		p, q;
 	char	buf[32];
 	int		cs_lights = CL_CS_LIGHTS ();
@@ -1992,6 +2068,12 @@ void CL_UpdateConfigString (char *s, int i)
 	int		max_lightflares = CL_MAX_LIGHTFLARES ();
 	int		max_juniors = CL_MAX_JUNIORS ();
 
+	if (!CL_ConfigNameInGame (i))
+	{
+		Com_Printf ("WARNING: configstring %i ignored\n", i);
+		cl.configstrings[i][0] = 0;
+		return;
+	}
 	if (i >= cs_lights && i < cs_lights+MAX_LIGHTSTYLES)
 	{
 		CL_SetLightstyle (i - cs_lights);
@@ -2014,6 +2096,7 @@ void CL_UpdateConfigString (char *s, int i)
 			if ((i - cs_models) == KPX_RESERVED_PLAYER_MODEL_INDEX && strcmp (cl.configstrings[i], KPX_RESERVED_PLAYER_MODEL_NAME) == 0)
 				return;
 			cl.model_draw[i-cs_models] = re.RegisterModel (cl.configstrings[i]);
+			cl.model_missing[i-cs_models] = (cl.model_draw[i-cs_models] == NULL);
 			if (cl.configstrings[i][0] == '*')
 			{
 				if (cl_model_clip_gen != CM_MapGeneration ())
@@ -2035,14 +2118,20 @@ void CL_UpdateConfigString (char *s, int i)
 	else if (i >= cs_images && i < cs_images+max_images)
 	{
 		if (cl.refresh_prepped && cl.configstrings[i][0] != '@')
-			cl.image_precache[i-cs_images] = re.RegisterPic (cl.configstrings[i]);
+			cl.image_precache[i-cs_images] = CL_RegisterConfigImage (cl.configstrings[i]);
 	}
 	else if (i >= cs_modelskins && i < cs_modelskins+max_models)
 	{
 		if (cl.refresh_prepped)
 		{
 			n = MSG_ReadByte (&net_message);
-			strncpy (buf, cl.configstrings[i] + (strlen(cl.configstrings[i]) / n - 1) * n, n);
+			len = (int)strlen (cl.configstrings[i]);
+			if (n < 1 || n > len || n + (int)sizeof("p1") > (int)sizeof(buf))
+			{
+				Com_DPrintf ("CL_UpdateConfigString: bad skin length %i for model %i\n", n, i - cs_modelskins);
+				return;
+			}
+			strncpy (buf, cl.configstrings[i] + (len / n - 1) * n, n);
 			buf[n] = 0;
 			re.RegisterModelSkin (cl.model_draw[i-cs_modelskins], buf);
 			strcat (buf, "p1");
@@ -2063,25 +2152,62 @@ void CL_UpdateConfigString (char *s, int i)
 		if (cl_lightflare_pool && k >= 0 && k < max_lightflares)
 		{
 			cl_num_lightflares = k;
-			sscanf (s, "%i %i %f %f %f %f", &p, &q, &cl_lightflare_pool[k].v[0], &cl_lightflare_pool[k].v[1], &cl_lightflare_pool[k].v[2], &cl_lightflare_pool[k].v[3]);
-			cl_lightflare_pool[cl_num_lightflares].a = (byte)p;
-			cl_lightflare_pool[cl_num_lightflares].b = (byte)q;
+			memset (&cl_lightflare_pool[k], 0, sizeof(cl_lightflare_pool[k]));	// a short string leaves the missing values 0
+			p = q = 0;
+			sscanf (s, "%i %i %f %f %f %f", &p, &q, &cl_lightflare_pool[k].pos[0], &cl_lightflare_pool[k].pos[1], &cl_lightflare_pool[k].pos[2], &cl_lightflare_pool[k].size);
+			cl_lightflare_pool[k].flags = (byte)p;
+			cl_lightflare_pool[k].type = (char)q;
 			cl_num_lightflares++;
 		}
 	}
 	else if (i >= cs_juniors && i < cs_juniors+max_juniors)
 	{
+		if (cl_num_juniors >= max_juniors)
+		{
+			Com_Printf ("WARNING: junior light configstring %i ignored, the table is full\n", i);
+			return;
+		}
 		k = cl_num_juniors;
 		if (cl_junior_pool && k >= 0 && k < max_juniors)
 		{
-			sscanf (s, "%f %f %f %f %f %f %i %i", &cl_junior_pool[k].v[0], &cl_junior_pool[k].v[1], &cl_junior_pool[k].v[2], &cl_junior_pool[k].v[3], &cl_junior_pool[k].v[4], &cl_junior_pool[k].v[5], &p, &q);
-			cl_junior_pool[k].f = (float)p;
-			cl_junior_pool[k].b = (byte)q;
+			memset (&cl_junior_pool[k], 0, sizeof(cl_junior_pool[k]));	// a short string leaves the missing values 0
+			p = q = 0;
+			sscanf (s, "%f %f %f %f %f %f %i %i", &cl_junior_pool[k].org[0], &cl_junior_pool[k].org[1], &cl_junior_pool[k].org[2], &cl_junior_pool[k].color[0], &cl_junior_pool[k].color[1], &cl_junior_pool[k].color[2], &p, &q);
+			cl_junior_pool[k].intensity = (float)p;
+			cl_junior_pool[k].style = (byte)q;
 			cl_num_juniors++;
 		}
 	}
 }
 
+
+/*
+================
+CL_SetConfigString
+
+A configstring fits its own slot; the status bar may run on through the slots up to the air acceleration setting, as the
+server stores it (PF_Configstring), and the server sends those slots too, each as the rest of the status bar from there on. A
+longer string is cut.
+================
+*/
+static void CL_SetConfigString (int i, const char *s)
+{
+	char	*dest = &cl.configstrings[0][0] + i * MAX_QPATH;	// the status bar runs on into the next slots
+	int		max, n;
+
+	max = MAX_QPATH;
+	if (i >= CS_STATUSBAR && i < CS_AIRACCEL)
+		max = (CS_AIRACCEL - i) * MAX_QPATH;
+
+	n = (int)strlen (s);
+	if (n >= max)
+	{
+		Com_Printf ("WARNING: configstring %i cut to %i characters\n", i, max - 1);
+		n = max - 1;
+	}
+	memcpy (dest, s, n);
+	dest[n] = 0;
+}
 
 /*
 ================
@@ -2092,32 +2218,33 @@ void CL_ParseConfigString (void)
 {
 	int		i;
 	int		max_cs = CL_MAX_CONFIGSTRINGS ();
-	size_t	max_len;
 	char	*s;
 
 	i = (unsigned short)MSG_ReadShort (&net_message);
 	if (i < 0 || i >= max_cs)
 		Com_Error (ERR_DROP, "configstring > MAX_CONFIGSTRINGS");
 	s = MSG_ReadString(&net_message);
-	max_len = (i >= CS_STATUSBAR && i < CS_SERVER_VERSION) ? (size_t)((CS_SERVER_VERSION - i) * MAX_QPATH - 1) : (size_t)(MAX_QPATH - 1);
-	strncpy (cl.configstrings[i], s, max_len);
-	cl.configstrings[i][max_len] = 0;
+	CL_SetConfigString (i, s);
 
 	CL_UpdateConfigString (s, i);
 }
 
+/*
+svc_configstring_pointer: the server of a single player game hands the client its configstring table, which both share. The
+32-bit value is the table's address in the server's process; it is not used: the table is taken from the server running in this
+process, and the message is ignored on a connection that is not to it.
+*/
 void CL_ParseConfigStringPointer (void)
 {
 	int		i;
 	int		max_cs;
 	char	*s;
 
-	typedef struct { int d[0xc200]; } csblock_t;
-	csblock_t *src;
 	if (cls.serverProtocol == PROTOCOL_KPX)
 		Com_Error (ERR_DROP, "CL_ParseConfigStringPointer not valid under PROTOCOL_KPX");
-	src = (csblock_t *)(size_t)(unsigned int)MSG_ReadLong (&net_message);
-	*(csblock_t *)cl.configstrings = *src;
+	MSG_ReadLong (&net_message);
+	if (!NET_IsLocalAddress (cls.netchan.remote_address) || !SV_CopyConfigstrings (cl.configstrings))
+		return;
 	i = 0;
 	max_cs = CL_MAX_CONFIGSTRINGS ();
 	s = cl.configstrings[0];
@@ -2209,7 +2336,10 @@ void CL_ParseStartSoundPacket(void)
 	else	// use entity number
 		pos = NULL;
 
-	if (sound_num < 0 || sound_num >= CL_MAX_SOUNDS() || !cl.sound_precache[sound_num])
+	if (sound_num < 0 || sound_num >= CL_MAX_SOUNDS())
+		Com_Error (ERR_DROP,"CL_ParseStartSoundPacket: sound = %i", sound_num);
+
+	if (!cl.sound_precache[sound_num])
 		return;
 
 	CL_Hurt_RecordSound (ent, pos, pos != NULL, channel, cl.configstrings[CL_CS_SOUNDS() + sound_num]);
@@ -2315,6 +2445,7 @@ static void CL_ParseMessages (void)
 	int			cmd;
 	char		*s;
 	int			i;
+	qboolean	chat;
 
 //
 // parse the message
@@ -2368,17 +2499,26 @@ static void CL_ParseMessages (void)
 
 		case svc_print:
 			{
-				const char *pmsg;
-				i = MSG_ReadByte (&net_message) & PRINT_LEVEL_MASK;
-				if (i == PRINT_CHAT)
+				int		level;
+				int		pflags;
+
+				i = MSG_ReadByte (&net_message);
+				level = i & PRINT_LEVEL_MASK;
+				chat = (level == PRINT_CHAT);
+				if (chat)
 					S_StartLocalSound ("misc/talk.wav");
-				pmsg = MSG_ReadString (&net_message);
-				if (!cl.refresh_prepped && (strstr (pmsg, ".pak") || strstr (pmsg, "consistency") || strstr (pmsg, "differs")))
+				s = MSG_ReadString (&net_message);
+				if (!cl.refresh_prepped && (strstr (s, ".pak") || strstr (s, "consistency") || strstr (s, "differs")))
 					cl_redl_saw_pak_kick = true;
-				// what the server says to the player is the game area (always on the console); chat is a
-				// record flag (the console sets the top bit of its characters, as con.ormask did)
-				if (!CL_Vote_ObservePrint (i, pmsg))
-					Com_PrintText (LA_GAME, LL_INFO, i == PRINT_CHAT ? LF_CHAT : (i == PRINT_MEDIUM ? LF_OBIT : 0), pmsg);
+				// what the server says to the player is the game area (always on the console); chat and the colour
+				// of the lines are record flags (the console sets the top bit of chat characters, as con.ormask did)
+				if (!CL_Vote_ObservePrint (level, s))
+				{
+					pflags = Con_ServerPrintFlags (chat, i >> PRINT_COLOR_SHIFT, s);
+					if (level == PRINT_MEDIUM)
+						pflags |= LF_OBIT;
+					Com_PrintText (LA_GAME, LL_INFO, pflags, s);
+				}
 			}
 			break;
 			
@@ -2392,7 +2532,9 @@ static void CL_ParseMessages (void)
 			// each batch of configstrings or baselines is one round trip to the server (map.load handshake_trips)
 			if (!strncmp (s, "cmd configstrings ", 18) || !strncmp (s, "cmd baselines ", 14))
 				cl_soundload.trips++;
-			if (!CL_ParsePatchCmd (s))		// fast-downloads: kpded2's "\x7Fp ..." commands are not console commands
+			if (!strncmp (s, "precache", 8))
+				SV_DemoMark (cls.netchan.incoming_sequence);		// a demo's frames begin after this packet (going back reads them again)
+			if (!CL_ParsePatchCmd (s) && !SV_DemoRewinding ())		// fast-downloads: kpded2's "\x7Fp ..." commands are not console commands
 			{
 				if (KP_OptEnabled ("cl_zoom_sens"))
 					s = CL_FilterStuffedSensitivity (s);	// the user's sensitivity is FOV-scaled locally (in_win.c)

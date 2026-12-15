@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026 The kp-refgl contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -22,7 +22,7 @@ See the GNU General Public License for more details.
  * part skins and masks, scale, weapon model, glow, ...), draws the model with R_DrawMeshModel and records what it asks
  * OpenGL for: the triangles in draw order with position, colour and texcoord bits of every vertex, the texture binds and the
  * state calls (enable/disable, blend, matrices, depth range, ...), the sfx sprites spawned (SPR_Spawn arguments), the
- * muzzle flash record and the rand () state afterwards. Nothing is drawn: the vertex-emitting calls are recorded, not
+ * muzzle flash record and the Q_rand () state afterwards. Nothing is drawn: the vertex-emitting calls are recorded, not
  * forwarded. One log line per model and configuration holds the FNV hash of that record. The log is deterministic, so two
  * builds are compared as text; earlier logs were made while the old draw code (R_DrawAliasModel) was
  * still in the tree and compared against it call by call, with 0 differences, so a later log that equals them carries the
@@ -40,7 +40,7 @@ See the GNU General Public License for more details.
  * also writes <logfile>.rec: every replacement record in full (comparing two replacements of one original word by
  * word). Per record: "RREC", the model name (64 bytes), the configuration name (16 bytes), the word count n (int), the n words, the n kinds
  * (1 = float) and the n segments (0 = draw: triangles, binds, state, the GPU path's draw records; 1 = an sfx sprite (R_SFX_Sprites_New
- * arguments); 2 = the rand () state and the muzzle flash record after the draw). Little-endian, as written by the engine.
+ * arguments); 2 = the Q_rand () state and the muzzle flash record after the draw). Little-endian, as written by the engine.
  */
 #include "gl_local.h"
 #include "gl_imgenc.h"
@@ -54,18 +54,6 @@ See the GNU General Public License for more details.
 #endif
 #endif
 
-extern vec3_t	vpn;
-extern void		R_SetupGL (void);
-extern void		R_SetGL2D (void);
-extern float	gldepthmin, gldepthmax;
-extern void		Mod_PropsImages (model_t *mod, rmodel_t *rm, const byte *glb);
-extern int		Mod_PbrErrors (rmodel_t *rm, const char *name);
-extern int		Mod_PbrDisabled (void);
-extern int		em_pass;
-extern int		spr_ticks;
-extern int		ml_directional;
-extern void		(*rm_sprite_hook) (int type, int flags, vec3_t origin, vec3_t dir, int a5, float life, float size0, float size1, float a9, float size, float a11, float a12, float a13);
-
 //=============================================================================
 // the record
 
@@ -73,7 +61,7 @@ static unsigned		*tlog;
 static unsigned char	*tkind;			// per word: 1 = float, 0 = integer / code (the glTF comparison allows a tolerance on floats only)
 static int			tlen, tcap;
 static int			tactive;
-static unsigned char	*tseg;			// per word: its segment (r_modeltest ... gltf dump): 0 draw, 1 sprite, 2 rand () state and muzzle record
+static unsigned char	*tseg;			// per word: its segment (r_modeltest ... gltf dump): 0 draw, 1 sprite, 2 Q_rand () state and muzzle record
 static unsigned char	tseg_cur;
 
 static void Lk (unsigned w, int kind)
@@ -361,14 +349,14 @@ static const tcfg_t cfgs[] =
 {
 	{ "plain",			0,								0,				0, 0, 0, 0, 0, 0,    0, 0, 1, 0, 0 },
 	{ "lerp",			0,								0,				0, 0, 0, 0, 0, 0,    1, 0, 1, 0, 0 },
-	{ "refl",			0x2000,							0,				1, 0, 0, 0, 0, 0,    1, 0, 1, 0, 0 },
-	{ "refl_same",		0x2000,							0,				1, 0, 0, 0, 0, 0,    0, 0, 1, 0, 0 },
+	{ "refl",			RF_REFL_MAP,					0,				1, 0, 0, 0, 0, 0,    1, 0, 1, 0, 0 },
+	{ "refl_same",		RF_REFL_MAP,					0,				1, 0, 0, 0, 0, 0,    0, 0, 1, 0, 0 },
 	{ "shell",			RF_SHELL_RED|RF_SHELL_GREEN,	0,				0, 0, 0, 0, 0, 0,    1, 0, 0.5f, 0, 0 },
 	{ "shell_same",		RF_SHELL_BLUE|RF_TRANSLUCENT,	0,				0, 0, 0, 0, 0, 0,    0, 0, 0.5f, 0, 0 },
 	{ "trans",			RF_TRANSLUCENT,					0,				0, 0, 0, 0, 0, 0,    1, 0, 0.5f, 0, 0 },
 	{ "dir",			0,								RF2_DIRL,		0, 1, 0, 0, 0, 0,    1, 0, 1, 0, 0 },
 	{ "dir_same",		0,								RF2_DIRL,		0, 1, 0, 0, 0, 0,    0, 0, 1, 0, 0 },
-	{ "dir_refl",		0x2000,							RF2_DIRL,		1, 1, 0, 0, 0, 0,    1, 0, 1, 0, 0 },
+	{ "dir_refl",		RF_REFL_MAP,					RF2_DIRL,		1, 1, 0, 0, 0, 0,    1, 0, 1, 0, 0 },
 	{ "parts",			0,								0,				0, 0, 1, 0, 0, 0x2a, 1, 0, 1, 0, 0 },
 	{ "parts_dir_tr",	RF_TRANSLUCENT,					RF2_DIRL,		0, 1, 1, 0, 0, 0x01, 0, 0, 0.6f, 0, 0 },
 	{ "parts_shell",	RF_SHELL_GREEN,					0,				0, 0, 1, 0, 0, 0x04, 0, 0, 1, 0, 0 },
@@ -557,8 +545,7 @@ static int RunOne (const tcfg_t *c, model_t *tm, int nframes, dlight_t *testdl)
 	r_newrefdef.num_dlights = c->dir || c->parts ? 2 : 0;
 	spr_ticks = 0x1f;
 	memset (&view_flash, 0, sizeof(view_flash));
-	em_pass = 1000;
-	srand (4242);
+	Q_srand (4242);
 	GL_Bind (r_particletexture->texnum);
 	GL_TexEnv (GL_REPLACE);
 	cur_col[0] = cur_col[1] = cur_col[2] = cur_col[3] = 1;
@@ -572,13 +559,12 @@ static int RunOne (const tcfg_t *c, model_t *tm, int nframes, dlight_t *testdl)
 	tactive = 1;
 	for (k = 0; k < 1; k++)
 	{
-		em_pass++;
-		if (te.flags & 0x2000)
+		if (te.flags & RF_REFL_MAP)
 			R_DrawMeshModel (&te, 1);
 		R_DrawMeshModel (&te, 0);
 	}
 	tseg_cur = 2;
-	L (T_RAND); L ((unsigned)rand ());
+	L (T_RAND); L ((unsigned)Q_rand ());
 	FnvMuzzle (NULL);
 	tseg_cur = 0;
 	tactive = 0;
@@ -832,13 +818,11 @@ static void PxCase (const tcfg_t *c, model_t *tm, int nframes, dlight_t *testdl,
 	r_newrefdef.num_dlights = c->dir || c->parts ? 2 : 0;
 	spr_ticks = 0x1f;
 	memset (&view_flash, 0, sizeof(view_flash));
-	em_pass = 1000;
-	srand (4242);
+	Q_srand (4242);
 	qglEnable (GL_TEXTURE_2D);
 	for (k = 0; k < 1; k++)
 	{
-		em_pass++;
-		if (te.flags & 0x2000)
+		if (te.flags & RF_REFL_MAP)
 			R_DrawMeshModel (&te, 1);
 		R_DrawMeshModel (&te, 0);
 	}
@@ -859,6 +843,7 @@ static void Px_f (const char *listfile, const char *prefix, int fog, int use_glt
 	long		flen;
 	int			i, nmodels = 0, ncase = 0, ncfg = (int)(sizeof(cfgs) / sizeof(cfgs[0])), mw = PX_COLS * PX_W, mh;
 	cvar_t		saved_dir, saved_left, saved_bbox, saved_shadows;
+	float		saved_style = gl_shadowstyle->value;
 	dlight_t	*saved_dl = r_newrefdef.dlights;
 	int			saved_ndl = r_newrefdef.num_dlights;
 	dlight_t	testdl[2];
@@ -879,7 +864,7 @@ static void Px_f (const char *listfile, const char *prefix, int fog, int use_glt
 		return;
 	}
 	text = (char *)R_Malloc (flen + 1, "Test_f");
-	fread (text, 1, flen, f);
+	(void)!fread (text, 1, flen, f);		// a short read leaves the rest as it was (the ! keeps glibc's unused-result check quiet)
 	fclose (f);
 	text[flen] = 0;
 	Com_sprintf (path, sizeof(path), "%s_index.txt", prefix);
@@ -903,6 +888,7 @@ static void Px_f (const char *listfile, const char *prefix, int fog, int use_glt
 	saved_dir = *r_directional_lighting; saved_left = *r_lefthand; saved_bbox = *r_showbbox; saved_shadows = *gl_shadows;
 	ml_post_off = 1;
 	gl_shadows->value = 1;
+	gl_shadowstyle->value = 0;		// the 1.21 shadow, the one the records and pictures compare
 	FindSpot ();
 	rm_sprite_hook = PxSink;
 	saved_time = r_newrefdef.time;
@@ -950,7 +936,6 @@ static void Px_f (const char *listfile, const char *prefix, int fog, int use_glt
 			if (gonly)
 			{
 				// the engine's own path for it (Mod_ForName: no original -> the glTF file), reported for the log; the tiles below use their own copy
-				extern model_t	*Mod_ForName (char *name, qboolean crash);
 				model_t			*mm = Mod_ForName (name, false);
 
 				ri.Con_Printf (PRINT_ALL, "r_modeltest px: %s: Mod_ForName loaded it from its %s file: %s (%i frames, %i vertices, %i triangles)\n", name, RM_RepFormat (gkind),
@@ -1058,6 +1043,7 @@ static void Px_f (const char *listfile, const char *prefix, int fog, int use_glt
 	qglDisable (GL_FOG);
 	PxFreeSkins ();
 	*r_directional_lighting = saved_dir; *r_lefthand = saved_left; *r_showbbox = saved_bbox; *gl_shadows = saved_shadows;
+	gl_shadowstyle->value = saved_style;
 	ml_post_off = 0;
 	r_newrefdef.dlights = saved_dl;
 	r_newrefdef.num_dlights = saved_ndl;
@@ -1080,9 +1066,6 @@ static void Px_f (const char *listfile, const char *prefix, int fog, int use_glt
 // light styles animate with the time, so two runs of one build used to give different logs (one comparison found 857 of 16354 lines differing
 // between two runs of the same build). The record therefore uses a snapped view (origin to 32 units, angles to 5 degrees, the frustum rebuilt
 // from it) and light styles all at 1; both are restored afterwards.
-extern vec3_t		vright, vup, r_origin;
-extern void			R_SetFrustum (void);
-static lightstyle_t	rec_styles[MAX_LIGHTSTYLES];
 static struct
 {
 	vec3_t			vieworg, viewangles, vpn, vright, vup, r_origin;
@@ -1113,12 +1096,7 @@ static void RecFixView (int on)
 		VectorCopy (r_newrefdef.vieworg, r_origin);
 		AngleVectors (r_newrefdef.viewangles, vpn, vright, vup);
 		R_SetFrustum ();
-		for (i = 0; i < MAX_LIGHTSTYLES; i++)
-		{
-			rec_styles[i].rgb[0] = rec_styles[i].rgb[1] = rec_styles[i].rgb[2] = 1;
-			rec_styles[i].white = 3;
-		}
-		r_newrefdef.lightstyles = rec_styles;
+		r_newrefdef.lightstyles = GL_NeutralStyles ();
 	}
 	else
 	{
@@ -1137,6 +1115,7 @@ static void Test_f (void)
 	int				i, ncase = 0, nmodels = 0, nskip = 0;
 	int				gltf_mode = 0, gl_cases[3] = {0, 0, 0};
 	cvar_t			saved_dir, saved_left, saved_bbox, saved_shadows;
+	float			saved_style = gl_shadowstyle->value;
 	dlight_t		*saved_dl = r_newrefdef.dlights;
 	float			rec_saved_time;
 	int				saved_ndl = r_newrefdef.num_dlights;
@@ -1175,7 +1154,7 @@ static void Test_f (void)
 		return;
 	}
 	text = (char *)R_Malloc (flen + 1, "Test_f");
-	fread (text, 1, flen, f);
+	(void)!fread (text, 1, flen, f);		// a short read leaves the rest as it was (the ! keeps glibc's unused-result check quiet)
 	fclose (f);
 	text[flen] = 0;
 	Com_sprintf (path, sizeof(path), "%s", ri.Cmd_Argc () > 2 ? ri.Cmd_Argv (2) : "kpmodeltest.txt");
@@ -1214,6 +1193,7 @@ static void Test_f (void)
 	saved_dir = *r_directional_lighting; saved_left = *r_lefthand; saved_bbox = *r_showbbox; saved_shadows = *gl_shadows;
 	ml_post_off = 1;
 	gl_shadows->value = 1;
+	gl_shadowstyle->value = 0;		// the 1.21 shadow, the one the records and pictures compare
 	FindSpot ();
 	rec_saved_time = r_newrefdef.time;
 	r_newrefdef.time = 0.5f;			// RF_GLOW pulses with the time: the record must not depend on how long the map has been running
@@ -1323,8 +1303,16 @@ static void Test_f (void)
 
 							memset (nm, 0, sizeof(nm));
 							memset (cn, 0, sizeof(cn));
+							// the zeroed buffers keep the terminator (GCC does not see it)
+#if defined __GNUC__ && !defined __clang__
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wstringop-truncation"
+#endif
 							strncpy (nm, name, sizeof(nm) - 1);
 							strncpy (cn, cfgs[k].name, sizeof(cn) - 1);
+#if defined __GNUC__ && !defined __clang__
+#pragma GCC diagnostic pop
+#endif
 							fwrite ("RREC", 1, 4, rec);
 							fwrite (nm, 1, sizeof(nm), rec);
 							fwrite (cn, 1, sizeof(cn), rec);
@@ -1363,6 +1351,7 @@ static void Test_f (void)
 #endif
 	Hook (0);
 	*r_directional_lighting = saved_dir; *r_lefthand = saved_left; *r_showbbox = saved_bbox; *gl_shadows = saved_shadows;
+	gl_shadowstyle->value = saved_style;
 	ml_post_off = 0;
 	r_newrefdef.dlights = saved_dl;
 	r_newrefdef.num_dlights = saved_ndl;
@@ -1401,8 +1390,6 @@ typedef struct
 	int				ndl;				// dynamic lights of the tile ("dl X Y Z I R G B": model space, intensity, colour)
 	dlight_t		dl[8];
 } ptile_t;
-
-extern model_t	*Mod_ForName (char *name, qboolean crash);
 
 static void PtAngles (const float *d, float *ang)
 {

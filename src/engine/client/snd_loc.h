@@ -19,7 +19,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 // snd_loc.h -- private sound functions
 
-// !!! if this is changed, the asm code must change !!!
 typedef struct
 {
 	int			left;
@@ -78,7 +77,6 @@ typedef struct
 	byte		*buffer;
 } dma_t;
 
-// !!! if this is changed, the asm code must change !!!
 typedef struct
 {
 	sfx_t		*sfx;			// sfx number
@@ -115,6 +113,9 @@ typedef struct
 ====================================================================
 */
 
+// the size in bytes of the ring the mixer paints into, a power of two
+#define	SNDDMA_BUFFER_SIZE		0x10000
+
 // initializes cycling through a DMA buffer and returns information on it
 qboolean SNDDMA_Init(void);
 
@@ -135,12 +136,25 @@ extern	channel_t   channels[MAX_CHANNELS];
 
 extern	int		paintedtime;
 extern	int		s_rawend;
-extern	vec3_t	listener_origin;
 extern	vec3_t	listener_forward;
 extern	vec3_t	listener_right;
 extern	vec3_t	listener_up;
 extern	dma_t	dma;
 extern	playsound_t	s_pendingplays;
+
+// snd_dma.c: the mixer's state that the other sound files read
+extern	int		sound_started;
+extern	int		soundtime;				// sample PAIRS
+extern	int		s_beginofs;
+extern	qboolean	s_capturing;		// the mixer is being captured to a file
+void	S_CaptureWrite (portable_samplepair_t *pb, int count);	// S_PaintChannels: the block about to be transferred
+void	S_CaptureLogLine (const char *line);	// a set voice's start, in the capture log
+playsound_t	*S_AllocPlaysound (void);
+sfx_t	*S_FindNameTry (char *name);		// S_FindName for a set's names: NULL when the table is full
+// snd_mix.c
+extern	portable_samplepair_t	paintbuffer[];
+extern	int		snd_scaletable[32][256];
+extern	int		snd_vol;
 
 #define	MAX_RAW_SAMPLES	32768		// was 8192 (0.19 s at 44.1 kHz, less than s_mixahead); the music stream needs the mix-ahead
 extern	portable_samplepair_t	s_rawsamples[MAX_RAW_SAMPLES];
@@ -148,22 +162,49 @@ extern	portable_samplepair_t	s_rawsamples[MAX_RAW_SAMPLES];
 extern cvar_t	*s_volume;
 extern cvar_t	*s_nosound;
 extern cvar_t	*s_loadas8bit;
-extern cvar_t	*s_khz;
 extern cvar_t	*s_show;
 extern cvar_t	*s_mixahead;
 extern cvar_t	*s_testsound;
 extern cvar_t	*s_primary;
+extern cvar_t	*s_async;
 
-wavinfo_t GetWavinfo (char *name, byte *wav, int wavlength);
+// where a sound is loaded: NULL = on the main thread, else the sound loader thread (snd_async.c), which touches neither the
+// zone nor the console: its memory is malloc'ed, its files come from FS_LoadFileThread, and what it would print is kept here
+// for the main thread (each message is "P" or "D" (debug), the text and a 0)
+typedef struct
+{
+	char	log[1024];
+	int		loglen;
+	int		cachesize;		// the size of the cache the load made
+} snd_load_t;
+
+wavinfo_t GetWavinfo (snd_load_t *ld, char *name, byte *wav, int wavlength);
 
 void S_InitScaletable (void);
 
+int S_DeviceSpeed (void);		// the device rate s_khz asks for
+
 sfxcache_t *S_LoadSound (sfx_t *s);
+
+// snd_async.c: s_async, the loader thread. S_StartSound queues a sound that is not loaded yet; S_Update plays it once it is.
+qboolean	S_AsyncQueue (vec3_t origin, int entnum, int entchannel, sfx_t *sfx, float fvol, float attenuation, float timeofs);
+void		S_AsyncUpdate (void);			// S_Update: starts the queued sounds the thread has loaded
+void		S_AsyncFlush (void);			// drops the queue and waits for the thread (stopsound, registration, shut-down)
+void		S_AsyncShutdown (void);			// lets go of the thread (shut-down)
+qboolean	S_AsyncIsLoader (void);			// the calling thread is the loader thread
+void		S_AsyncFatal (const char *msg);	// the loader thread's codec cannot go on: the main thread stops the game
+// snd_mem.c: the thread's load of a sound by name (the cache is malloc'ed, ld->cachesize long), and the main thread's end of it
+sfxcache_t *S_LoadSoundThread (snd_load_t *ld, const char *name, qboolean *refused);
+void		S_LoadSoundDone (sfx_t *s, sfxcache_t *loaded, qboolean refused, snd_load_t *ld);
 
 void S_IssuePlaysound (playsound_t *ps);
 void S_FreePlaysound (playsound_t *ps);
 
 void S_PaintChannels(int endtime);
+
+// snd_reverb.c: the room reverb (s_reverb 2 and up), on the mixed sound before it goes to the device
+void S_ReverbProcess (portable_samplepair_t *pb, int count);
+void S_ReverbStop (void);
 
 // picks a channel based on priorities, empty slots, number of channels
 channel_t *S_PickChannel(int entnum, int entchannel);
@@ -176,6 +217,8 @@ void S_MusicFill (int endtime);
 
 // snd_setplay.c: layered sound sets. Raised to 16384 for KPX 4096 sounds + layers.
 #define		MAX_SFX		16384
+extern sfx_t	known_sfx[MAX_SFX];		// snd_dma.c
+extern int		num_sfx;
 extern int	s_registration_sequence;
 extern cvar_t	*s_sets;
 void	S_SetInit (void);

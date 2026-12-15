@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026 The kp-refgl contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -20,7 +20,7 @@ See the GNU General Public License for more details.
  * art. The result fills the same rmodel_t fields the glTF morph path fills (fpos, fnorm, vframes[].lightnormalindex, verts, indexes, meshes,
  * materials, emitters, gltf = 1; md3 = 1), so every consumer of a glTF replacement serves an MD3 one unchanged.
  *
- * The format (manual/modding.md "MD3 models"): little-endian; a 108-byte header, frames (56 bytes each), tags (112 bytes, frame-major),
+ * The format (kp-docs, Modding > Models, "MD3 models"): little-endian; a 108-byte header, frames (56 bytes each), tags (112 bytes, frame-major),
  * then a chain of surfaces, each a 108-byte header followed by its shaders (68 bytes), triangles (3 x i32), st (2 x f32, one per vertex, shared
  * by all frames) and xyz-normals (4 x i16 per vertex per frame: xyz at 1/64 unit, the normal as latitude / longitude bytes). Offsets inside a
  * surface are relative to its header. Quake axes and units: no conversion.
@@ -57,9 +57,6 @@ See the GNU General Public License for more details.
 #include "gl_local.h"
 #include "gl_rmodel.h"
 #include "gl_rmshare.h"
-
-#define NUMVERTEXNORMALS	162
-extern float	r_avertexnormals[NUMVERTEXNORMALS][3];
 
 cvar_t	*r_md3;
 
@@ -107,9 +104,9 @@ static const char	*md3_label = "";		// the file's game path (X.md3), for notes
 // the bounds-checked reader
 
 // 1 when count elements of size bytes from ofs lie inside [0, end)
-static int Md3_Span (int end, __int64 ofs, __int64 count, __int64 size)
+static int Md3_Span (int end, int64_t ofs, int64_t count, int64_t size)
 {
-	return ofs >= 0 && count >= 0 && size >= 0 && ofs + count * size <= (__int64)end;
+	return ofs >= 0 && count >= 0 && size >= 0 && ofs + count * size <= (int64_t)end;
 }
 
 static int Md3_I32 (const byte *p)
@@ -163,20 +160,20 @@ static rmodel_t *Md3_Fail (rm_error_t *err, const char *name, const char *fmt, .
 }
 
 // a section [ofs, ofs + count * size) inside the file (end = the header's ofsEnd)
-static int Md3_Section (rm_error_t *err, const char *name, const char *what, int end, __int64 ofs, __int64 count, __int64 size)
+static int Md3_Section (rm_error_t *err, const char *name, const char *what, int end, int64_t ofs, int64_t count, int64_t size)
 {
 	if (Md3_Span (end, ofs, count, size))
 		return 1;
-	Md3_Fail (err, name, "truncated: %s needs bytes %I64d..%I64d, the file ends at %i", what, ofs, ofs + count * size, end);
+	Md3_Fail (err, name, "truncated: %s needs bytes %" PRId64 "..%" PRId64 ", the file ends at %i", what, ofs, ofs + count * size, end);
 	return 0;
 }
 
 // a block of a surface [ofs, ofs + count * size) after its header and inside it (offsets relative to the surface header)
-static int Md3_Block (rm_error_t *err, const char *name, int s, const char *what, int surfsize, __int64 ofs, __int64 count, __int64 size)
+static int Md3_Block (rm_error_t *err, const char *name, int s, const char *what, int surfsize, int64_t ofs, int64_t count, int64_t size)
 {
 	if (count == 0 || (ofs >= MD3_SURF && Md3_Span (surfsize, ofs, count, size)))
 		return 1;
-	Md3_Fail (err, name, "surface %i: its %s need bytes %I64d..%I64d of the surface, which has %i (the header is the first %i)", s, what, ofs, ofs + count * size, surfsize, MD3_SURF);
+	Md3_Fail (err, name, "surface %i: its %s need bytes %" PRId64 "..%" PRId64 " of the surface, which has %i (the header is the first %i)", s, what, ofs, ofs + count * size, surfsize, MD3_SURF);
 	return 0;
 }
 
@@ -240,7 +237,7 @@ static int Md3_Parse (const char *name, const byte *buf, int len, md3view_t *v, 
 	if (end < MD3_HDR || end > len)
 		return Md3_Fail (err, name, "truncated: ofsEnd is %i, the file has %i bytes", end, len) != NULL;
 	if (!Md3_Section (err, name, "the frames", end, v->ofs_frames, v->nframes, MD3_FRAME)
-		|| !Md3_Section (err, name, "the tags", end, ofs_tags, (__int64)v->ntags * v->nframes, MD3_TAG))
+		|| !Md3_Section (err, name, "the tags", end, ofs_tags, (int64_t)v->ntags * v->nframes, MD3_TAG))
 		return 0;
 
 	// frames: the name must end in its field; bounds, local origin and radius are not used (recomputed)
@@ -260,7 +257,7 @@ static int Md3_Parse (const char *name, const byte *buf, int len, md3view_t *v, 
 				return Md3_Fail (err, name, "two tags named '%s'", (const char *)t0) != NULL;
 		for (f = 0; f < v->nframes; f++)
 		{
-			const byte	*tf = buf + ofs_tags + ((__int64)f * v->ntags + t) * MD3_TAG;
+			const byte	*tf = buf + ofs_tags + ((int64_t)f * v->ntags + t) * MD3_TAG;
 			int			k;
 
 			if (!Md3_Str (tf, 64) || strcmp ((const char *)tf, (const char *)t0))
@@ -283,7 +280,7 @@ static int Md3_Parse (const char *name, const byte *buf, int len, md3view_t *v, 
 		int			sframes, surfsize, ofs_sh;
 
 		if (!Md3_Span (end, ofs, 1, MD3_SURF))
-			return Md3_Fail (err, name, "truncated: surface %i needs bytes %i..%I64d, the file ends at %i", s, ofs, (__int64)ofs + MD3_SURF, end) != NULL;
+			return Md3_Fail (err, name, "truncated: surface %i needs bytes %i..%" PRId64 ", the file ends at %i", s, ofs, (int64_t)ofs + MD3_SURF, end) != NULL;
 		h = buf + ofs;
 		sf->ofs = ofs;
 		if (Md3_I32 (h) != MD3_IDENT)
@@ -313,12 +310,12 @@ static int Md3_Parse (const char *name, const byte *buf, int len, md3view_t *v, 
 		if (!Md3_Block (err, name, s, "shaders", surfsize, ofs_sh, sf->nshaders, MD3_SHADER)
 			|| !Md3_Block (err, name, s, "triangles", surfsize, sf->ofs_tri, sf->ntris, 12)
 			|| !Md3_Block (err, name, s, "st", surfsize, sf->ofs_st, sf->nverts, 8)
-			|| !Md3_Block (err, name, s, "xyz-normals", surfsize, sf->ofs_xyz, (__int64)sf->nverts * v->nframes, 8))
+			|| !Md3_Block (err, name, s, "xyz-normals", surfsize, sf->ofs_xyz, (int64_t)sf->nverts * v->nframes, 8))
 			return 0;
 		sf->ofs_tri += ofs;
 		sf->ofs_st += ofs;
 		sf->ofs_xyz += ofs;
-		if ((__int64)v->nverts + sf->nverts > RM_MAX_POSEVERTS)
+		if ((int64_t)v->nverts + sf->nverts > RM_MAX_POSEVERTS)
 			return Md3_Fail (err, name, "too many vertices (more than %i in the model)", RM_MAX_POSEVERTS) != NULL;
 		v->nverts += sf->nverts;
 		v->ntris += sf->ntris;
@@ -845,42 +842,20 @@ rmodel_t *RM_LoadMd3 (rm_arena_t *arena, const char *name, const rmodel_t *orig,
 		}
 	}
 
-	// ---- the model (the fields RM_LoadGltf copies from the original, gl_rmgltf.c)
-	rm = (rmodel_t *)Gltf_Alloc (arena, sizeof(rmodel_t));
-	rm->source = orig->source;
-	rm->has_objects = orig->has_objects;
+	// ---- the model ----
+	rm = (rmodel_t *)RM_Alloc (arena, sizeof(rmodel_t));
+	Gltf_CopyOriginal (arena, rm, orig);
 	rm->gltf = 1;
 	rm->md3 = 1;
 	rm->num_gltf_frames = nf;
-	rm->hdr_ofs_end = orig->hdr_ofs_end;
-	rm->hdr_num_skins = orig->hdr_num_skins;
-	rm->hdr_num_glcmds = orig->hdr_num_glcmds;
-	rm->hdr_num_st = orig->hdr_num_st;
-	rm->hdr_num_tris = orig->hdr_num_tris;
-	rm->hdr_num_sfxdefines = orig->hdr_num_sfxdefines;
-	rm->hdr_num_sfxentries = orig->hdr_num_sfxentries;
 	rm->num_frames = nf;
 	rm->num_poseverts = nv;
-	rm->num_objects = orig->num_objects;
-	if (orig->num_skinnames > 0)
-	{
-		rm->num_skinnames = orig->num_skinnames;
-		rm->skinnames = (char (*)[MAX_SKINNAME])Gltf_Alloc (arena, (size_t)orig->num_skinnames * MAX_SKINNAME);
-		memcpy (rm->skinnames, orig->skinnames, (size_t)orig->num_skinnames * MAX_SKINNAME);
-	}
-	if (orig->object_bounds && orig->num_objects > 0)
-	{
-		size_t	n = (size_t)orig->num_objects * orig->num_frames * 6 * sizeof(float);
-
-		rm->object_bounds = (float *)Gltf_Alloc (arena, n);
-		memcpy (rm->object_bounds, orig->object_bounds, n);
-	}
 	rm->num_verts = nv;			// (the surface vertices; Md3_Markers appends the nm markers, for which the arrays have room)
-	rm->verts = (rm_vert_t *)Gltf_Alloc (arena, (size_t)(nv + nm) * sizeof(rm_vert_t));
-	rm->frames = (rm_frame_t *)Gltf_Alloc (arena, (size_t)nf * sizeof(rm_frame_t));
-	rm->vframes = (dtrivertx_t *)Gltf_Alloc (arena, (size_t)nf * (nv + nm) * sizeof(dtrivertx_t));
-	rm->fpos = (float *)Gltf_Alloc (arena, (size_t)nf * (nv + nm) * 3 * sizeof(float));
-	rm->fnorm = (float *)Gltf_Alloc (arena, (size_t)nf * (nv + nm) * 3 * sizeof(float));
+	rm->verts = (rm_vert_t *)RM_AllocArray (arena, nv + nm, sizeof(rm_vert_t));
+	rm->frames = (rm_frame_t *)RM_AllocArray (arena, nf, sizeof(rm_frame_t));
+	rm->vframes = (dtrivertx_t *)RM_AllocArray (arena, (size_t)nf * (nv + nm), sizeof(dtrivertx_t));
+	rm->fpos = (float *)RM_AllocArray (arena, (size_t)nf * (nv + nm) * 3, sizeof(float));
+	rm->fnorm = (float *)RM_AllocArray (arena, (size_t)nf * (nv + nm) * 3, sizeof(float));
 
 	// frames: positions at 1/64 (exact in float) sampled by the plan, boxes from them, the MD3 frame names, normals
 	smooth = Md3_Bake (rm, buf, &v, &plan, report);
@@ -938,7 +913,7 @@ rmodel_t *RM_LoadMd3 (rm_arena_t *arena, const char *name, const rmodel_t *orig,
 
 	// triangles in file order, (a, b, c) as stored; one mesh per surface, consecutive surfaces with the same sub-object and material merged
 	rm->num_indexes = v.ntris * 3;
-	rm->indexes = (unsigned int *)Gltf_Alloc (arena, (size_t)rm->num_indexes * sizeof(unsigned int));
+	rm->indexes = (unsigned int *)RM_AllocArray (arena, rm->num_indexes, sizeof(unsigned int));
 	{
 		int		lobj = -1, lmat = -1;		// the last surface with triangles (surfaces without any are skipped and do not split a mesh)
 
@@ -951,7 +926,7 @@ rmodel_t *RM_LoadMd3 (rm_arena_t *arena, const char *name, const rmodel_t *orig,
 				lmat = v.surf[s].material;
 			}
 	}
-	rm->meshes = (rm_mesh_t *)Gltf_Alloc (arena, (size_t)nmesh * sizeof(rm_mesh_t));
+	rm->meshes = (rm_mesh_t *)RM_AllocArray (arena, nmesh, sizeof(rm_mesh_t));
 	nmesh = 0;
 	for (s = 0, base = 0; s < v.nsurf; base += v.surf[s].nverts, s++)
 	{
@@ -985,7 +960,7 @@ rmodel_t *RM_LoadMd3 (rm_arena_t *arena, const char *name, const rmodel_t *orig,
 	if (v.nmat > 0)
 	{
 		rm->num_materials = v.nmat;
-		rm->materials = (rm_material_t *)Gltf_Alloc (arena, (size_t)v.nmat * sizeof(rm_material_t));
+		rm->materials = (rm_material_t *)RM_AllocArray (arena, v.nmat, sizeof(rm_material_t));
 		for (i = 0; i < v.nmat; i++)
 		{
 			rm_material_t	*m = &rm->materials[i];
@@ -1142,7 +1117,7 @@ rmodel_t *RM_Md3Origin (rm_arena_t *arena, const char *name, const byte *buf, in
 	free (v.surf);
 	nf = plan.nf;
 	Md3_FreePlan (&plan);
-	o = (rmodel_t *)Gltf_Alloc (arena, sizeof(rmodel_t));
+	o = (rmodel_t *)RM_Alloc (arena, sizeof(rmodel_t));
 	o->source = RM_SRC_MDX;
 	o->has_objects = 1;
 	o->num_frames = nf;
@@ -1216,6 +1191,11 @@ int RM_Md3Compare (const rmodel_t *o, const rmodel_t *g, rm_md3cmp_t *c)
 		return bad + 1;
 
 	c->objects_same = 1;
+	// n < corners_o, the sum of the meshes' corners: Md3_Corner always finds the corner and sets oo and go (GCC cannot see it)
+#if defined __GNUC__ && !defined __clang__
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+#endif
 	for (n = 0; n < c->corners_o; n++)
 	{
 		int		oo, go, ov = Md3_Corner (o, n, &oo), gv = Md3_Corner (g, n, &go);
@@ -1277,3 +1257,6 @@ int RM_Md3Compare (const rmodel_t *o, const rmodel_t *g, rm_md3cmp_t *c)
 	c->is_near = !bad;
 	return bad;
 }
+#if defined __GNUC__ && !defined __clang__
+#pragma GCC diagnostic pop
+#endif

@@ -454,7 +454,7 @@ void PM_Friction (void)
 void PM_Accelerate (vec3_t wishdir, float wishspeed, float accel)
 {
 	int			i;
-	float		addspeed, accelspeed, currentspeed;
+	float		addspeed, currentspeed;
 	float		speed;
 	vec3_t		veldir;
 
@@ -1536,12 +1536,19 @@ void PM_SnapPosition (void)
 	for (i=0 ; i<3 ; i++)
 	{
 		if (pm_snap_nearest)
-			pm_origin32[i] = (int)(pml.origin[i]*8 + (pml.origin[i] < 0 ? -0.5f : 0.5f));
-		else
-			pm_origin32[i] = (int)(pml.origin[i]*8);
-		if (pm_origin32[i]*0.125f == pml.origin[i])
-			sign[i] = 0;
-		else if (pm_origin32[i]*0.125f < pml.origin[i])
+		{
+			// kpded2's "snp": round to the nearest eighth; the jitter goes towards the exact position
+			pm_origin32[i] = (int)(pml.origin[i] * 8 + (pml.origin[i] < 0 ? -0.5f : 0.5f));
+			if (pm_origin32[i] * 0.125f == pml.origin[i])
+				sign[i] = 0;
+			else if (pm_origin32[i] * 0.125f < pml.origin[i])
+				sign[i] = 1;
+			else
+				sign[i] = -1;
+			continue;
+		}
+		pm_origin32[i] = (int)(pml.origin[i] * 8);
+		if (pml.origin[i] >= 0)
 			sign[i] = 1;
 		else
 			sign[i] = -1;

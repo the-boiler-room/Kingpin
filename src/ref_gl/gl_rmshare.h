@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026 The kp-refgl contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -13,7 +13,8 @@ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 See the GNU General Public License for more details.
 */
 /*
- * gl_rmshare.h (include after gl_rmodel.h): helpers of the glTF replacement loader (gl_rmgltf.c) that the MD3 loader (gl_rmmd3.c) shares.
+ * gl_rmshare.h (include after gl_rmodel.h): helpers of the glTF replacement loader (gl_rmgltf.c) that the MD3 loader (gl_rmmd3.c)
+ * and the map overlay (gl_rovl.c) share.
  * They were static in gl_rmgltf.c; their behaviour is unchanged.
  */
 #ifndef GL_RMSHARE_H
@@ -22,16 +23,17 @@ See the GNU General Public License for more details.
 struct cgltf_data;
 struct cgltf_node;
 
-void		*Gltf_Alloc (rm_arena_t *a, size_t size);						// from the model's arena (hunk or malloc'd), zeroed; counts arena->total
-rmodel_t	*Gltf_Fail (rm_error_t *err, const char *name, const char *fmt, ...);	// fills err (digest "GLTF REJECTED: ...", drop "name: ..."); returns NULL
+rmodel_t	*Gltf_Fail (rm_error_t *err, const char *name, const char *fmt, ...) KP_PRINTF (3, 4);	// fills err (digest "GLTF REJECTED: ...", drop "name: ..."); returns NULL
+void		Gltf_CopyOriginal (rm_arena_t *arena, rmodel_t *rm, const rmodel_t *orig);	// the original's source kind, header values, sub-object count, skin names and sub-object boxes into rm
 int			Gltf_NormalIndex (const float *n);								// the nearest of the 162 table normals
 int			Gltf_FitShadowZ (rmodel_t *rm, const rmodel_t *orig, int nv, int sizing);	// shadow_z of the first nv vertices from the original (needs fpos)
 int			Gltf_NameSubobject (const char *name, int *obj);				// "x.sub<N>" (Blender's ".001" may follow): 1 and *obj, else 0
 int			Gltf_EmitterNodeNumber (const char *name);						// "emitter_<n>..." (n not followed by another digit): n, else -1
+int			Gltf_AccessorsFit (const struct cgltf_data *data, char *msg, int msgsize);	// after cgltf_validate: every accessor within the element limit and its buffer views; 1, else 0 and msg
 // the original's sfx entries attached to the replacement's vertices: data == NULL (an MD3) uses the automatic rule only (nearest vertex)
 void		Gltf_AttachEmitters (rm_arena_t *arena, rmodel_t *rm, const rmodel_t *orig, const struct cgltf_data *data, const struct cgltf_node *mesh_node, const char *name, int verbose);
 
-// the frame mapping (X.frames, manual/modding.md "Frame mapping: `range`"): one `range FIRST COUNT CLIP START [END]` line
+// the frame mapping (X.frames, kp-docs, Modding > Animation, "Mapping game frames to clips"): one `range FIRST COUNT CLIP START [END]` line
 typedef struct
 {
 	int		first, count;

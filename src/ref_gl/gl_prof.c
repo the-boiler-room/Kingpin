@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026 The kp-refgl contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -21,18 +21,31 @@ See the GNU General Public License for more details.
 #include "gl_prof.h"
 #include "gl_core.h"
 #include "gl_rmodel.h"
+#include "gl_rmgpu.h"
 #include "gl_fx.h"
+
+#ifndef _WIN32
+#include <sys/stat.h>
+#include <time.h>
+#endif
+
+// folders for captures; true when the folder did not exist before
+#ifdef _WIN32
+#define PROF_MKDIR(dir)	CreateDirectoryA (dir, NULL)
+#else
+#define PROF_MKDIR(dir)	(mkdir (dir, 0777) == 0)
+#endif
 
 #define PROF_REPORT_FRAMES	1000
 
 int				prof_enabled;
 
 static cvar_t	*r_profile;
-static double	prof_tick_ms;				// milliseconds per QueryPerformanceCounter tick
-static LONGLONG	prof_start[PROF_NUM];
-static LONGLONG	prof_total[PROF_NUM];
-static LONGLONG	prof_frame_start;			// counter at the end of the previous EndFrame
-static LONGLONG	prof_wall;					// sum of EndFrame-to-EndFrame periods
+static double	prof_tick_ms;				// milliseconds per tick of Prof_Now
+static int64_t	prof_start[PROF_NUM];
+static int64_t	prof_total[PROF_NUM];
+static int64_t	prof_frame_start;			// counter at the end of the previous EndFrame
+static int64_t	prof_wall;					// sum of EndFrame-to-EndFrame periods
 static int		prof_frames;
 static refexport_t	prof_re;				// the unwrapped exports
 int				prof_count[PROFC_NUM];
@@ -88,7 +101,7 @@ void Prof_ModelDraw (entity_t *e, int pass, const struct rmodel_s *rm, int direc
 		Prof_Feature (PROFF_REFL_PASS);
 	if (directional)
 		Prof_Feature (PROFF_DIRECTIONAL);
-	if (e->flags & (RF_SHELL_RED | RF_SHELL_GREEN | RF_SHELL_BLUE))
+	if (e->flags & RF_SHELL_MASK)
 		Prof_Feature (PROFF_SHELL);
 	if (e->flags & RF_TRANSLUCENT)
 		Prof_Feature (PROFF_TRANSLUCENT);
@@ -96,7 +109,7 @@ void Prof_ModelDraw (entity_t *e, int pass, const struct rmodel_s *rm, int direc
 		Prof_Feature (PROFF_SCALE);
 	if (e->flags & RF_WEAPONMODEL)
 		Prof_Feature (PROFF_WEAPON);
-	same = (e->frame == e->oldframe) || (e->renderfx2 & 8);
+	same = (e->frame == e->oldframe) || (e->renderfx2 & RF2_8);
 	if (same)
 		Prof_Feature (PROFF_SAMEFRAME);
 	if (e->frame > 511 || e->oldframe > 511)
@@ -105,19 +118,27 @@ void Prof_ModelDraw (entity_t *e, int pass, const struct rmodel_s *rm, int direc
 		Prof_Feature (PROFF_EMITTER_MODEL);
 }
 
-static LONGLONG Prof_Now (void)
+// the high-resolution clock: QueryPerformanceCounter on Windows, CLOCK_MONOTONIC in nanoseconds elsewhere
+static int64_t Prof_Now (void)
 {
+#ifdef _WIN32
 	LARGE_INTEGER t;
 
 	QueryPerformanceCounter (&t);
 	return t.QuadPart;
+#else
+	struct timespec	t;
+
+	clock_gettime (CLOCK_MONOTONIC, &t);
+	return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
+#endif
 }
 
 /*
  * Frame trace (r_frametrace N): per-frame CPU stage times, GPU stage times (timer queries), counters and load events,
  * kept in memory and written as CSV (<gamedir>/kplag_ref.csv, kplag_ref_events.csv) when N frames are recorded, when the world
  * stops being drawn (demo end), on r_lagdump, or at shutdown. Off by default; reads only (no GL state change besides the timer
- * queries, no rand() calls), so the picture is identical.
+ * queries, no Q_rand() calls), so the picture is identical.
  */
 #define LAG_RING			4				// frames of timer queries in flight
 #define LAG_SLOTS			512				// timestamps per frame
@@ -155,16 +176,15 @@ static int			lag_n;					// records written
 static lagrec_t		*lag_rec;
 static lagevent_t	*lag_ev;
 static int			lag_nev;
-static LONGLONG		lag_cpu_acc[PROF_NUM];	// this frame
+static int64_t		lag_cpu_acc[PROF_NUM];	// this frame
 static int			lag_last_cnt[PROFC_NUM];
-static LONGLONG		lag_last_end;
-static LONGLONG		lag_t_begin;
+static int64_t		lag_last_end;
+static int64_t		lag_t_begin;
 static int			lag_frame_world, lag_world_frames, lag_nonworld_run;
 static int			lag_wframe;
-static double		lag_qpc_ms0;
 
 // GPU timer queries
-static int			lag_gpu_ext, lag_gpu_core;	// extension string has GL_ARB_timer_query / context is GL 3.3+
+static int			lag_gpu_ext, lag_gpu_core;	// the driver lists GL_ARB_timer_query / context is GL 3.3+
 static int			lag_gpu_ok;				// entry points loaded, queries created
 static unsigned		lag_q[LAG_RING][LAG_SLOTS];
 static struct { int n, npair, overflow; int sec[LAG_PAIRS], b[LAG_PAIRS], e[LAG_PAIRS]; int rec; int valid; } lag_ring[LAG_RING];
@@ -173,12 +193,12 @@ static int			lag_cur;				// ring slot of the frame in progress
 static void		(APIENTRY *lq_gen) (GLsizei, GLuint *);
 static void		(APIENTRY *lq_counter) (GLuint, GLenum);
 static void		(APIENTRY *lq_geti) (GLuint, GLenum, GLint *);
-static void		(APIENTRY *lq_getui64) (GLuint, GLenum, unsigned __int64 *);
+static void		(APIENTRY *lq_getui64) (GLuint, GLenum, uint64_t *);
 static int			lag_gpu_sec[PROF_NUM];	// sections that get timestamps
 static const char	*lag_gpu_state = "not initialised";
 static int			lag_gpu_overflow_total;
 
-static double Lag_Ms (LONGLONG t)
+static double Lag_Ms (int64_t t)
 {
 	return (double)t * prof_tick_ms;
 }
@@ -220,7 +240,7 @@ void Prof_Begin (profsection_t s)
 
 void Prof_End (profsection_t s)
 {
-	LONGLONG d = Prof_Now () - prof_start[s];
+	int64_t d = Prof_Now () - prof_start[s];
 
 	prof_total[s] += d;
 	lag_cpu_acc[s] += d;
@@ -268,21 +288,20 @@ void Lag_Event (const char *kind, const char *name, double ms)
 static void Lag_GpuInit (void)
 {
 	int		r, i;
-	const char	*ext = gl_config.extensions_string;
 
 	lag_gpu_ok = 0;
-	lag_gpu_ext = ext && strstr (ext, "GL_ARB_timer_query") != NULL;
+	lag_gpu_ext = GLC_Extension ("GL_ARB_timer_query");
 	lag_gpu_core = glcaps.version_major * 10 + glcaps.version_minor >= 33;	// glQueryCounter is core since GL 3.3
 	if (!lag_gpu_ext && !lag_gpu_core)
 	{
-		lag_gpu_state = ext && strstr (ext, "GL_EXT_timer_query") ? "only GL_EXT_timer_query (not used)" : "no timer query extension";
+		lag_gpu_state = GLC_Extension ("GL_EXT_timer_query") ? "only GL_EXT_timer_query (not used)" : "no timer query extension";
 		return;
 	}
-	*(void **)&lq_gen = (void *)qwglGetProcAddress ("glGenQueries");
-	*(void **)&lq_counter = (void *)qwglGetProcAddress ("glQueryCounter");
-	*(void **)&lq_geti = (void *)qwglGetProcAddress ("glGetQueryObjectiv");
-	*(void **)&lq_getui64 = (void *)qwglGetProcAddress ("glGetQueryObjectui64v");
-	if (!lq_gen || !lq_counter || !lq_geti || !lq_getui64 || (size_t)lq_gen <= 3 || (size_t)lq_counter <= 3)
+	*(void **)&lq_gen = QGL_GetProcAddress ("glGenQueries");
+	*(void **)&lq_counter = QGL_GetProcAddress ("glQueryCounter");
+	*(void **)&lq_geti = QGL_GetProcAddress ("glGetQueryObjectiv");
+	*(void **)&lq_getui64 = QGL_GetProcAddress ("glGetQueryObjectui64v");
+	if (!lq_gen || !lq_counter || !lq_geti || !lq_getui64)
 	{
 		lag_gpu_state = "GL_ARB_timer_query advertised but entry points missing";
 		return;
@@ -344,7 +363,7 @@ static void Lag_Start (int frames)
 static void Lag_ReadGpu (void)
 {
 	int		r, i, ready;
-	unsigned __int64	t[LAG_SLOTS];
+	uint64_t	t[LAG_SLOTS];
 
 	if (!lag_gpu_ok)
 		return;
@@ -387,9 +406,7 @@ static void Lag_Dump (const char *why)
 	char	path[MAX_OSPATH];
 	FILE	*f;
 	int		i, k;
-	static const char gpuhdr[] = "";
 
-	(void)gpuhdr;
 	if (!lag_rec || lag_n < 1)
 	{
 		lag_on = 0;
@@ -481,13 +498,14 @@ static cvar_t			*r_sample;
 static cvar_t			*r_shot;
 static cvar_t			*r_framecap, *r_framecap_pics, *r_framecap_gap, *r_framecap_from;		// Fcap_*, below
 static cvar_t			*r_testdl, *r_testdl2, *r_testlp;		// development test lights, see P_RenderFrame
+#ifdef _WIN32
 static HANDLE			sample_target;		// the main thread
 static volatile LONG	sample_running;
-static DWORD			sample_addr[SAMPLE_SLOTS];
+static DWORD_PTR		sample_addr[SAMPLE_SLOTS];	// code addresses
 static DWORD			sample_hits[SAMPLE_SLOTS];
 static DWORD			sample_total, sample_lost;
 
-static void Sample_Add (DWORD addr)
+static void Sample_Add (DWORD_PTR addr)
 {
 	DWORD	h = (addr * 2654435761u) >> 16;
 	int		n;
@@ -522,7 +540,11 @@ static DWORD WINAPI Sample_Thread (LPVOID unused)
 		ctx.ContextFlags = CONTEXT_CONTROL;
 		if (GetThreadContext (sample_target, &ctx))
 		{
+#ifdef _WIN64
+			Sample_Add (ctx.Rip);
+#else
 			Sample_Add (ctx.Eip);
+#endif
 			sample_total++;
 		}
 		ResumeThread (sample_target);
@@ -571,19 +593,36 @@ static void Sample_Dump (void)
 			(LPCSTR)(size_t)sample_addr[i], &hm) && hm)
 			GetModuleFileNameA (hm, mod, sizeof(mod));
 		base = strrchr (mod, '\\');
-		fprintf (f, "%s %08lx %lu\n", base ? base + 1 : mod, sample_addr[i] - (DWORD)(size_t)hm, sample_hits[i]);
+		fprintf (f, "%s %08lx %lu\n", base ? base + 1 : mod, (DWORD)(sample_addr[i] - (DWORD_PTR)hm), sample_hits[i]);
 	}
 	fclose (f);
 }
+#else	// !_WIN32: no sampler (it suspends the render thread and reads its registers)
+static int				sample_running;
+
+static void Sample_Start (void)
+{
+	ri.Con_Printf (PRINT_ALL, "r_sample: not available on this platform\n");
+	sample_running = 1;		// said once
+}
+
+static void Sample_Dump (void)
+{
+}
+#endif	// !_WIN32
 
 static void Prof_Report_f (void);
 
 void Prof_Init (void)
 {
+#ifdef _WIN32
 	LARGE_INTEGER f;
 
 	QueryPerformanceFrequency (&f);
 	prof_tick_ms = 1000.0 / (double)f.QuadPart;
+#else
+	prof_tick_ms = 1.0e-6;		// Prof_Now counts nanoseconds
+#endif
 	r_profile = ri.Cvar_Get ("r_profile", "0", 0);
 	r_sample = ri.Cvar_Get ("r_sample", "0", 0);
 	r_shot = ri.Cvar_Get ("r_shot", "", 0);
@@ -641,11 +680,7 @@ static void Prof_Report (void)
 	ri.Con_Printf (PRINT_ALL, "r_profile: %-20s %.4f ms %5.1f%%\n", "outside ref_gl", wall - api, 100.0 * (wall - api) / wall);
 	for (i = 0; i < PROFC_NUM; i++)
 		ri.Con_Printf (PRINT_ALL, "r_profile: %-20s %.1f per frame\n", prof_count_names[i], (double)prof_count[i] / prof_frames);
-	{
-		extern int	rmg_late_progs, rmg_late_bufs;
-
-		ri.Con_Printf (PRINT_ALL, "r_profile: model programs / buffers made at a draw since the map load: %d / %d\n", rmg_late_progs, rmg_late_bufs);
-	}
+	ri.Con_Printf (PRINT_ALL, "r_profile: model programs / buffers made at a draw since the map load: %d / %d\n", rmg_late_progs, rmg_late_bufs);
 
 	// model feature coverage: draw calls per frame in this period, and totals since the map load
 	ri.Con_Printf (PRINT_ALL, "r_profile: model features (R_DrawAliasModel draws; %i frames since map load)\n", proff_total_frames);
@@ -808,7 +843,7 @@ static void Shot_CheckFrame (refdef_t *fd)
 #define FCAP_MAXPICS	32			// frames copied on the GPU: 32 x 33 MB at 3840x2160 (the 32-bit process's driver mappings end near 37)
 #define FCAP_TEXBASE	0x7f000000
 static int		fcap_n, fcap_got, fcap_w, fcap_h, fcap_alloc;
-static LONGLONG	fcap_last;
+static int64_t	fcap_last;
 typedef struct
 {
 	double		dt_us;
@@ -879,14 +914,17 @@ static void Fcap_Write (void)
 	byte			*cur = NULL, *prev = NULL, *row = NULL;
 	FILE			*log, *img;
 	int				i, y0s, n, px, strip = fcap_w * FCAP_STRIP * 4;
-	fcap_getsub_t	getsub = (fcap_getsub_t)qwglGetProcAddress ("glGetTextureSubImage");		// GL 4.5: strips, no 33 MB block
+	fcap_getsub_t	getsub = NULL;		// GL 4.5: strips, no 33 MB block; without it the whole picture at once
+
+	if (GLC_Version (4, 5) || GLC_Extension ("GL_ARB_get_texture_sub_image"))
+		*(void **)&getsub = QGL_GetProcAddress ("glGetTextureSubImage");
 
 	Com_sprintf (dir, sizeof(dir), "%s/framecap", ri.FS_Gamedir ());
-	CreateDirectoryA (dir, NULL);
+	(void)PROF_MKDIR (dir);
 	for (i = 0; i < 1000; i++)			// one numbered folder per capture: framecap/000, 001, ...
 	{
 		Com_sprintf (dir, sizeof(dir), "%s/framecap/%03d", ri.FS_Gamedir (), i);
-		if (CreateDirectoryA (dir, NULL))
+		if (PROF_MKDIR (dir))
 			break;
 	}
 	Com_sprintf (path, sizeof(path), "%s/framecap.log", dir);
@@ -1014,7 +1052,7 @@ static void Fcap_Reset (void)
 static void Fcap_EndFrame (void)
 {
 	GLint	unit = 0, bound = 0;
-	LONGLONG now;
+	int64_t now;
 
 	if (!r_framecap || (!fcap_n && !r_framecap->value))
 		return;
@@ -1097,7 +1135,7 @@ static void P_EndRegistration (void)
 
 static void P_EndFrame (void)
 {
-	LONGLONG now;
+	int64_t now;
 
 	if (shot_pending)
 	{
@@ -1225,15 +1263,15 @@ static int Test_Light (cvar_t *c, const refdef_t *fd, dlight_t *dl)
 static void P_RenderFrame (refdef_t *fd)
 {
 	refdef_t	rd;
-	dlight_t	dls[MAX_DLIGHTS + 2];
+	dlight_t	dls[MAX_DLIGHTS];
 	lightpaint_t	lps[34];
 	int			nd = fd->num_dlights, nl = fd->num_lightpaints;
 
 	if (!(fd->rdflags & RDF_NOWORLDMODEL) && ((r_testdl && r_testdl->string[0]) || (r_testdl2 && r_testdl2->string[0]) || (r_testlp && r_testlp->string[0])))
 	{
 		rd = *fd;
-		if (nd > MAX_DLIGHTS)
-			nd = MAX_DLIGHTS;
+		if (nd > MAX_DLIGHTS - 2)
+			nd = MAX_DLIGHTS - 2;
 		if (nd)
 			memcpy (dls, fd->dlights, nd * sizeof (dlight_t));
 		nd += Test_Light (r_testdl, fd, &dls[nd]);
@@ -1294,7 +1332,7 @@ static void P_DrawStretchPicAlpha (int x, int y, int w, int h, char *name, float
 static void P_DrawChar (int x, int y, int c)	{ PROF_CALL (PROF_API_2D, prof_re.DrawChar (x, y, c)); }
 static void P_DrawNewChar (int x, int y, int c)	{ PROF_CALL (PROF_API_2D, prof_re.DrawNewChar (x, y, c)); }
 static void P_DrawCharNote (int x, int y, int c)	{ PROF_CALL (PROF_API_2D, prof_re.DrawCharNote (x, y, c)); }
-static void P_DrawCharScoreboard (int x, int y, int c, int a4, float a5, float a6)	{ PROF_CALL (PROF_API_2D, prof_re.DrawCharScoreboard (x, y, c, a4, a5, a6)); }
+static void P_DrawCharScoreboard (int x, int y, int c, const float *a4, float a5, float a6)	{ PROF_CALL (PROF_API_2D, prof_re.DrawCharScoreboard (x, y, c, a4, a5, a6)); }
 static void P_DrawCharColor (int x, int y, int c, const float *rgb)	{ PROF_CALL (PROF_API_2D, prof_re.DrawCharColor (x, y, c, rgb)); }
 static void P_DrawPicColor (int x, int y, char *name, const float *rgba)	{ PROF_CALL (PROF_API_2D, prof_re.DrawPicColor (x, y, name, rgba)); }
 static void P_DrawQuadRGBA (const float *xy, const float *rgba)	{ PROF_CALL (PROF_API_2D, prof_re.DrawQuadRGBA (xy, rgba)); }

@@ -24,22 +24,53 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "cl_movecore.h"
 
 /* Data of this file */
-float	deadcam_last_angles[3] = {-999, -999, -999};
-int	cl_basemove_cmd[4];
-float	deadcam_last_frametime = 0;
-float	deadcam_last_delta[3] = {0, 0, 0};
-float	deadcam_last_delta2[3] = {0, 0, 0};
+float	deadcam_last_angles[3] = {-999, -999, -999};	// the lagged view angles
+int	cl_basemove_cmd[4];			// the first part of the usercmd CL_BaseMove just built (CL_ClampPitch reads its sidemove, the steering of the vehicle)
+float	deadcam_last_frametime = 0;	// the last frametime
+float	deadcam_last_delta[3] = {0, 0, 0};	// the last per-frame angle change
+float	deadcam_last_delta2[3] = {0, 0, 0};	// the change of that change
 kbutton_t	in_activate;
-int	in_left_down;
+int	in_left_down;				// 0/1 copies of the left / right / move left / move right button state
 int	in_moveleft_down;
 int	in_moveright_down;
 int	in_right_down;
 
 cvar_t	*cl_nodelta;
 
-extern	unsigned	sys_frame_time;
 unsigned	frame_msec;
 unsigned	old_sys_frame_time;
+
+#define SCRIPT_TIME0	10000		// above the 100 ms KeyDown backdates an untimed key
+
+static unsigned	script_time = SCRIPT_TIME0;
+
+/*
+===============
+CL_InputTime
+
+The time held keys are counted by: the frame time, or with in_script and fixedtime a clock that gains fixedtime
+milliseconds per client frame
+===============
+*/
+static unsigned CL_InputTime (void)
+{
+	if (in_script->value && fixedtime->value > 0)
+		return script_time;
+	return sys_frame_time;
+}
+
+/*
+===============
+CL_ScriptFrame
+
+A client frame starts: moves the in_script clock on one frame
+===============
+*/
+void CL_ScriptFrame (void)
+{
+	if (fixedtime->value > 0)
+		script_time += (int)fixedtime->value;
+}
 
 /*
 ===============================================================================
@@ -108,7 +139,7 @@ void KeyDown (kbutton_t *b)
 	c = Cmd_Argv(2);
 	b->downtime = atoi(c);
 	if (!b->downtime)
-		b->downtime = sys_frame_time - 100;
+		b->downtime = CL_InputTime () - 100;
 
 	b->state |= 1 + 2;	// down + impulse down
 }
@@ -215,6 +246,7 @@ float CL_KeyState (kbutton_t *key)
 {
 	float		val;
 	int			msec;
+	unsigned	now = CL_InputTime ();
 
 	key->state &= 1;		// clear impulses
 
@@ -223,8 +255,8 @@ float CL_KeyState (kbutton_t *key)
 
 	if (key->state)
 	{	// still down
-		msec += sys_frame_time - key->downtime;
-		key->downtime = sys_frame_time;
+		msec += now - key->downtime;
+		key->downtime = now;
 	}
 
 #if 0
@@ -271,7 +303,6 @@ void CL_AdjustAngles (void)
 {
 	float	speed;
 	float	up, down;
-	extern int in_left_down, in_right_down, in_moveleft_down, in_moveright_down;	/* 0/1 copies of the left/right/moveleft/moveright button state */
 	
 	if (in_speed.state & 1)
 		speed = cls.frametime * cl_anglespeedkey->value;
@@ -333,7 +364,6 @@ Send the intended movement message to the server
 */
 void CL_BaseMove (usercmd_t *cmd)
 {
-	extern int cl_basemove_cmd[4];	/* copy of the first 16 bytes of the usercmd just built */
 	movein_t	in;
 
 	CL_AdjustAngles ();
@@ -379,13 +409,7 @@ along behind the player's own view with a velocity dependent rate limit.
 */
 void CL_ClampPitch (void)
 {
-	extern float	deadcam_last_angles[3];	/* lagged view angles (initialised to -999) */
-	extern float	deadcam_last_frametime;		/* last frametime */
-	extern float	deadcam_last_delta[3];	/* last per-frame angle change */
-	extern float	deadcam_last_delta2[3];	/* change of that change */
-	extern int		cl_basemove_cmd[4];	/* the usercmd CL_BaseMove just built; +10 is its sidemove (steering of the vehicle) */
 #define DEADCAM_TURN	(((short *)cl_basemove_cmd)[5])
-	extern int		in_left_down, in_right_down;
 	float	pitch;
 	float	a, b;
 	float	f;
@@ -403,6 +427,9 @@ void CL_ClampPitch (void)
 		&& cl.frame.playerstate.pmove.pm_type != PM_BIKE)
 	{
 		float	sum = cl.viewangles[PITCH] + pitch;
+
+		if (CL_ViewDragging ())
+			return;		// the view is turned by hand in a demo: CL_CalcViewValues holds it to +-89
 
 		// within -180..180: after the server sets a new delta_angles (respawn, teleport) the sum can be whole turns away
 		// from the angle it means
@@ -588,7 +615,12 @@ void CL_FinishMove (usercmd_t *cmd)
 	in_impulse = 0;
 
 // send the ambient light level at the player's current position
-	cmd->lightlevel = (byte)cl_lightlevel->value;
+	if (cl_lightlevel->value >= 255)
+		cmd->lightlevel = 255;
+	else if (cl_lightlevel->value > 0)
+		cmd->lightlevel = (byte)cl_lightlevel->value;
+	else
+		cmd->lightlevel = 0;
 }
 
 /*
@@ -600,7 +632,8 @@ static int	cl_async_input_frame;		// cls.framecount + 1 of the frame CL_AsyncInp
 
 void CL_AsyncInput (void)
 {
-	IN_Move (&cl_async_move);
+	if (!in_script->value)
+		IN_Move (&cl_async_move);
 	CL_ClampPitch ();
 	cl_async_input_frame = cls.framecount + 1;
 }
@@ -676,8 +709,9 @@ CL_CreateCmd
 usercmd_t CL_CreateCmd (void)
 {
 	usercmd_t	cmd;
+	unsigned	now = CL_InputTime ();
 
-	frame_msec = sys_frame_time - old_sys_frame_time;
+	frame_msec = now - old_sys_frame_time;
 	if (frame_msec < 1)
 		frame_msec = 1;
 	if (frame_msec > 200)
@@ -689,7 +723,7 @@ usercmd_t CL_CreateCmd (void)
 	// allow mice or other external controllers to add to the move. With cl_async the render frame has read them already
 	// (CL_AsyncInput): a second read in the same frame sees no mouse movement, which halves the m_interpolate average on
 	// every frame that sends a command, and applies the joystick's turn twice
-	if (cl_async_input_frame != cls.framecount + 1)
+	if (cl_async_input_frame != cls.framecount + 1 && !in_script->value)
 		IN_Move (&cmd);
 
 	// N6 (cl_async): the mouse movement gathered by the render frames since the last command
@@ -700,7 +734,7 @@ usercmd_t CL_CreateCmd (void)
 
 	CL_FinishMove (&cmd);
 
-	old_sys_frame_time = sys_frame_time;
+	old_sys_frame_time = now;
 
 //cmd.impulse = cls.framecount;
 
@@ -757,6 +791,9 @@ void CL_InitInput (void)
 	Cmd_AddCommand ("-klook", IN_KLookUp);
 
 	cl_nodelta = Cvar_Get ("cl_nodelta", "0", 0);
+
+	if (in_script->value)
+		Com_Printf ("in_script: input devices are ignored; held keys are timed by fixedtime\n");
 }
 
 
@@ -793,7 +830,6 @@ void CL_SendCmd (void)
 	{
 		// fast-downloads: while a download runs, CL_DownloadPump sends every packet (the chunk requests, the queued message and the
 		// keep-alive) so the client's packet rate stays under download_pps; otherwise the usual keep-alive / queued message
-		static byte	nodata[4];
 		static int	acked_reliable = -1;	// incoming_reliable_sequence when a packet last went out
 
 		if (CL_DownloadActive ())
@@ -802,7 +838,7 @@ void CL_SendCmd (void)
 		if (cls.netchan.message.cursize	|| curtime - cls.netchan.last_sent > 1000
 			|| cls.netchan.incoming_reliable_sequence != acked_reliable)
 		{
-			Netchan_Transmit (&cls.netchan, 0, nodata);
+			Netchan_Transmit (&cls.netchan, 0, NULL);
 			acked_reliable = cls.netchan.incoming_reliable_sequence;
 		}
 		return;

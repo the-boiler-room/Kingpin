@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026 The kp-refgl contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -33,9 +33,18 @@ writers it replaces (uncompressed 24-bit, 18-byte header, no image id).
 #define STBIW_WINDOWS_UTF8
 
 // stb_image_write is third-party code: silence its warnings here only
+#if defined _MSC_VER
 #pragma warning (push, 0)
+#elif defined __GNUC__
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#endif
 #include "stb_image_write.h"
+#if defined _MSC_VER
 #pragma warning (pop)
+#elif defined __GNUC__
+#pragma GCC diagnostic pop
+#endif
 
 #include "gl_imgenc.h"
 

@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026 The kp-engine contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -21,57 +21,43 @@ See the GNU General Public License for more details.
  * the patch's code.
  *
  * The thread only does the network exchange and never touches engine state; the engine polls CL_MasterResult from its frame.
+ * The thread and the socket are the platform layer's (cl_sys.h).
  */
-#include <windows.h>
-#include <winsock.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
+#include "../qcommon/q_platform.h"
+#include "cl_sys.h"
 #include "cl_srvlist.h"
 #include "cl_master.h"
 
 #define MASTER_GAMENAME		"kingpin"
 #define MASTER_GAMEKEY		"QFWxY2"		// public GameSpy key of the game "kingpin" (gslist.cfg)
-#define MASTER_GAMEVER		"1.21"
 #define MASTER_CONNECT_MS	6000
 #define MASTER_GREETING_MS	6000
 #define MASTER_TOTAL_MS		12000			// from the start of the exchange to the end of the reply
 
-static volatile LONG	m_state;				// 0 idle, 1 running, 2 finished (data), 3 failed (error)
+static _Atomic int		m_state;			// 0 idle, 1 running, 2 finished (data), 3 failed (error)
 static char				m_spec[96];
+static char				m_gamever[16];		// the release's major.minor, "1.22"
 static char				m_error[200];
 static char				m_data[SRVL_MASTER_MAXREPLY + 1];
 static int				m_len;
-static HANDLE			m_thread;
 
 static void Fail (const char *what)
 {
 	_snprintf (m_error, sizeof(m_error), "%s", what);
 	m_error[sizeof(m_error) - 1] = 0;
-	InterlockedExchange (&m_state, 3);
+	atomic_store (&m_state, 3);
 }
 
-// waits until s is readable (1), the time is up (0) or an error happened (-1)
-static int WaitRead (SOCKET s, int ms)
-{
-	fd_set			rd;
-	struct timeval	tv;
-	int				r;
-
-	FD_ZERO (&rd);
-	FD_SET (s, &rd);
-	tv.tv_sec = ms / 1000;
-	tv.tv_usec = (ms % 1000) * 1000;
-	r = select (0, &rd, NULL, NULL, &tv);
-	return r > 0 ? 1 : (r == 0 ? 0 : -1);
-}
-
-static int SendAll (SOCKET s, const char *data, int len)
+static int SendAll (sys_socket_t s, const char *data, int len)
 {
 	int		sent = 0;
 
 	while (sent < len)
 	{
-		int		r = send (s, data + sent, len - sent, 0);
+		int		r = Sys_TcpSend (s, data + sent, len - sent);
 
 		if (r <= 0)
 			return 0;
@@ -80,76 +66,46 @@ static int SendAll (SOCKET s, const char *data, int len)
 	return 1;
 }
 
-static DWORD WINAPI MasterThread (LPVOID arg)
+static void MasterThread (void *arg)
 {
 	char			host[96], challenge[16], validate[40], hello[256], query[128], greeting[256];
 	int				port, glen = 0, r, i;
-	struct hostent	*he;
-	struct sockaddr_in	sa;
-	SOCKET			s;
-	u_long			nb = 1, blocking = 0;
-	DWORD			t0;
+	sys_socket_t	s;
+	unsigned		t0;
 
 	(void)arg;
 	if (!SRVL_SplitHostPort (m_spec, host, sizeof(host), &port, SRVL_MASTER_PORT))
 	{
 		Fail ("cl_master is not host or host:port");
-		return 0;
+		return;
 	}
-	he = gethostbyname (host);
-	if (!he || he->h_addrtype != AF_INET || !he->h_addr_list[0])
+	switch (Sys_TcpConnect (host, port, MASTER_CONNECT_MS, &s))
 	{
+	case SYS_TCP_OK:
+		break;
+	case SYS_TCP_NOHOST:
 		Fail ("cannot resolve the master's name");
-		return 0;
-	}
-	s = socket (AF_INET, SOCK_STREAM, IPPROTO_TCP);
-	if (s == INVALID_SOCKET)
-	{
+		return;
+	case SYS_TCP_NOSOCKET:
 		Fail ("cannot open a TCP socket");
-		return 0;
+		return;
+	case SYS_TCP_TIMEOUT:
+		Fail ("the master did not answer (connect timed out)");
+		return;
+	default:
+		Fail ("cannot connect to the master");
+		return;
 	}
-	memset (&sa, 0, sizeof(sa));
-	sa.sin_family = AF_INET;
-	sa.sin_port = htons ((unsigned short)port);
-	memcpy (&sa.sin_addr, he->h_addr_list[0], 4);
-
-	ioctlsocket (s, FIONBIO, &nb);
-	if (connect (s, (struct sockaddr *)&sa, sizeof(sa)) == SOCKET_ERROR)
-	{
-		fd_set			wr, ex;
-		struct timeval	tv;
-
-		if (WSAGetLastError () != WSAEWOULDBLOCK)
-		{
-			closesocket (s);
-			Fail ("cannot connect to the master");
-			return 0;
-		}
-		FD_ZERO (&wr);
-		FD_ZERO (&ex);
-		FD_SET (s, &wr);
-		FD_SET (s, &ex);
-		tv.tv_sec = MASTER_CONNECT_MS / 1000;
-		tv.tv_usec = 0;
-		r = select (0, NULL, &wr, &ex, &tv);
-		if (r <= 0 || !FD_ISSET (s, &wr))
-		{
-			closesocket (s);
-			Fail (r == 0 ? "the master did not answer (connect timed out)" : "cannot connect to the master");
-			return 0;
-		}
-	}
-	ioctlsocket (s, FIONBIO, &blocking);
-	t0 = GetTickCount ();
+	t0 = Sys_TickMs ();
 
 	// the master speaks first: "\basic\\secure\<challenge>"
 	challenge[0] = 0;
 	while (glen < (int)sizeof(greeting) - 1)
 	{
-		r = WaitRead (s, MASTER_GREETING_MS);
+		r = Sys_TcpWaitRead (s, MASTER_GREETING_MS);
 		if (r <= 0)
 			break;
-		r = recv (s, greeting + glen, sizeof(greeting) - 1 - glen, 0);
+		r = Sys_TcpRecv (s, greeting + glen, sizeof(greeting) - 1 - glen);
 		if (r <= 0)
 			break;
 		glen += r;
@@ -158,36 +114,36 @@ static DWORD WINAPI MasterThread (LPVOID arg)
 	}
 	if (!challenge[0])
 	{
-		closesocket (s);
+		Sys_TcpClose (s);
 		Fail (glen ? "the master's greeting has no challenge (unknown protocol)" : "the master sent no greeting");
-		return 0;
+		return;
 	}
 	if (!SRVL_GSSecKey (validate, sizeof(validate), challenge, MASTER_GAMEKEY))
 	{
-		closesocket (s);
+		Sys_TcpClose (s);
 		Fail ("cannot answer the master's challenge");
-		return 0;
+		return;
 	}
-	r = SRVL_MasterHello (hello, sizeof(hello), MASTER_GAMENAME, MASTER_GAMEVER, validate);
+	r = SRVL_MasterHello (hello, sizeof(hello), MASTER_GAMENAME, m_gamever, validate);
 	i = SRVL_MasterListQuery (query, sizeof(query), MASTER_GAMENAME);
 	if (r < 0 || i < 0 || !SendAll (s, hello, r) || !SendAll (s, query, i))
 	{
-		closesocket (s);
+		Sys_TcpClose (s);
 		Fail ("cannot send the list request to the master");
-		return 0;
+		return;
 	}
 
 	m_len = 0;
 	for (;;)
 	{
-		int		left = MASTER_TOTAL_MS - (int)(GetTickCount () - t0);
+		int		left = MASTER_TOTAL_MS - (int)(Sys_TickMs () - t0);
 
 		if (left <= 0 || m_len >= SRVL_MASTER_MAXREPLY)
 			break;
-		r = WaitRead (s, left);
+		r = Sys_TcpWaitRead (s, left);
 		if (r <= 0)
 			break;
-		r = recv (s, m_data + m_len, SRVL_MASTER_MAXREPLY - m_len, 0);
+		r = Sys_TcpRecv (s, m_data + m_len, SRVL_MASTER_MAXREPLY - m_len);
 		if (r <= 0)
 			break;				// closed by the master: the end of the reply
 		m_len += r;
@@ -195,45 +151,42 @@ static DWORD WINAPI MasterThread (LPVOID arg)
 		if (m_len >= 7 && strstr (m_data, "\\final\\"))
 			break;
 	}
-	closesocket (s);
+	Sys_TcpClose (s);
 	m_data[m_len] = 0;
 	if (m_len == 0)
 	{
 		Fail ("the master closed the connection without a list (its validation may have refused this client)");
-		return 0;
+		return;
 	}
-	InterlockedExchange (&m_state, 2);
-	return 0;
+	atomic_store (&m_state, 2);
 }
 
-int CL_MasterStart (const char *spec)
+int CL_MasterStart (const char *spec, const char *gamever)
 {
-	DWORD	id;
+	void	*thread;
 
-	if (m_state == 1)
+	if (atomic_load (&m_state) == 1)
 		return 0;
-	if (m_thread)
-	{
-		CloseHandle (m_thread);
-		m_thread = NULL;
-	}
 	_snprintf (m_spec, sizeof(m_spec), "%s", spec);
 	m_spec[sizeof(m_spec) - 1] = 0;
+	_snprintf (m_gamever, sizeof(m_gamever), "%s", gamever);
+	m_gamever[sizeof(m_gamever) - 1] = 0;
 	m_error[0] = 0;
 	m_len = 0;
-	InterlockedExchange (&m_state, 1);
-	m_thread = CreateThread (NULL, 0, MasterThread, NULL, 0, &id);
-	if (!m_thread)
+	atomic_store (&m_state, 1);
+	thread = Sys_ThreadStart (MasterThread, NULL);
+	if (!thread)
 	{
 		Fail ("cannot start the master query thread");
 		return 1;
 	}
+	Sys_ThreadRelease (thread);		// the thread is not joined: it reports through m_state
 	return 1;
 }
 
 int CL_MasterResult (const char **data, int *len, char *err, int errsize)
 {
-	LONG	st = m_state;
+	int			st = atomic_load (&m_state);
 
 	if (st == 2)
 	{
@@ -245,7 +198,7 @@ int CL_MasterResult (const char **data, int *len, char *err, int errsize)
 	{
 		_snprintf (err, errsize, "%s", m_error);
 		err[errsize - 1] = 0;
-		InterlockedExchange (&m_state, 0);
+		atomic_store (&m_state, 0);
 		return -1;
 	}
 	return 0;
@@ -253,5 +206,5 @@ int CL_MasterResult (const char **data, int *len, char *err, int errsize)
 
 void CL_MasterDone (void)
 {
-	InterlockedExchange (&m_state, 0);
+	atomic_store (&m_state, 0);
 }

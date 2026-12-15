@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026 The kp-refgl contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -464,6 +464,9 @@ typedef struct
  * fog by the shared snippet (GL_EXP from gl_Fog). The fog keys need no program: off disables the fixed-function fog for the draw, fade
  * sets its colour to black (the sprite fades out instead of turning fog-coloured; right for additive sprites).
  */
+#define FX_STR2(x)	#x
+#define FX_STR(x)	FX_STR2 (x)		// a macro's value as text, for the shader source
+
 static const char fx_vs[] =
 	"varying vec2 v_st;\n"
 	"varying vec4 v_col;\n"
@@ -484,8 +487,8 @@ static const char fx_fs[] =
 	"uniform sampler2D u_depth;\n"
 	"uniform vec4 u_vp;\n"				// the copied viewport: x, y, 1 / w, 1 / h
 	"uniform float u_soft;\n"
-	"uniform vec3 u_depthrange;\n"		// (2 * near * far, far, far - near)
-	"float eyez (float d)\n"			// window depth (range 0..1) -> eye distance
+	"uniform vec3 u_depthrange;\n"		// (near * far, far, far - near)
+	"float eyez (float d)\n"			// window depth (range 0..1) -> eye distance, near R_ZNEAR, far R_GetZFar()
 	"{\n"
 	"\treturn u_depthrange.x / (u_depthrange.y - d * u_depthrange.z);\n"
 	"}\n"
@@ -510,7 +513,8 @@ static int		fx_prog_tint[4], fx_prog_fogon[4], fx_prog_tex[4], fx_prog_depth[4],
 /*
  * S8: the scene depth for soft effects. Once per frame, before the first effect path draws, when an effect of the install has `soft`:
  * glBlitFramebuffer of the view rectangle's depth from the window (multisampled or not) into a depth texture of an FBO. Needs GL 3.0 /
- * ARB_framebuffer_object; if the blit is refused (GL error), soft effects are drawn hard and the console says so once.
+ * ARB_framebuffer_object; if the blit is refused (GL error), soft effects are drawn hard and the console says so once. While gl_ztrick
+ * is set there is no copy and soft effects are drawn hard: eyez expects the depth range 0..1, which R_Clear then halves and reverses.
  */
 static void	(APIENTRY *qglGenFramebuffers) (GLsizei, GLuint *);
 static void	(APIENTRY *qglBindFramebuffer) (GLenum, GLuint);
@@ -523,23 +527,31 @@ static GLuint	fx_soft_fbo, fx_soft_tex;
 static int		fx_soft_w, fx_soft_h;
 static int		fx_soft_frame = -1;		// r_framecount of the last copy
 static int		fx_soft_valid;			// this frame's copy is usable
+static int		fx_soft_ztrick_said;
 static float	fx_soft_vp[4];
 
 #define FXGL_READ_FRAMEBUFFER	0x8CA8
 #define FXGL_DRAW_FRAMEBUFFER	0x8CA9
 #define FXGL_FRAMEBUFFER		0x8D40
 #define FXGL_DEPTH_ATTACHMENT	0x8D00
+#define FXGL_DEPTH_STENCIL		0x84F9
+#define FXGL_UNSIGNED_INT_24_8	0x84FA
+#define FXGL_DEPTH24_STENCIL8	0x88F0
 #define FXGL_FRAMEBUFFER_COMPLETE	0x8CD5
 
 static void FX_SoftInit (void)
 {
 	fx_soft_state = -1;
-	*(void **)&qglGenFramebuffers = (void *)qwglGetProcAddress ("glGenFramebuffers");
-	*(void **)&qglBindFramebuffer = (void *)qwglGetProcAddress ("glBindFramebuffer");
-	*(void **)&qglFramebufferTexture2D = (void *)qwglGetProcAddress ("glFramebufferTexture2D");
-	*(void **)&qglCheckFramebufferStatus = (void *)qwglGetProcAddress ("glCheckFramebufferStatus");
-	*(void **)&qglBlitFramebuffer = (void *)qwglGetProcAddress ("glBlitFramebuffer");
-	*(void **)&qglDeleteFramebuffers = (void *)qwglGetProcAddress ("glDeleteFramebuffers");
+	qglGenFramebuffers = NULL;
+	if (GLC_Version (3, 0) || GLC_Extension ("GL_ARB_framebuffer_object"))
+	{
+		*(void **)&qglGenFramebuffers = QGL_GetProcAddress ("glGenFramebuffers");
+		*(void **)&qglBindFramebuffer = QGL_GetProcAddress ("glBindFramebuffer");
+		*(void **)&qglFramebufferTexture2D = QGL_GetProcAddress ("glFramebufferTexture2D");
+		*(void **)&qglCheckFramebufferStatus = QGL_GetProcAddress ("glCheckFramebufferStatus");
+		*(void **)&qglBlitFramebuffer = QGL_GetProcAddress ("glBlitFramebuffer");
+		*(void **)&qglDeleteFramebuffers = QGL_GetProcAddress ("glDeleteFramebuffers");
+	}
 	if (!qglGenFramebuffers || !qglBindFramebuffer || !qglFramebufferTexture2D || !qglCheckFramebufferStatus || !qglBlitFramebuffer
 		|| !qglDeleteFramebuffers || !GLC_OkForGpuPath ())
 	{
@@ -560,6 +572,13 @@ void FX_SoftCopy (void)
 		return;
 	fx_soft_frame = r_framecount;
 	fx_soft_valid = 0;
+	if (gl_ztrick->value)
+	{
+		if (!fx_soft_ztrick_said)
+			ri.Con_Printf (PRINT_ALL, "soft effects: drawn hard while gl_ztrick is set\n");
+		fx_soft_ztrick_said = 1;
+		return;
+	}
 	if (!fx_soft_state)
 		FX_SoftInit ();
 	if (fx_soft_state < 0)
@@ -579,7 +598,7 @@ void FX_SoftCopy (void)
 	{
 		GL_SelectTexture (GL_TEXTURE0_SGIS);
 		qglBindTexture (GL_TEXTURE_2D, fx_soft_tex);
-		qglTexImage2D (GL_TEXTURE_2D, 0, 0x81A6, w, h, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, NULL);	// GL_DEPTH_COMPONENT24
+		qglTexImage2D (GL_TEXTURE_2D, 0, FXGL_DEPTH24_STENCIL8, w, h, 0, FXGL_DEPTH_STENCIL, FXGL_UNSIGNED_INT_24_8, NULL);
 		qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 		qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 		qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, 0x812F);
@@ -691,7 +710,7 @@ static unsigned short	fx_quadidx[FX_MAXVERTS / 4 * 6];
 static float		fx_st[2];
 #define FX_STREAMBYTES	(4 << 20)
 static int			fx_vbo_head;		// next free byte of the vertex ring
-static glbuf_t		fx_vbo, fx_ibo;	// S2: stream vertex buffer, static quad index buffer (made on first use, forgotten at shutdown)
+static glbuf_t		fx_vbo, fx_ibo;	// S2: stream vertex buffer, static quad index buffer (made on first use, freed at shutdown)
 static float		fx_rgba[4] = { 1, 1, 1, 1 };
 static byte			fx_rgbab[4] = { 255, 255, 255, 255 };
 static int			fx_colorset;	// 0: the path has given no colour, 1: float, 2: bytes (the last one given)
@@ -778,11 +797,12 @@ static void FX_Apply (const fxstate_t *s, int all)
 			if (v >= 2)
 			{
 				float	zf = R_GetZFar ();
+				float	zn = (float)R_ZNEAR;
 				float	dr[3];
 
-				dr[0] = 2.0f * 4.0f * zf;
+				dr[0] = zn * zf;
 				dr[1] = zf;
-				dr[2] = zf - 4.0f;
+				dr[2] = zf - zn;
 				GLP_Set4fv (p, fx_prog_vp[v], fx_soft_vp);
 				GLP_Set1f (p, fx_prog_soft[v], s->soft);
 				GLP_Set3fv (p, fx_prog_depthrange[v], dr);
@@ -844,7 +864,7 @@ static void FX_ApplyColor (void)
 void FX_Flush (void)
 {
 	int			vs, vbo = 0;
-	const byte	*base;
+	const void	*xyz, *st, *rgba;
 
 	if (!fx_count)
 		return;
@@ -870,7 +890,9 @@ void FX_Flush (void)
 		GLB_CreateStream (&fx_vbo, GLC_ARRAY_BUFFER, FX_STREAMBYTES);
 		GLB_CreateStatic (&fx_ibo, GLC_ELEMENT_ARRAY_BUFFER, fx_quadidx, sizeof (fx_quadidx));
 	}
-	base = fx_verts;
+	xyz = fx_verts;
+	st = fx_verts + 12;
+	rgba = fx_verts + 20;
 	if (fx_vbo.id && fx_ibo.id)
 	{
 		// the upload: an unsynchronized mapped range of the ring (each draw's range is new since the last orphan, so the driver
@@ -893,7 +915,9 @@ void FX_Flush (void)
 			{
 				fx_vbo_head = off + bytes;
 				GLV_BindBuffer (GLC_ELEMENT_ARRAY_BUFFER, fx_ibo.id);
-				base = (const byte *)(size_t)off;
+				xyz = (const void *)(size_t)off;
+				st = (const void *)(size_t)(off + 12);
+				rgba = (const void *)(size_t)(off + 20);
 				vbo = 1;
 			}
 			else
@@ -907,12 +931,12 @@ void FX_Flush (void)
 	qglEnableClientState (GL_TEXTURE_COORD_ARRAY);
 	qglEnableClientState (GL_COLOR_ARRAY);
 	qglDisableClientState (GL_NORMAL_ARRAY);
-	qglVertexPointer (3, GL_FLOAT, vs, base);
-	qglTexCoordPointer (2, GL_FLOAT, vs, base + 12);
+	qglVertexPointer (3, GL_FLOAT, vs, xyz);
+	qglTexCoordPointer (2, GL_FLOAT, vs, st);
 	if (fx_fmt == FXV_B)
-		qglColorPointer (4, GL_UNSIGNED_BYTE, vs, base + 20);
+		qglColorPointer (4, GL_UNSIGNED_BYTE, vs, rgba);
 	else
-		qglColorPointer (4, GL_FLOAT, vs, base + 20);
+		qglColorPointer (4, GL_FLOAT, vs, rgba);
 	PROF_COUNT (PROFC_FX_DRAWS, 1);
 	if (!strcmp (fx_path, "sfx"))
 		PROF_COUNT (PROFC_BATCH_FLUSHES, 1);
@@ -1135,7 +1159,6 @@ static void FXD_Props (void)
 
 void FX_ResolveEffects (void)
 {
-	extern float	part_fire_ramps[3][10];
 	int				id;
 	char			name[32];
 
@@ -1152,10 +1175,10 @@ void FX_ResolveEffects (void)
 
 		if (id < 256 && spr_images[id] && spr_images[id] != r_notexture)
 			image = spr_images[id]->name;
-		else if (id >= FXE_PARTICLE && id <= FXE_PARTICLE52 || id == FXE_WEATHER)
+		else if ((id >= FXE_PARTICLE && id <= FXE_PARTICLE52) || id == FXE_WEATHER)
 			image = r_particletexture ? r_particletexture->name : NULL;
 		FX_PropsDefaults (p);
-		FX_PropsDerive (p, id, image, (gl_config.renderer & 0xf) != 0, id >= FXE_PARTICLE50 && id <= FXE_PARTICLE52 ? part_fire_ramps[id - FXE_PARTICLE50] : NULL);
+		FX_PropsDerive (p, id, image, id >= FXE_PARTICLE50 && id <= FXE_PARTICLE52 ? part_fire_ramps[id - FXE_PARTICLE50] : NULL);
 		fx_derived[id] = *p;
 		// layer 4: the image's own .props (sprites/fire.props beside fire.tga); layer 5: sprites/effects.props
 		if (id < 256 && spr_images[id] && spr_images[id]->props)
@@ -1359,8 +1382,7 @@ void FX_Shutdown (void)
 	fx_soft_w = fx_soft_h = 0;
 	fx_soft_frame = -1;
 	FXT_Shutdown ();
-	// the GL layer frees every registered buffer (GLB_FreeAll) when the context goes; the copies here are only forgotten
-	memset (&fx_vbo, 0, sizeof (fx_vbo));
-	memset (&fx_ibo, 0, sizeof (fx_ibo));
+	GLB_Free (&fx_vbo);
+	GLB_Free (&fx_ibo);
 	fx_vbo_head = 0;
 }

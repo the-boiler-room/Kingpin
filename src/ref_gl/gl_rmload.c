@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026 The kp-refgl contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -24,6 +24,8 @@ See the GNU General Public License for more details.
 #define R_LOG_AREA	LA_MODEL		// this file's prints are in this log area (R_Printf, gl_local.h)
 #include "gl_local.h"
 #include "gl_rmodel.h"
+#include <limits.h>
+#include <stdint.h>
 
 #define LD_MAX_GROUP	(1 << 20)			// vertices in one group: beyond this a draw loop would leave any mapped memory
 #define LD_MAX_VERTS	(1 << 24)			// vertices in the whole list
@@ -39,18 +41,20 @@ void RM_ArenaInit (rm_arena_t *a, int hunk)
 	a->hunk = hunk;
 }
 
-static void *RM_Alloc (rm_arena_t *a, size_t size)
+static _Noreturn void R_AllocFailed (const char *tag, size_t size);
+
+void *RM_Alloc (rm_arena_t *a, size_t size)
 {
 	void	*p;
 
 	if (size == 0)
 		return NULL;
+	if (size > INT_MAX)			// Hunk_Alloc takes an int
+		R_AllocFailed ("RM_Alloc", size);
 	a->total += (size + 31) & ~31;
 	if (a->hunk)
 		return Hunk_Alloc ((int)size);		// committed pages are zero
-	p = calloc (1, size);
-	if (!p)
-		ri.Sys_Error (ERR_FATAL, "RM_Alloc: out of memory (%u bytes)", (unsigned)size);
+	p = R_Calloc (1, size, "RM_Alloc");
 	if (a->nblocks == a->cap)
 	{
 		a->cap = a->cap ? a->cap * 2 : 16;
@@ -58,6 +62,14 @@ static void *RM_Alloc (rm_arena_t *a, size_t size)
 	}
 	a->blocks[a->nblocks++] = p;
 	return p;
+}
+
+// count * size from the arena; a product that does not fit in a size_t is refused instead of wrapping to a small block
+void *RM_AllocArray (rm_arena_t *a, size_t count, size_t size)
+{
+	if (size && count > SIZE_MAX / size)
+		R_AllocFailed ("RM_AllocArray", SIZE_MAX);
+	return RM_Alloc (a, count * size);
 }
 
 void RM_ArenaFree (rm_arena_t *a)
@@ -86,7 +98,7 @@ typedef struct
 	int		fan, object, first, count;	// one strip or fan: range in the temporary index list
 } ldcmd_t;
 
-static unsigned Ld_Read (const ldimage_t *im, __int64 off)
+static unsigned Ld_Read (const ldimage_t *im, int64_t off)
 {
 	unsigned	v;
 
@@ -96,7 +108,7 @@ static unsigned Ld_Read (const ldimage_t *im, __int64 off)
 	return v;
 }
 
-static int Ld_Short (const ldimage_t *im, __int64 off)
+static int Ld_Short (const ldimage_t *im, int64_t off)
 {
 	short	v;
 
@@ -107,9 +119,9 @@ static int Ld_Short (const ldimage_t *im, __int64 off)
 }
 
 // memcpy (hunk + ofs, file + ofs, count) as the retail loaders do it, clipped to the image, zero past the end of the file
-static void Ld_Copy (ldimage_t *im, const unsigned char *file, int len, __int64 ofs, __int64 count)
+static void Ld_Copy (ldimage_t *im, const unsigned char *file, int len, int64_t ofs, int64_t count)
 {
-	__int64	j, hi;
+	int64_t	j, hi;
 
 	if (count <= 0)
 		return;
@@ -145,10 +157,10 @@ static rmodel_t *Ld_Fail (rm_error_t *err, const char *name, char *digest, int a
 typedef struct
 {
 	int			fan, object, count;
-	__int64		pos;					// image offset of the first vertex
+	int64_t		pos;					// image offset of the first vertex
 } ldgroup_t;
 
-static unsigned Ld_ReadRep (const ldimage_t *im, __int64 off, rm_report_t *rep)
+static unsigned Ld_ReadRep (const ldimage_t *im, int64_t off, rm_report_t *rep)
 {
 	if (off < 0 || off + 4 > im->size)
 		rep->past_image = 1;
@@ -163,8 +175,8 @@ static unsigned Ld_ReadRep (const ldimage_t *im, __int64 off, rm_report_t *rep)
 static int Ld_WalkGroups (const ldimage_t *im, int mdx, int ofs_glcmds, int num_glcmds, int num_xyz, rm_report_t *rep,
 	ldgroup_t **out, int *total_verts, int *total_tris)
 {
-	__int64		pos = ofs_glcmds;
-	__int64		declared_end = (__int64)ofs_glcmds + 4 * (__int64)num_glcmds;
+	int64_t		pos = ofs_glcmds;
+	int64_t		declared_end = (int64_t)ofs_glcmds + 4 * (int64_t)num_glcmds;
 	ldgroup_t	*g = NULL;
 	int			ng = 0, cap = 0, count, obj, fan, k;
 	unsigned	n;
@@ -182,7 +194,7 @@ static int Ld_WalkGroups (const ldimage_t *im, int mdx, int ofs_glcmds, int num_
 			break;
 		}
 		fan = count < 0;
-		n = fan ? (unsigned)(-(__int64)count) : (unsigned)count;
+		n = fan ? (unsigned)(-(int64_t)count) : (unsigned)count;
 		obj = 0;
 		if (mdx)
 		{
@@ -266,7 +278,12 @@ static int RM_PlayerLimbModelKind (const char *name)
 rmodel_t *RM_Load (rm_arena_t *arena, const char *name, const byte *file, int len, int verbose, rm_error_t *err)
 {
 	ldimage_t	im;
-	int			ident, nhdr, hdr[32], mdx, i, j;
+	int			ident, hdrsize, version, skinheight, mdx, i, j;
+	union
+	{
+		dmdl_t	md2;
+		dmdx_t	mdx;
+	}			hdr;
 	int			ofs_glcmds, num_glcmds, num_xyz, num_frames, framesize, num_skins, ofs_skins, ofs_tris, ofs_frames, ofs_end;
 	int			num_st = 0, num_tris, ofs_st = 0;
 	int			num_sfxdefines = 0, num_sfxentries = 0, num_subobjects = 0;
@@ -289,64 +306,72 @@ rmodel_t *RM_Load (rm_arena_t *arena, const char *name, const byte *file, int le
 	if (ident == IDALIASHEADER)
 	{
 		mdx = 0;
-		nhdr = 17;
+		hdrsize = (int)sizeof(dmdl_t);
 	}
-	else if (ident == (('X'<<24)+('P'<<16)+('D'<<8)+'I'))
+	else if (ident == IDMDXHEADER)
 	{
 		mdx = 1;
-		nhdr = 23;
+		hdrsize = (int)sizeof(dmdx_t);
 	}
 	else
 		return Ld_Fail (err, name, "NOT MD2/MDX: ident 0x%08x", ident, "Mod_NumForName: unknown fileid for %s");
-	if (len < nhdr * 4)
+	if (len < hdrsize)
 		return Ld_Fail (err, name, "REJECTED: file shorter than the header", 0, "model %s: file shorter than the header");
-	memcpy (hdr, file, nhdr * 4);
+	memcpy (&hdr, file, hdrsize);
 
-	if (hdr[1] != (mdx ? 4 : ALIAS_VERSION))
-	{
-		Com_sprintf (err->digest_msg, sizeof(err->digest_msg), "REJECTED: version %i", hdr[1]);
-		Com_sprintf (err->drop_msg, sizeof(err->drop_msg), "%s has wrong version number (%i should be %i)", name, hdr[1], mdx ? 4 : ALIAS_VERSION);
-		return NULL;
-	}
-	framesize = hdr[4];
-	num_skins = hdr[5];
-	num_xyz = hdr[6];
 	if (mdx)
 	{
-		num_tris = hdr[7];
-		num_glcmds = hdr[8];
-		num_frames = hdr[9];
-		num_sfxdefines = hdr[10];
-		num_sfxentries = hdr[11];
-		num_subobjects = hdr[12];
-		ofs_skins = hdr[13];
-		ofs_tris = hdr[14];
-		ofs_frames = hdr[15];
-		ofs_glcmds = hdr[16];
-		ofs_vertexinfo = hdr[17];
-		ofs_sfxdefines = hdr[18];
-		ofs_sfxentries = hdr[19];
-		ofs_bboxframes = hdr[20];
-		ofs_end = hdr[22];
+		version = hdr.mdx.version;
+		skinheight = hdr.mdx.skinheight;
+		framesize = hdr.mdx.framesize;
+		num_skins = hdr.mdx.num_skins;
+		num_xyz = hdr.mdx.num_xyz;
+		num_tris = hdr.mdx.num_tris;
+		num_glcmds = hdr.mdx.num_glcmds;
+		num_frames = hdr.mdx.num_frames;
+		num_sfxdefines = hdr.mdx.num_sfxdefines;
+		num_sfxentries = hdr.mdx.num_sfxentries;
+		num_subobjects = hdr.mdx.num_subobjects;
+		ofs_skins = hdr.mdx.ofs_skins;
+		ofs_tris = hdr.mdx.ofs_tris;
+		ofs_frames = hdr.mdx.ofs_frames;
+		ofs_glcmds = hdr.mdx.ofs_glcmds;
+		ofs_vertexinfo = hdr.mdx.ofs_vertexinfo;
+		ofs_sfxdefines = hdr.mdx.ofs_sfxdefines;
+		ofs_sfxentries = hdr.mdx.ofs_sfxentries;
+		ofs_bboxframes = hdr.mdx.ofs_bboxframes;
+		ofs_end = hdr.mdx.ofs_end;
 	}
 	else
 	{
-		num_st = hdr[7];
-		num_tris = hdr[8];
-		num_glcmds = hdr[9];
-		num_frames = hdr[10];
-		ofs_skins = hdr[11];
-		ofs_st = hdr[12];
-		ofs_tris = hdr[13];
-		ofs_frames = hdr[14];
-		ofs_glcmds = hdr[15];
-		ofs_end = hdr[16];
+		version = hdr.md2.version;
+		skinheight = hdr.md2.skinheight;
+		framesize = hdr.md2.framesize;
+		num_skins = hdr.md2.num_skins;
+		num_xyz = hdr.md2.num_xyz;
+		num_st = hdr.md2.num_st;
+		num_tris = hdr.md2.num_tris;
+		num_glcmds = hdr.md2.num_glcmds;
+		num_frames = hdr.md2.num_frames;
+		ofs_skins = hdr.md2.ofs_skins;
+		ofs_st = hdr.md2.ofs_st;
+		ofs_tris = hdr.md2.ofs_tris;
+		ofs_frames = hdr.md2.ofs_frames;
+		ofs_glcmds = hdr.md2.ofs_glcmds;
+		ofs_end = hdr.md2.ofs_end;
 	}
 
-	// Hunk_Begin (0x200000): a bigger Hunk_Alloc is a Sys_Error in retail
-	if (ofs_end <= 0 || ofs_end > 0x200000)
-		return Ld_Fail (err, name, "REJECTED: ofs_end %i (retail's hunk block is 0x200000)", ofs_end, "Hunk_Alloc overflow (model %s, ofs_end %i)");
-	if (hdr[3] > MAX_LBM_HEIGHT)
+	if (version != (mdx ? MDX_VERSION : ALIAS_VERSION))
+	{
+		Com_sprintf (err->digest_msg, sizeof(err->digest_msg), "REJECTED: version %i", version);
+		Com_sprintf (err->drop_msg, sizeof(err->drop_msg), "%s has wrong version number (%i should be %i)", name, version, mdx ? MDX_VERSION : ALIAS_VERSION);
+		return NULL;
+	}
+
+	// the image is at most 2 MB (retail's hunk block), or at most the file when the file is bigger
+	if (ofs_end <= 0 || (ofs_end > 0x200000 && ofs_end > len))
+		return Ld_Fail (err, name, "REJECTED: ofs_end %i (over 2 MB and past the end of the file)", ofs_end, "Hunk_Alloc overflow (model %s, ofs_end %i)");
+	if (skinheight > MAX_LBM_HEIGHT)
 	{
 		Com_sprintf (err->digest_msg, sizeof(err->digest_msg), "REJECTED: skin taller than %d", MAX_LBM_HEIGHT);
 		Com_sprintf (err->drop_msg, sizeof(err->drop_msg), "model %s has a skin taller than %d", name, MAX_LBM_HEIGHT);
@@ -377,6 +402,17 @@ rmodel_t *RM_Load (rm_arena_t *arena, const char *name, const byte *file, int le
 		|| (num_subobjects > 0 && ofs_bboxframes < 0) || (num_tris > 0 && ofs_tris < 0))
 		return Ld_Fail (err, name, "REJECTED: negative offset %i", 0, "model %s has a negative offset");
 
+	// the effect and bounding box tables must fit in the model image (their sizes are computed in 64 bits: no wrap)
+	if (mdx)
+	{
+		if ((int64_t)num_sfxdefines * (int64_t)sizeof(sfxdef_t) > ofs_end)
+			return Ld_Fail (err, name, "REJECTED: %i effect definitions", num_sfxdefines, "model %s has a bad effect definition count (%i)");
+		if ((int64_t)num_sfxentries * (int64_t)sizeof(sfxentry_t) > ofs_end)
+			return Ld_Fail (err, name, "REJECTED: %i effect entries", num_sfxentries, "model %s has a bad effect entry count (%i)");
+		if ((int64_t)num_subobjects * num_frames * (int64_t)sizeof(dmdxbbox_t) > ofs_end)
+			return Ld_Fail (err, name, "REJECTED: bbox table too large (%i objects)", num_subobjects, "model %s: bbox table too large (%i objects)");
+	}
+
 	// the image: zero bytes, then the sections in the loader's order
 	memset (&rep, 0, sizeof(rep));
 	im.size = ofs_end;
@@ -384,13 +420,13 @@ rmodel_t *RM_Load (rm_arena_t *arena, const char *name, const byte *file, int le
 	im.img = (unsigned char *)calloc (1, ofs_end);
 	if (!im.img)
 		return Ld_Fail (err, name, "REJECTED: out of memory", 0, "model %s: out of memory");
-	Ld_Copy (&im, file, len, 0, nhdr * 4);
+	Ld_Copy (&im, file, len, 0, hdrsize);
 	if (!mdx)
-		Ld_Copy (&im, file, len, ofs_st, (__int64)num_st * 4);
-	Ld_Copy (&im, file, len, ofs_tris, (__int64)num_tris * 12);
+		Ld_Copy (&im, file, len, ofs_st, (int64_t)num_st * 4);
+	Ld_Copy (&im, file, len, ofs_tris, (int64_t)num_tris * 12);
 	for (i = 0; i < num_frames; i++)
 	{
-		__int64	fofs = (__int64)ofs_frames + (__int64)i * framesize;
+		int64_t	fofs = (int64_t)ofs_frames + (int64_t)i * framesize;
 
 		if (fofs >= im.size)
 		{
@@ -398,15 +434,15 @@ rmodel_t *RM_Load (rm_arena_t *arena, const char *name, const byte *file, int le
 			break;
 		}
 		Ld_Copy (&im, file, len, fofs, 40);
-		Ld_Copy (&im, file, len, fofs + 40, (__int64)num_xyz * 4);
+		Ld_Copy (&im, file, len, fofs + 40, (int64_t)num_xyz * 4);
 	}
-	Ld_Copy (&im, file, len, ofs_glcmds, (__int64)num_glcmds * 4);
+	Ld_Copy (&im, file, len, ofs_glcmds, (int64_t)num_glcmds * 4);
 	if (mdx)
 	{
-		Ld_Copy (&im, file, len, ofs_vertexinfo, (__int64)num_xyz * 4);
-		Ld_Copy (&im, file, len, ofs_sfxdefines, (__int64)num_sfxdefines * 0x44);
-		Ld_Copy (&im, file, len, ofs_sfxentries, (__int64)num_sfxentries * 0x8c);
-		Ld_Copy (&im, file, len, ofs_bboxframes, (__int64)(int)((unsigned)num_subobjects * (unsigned)num_frames * 0x18));
+		Ld_Copy (&im, file, len, ofs_vertexinfo, (int64_t)num_xyz * 4);
+		Ld_Copy (&im, file, len, ofs_sfxdefines, (int64_t)num_sfxdefines * (int64_t)sizeof(sfxdef_t));
+		Ld_Copy (&im, file, len, ofs_sfxentries, (int64_t)num_sfxentries * (int64_t)sizeof(sfxentry_t));
+		Ld_Copy (&im, file, len, ofs_bboxframes, (int64_t)num_subobjects * num_frames * (int64_t)sizeof(dmdxbbox_t));
 	}
 	// the skin paths: not copied for the player/actor body parts (their skins come from R_AddModelSkin)
 	if (!mdx || (!strstr (name, "actors") && !strstr (name, "players"))
@@ -414,27 +450,22 @@ rmodel_t *RM_Load (rm_arena_t *arena, const char *name, const byte *file, int le
 			&& !strstr (name, "body.mdx") && !strstr (name, "bald_head.mdx")
 			&& !strstr (name, "ski_head.mdx") && !strstr (name, "weld_head.mdx")))
 	{
-		Ld_Copy (&im, file, len, ofs_skins, (__int64)num_skins * MAX_SKINNAME);
+		Ld_Copy (&im, file, len, ofs_skins, (int64_t)num_skins * MAX_SKINNAME);
 		copied_skins = 1;
 	}
 
 	// a frame must lie inside the image (retail would draw from memory it did not fill)
 	for (i = 0; i < num_frames; i++)
 	{
-		__int64	fofs = (__int64)ofs_frames + (__int64)i * framesize;
+		int64_t	fofs = (int64_t)ofs_frames + (int64_t)i * framesize;
 
-		if (fofs + 40 + (__int64)num_xyz * 4 > im.size)
+		if (fofs + 40 + (int64_t)num_xyz * 4 > im.size)
 		{
 			free (im.img);
 			Com_sprintf (err->digest_msg, sizeof(err->digest_msg), "REJECTED: frame %i lies outside the model", i);
 			Com_sprintf (err->drop_msg, sizeof(err->drop_msg), "model %s: frame %i lies outside the model", name, i);
 			return NULL;
 		}
-	}
-	if (mdx && (__int64)num_subobjects * num_frames * 6 > (16 << 20))
-	{
-		free (im.img);
-		return Ld_Fail (err, name, "REJECTED: bbox table too large (%i objects)", num_subobjects, "model %s: bbox table too large (%i objects)");
 	}
 
 	rm = (rmodel_t *)RM_Alloc (arena, sizeof(rmodel_t));
@@ -456,18 +487,18 @@ rmodel_t *RM_Load (rm_arena_t *arena, const char *name, const byte *file, int le
 	if (copied_skins && num_skins > 0)
 	{
 		rm->num_skinnames = num_skins;
-		rm->skinnames = (char (*)[MAX_SKINNAME])RM_Alloc (arena, (size_t)num_skins * MAX_SKINNAME);
+		rm->skinnames = (char (*)[MAX_SKINNAME])RM_AllocArray (arena, num_skins, MAX_SKINNAME);
 		for (i = 0; i < num_skins; i++)
 			for (j = 0; j < MAX_SKINNAME; j++)
-				rm->skinnames[i][j] = ((__int64)ofs_skins + (__int64)i * MAX_SKINNAME + j < im.size && (__int64)ofs_skins + (__int64)i * MAX_SKINNAME + j >= 0) ? im.img[ofs_skins + i * MAX_SKINNAME + j] : 0;
+				rm->skinnames[i][j] = ((int64_t)ofs_skins + (int64_t)i * MAX_SKINNAME + j < im.size && (int64_t)ofs_skins + (int64_t)i * MAX_SKINNAME + j >= 0) ? im.img[ofs_skins + i * MAX_SKINNAME + j] : 0;
 	}
 
 	// frames
-	rm->frames = (rm_frame_t *)RM_Alloc (arena, num_frames * sizeof(rm_frame_t));
-	rm->vframes = (dtrivertx_t *)RM_Alloc (arena, (size_t)num_frames * num_xyz * sizeof(dtrivertx_t));
+	rm->frames = (rm_frame_t *)RM_AllocArray (arena, num_frames, sizeof(rm_frame_t));
+	rm->vframes = (dtrivertx_t *)RM_AllocArray (arena, (size_t)num_frames * num_xyz, sizeof(dtrivertx_t));
 	for (i = 0; i < num_frames; i++)
 	{
-		const unsigned char	*f = im.img + (__int64)ofs_frames + (__int64)i * framesize;
+		const unsigned char	*f = im.img + (int64_t)ofs_frames + (int64_t)i * framesize;
 		rm_frame_t			*fr = &rm->frames[i];
 
 		memcpy (fr->scale, f, 12);
@@ -485,7 +516,7 @@ rmodel_t *RM_Load (rm_arena_t *arena, const char *name, const byte *file, int le
 	// sub-unit positions (gl_rmhd.c): the fractions of an HD file, or the de-wobble of a standard one
 	if (framesize == 40 + 7 * num_xyz)
 	{
-		rm->fpos = (float *)RM_Alloc (arena, (size_t)num_frames * num_xyz * 3 * sizeof(float));
+		rm->fpos = (float *)RM_AllocArray (arena, (size_t)num_frames * num_xyz * 3, sizeof(float));
 		RM_HdFrames (file, len, ofs_frames, framesize, num_frames, num_xyz, rm->vframes, rm->fpos);
 	}
 	else if (framesize == 40 + 4 * num_xyz && RM_DewobbleWanted (num_frames))
@@ -505,32 +536,31 @@ rmodel_t *RM_Load (rm_arena_t *arena, const char *name, const byte *file, int le
 			rm->dewobbled = 1;
 		}
 	}
-
 	// MDX per-vertex mask, per-object boxes, sfx definitions
 	if (mdx)
 	{
-		rm->vertinfo = (unsigned *)RM_Alloc (arena, num_xyz * sizeof(unsigned));
+		rm->vertinfo = (unsigned *)RM_AllocArray (arena, num_xyz, sizeof(unsigned));
 		for (i = 0; i < num_xyz; i++)
-			rm->vertinfo[i] = Ld_Read (&im, (__int64)ofs_vertexinfo + 4 * (__int64)i);
+			rm->vertinfo[i] = Ld_Read (&im, (int64_t)ofs_vertexinfo + 4 * (int64_t)i);
 		if (num_subobjects > 0)
 		{
-			int		nb = num_subobjects * num_frames * 6;
+			int		nb = num_subobjects * num_frames;
 
-			rm->object_bounds = (float *)RM_Alloc (arena, nb * sizeof(float));
-			for (i = 0; i < nb; i++)
+			rm->object_bounds = (dmdxbbox_t *)RM_AllocArray (arena, nb, sizeof(dmdxbbox_t));
+			for (i = 0; i < nb * (int)(sizeof(dmdxbbox_t) / 4); i++)
 			{
-				unsigned	w = Ld_Read (&im, (__int64)ofs_bboxframes + 4 * (__int64)i);
+				unsigned	w = Ld_Read (&im, (int64_t)ofs_bboxframes + 4 * (int64_t)i);
 
-				memcpy (&rm->object_bounds[i], &w, 4);
+				memcpy ((unsigned *)rm->object_bounds + i, &w, 4);
 			}
 		}
 		if (num_sfxdefines > 0)
 		{
 			rm->num_emitterdefs = num_sfxdefines;
-			rm->emitterdefs = (sfxdef_t *)RM_Alloc (arena, num_sfxdefines * sizeof(sfxdef_t));
-			for (i = 0; i < num_sfxdefines * 17; i++)
+			rm->emitterdefs = (sfxdef_t *)RM_AllocArray (arena, num_sfxdefines, sizeof(sfxdef_t));
+			for (i = 0; i < num_sfxdefines * (int)(sizeof(sfxdef_t) / 4); i++)
 			{
-				unsigned	w = Ld_Read (&im, (__int64)ofs_sfxdefines + 4 * (__int64)i);
+				unsigned	w = Ld_Read (&im, (int64_t)ofs_sfxdefines + 4 * (int64_t)i);
 
 				memcpy ((unsigned *)rm->emitterdefs + i, &w, 4);
 			}
@@ -547,7 +577,7 @@ rmodel_t *RM_Load (rm_arena_t *arena, const char *name, const byte *file, int le
 
 	// pass 2: weld render vertices, record the cmds and expand them to triangles
 	{
-		int		tv = 0, nhashed;
+		int		tv = 0;
 
 		for (i = 0; i < ng; i++)
 			tv += groups[i].count;
@@ -568,21 +598,18 @@ rmodel_t *RM_Load (rm_arena_t *arena, const char *name, const byte *file, int le
 					tri_cap += (groups[i].count - 2) * 3;
 			indexes = (unsigned int *)R_Malloc ((tri_cap + 1) * sizeof(unsigned int), "RM_Load");
 		}
-		nhashed = 0;
 
 		for (i = 0; i < ng; i++)
 		{
 			const ldgroup_t	*g = &groups[i];
 			int				first = ncmd ? cmds[ncmd - 1].first + cmds[ncmd - 1].count : 0;
 			int				k, bad = 0;
-			int				save_nverts = nverts;
 			int				max_rverts = rm_ext_limits ? RM_MAX_RENDERVERTS_EXT : RM_MAX_RENDERVERTS;
 			unsigned int	*gidx = cmdidx + first;
 
-			(void)nhashed;
 			for (k = 0; k < g->count; k++)
 			{
-				__int64		p = g->pos + 12 * (__int64)k;
+				int64_t		p = g->pos + 12 * (int64_t)k;
 				unsigned	sb = Ld_Read (&im, p), tb = Ld_Read (&im, p + 4);
 				int			idx = (int)Ld_Read (&im, p + 8);
 				unsigned	h;
@@ -637,7 +664,6 @@ rmodel_t *RM_Load (rm_arena_t *arena, const char *name, const byte *file, int le
 				// a group with a vertex index outside the model is dropped whole; vertices it welded stay
 				// unused and harmless
 				rep.dropped_groups++;
-				(void)save_nverts;
 				if (verbose)
 					R_Printf (PRINT_DEVELOPER, "%s: glcmd group %i dropped (vertex index outside 0..%i)\n", name, i, num_xyz - 1);
 				continue;
@@ -690,17 +716,17 @@ rmodel_t *RM_Load (rm_arena_t *arena, const char *name, const byte *file, int le
 	rm->num_meshes = nmesh;
 	if (nverts)
 	{
-		rm->verts = (rm_vert_t *)RM_Alloc (arena, nverts * sizeof(rm_vert_t));
+		rm->verts = (rm_vert_t *)RM_AllocArray (arena, nverts, sizeof(rm_vert_t));
 		memcpy (rm->verts, tverts, nverts * sizeof(rm_vert_t));
 	}
 	if (nidx)
 	{
-		rm->indexes = (unsigned int *)RM_Alloc (arena, nidx * sizeof(unsigned int));
+		rm->indexes = (unsigned int *)RM_AllocArray (arena, nidx, sizeof(unsigned int));
 		memcpy (rm->indexes, indexes, nidx * sizeof(unsigned int));
 	}
 	if (nmesh)
 	{
-		rm->meshes = (rm_mesh_t *)RM_Alloc (arena, nmesh * sizeof(rm_mesh_t));
+		rm->meshes = (rm_mesh_t *)RM_AllocArray (arena, nmesh, sizeof(rm_mesh_t));
 		memcpy (rm->meshes, meshes, nmesh * sizeof(rm_mesh_t));
 	}
 	rm->dismember_block_mask = 0;
@@ -752,10 +778,10 @@ rmodel_t *RM_Load (rm_arena_t *arena, const char *name, const byte *file, int le
 	// sfx entries
 	if (mdx && num_sfxentries > 0)
 	{
-		rm->emitters = (rm_emitter_t *)RM_Alloc (arena, num_sfxentries * sizeof(rm_emitter_t));
+		rm->emitters = (rm_emitter_t *)RM_AllocArray (arena, num_sfxentries, sizeof(rm_emitter_t));
 		for (i = 0; i < num_sfxentries; i++)
 		{
-			__int64			eo = (__int64)ofs_sfxentries + (__int64)i * 0x8c;
+			int64_t			eo = (int64_t)ofs_sfxentries + (int64_t)i * (int64_t)sizeof(sfxentry_t);
 			int				vertex = (int)Ld_Read (&im, eo), define = (int)Ld_Read (&im, eo + 4), kind = (int)Ld_Read (&im, eo + 8);
 			rm_emitter_t	*em = &rm->emitters[rm->num_emitters];
 			int				ok = 1;
@@ -779,7 +805,7 @@ rmodel_t *RM_Load (rm_arena_t *arena, const char *name, const byte *file, int le
 			}
 			else
 			{
-				__int64	to = (__int64)ofs_tris + (__int64)vertex * 12;
+				int64_t	to = (int64_t)ofs_tris + (int64_t)vertex * 12;
 				int		c[3];
 
 				if (vertex < 0 || vertex >= num_tris)
@@ -830,7 +856,7 @@ R_Malloc / R_Calloc / R_Realloc
 Allocation that is checked once: the renderer has no way to go on without the block, so a failure is fatal and says what was asked for.
 ==================
 */
-static __declspec(noreturn) void R_AllocFailed (const char *tag, size_t size)
+static _Noreturn void R_AllocFailed (const char *tag, size_t size)
 {
 	ri.Sys_Error (ERR_FATAL, "%s: out of memory (%u bytes)", tag, (unsigned)size);
 	abort ();		// an ri.Sys_Error that returns must not return into the caller

@@ -63,8 +63,6 @@ CL_DrawInventory
 */
 #define	DISPLAY_ITEMS	40
 
-void CL_DrawInventoryPlayerModel (void);	/* player-model preview, called last by CL_DrawInventory */
-
 void CL_DrawInventory (void)
 {
 	int		i, j;

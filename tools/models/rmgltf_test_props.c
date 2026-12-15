@@ -156,24 +156,21 @@ static int FxPropsTest (int nfuzz)
 
 	// ---- the derived defaults: the 1999 rules
 	FX_PropsDefaults (&p);
-	FX_PropsDerive (&p, 9, "sprites/fire.tga", 0, NULL);
+	FX_PropsDerive (&p, 9, "sprites/fire.tga", NULL);
 	PT_CHECK (p.blend == FXB_AUTO && p.blend_auto == FXB_ADD && p.frames[0] == 1 && !strcmp (p.texture, "sprites/fire.tga"), "type 9: auto blend is additive, one frame, its image");
 	FX_PropsDefaults (&p);
-	FX_PropsDerive (&p, 8, "sprites/smoke_sm.tga", 0, NULL);
+	FX_PropsDerive (&p, 8, "sprites/smoke_sm.tga", NULL);
 	PT_CHECK (p.blend_auto == FXB_ALPHA, "type 8: alpha blend on this renderer");
 	FX_PropsDefaults (&p);
-	FX_PropsDerive (&p, 8, "sprites/smoke_sm.tga", 1, NULL);
-	PT_CHECK (p.blend_auto == FXB_ADD, "type 8: additive on the renderers the 1999 code names");
-	FX_PropsDefaults (&p);
-	FX_PropsDerive (&p, 0x6e, "sprites/explode/explode1.tga", 0, NULL);
+	FX_PropsDerive (&p, 0x6e, "sprites/explode/explode1.tga", NULL);
 	PT_CHECK (p.blend_auto == FXB_ADD && p.frames[0] == 4 && p.frames[1] == 4, "type 0x6e: additive, 4 x 4 sheet");
 	FX_PropsDefaults (&p);
-	FX_PropsDerive (&p, FXE_PARTICLE51, NULL, 0, ramp51);
+	FX_PropsDerive (&p, FXE_PARTICLE51, NULL, ramp51);
 	PT_CHECK (!memcmp (p.ramp, ramp51, sizeof (ramp51)) && p.blend_auto == FXB_AUTO, "particle 51: the 1999 ramp, blend inherited");
 	for (id = 0; id < FXE_COUNT; id++)
 	{
 		FX_PropsDefaults (&p);
-		FX_PropsDerive (&p, id, id < 256 ? "sprites/x.tga" : NULL, 0, id == FXE_PARTICLE51 ? ramp51 : NULL);
+		FX_PropsDerive (&p, id, id < 256 ? "sprites/x.tga" : NULL, id == FXE_PARTICLE51 ? ramp51 : NULL);
 		d = p;
 		FX_PropsDiffers (&p, &d);
 		if (p.differs)
@@ -185,7 +182,7 @@ static int FxPropsTest (int nfuzz)
 	e = PT_Parse ("blend = auto\ncolor = 255,255,255\nintensity = 1\nalpha = auto\nsize = 1\nsize = 1, 1\nlifetime = 1\nfade near = auto\nfade far = off\n"
 		"fog = auto\nsoft = 0\nframes = 1, 1\nflip = auto\nwidth = 1\nalpha = blend 1\ntexture = sprites/fire.tga\n", RMP_FILE_EFFECTS, &set);
 	FX_PropsDefaults (&p);
-	FX_PropsDerive (&p, 9, "sprites/fire.tga", 0, NULL);
+	FX_PropsDerive (&p, 9, "sprites/fire.tga", NULL);
 	d = p;
 	FX_PropsApply (&p, 9, &set, 5, PT_Report, "t.props");
 	FX_PropsDiffers (&p, &d);
@@ -208,7 +205,7 @@ static int FxPropsTest (int nfuzz)
 	PT_Parse ("color = 255, 180, 120\nsize = 2\nmetallic = 1\n", RMP_FILE_TEXTURE, &img);
 	PT_Parse ("effect 9:\nsize = 3\n", RMP_FILE_EFFECTS, &set);
 	FX_PropsDefaults (&p);
-	FX_PropsDerive (&p, 9, "sprites/fire.tga", 0, NULL);
+	FX_PropsDerive (&p, 9, "sprites/fire.tga", NULL);
 	d = p;
 	FX_PropsApply (&p, 9, &img, 4, NULL, "fire.props");
 	FX_PropsApply (&p, 9, &set, 5, NULL, "effects.props");
@@ -269,7 +266,7 @@ static int FxPropsTest (int nfuzz)
 			for (id = 0; id < FXE_COUNT; id += 37)
 			{
 				FX_PropsDefaults (&p);
-				FX_PropsDerive (&p, id, "sprites/x.tga", 0, ramp51);
+				FX_PropsDerive (&p, id, "sprites/x.tga", ramp51);
 				d = p;
 				FX_PropsApply (&p, id, &set, 5, NULL, "fuzz");
 				FX_PropsDiffers (&p, &d);

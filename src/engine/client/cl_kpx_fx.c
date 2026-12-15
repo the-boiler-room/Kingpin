@@ -4498,7 +4498,7 @@ int CL_KPX_DrawScoreText (int x, int y, const char *s, const float *color,
 			}
 		}
 
-		re.DrawCharScoreboard (cx, y, raw, (int)color, scale, alpha);
+		re.DrawCharScoreboard (cx, y, raw, color, scale, alpha);
 		cx += pitch;
 	}
 	return cx - x;

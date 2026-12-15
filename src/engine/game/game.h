@@ -114,6 +114,20 @@ struct edict_s
 	// this point in the structure
 };
 
+// the heads of gclient_t and edict_t that the engine reads in the game library's structures (Kingpin 1.21's layout on
+// 32-bit builds)
+ASSERT_SIZE_32_64 (gclient_t, 772, 848);
+ASSERT_OFFSET_32_64 (gclient_t, ping, 768, 840);
+ASSERT_SIZE_32_64 (edict_t, 1028, 1128);
+ASSERT_OFFSET_32_64 (edict_t, client, 848, 928);
+ASSERT_OFFSET_32_64 (edict_t, inuse, 852, 936);
+ASSERT_OFFSET_32_64 (edict_t, area, 860, 944);
+ASSERT_OFFSET_32_64 (edict_t, num_clusters, 868, 960);
+ASSERT_OFFSET_32_64 (edict_t, svflags, 948, 1040);
+ASSERT_OFFSET_32_64 (edict_t, solid, 1012, 1104);
+ASSERT_OFFSET_32_64 (edict_t, owner, 1020, 1112);
+ASSERT_OFFSET_32_64 (edict_t, voice_pitch, 1024, 1120);
+
 #endif		// GAME_INCLUDE
 
 //===============================================================
@@ -121,7 +135,7 @@ struct edict_s
 //
 // functions provided by the main engine
 //
-typedef struct
+typedef struct game_import_s
 {
 	// special messages
 	void	(*bprintf) (int printlevel, char *fmt, ...);
@@ -210,7 +224,7 @@ typedef struct
 //
 // functions exported by the game subsystem
 //
-typedef struct
+typedef struct game_export_s
 {
 	int			apiversion;
 
@@ -270,7 +284,6 @@ typedef struct
 } game_export_t;
 
 game_export_t *GetGameApi (game_import_t *import);
-
 /*
  * KPX Layer B (GetGameAPIEx v4): Dual-ABI extension.
  * Preserves all v3 structs (pmove_state_t, player_state_t, entity_state_t, edict_t, game_import_t, game_export_t)
@@ -335,3 +348,30 @@ typedef struct
 } game_export_ex_t;
 
 game_export_ex_t *GetGameAPIEx (game_import_ex_t *import);
+
+// the layouts the engine and the game library share (Kingpin 1.21's on 32-bit builds)
+_Static_assert (sizeof (game_import_t) == 49 * sizeof (void *), "game_import_t size");
+ASSERT_SIZE_32_64 (game_export_t, 92, 176);
+ASSERT_OFFSET_32_64 (game_export_t, edicts, 76, 152);
+ASSERT_OFFSET_32_64 (game_export_t, edict_size, 80, 160);
+ASSERT_OFFSET_32_64 (game_export_t, num_edicts, 84, 164);
+ASSERT_OFFSET_32_64 (game_export_t, max_edicts, 88, 168);
+ASSERT_SIZE_32_64 (pmove_t, 248, 392);
+ASSERT_OFFSET_32_64 (pmove_t, touchents, 52, 56);
+ASSERT_OFFSET_32_64 (pmove_t, viewangles, 180, 312);
+ASSERT_OFFSET_32_64 (pmove_t, groundentity, 220, 352);
+ASSERT_OFFSET_32_64 (pmove_t, trace, 232, 368);
+ASSERT_OFFSET_32_64 (pmove_t, pointcontents, 236, 376);
+ASSERT_SIZE_32_64 (trace_t, 68, 80);
+ASSERT_OFFSET_32_64 (trace_t, surface, 56, 56);
+ASSERT_OFFSET_32_64 (trace_t, contents, 60, 64);
+ASSERT_OFFSET_32_64 (trace_t, ent, 64, 72);
+ASSERT_OFFSET_32_64 (cvar_t, string, 4, 8);
+ASSERT_OFFSET_32_64 (cvar_t, flags, 12, 24);
+ASSERT_OFFSET_32_64 (cvar_t, modified, 16, 28);
+ASSERT_OFFSET_32_64 (cvar_t, value, 20, 32);
+ASSERT_OFFSET_32_64 (cvar_t, next, 24, 40);
+ASSERT_SIZE_32_64 (model_part_t, 72, 80);
+ASSERT_OFFSET_32_64 (model_part_t, objectbounds_filename, 48, 48);
+ASSERT_OFFSET_32_64 (model_part_t, baseskin, 52, 56);
+ASSERT_SIZE_32_64 (model_lighting_t, 140, 140);

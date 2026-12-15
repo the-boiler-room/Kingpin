@@ -1424,7 +1424,7 @@ static void RC_SyncLightmaps (void)
 					s->dlightframe = saved_dl;
 					GL_SelectTexture (GL_TEXTURE1_SGIS);
 					qglBindTexture (GL_TEXTURE_2D_ARRAY, rc_lm_array);
-					qglTexSubImage3D (GL_TEXTURE_2D_ARRAY, 0, s->light_s, s->light_t, s->lightmaptexturenum, w, h, 1, GL_RGBA, GL_UNSIGNED_BYTE, tmp);
+					qglTexSubImage3D (GL_TEXTURE_2D_ARRAY, 0, s->light_s, s->light_t, s->lightmaptexturenum, w, h, 1, GL_LIGHTMAP_FORMAT, GL_LIGHTMAP_TYPE, tmp);
 					bound_lm_array = true;
 				}
 			}
@@ -1454,7 +1454,7 @@ static void RC_SyncLightmaps (void)
 					s->dlightframe = saved_dl;
 					GL_SelectTexture (GL_TEXTURE1_SGIS);
 					qglBindTexture (GL_TEXTURE_2D_ARRAY, rc_lm_array);
-					qglTexSubImage3D (GL_TEXTURE_2D_ARRAY, 0, s->light_s, s->light_t, s->lightmaptexturenum, w, h, 1, GL_RGBA, GL_UNSIGNED_BYTE, tmp);
+					qglTexSubImage3D (GL_TEXTURE_2D_ARRAY, 0, s->light_s, s->light_t, s->lightmaptexturenum, w, h, 1, GL_LIGHTMAP_FORMAT, GL_LIGHTMAP_TYPE, tmp);
 					bound_lm_array = true;
 				}
 			}
@@ -1844,11 +1844,11 @@ qboolean RC_DrawWorld (void)
 			if (R_CullBox (mod->mins, mod->maxs))
 				continue;
 
-			if (check_dlights && RC_BoxOverlapsDlight (mod->mins, mod->maxs))
+			if (check_dlights && mod->firstnode >= 0 && RC_BoxOverlapsDlight (mod->mins, mod->maxs))
 			{
 				nd = r_newrefdef.num_dlights > MAX_DLIGHTS ? MAX_DLIGHTS : r_newrefdef.num_dlights;
 				for (k = 0; k < nd; k++)
-					R_MarkLights (&r_newrefdef.dlights[k], 1 << k, mod->nodes + mod->firstnode);
+					R_MarkLights (&r_newrefdef.dlights[k], r_newrefdef.dlights[k].origin, 1u << k, mod->nodes + mod->firstnode);
 			}
 
 			c0 = rc_submodels[sub_idx].first_chunk;

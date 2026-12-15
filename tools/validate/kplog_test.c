@@ -11,7 +11,7 @@ static int	checks, failures;
 
 // ---- stubs of the engine ----------------------------------------------------------------------------------------------
 
-cvar_t	*developer, *verbose;
+cvar_t	*developer, *verbose, *cvar_vars;
 static cvar_t	cvars[16];
 static int		ncvars;
 static char		printed[8192];
@@ -63,6 +63,20 @@ void Com_sprintf (char *dest, int size, char *fmt, ...)
 int Q_stricmp (char *a, char *b)						{ return _stricmp (a, b); }
 int Q_strncasecmp (char *a, char *b, int n)			{ return _strnicmp (a, b, n); }
 char *FS_Gamedir (void)								{ return "."; }
+const char *Sys_LogDir (void)
+{
+	static char	dir[MAX_PATH];
+	size_t		n;
+
+	if (!dir[0])
+	{
+		GetTempPathA (sizeof(dir), dir);
+		n = strlen (dir);
+		while (n > 0 && (dir[n - 1] == '\\' || dir[n - 1] == '/'))
+			dir[--n] = 0;
+	}
+	return dir;
+}
 void FS_CreatePath (char *path)						{ (void)path; }
 int Sys_Milliseconds (void)							{ return (int)GetTickCount (); }
 void Con_LogLevelsChanged (void)					{ levels_changed++; }
@@ -239,11 +253,12 @@ int main (void)
 	CHECK (KPLog_Next () == before, "a disabled KPLOG makes nothing");
 
 	// ---- the cvars and the file ----
-	GetTempPathA (sizeof(path), path);
-	strcat (path, "kplog_test.log");
+	_snprintf (path, sizeof(path), "%s/kplog_test.log", Sys_LogDir ());
+	path[sizeof(path) - 1] = 0;
 	DeleteFileA (path);
-	SetCvar ("log_file", path);
+	SetCvar ("log_file", "kplog_test.log");
 	SetCvar ("log_level", "info,map=debug");
+	SetCvar ("log_private", "0");
 	KPLog_InitCvars ();
 	CHECK (!strcmp (KPLog_FileName (), path), "file open: '%s'", KPLog_FileName ());
 	KPLog_Print (LA_MAP, LL_DEBUG, 0, "map debug line\n");

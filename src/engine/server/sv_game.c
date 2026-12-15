@@ -30,24 +30,48 @@ void PF_ClearObjectBoundsCached (void)
   sv.num_objectbounds_cached = 0;
 }
 
+/*
+================
+SV_MDXObjectCount
+
+Reads the MDX header of a file of len bytes into hdr and returns how many sub-objects PF_GetObjectBounds copies the
+boxes of (the first MAX_MODELPART_OBJECTS), or -1 when the file does not hold the header or those boxes.
+================
+*/
+static int SV_MDXObjectCount (const byte *buf, int len, dmdx_t *hdr)
+{
+	int		i, n;
+
+	if (len < (int)sizeof(dmdx_t))
+		return -1;
+	for (i = 0; i < (int)(sizeof(dmdx_t) / 4); i++)
+		((int *)hdr)[i] = LittleLong (((const int *)buf)[i]);
+
+	n = hdr->num_subobjects < MAX_MODELPART_OBJECTS ? hdr->num_subobjects : MAX_MODELPART_OBJECTS;
+	if (n < 0 || (n > 0 && (hdr->num_frames < 0 || hdr->ofs_bboxframes < 0
+		|| hdr->ofs_bboxframes + (int64_t)n * hdr->num_frames * (int)sizeof(dmdxbbox_t) > len)))
+		return -1;
+	return n;
+}
+
 void __cdecl PF_GetObjectBounds (char *mdx_filename, model_part_t *model_part)
 {
 	byte	*srck;
 	void	*buf;
 	int		i8;
-	int		len;
 	byte	*datak;
 	void	**bounds;
 	int		*numbounds;
-	int		*hdrn;
+	dmdx_t	hdr;
+	int		len, nobjects;
 	void	*memj;
 
 	for (i8 = 0; i8 < sv.num_objectbounds_cached; i8++)
 	{
-		if (!sv.objectbounds_names[i8])
-			break;
 		if (!strcmp (mdx_filename, sv.objectbounds_names[i8]))
 		{
+			if (sv.objectbounds_refused[i8])
+				return;
 			memcpy (model_part->object_bounds, sv.objectbounds_index[i8], 0x20);
 			model_part->objectbounds_filename = Z_TagMalloc (strlen (mdx_filename) + 1, 0x2fe);
 			strcpy (model_part->objectbounds_filename, mdx_filename);
@@ -64,43 +88,55 @@ void __cdecl PF_GetObjectBounds (char *mdx_filename, model_part_t *model_part)
 		return;
 	}
 
+	if (strlen (mdx_filename) >= MAX_QPATH)
+	{
+		Com_Printf ("MDX_GetObjectBounds: MDX file name \"%s\" is too long\nUsing simple collision detection.\n\n", mdx_filename);
+		return;
+	}
+
+	strcpy (sv.objectbounds_names[sv.num_objectbounds_cached], mdx_filename);
 	len = FS_LoadFile (mdx_filename, &buf);
 	if (!buf)
 	{
 		Com_Printf ("MDX_GetObjectBounds: Unable to find MDX file \"%s\"\nUsing simple collision detection.\n\n", mdx_filename);
+		sv.objectbounds_refused[sv.num_objectbounds_cached++] = true;
 		return;
 	}
 
 	numbounds = ge->GetNumObjectBounds ();
 	bounds = ge->GetObjectBoundsPointer ();
-	hdrn = malloc (0x5c);
 	datak = buf;
-	for (i8 = 0; i8 < 0x17u; i8++)
-		hdrn[i8] = LittleLong (((int *)buf)[i8]);
+	nobjects = SV_MDXObjectCount (buf, len, &hdr);
+	if (nobjects < 0)
+	{
+		Com_Printf ("MDX_GetObjectBounds: MDX file \"%s\" is damaged\nUsing simple collision detection.\n\n", mdx_filename);
+		FS_FreeFile (buf);
+		sv.objectbounds_refused[sv.num_objectbounds_cached++] = true;
+		return;
+	}
 
 	for (i8 = 0; i8 < 8; i8++)
 		model_part->object_bounds[i8] = 0;
 
 	if (*numbounds >= max_bounds)
 	{
-		free (hdrn);
-		FS_FreeFile (buf);
 		Com_Printf ("MDX_GetObjectBounds: Out of ObjectBounds items\n\n");
+		FS_FreeFile (buf);
 		return;
 	}
 
-	strcpy (sv.objectbounds_names[sv.num_objectbounds_cached], mdx_filename);
+	sv.objectbounds_refused[sv.num_objectbounds_cached] = false;
 	memset (sv.objectbounds_index[sv.num_objectbounds_cached], 0, 0x20);
 	// the original game loops over every sub-object, but objectbounds_index and model_part->object_bounds hold
 	// MAX_MODELPART_OBJECTS (8) entries and the game's bounds array max_bounds; models/props/truck/1st.mdx and last.mdx
 	// have 25 sub-objects, which overflowed both. Keep the first 8 (the only ones the 8-bit part masks can address).
-	if (hdrn[12] > MAX_MODELPART_OBJECTS)
-		Com_DPrintf ("MDX_GetObjectBounds: %s has %i sub-objects, using the first %i\n", mdx_filename, hdrn[12], MAX_MODELPART_OBJECTS);
-	for (i8 = 0; i8 < hdrn[12] && i8 < MAX_MODELPART_OBJECTS && *numbounds < max_bounds; i8++)
+	if (hdr.num_subobjects > MAX_MODELPART_OBJECTS)
+		Com_DPrintf ("MDX_GetObjectBounds: %s has %i sub-objects, using the first %i\n", mdx_filename, hdr.num_subobjects, MAX_MODELPART_OBJECTS);
+	for (i8 = 0; i8 < nobjects && *numbounds < max_bounds; i8++)
 	{
-		memj = Z_TagMalloc (hdrn[9] * 0x18, 0x2fe);
-		srck = datak + hdrn[20] + i8 * 0x18 * hdrn[9];
-		memcpy (memj, srck, hdrn[9] * 0x18);
+		memj = Z_TagMalloc (hdr.num_frames * (int)sizeof(dmdxbbox_t), 0x2fe);
+		srck = datak + hdr.ofs_bboxframes + i8 * hdr.num_frames * sizeof(dmdxbbox_t);
+		memcpy (memj, srck, hdr.num_frames * sizeof(dmdxbbox_t));
 		bounds[*numbounds] = memj;
 		model_part->object_bounds[i8] = *numbounds + 1;
 		sv.objectbounds_index[sv.num_objectbounds_cached][i8] = model_part->object_bounds[i8];
@@ -110,13 +146,11 @@ void __cdecl PF_GetObjectBounds (char *mdx_filename, model_part_t *model_part)
 	model_part->objectbounds_filename = Z_TagMalloc (strlen (mdx_filename) + 1, 0x2fe);
 	strcpy (model_part->objectbounds_filename, mdx_filename);
 	sv.num_objectbounds_cached++;
-	free (hdrn);
 	FS_FreeFile (buf);
 }
 
 void PF_StopRender (void)
 {
-	extern int scr_stoprender;
   scr_stoprender = 1;
 }
 
@@ -179,7 +213,7 @@ void PF_dprintf (char *fmt, ...)
 	va_list		argptr;
 	
 	va_start (argptr,fmt);
-	vsprintf (msg, fmt, argptr);
+	vsnprintf (msg, sizeof(msg), fmt, argptr);
 	va_end (argptr);
 
 	// the game's debug prints are the server's area. On a dedicated server they are what the admin reads
@@ -380,7 +414,7 @@ void PF_cprintf (edict_t *ent, int level, char *fmt, ...)
 	}
 
 	va_start (argptr,fmt);
-	vsprintf (msg, fmt, argptr);
+	vsnprintf (msg, sizeof(msg), fmt, argptr);
 	va_end (argptr);
 
 	if (ent)
@@ -413,7 +447,7 @@ void PF_centerprintf (edict_t *ent, char *fmt, ...)
 		return;	// Com_Error (ERR_DROP, "centerprintf to a non-client");
 
 	va_start (argptr,fmt);
-	vsprintf (msg, fmt, argptr);
+	vsnprintf (msg, sizeof(msg), fmt, argptr);
 	va_end (argptr);
 
 	MSG_WriteByte (&sv.multicast,svc_centerprint);
@@ -435,7 +469,7 @@ void PF_error (char *fmt, ...)
 	va_list		argptr;
 	
 	va_start (argptr,fmt);
-	vsprintf (msg, fmt, argptr);
+	vsnprintf (msg, sizeof(msg), fmt, argptr);
 	va_end (argptr);
 
 	Com_Error (ERR_DROP, "Game Error: %s", msg);
@@ -482,7 +516,7 @@ PF_Configstring
 void PF_Configstring (int index, char *val)
 {
 	int		max_cs = sv.kpx_active ? sv.kpx_caps.max_configstrings : MAX_CONFIGSTRINGS;
-	size_t	max_len;
+	int		max;
 
 	if (index < 0 || index >= max_cs)
 		Com_Error (ERR_DROP, "configstring: bad index %i\n", index);
@@ -490,13 +524,20 @@ void PF_Configstring (int index, char *val)
 	if (!val)
 		val = "";
 
-	// CS_STATUSBAR intentionally spans slots CS_STATUSBAR..CS_SERVER_VERSION-1
-	max_len = (index == CS_STATUSBAR) ? (size_t)((CS_SERVER_VERSION - CS_STATUSBAR) * MAX_QPATH - 1) : (size_t)(MAX_QPATH - 1);
+	// a string fits its own slot; the status bar may run on through the slots up to CS_AIRACCEL / CS_SERVER_VERSION
+	max = MAX_QPATH;
+	if (index == CS_STATUSBAR)
+		max = (CS_AIRACCEL - CS_STATUSBAR) * MAX_QPATH;
 
-	// change the string in sv
-	strncpy (sv.configstrings[index], val, max_len);
-	sv.configstrings[index][max_len] = 0;
-	
+	if ((int)strlen (val) >= max)
+	{
+		Com_Printf ("WARNING: configstring %i cut to %i characters\n", index, max - 1);
+		memcpy (sv.configstrings[index], val, max - 1);
+		sv.configstrings[index][max - 1] = 0;
+		val = sv.configstrings[index];
+	}
+	else
+		strcpy (sv.configstrings[index], val);
 	if (sv.state != ss_loading)
 	{	// send the update to everyone
 		SZ_Clear (&sv.multicast);
@@ -598,6 +639,101 @@ void PF_StartSound (edict_t *entity, int channel, int sound_num, float volume,
 //==============================================
 
 /*
+===============================================================================
+
+NO GAME
+
+A cinematic, a demo or a picture runs without the game library. The server then uses no_game: a game with no entities
+whose slots do nothing. Its edicts are the clients' (with a zeroed client structure each, which is what a status reply
+reads of a player). The three Kingpin slots stay empty: only the game's own calls into the server use them.
+
+===============================================================================
+*/
+static void NoGame_Nothing (void)
+{
+}
+
+static void NoGame_Shutdown (void)
+{
+	Z_Free (ge->edicts->client);
+	Z_Free (ge->edicts);
+}
+
+static void NoGame_SpawnEntities (char *mapname, char *entstring, char *spawnpoint)
+{
+}
+
+static void NoGame_WriteGame (char *filename, qboolean autosave)
+{
+}
+
+static void NoGame_File (char *filename)
+{
+}
+
+static qboolean NoGame_ClientConnect (edict_t *ent, char *userinfo)
+{
+	return true;
+}
+
+static void NoGame_Client (edict_t *ent)
+{
+}
+
+static void NoGame_ClientUserinfoChanged (edict_t *ent, char *userinfo)
+{
+}
+
+static void NoGame_ClientThink (edict_t *ent, usercmd_t *cmd)
+{
+}
+
+static game_export_t	no_game =
+{
+	.apiversion = GAME_API_VERSION,
+	.Init = NoGame_Nothing,
+	.Shutdown = NoGame_Shutdown,
+	.SpawnEntities = NoGame_SpawnEntities,
+	.WriteGame = NoGame_WriteGame,
+	.ReadGame = NoGame_File,
+	.WriteLevel = NoGame_File,
+	.ReadLevel = NoGame_File,
+	.ClientConnect = NoGame_ClientConnect,
+	.ClientBegin = NoGame_Client,
+	.ClientUserinfoChanged = NoGame_ClientUserinfoChanged,
+	.ClientDisconnect = NoGame_Client,
+	.ClientCommand = NoGame_Client,
+	.ClientThink = NoGame_ClientThink,
+	.RunFrame = NoGame_Nothing,
+	.ServerCommand = NoGame_Nothing,
+	.edict_size = sizeof(edict_t)
+};
+
+static void SV_InitNoGame (void)
+{
+	int			i, n = (int)maxclients->value + 1;		// the world, then one edict for each client
+	gclient_t	*clients = Z_Malloc (n * sizeof(gclient_t));
+
+	no_game.num_edicts = no_game.max_edicts = n;
+	no_game.edicts = Z_Malloc (n * sizeof(edict_t));
+	ge = &no_game;
+	for (i = 0; i < n; i++)
+		EDICT_NUM(i)->client = &clients[i];
+}
+
+/*
+===============
+SV_GameLoaded
+
+True when the game library is running (not the no_game of a cinematic, a demo or a picture).
+===============
+*/
+qboolean SV_GameLoaded (void)
+{
+	return ge && ge != &no_game;
+}
+
+/*
 ===============
 SV_ShutdownGameProgs
 
@@ -637,7 +773,8 @@ void SV_ShutdownGameProgs (void)
 	if (!ge)
 		return;
 	ge->Shutdown ();
-	Sys_UnloadGame ();
+	if (ge != &no_game)
+		Sys_UnloadGame ();
 	ge = NULL;
 	svs.kpx_game_ex = false;
 	svs.kpx_client_pmove_ex_offset = 0;
@@ -652,11 +789,10 @@ void SV_ShutdownGameProgs (void)
 ===============
 SV_InitGameProgs
 
-Init the game subsystem for a new map
+Init the game subsystem for a new map; nogame is for a cinematic, a demo or a picture, which need no game library
 ===============
 */
-void SCR_DebugGraph (float value, int color);
-void SV_InitGameProgs (void)
+void SV_InitGameProgs (qboolean nogame)
 {
 	game_import_t	import;
 	qboolean		use_kpx;
@@ -664,6 +800,12 @@ void SV_InitGameProgs (void)
 	// unload anything we have now
 	if (ge)
 		SV_ShutdownGameProgs ();
+
+	if (nogame)
+	{
+		SV_InitNoGame ();
+		return;
+	}
 
 	use_kpx = (kp_extlimits_game && kp_extlimits_game->value != 0) ? true : false;
 
@@ -796,7 +938,7 @@ void SV_InitGameProgs (void)
 		svs.kpx_set_level_mode = NULL;
 		memset (&svs.kpx_ext_limits, 0, sizeof(svs.kpx_ext_limits));
 
-		ge = (game_export_t *)Sys_GetGameAPI (&import);
+		ge = Sys_GetGameAPI (&import);
 		if (!ge)
 			Com_Error (ERR_DROP, "failed to load game DLL");
 		if (ge->apiversion != GAME_API_VERSION)

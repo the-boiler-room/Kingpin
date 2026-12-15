@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026 The kp-refgl contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -20,7 +20,7 @@ See the GNU General Public License for more details.
  *   r_fxdigest FILE      every draw of the effect paths, in order, with the GL state in force and a CRC32 of its vertex bytes, one line per
  *                        run of draws with an identical state; per world frame the SFX spawn calls (count and CRC32 of their arguments).
  *                        Consecutive draws with the same state are folded into one line (vertex count and CRC continued), so a build that
- *                        merges draws gives the same lines apart from the draw count. Never calls rand ().
+ *                        merges draws gives the same lines apart from the draw count. Never calls Q_rand ().
  *   r_fxdigest_range A-B world frames to record (default: all)
  *   lag trace (r_frametrace): projected pixels of the SFX quads per frame, per-type totals written to kplag_ref_types.csv.
  */
@@ -82,6 +82,7 @@ extern int	fx_props_any;				// FXD_* bits of all effects ORed: 0 = nothing diffe
 extern fx_props_t	fx_props[FXE_COUNT];
 extern int	fx_mask_any;				// some effect has alpha = mask
 extern image_t	*fx_images[FXE_COUNT];		// texture = PATH (else NULL)
+extern float	part_fire_ramps[3][10];		// gl_part.c: the colour ramps of the particle effects 50, 51 and 52
 // hooks of the paths (each a no-op for a value that is the derived default)
 void	FX_PropsRGBA (const fx_props_t *fp, float *c);
 void	FX_PropsRGBAb (const fx_props_t *fp, byte *c);

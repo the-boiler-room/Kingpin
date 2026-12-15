@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026 The kp-engine contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -129,7 +129,7 @@ int			SS_CheckPath (const char *s);			// the path rules (game-relative, no "..",
 const char	*SS_KeyName (unsigned ssk);				// "volume", "cut fade", ...
 
 //=============================================================================
-// the picker: a private generator (never the C library's rand (): the client's rand () order is part of the picture and of the 1999 variant pick)
+// the picker: a private generator (never Q_rand (): the client's Q_rand () order is part of the picture and of the 1999 variant pick)
 
 typedef struct { unsigned s; } ss_rng_t;
 

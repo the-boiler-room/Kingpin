@@ -1,6 +1,6 @@
 /*
 Copyright (C) 1997-2001 Id Software, Inc.
-Copyright (C) 2026 The kp-refgl contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -65,6 +65,7 @@ typedef struct
 #define SURF_DRAWTURB		0x10
 #define SURF_DRAWBACKGROUND	0x40
 #define SURF_UNDERWATER		0x80
+#define SURF_RECACHE		0x100		// rebuild the lightmap once on the next draw (cleared when used)
 // faces a map overlay draws instead. Hidden faces are skipped by the world, inline-model and
 // reflection loops only; R_LightPoint, dynamic-light marking, lightpaint, the world vertex buffer and the lightmap pages keep them.
 #define SURF_HIDDEN_OVL		0x200		// hidden by the map's overlay (set at load)
@@ -73,6 +74,16 @@ typedef struct
 // surfaces of the map overlay (gl_rovl.c), stored after the BSP faces in the world's surface array
 #define SURF_OVERLAY		0x800		// an overlay triangle: in no node or leaf list; drawn by OVL_Draw through GL_RenderLightmappedPoly
 #define SURF_OVL_GPU		0x1000		// its lightmap rectangle is too large for the CPU lightmap paths (R_BuildLightMap): the world shader only
+// a translucent face without light data: no lightmap, drawn flat (set at load)
+#define SURF_UNLIT			0x2000
+// an alpha-tested face whose polygon fits one tile of its texture: the texture's T wrap is clamped to the edge (set at load)
+#define SURF_CLAMP_T		0x4000
+
+// groups of texinfo flags (SURF_*, q_shared.h)
+#define SURF_NOLIGHTMAP		(SURF_SKY | SURF_WARP)						// no lightmap: sky, and water (drawn warped, unlit)
+#define SURF_SEE_THROUGH	(SURF_TRANS33 | SURF_TRANS66 | SURF_ALPHA)	// blended or alpha-tested: not in the world's vertex buffer, never an overlay's base material
+// a map author's flag on a translucent face: it keeps the lightmap the map was compiled with (no neutral fill)
+#define SURF_BAKED_LIGHT	0x10000
 
 // !!! if this is changed, it must be changed in asm_draw.h too !!!
 typedef struct
@@ -102,9 +113,9 @@ typedef struct rm_wmat_s
 	char		env_path[64];
 	struct image_s	*env_image;
 	float		env_strength;		// 0.4
-	float		refl_strength;		// window reflection: 0.1 (flag 0x4000), 0.3 (0x8000), 0 none (doubled on the hardware renderers at draw)
+	float		refl_strength;		// window reflection: 0.1 (SURF_REFLECT_WEAK), 0.3 (SURF_REFLECT_STRONG), 0 none (doubled on the hardware renderers at draw)
 	int			refl_fake;			// SURF_REFLECT_FAKE (with gl_reflections: blended GL_ONE, GL_SRC_COLOR)
-	int			alpha;				// RMW_ALPHA_*: SURF_ALPHA -> mask (alpha test GL_GREATER 0.666), TRANS33 / TRANS66 -> blend
+	int			alpha;				// RMW_ALPHA_*: SURF_ALPHA -> mask (alpha test GL_GREATER 0.6, 0.03 with a transparent border), TRANS33 / TRANS66 -> blend
 	float		alpha_value;		// mask: the cutoff; blend: 0.33 / 0.66; opaque 1
 	float		flow;				// flow speed, units per second: SURF_FLOWING -> 32 (64 units every 2 s), else 0
 	int			dlight;				// RMW_DLIGHT_*: auto = no dynamic lights on a specular surface while gl_specular is on
@@ -151,12 +162,13 @@ typedef struct msurface_s
 	glpoly_t	*polys;				// multiple if warped
 	struct	msurface_s	*texturechain;
 	struct  msurface_s	*lightmapchain;
+	struct entity_s	*alpha_entity;		// on the translucent chain: the brush entity it belongs to (NULL = the world)
 
 	mtexinfo_t	*texinfo;
 
 // lighting info
 	int			dlightframe;
-	int			dlightbits;
+	unsigned	dlightbits;
 
 	int			lightmaptexturenum;
 	byte		styles[MAXLIGHTMAPS];
@@ -278,11 +290,13 @@ typedef struct model_s
 	msurface_t	**marksurfaces;
 
 	dvis_t		*vis;
+	int			vissize;		// bytes of vis
 	int			num_vis_clusters;
 	int			*cluster_leaf_offsets;
 	int			*cluster_leafs;
 
 	byte		*lightdata;
+	int			lightsize;		// bytes of lightdata; the map's own copy of it follows, which light paint never changes
 	byte		*orig_lightdata;
 
 	// for alias models and skins
@@ -301,8 +315,10 @@ typedef struct model_s
 void	Mod_Init (void);
 void	Mod_ClearAll (void);
 model_t *Mod_ForName (char *name, qboolean crash);
+extern model_t	*loadmodel;				// the model being loaded (gl_model.c)
+float	Mod_LinearToSrgb (float x);
 void	LP_LoadMapFile (model_t *map);		// the map's light paint file (maps/NAME.pnt)
-mleaf_t *Mod_PointInLeaf (float *p, model_t *model);
+mleaf_t *Mod_PointInLeaf (vec3_t p, model_t *model);
 byte	*Mod_ClusterPVS (int cluster, model_t *model);
 
 void	Mod_Modellist_f (void);
@@ -313,4 +329,6 @@ int		Hunk_End (void);
 void	Hunk_Free (void *base);
 
 void	Mod_FreeAll (void);
+void	Mod_Shutdown (void);
+model_t	*Mod_KnownModel (int slot);
 void	Mod_Free (model_t *mod);

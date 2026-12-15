@@ -34,6 +34,7 @@ void CL_CheckPredictionError (void)
 	int		delta[3];
 	int		i;
 	int		len;
+	frame_t	*oldframe;
 
 	if (!cl_predict->value || (cl.frame.playerstate.pmove.pm_flags & PMF_NO_PREDICTION))
 		return;
@@ -54,8 +55,8 @@ void CL_CheckPredictionError (void)
 	else
 	{
 		if (cl_showmiss->value && (delta[0] || delta[1] || delta[2]) )
-			Com_Printf ("prediction miss on %i: %i\n", cl.frame.serverframe, 
-			delta[0] + delta[1] + delta[2]);
+			Com_Printf ("prediction miss on %i: %i %i %i\n", cl.frame.serverframe,
+			delta[0], delta[1], delta[2]);
 
 		if (len)
 			CL_NetStats_PredictionMiss (len);		// net.window (cl_netstats.c)
@@ -70,6 +71,10 @@ void CL_CheckPredictionError (void)
 		for (i=0 ; i<3 ; i++)
 			cl.prediction_error[i] = delta[i]*0.125;
 	}
+
+	oldframe = &cl.frames[(cl.frame.serverframe - 1) & UPDATE_MASK];
+	if (oldframe->serverframe == cl.frame.serverframe - 1 && (oldframe->playerstate.pmove.pm_flags & PMF_NO_PREDICTION))
+		VectorClear (cl.prediction_error);
 }
 
 
@@ -106,9 +111,10 @@ static int CL_SoftCollTeam (void)
 ====================
 CL_ClipMoveToEntities
 
+Clips the trace against the solid entities, under the contents mask given and leaving out the entity numbered ignore.
 ====================
 */
-void CL_ClipMoveToEntities ( vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, trace_t *tr )
+void CL_ClipMoveToEntities ( vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, trace_t *tr, int mask, int ignore )
 {
 	int			i, x, zd, zu;
 	trace_t		trace;
@@ -129,7 +135,7 @@ void CL_ClipMoveToEntities ( vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end,
 		if (!ent->solid)
 			continue;
 
-		if (ent->number == cl.playernum+1)
+		if (ent->number == ignore)
 			continue;
 
 		if (ent->solid == 31)
@@ -168,7 +174,7 @@ void CL_ClipMoveToEntities ( vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end,
 			return;
 
 		trace = CM_TransformedBoxTrace (start, end,
-			mins, maxs, headnode,  MASK_PLAYERSOLID,
+			mins, maxs, headnode,  mask,
 			ent->origin, angles);
 
 		if (trace.allsolid || trace.startsolid ||
@@ -194,9 +200,6 @@ void CL_ClipMoveToEntities ( vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end,
 CL_PMTrace
 ================
 */
-extern int pm_trace_mask_extra;	/* set around some callers' traces; times 0x38 is OR-ed into the player trace mask */
-extern int pm_trace_clip_ents;	/* nonzero enables CL_ClipMoveToEntities in CL_PMTrace */
-
 trace_t		CL_PMTrace (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end)
 {
 	trace_t	t;
@@ -208,9 +211,92 @@ trace_t		CL_PMTrace (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end)
 
 	// check all other solid models
 	if (pm_trace_clip_ents)
+		CL_ClipMoveToEntities (start, mins, maxs, end, &t, MASK_PLAYERSOLID, cl.playernum+1);
 
-	// check all other solid models
-	CL_ClipMoveToEntities (start, mins, maxs, end, &t);
+	return t;
+}
+
+#define FLAME_ALPHA_STEP		4	// units the world trace moves on to leave a see-through brush
+
+// the world trace of the flame: it goes on past each see-through brush it hits
+static trace_t	CL_FlameWorldTrace (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, int mask)
+{
+	vec3_t	dir, from;
+	float	len, travelled;
+	trace_t	t;
+
+	t = CM_BoxTrace (start, end, mins, maxs, 0, mask);
+	VectorSubtract (end, start, dir);
+	len = VectorNormalize (dir);
+	if (len <= 0)
+		return t;
+
+	// each time a see-through brush is hit, trace on from just past it
+	travelled = 0;
+	while (t.fraction < 1 && (t.contents & CONTENTS_ALPHA))
+	{
+		travelled += t.fraction * (len - travelled) + FLAME_ALPHA_STEP;
+		if (travelled >= len)
+		{
+			t.fraction = 1;
+			VectorCopy (end, t.endpos);
+			t.startsolid = t.allsolid = false;
+			t.contents = 0;
+			return t;
+		}
+		VectorMA (start, travelled, dir, from);
+		t = CM_BoxTrace (from, end, mins, maxs, 0, mask);
+	}
+
+	// the fraction is of the whole trace
+	t.fraction = (travelled + t.fraction * (len - travelled)) / len;
+	return t;
+}
+
+/*
+================
+CL_TraceThroughAlpha
+
+A trace for the weapon effects that stop at what is solid to the eye (the flame, the railgun's hit point): the world and
+the solid entities, under the contents mask given, leaving out the entity numbered ignore (the shooter). As in Kingpin
+1.21, it passes through the world's see-through brushes (fences, grates) and, as in the community patch, through the
+entities that are drawn with alpha surfaces (up to TRACE_SKIP_MAX of them).
+================
+*/
+#define TRACE_SKIP_MAX	8
+
+trace_t		CL_TraceThroughAlpha (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, int mask, int ignore)
+{
+	entity_state_t	*skipped[TRACE_SKIP_MAX];
+	int				skipped_solid[TRACE_SKIP_MAX];
+	entity_state_t	*ent;
+	trace_t			world, t;
+	int				i, num;
+
+	world = CL_FlameWorldTrace (start, mins, maxs, end, mask);
+	t = world;
+	CL_ClipMoveToEntities (start, mins, maxs, end, &t, mask, ignore);
+
+	num = 0;
+	while (t.ent)
+	{
+		ent = (entity_state_t *)t.ent;
+		if (ent->renderfx2 & RF2_SURF_ALPHA)
+			t.contents |= CONTENTS_ALPHA;
+		if (!(t.contents & CONTENTS_ALPHA) || num == TRACE_SKIP_MAX)
+			break;
+
+		// leave this entity out and trace again
+		skipped[num] = ent;
+		skipped_solid[num] = ent->solid;
+		ent->solid = 0;
+		num++;
+		t = world;
+		CL_ClipMoveToEntities (start, mins, maxs, end, &t, mask, ignore);
+	}
+
+	for (i = 0 ; i < num ; i++)
+		skipped[i]->solid = skipped_solid[i];
 
 	return t;
 }
@@ -254,7 +340,6 @@ CL_PredictMovement
 Sets cl.predicted_origin and cl.predicted_angles
 =================
 */
-extern void	CL_PendingCmd (usercmd_t *cmd, int msec);	/* cl_input.c */
 
 /*
 =================
@@ -283,7 +368,6 @@ static qboolean CL_StepSmooth (int step, const pmove_t *pm)
 
 void CL_PredictMovement (void)
 {
-	extern vec3_t pm_vehicle_vec;	/* pmove-owned vec3 copied to cl.kp_vehicle_vec */
 	int			ack, current;
 	int			frame;
 	usercmd_t	*cmd;
@@ -291,8 +375,6 @@ void CL_PredictMovement (void)
 	int			i;
 	int			oldz;
 	int			frame_ran = 0;		// a command was predicted (see the end)
-	extern int	cl_async_on, cl_pending_msec;	/* cl_main.c */
-	extern float	cl_move_frac;				/* cl_main.c */
 	static int	step_seq, pending_step_seq;	// the commands whose stair step has been taken (sent, pending)
 
 	int			cur_org[3];

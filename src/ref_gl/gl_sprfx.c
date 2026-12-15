@@ -1,7 +1,7 @@
 /*
 gl_sprfx.c -- effect sprites: spawning, ageing, blending and drawing
 
-Copyright (C) 2026 The kp-refgl contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or modify it under the terms of the GNU
 General Public License as published by the Free Software Foundation; either version 2 of the License,
@@ -428,7 +428,6 @@ void SPR_Shutdown (void)
 	}
 	memset (&spr_proc_puff, 0, sizeof(spr_proc_puff));
 }
-
 /*
 =================
 SPR_Spawn
@@ -536,7 +535,7 @@ void SPR_Spawn (int type, int flags, vec3_t origin, vec3_t dir, int extra, float
 	sprite->leafseq = 0;
 	sprite->lit_valid = 0;
 	VectorSet (sprite->lit_rgb, 1.0f, 1.0f, 1.0f);
-	sprite->rnd = (flags & SFX_FLAG_NO_FLIP) ? 0 : (rand () & 1);
+	sprite->rnd = (flags & SFX_FLAG_NO_FLIP) ? 0 : (Q_rand () & 1);
 
 	sprite->prev = NULL;
 	sprite->next = spr_lists[type];
@@ -809,18 +808,14 @@ void SPR_DrawOne (spr_t *sprite)
 	PROF_COUNT (PROFC_SPRITES_DRAWN, 1);
 
 	// depth hack: the sprite is drawn in the front part of the depth range
-	if (sprite->flags & SFX_FLAG_DEPTHHACK)
+	if (((sprite->flags & SFX_FLAG_DEPTHHACK) != 0) != spr_depthhack)
 	{
-		if (!spr_depthhack)
-		{
+		spr_depthhack = !spr_depthhack;
+		if (spr_depthhack)
 			FX_DepthRange (gldepthmin, gldepthmin + 0.3 * (gldepthmax - gldepthmin));
-			spr_depthhack = 1;
-		}
-	}
-	else if (spr_depthhack)
-	{
-		FX_DepthRange (gldepthmin, gldepthmax);
-		spr_depthhack = 0;
+		else
+			FX_DepthRange (gldepthmin, gldepthmax);
+		FX_PropsShade (props);
 	}
 
 	flip_s = sprite->rnd != 0;
@@ -849,11 +844,12 @@ void SPR_DrawOne (spr_t *sprite)
 		else
 			frame = sprite->age / frame_life;
 
-		cell = (int)floor (frame * cols * rows);
-		if (cell < 0)
-			cell = 0;
-		if (cell > cols * rows - 1)
-			cell = cols * rows - 1;
+		frame = frame * cols * rows;
+		if (!(frame >= 0))
+			frame = 0;
+		else if (frame > cols * rows - 1)
+			frame = (float)(cols * rows - 1);
+		cell = (int)floor (frame);
 		cell_s = (float)(cell % cols) / cols;
 		cell_t = (float)(cell / cols) / rows;
 
@@ -968,8 +964,6 @@ void SPR_SetBlend (spr_t *sprite)
 
 	if (props->differs & FXD_BLEND)
 		FX_BlendFromProps (props, 0, 0);
-	else if (type == 8 && (gl_config.renderer & GL_RENDERER_3DFX))
-		FX_BlendFunc (GL_SRC_ALPHA, GL_ONE);		// additive smoke on 3dfx cards
 	else if (type == 9 || type == 0x80 || type == 0x10 || type == 0x6e || type == 0x6f
 		|| (sprite->flags & (SFX_FLAG_LIGHTFLARE | SFX_FLAG_ADDITIVE_BLEND)))
 		FX_BlendFunc (GL_SRC_ALPHA, GL_ONE);
@@ -982,6 +976,24 @@ void SPR_SetBlend (spr_t *sprite)
 
 
 
+
+/*
+=================
+SPR_Count
+
+The number of live sprites (r_speeds, and the engine's cl_stats through LogFields)
+=================
+*/
+int SPR_Count (void)
+{
+	int		type, count = 0;
+	spr_t	*sprite;
+
+	for (type = 0; type < MAX_SPR_TYPES; type++)
+		for (sprite = spr_lists[type]; sprite; sprite = sprite->next)
+			count++;
+	return count;
+}
 
 /*
 =================

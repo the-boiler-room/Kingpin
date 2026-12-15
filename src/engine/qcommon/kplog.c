@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026 The kp-engine contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -18,22 +18,197 @@ See the GNU General Public License for more details.
  * Records live in a ring (16384 headers, 1 MB of text). The console draws from it, the file sink formats each record as
  * one logfmt line into a 64 KB buffer that goes to disk at the end of the frame (at once for warnings and errors), and
  * a crash report writes the ring out. Text arrives as Com_Printf fragments; a record is made at each newline.
+ *
+ * The log file (last-run.log by default) is in Sys_LogDir, beside crash/. It holds one run: the file of the run before
+ * is kept as last-run.prev.log, and the new one says how that run ended (log.prev).
  */
+#ifndef _WIN32
+#define _GNU_SOURCE		// dladdr, dlinfo
+#endif
 #include "qcommon.h"
 #include "kplog.h"
+#include "sha256.h"
+#include <ctype.h>
+#include <inttypes.h>
+#ifdef _WIN32
 #include <windows.h>
-#include <wincrypt.h>
-#include <intrin.h>
+#include <intrin.h>		// __cpuid
+#else
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <link.h>
+#include <pthread.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <sys/utsname.h>
+#include <time.h>
+#include <unistd.h>
+#if defined __i386__ || defined __x86_64__
+#include <cpuid.h>
+#endif
+#endif
 
 unsigned char	kplog_max[LA_NUM];
 const char		*kplog_area_names[LA_NUM] = { "core", "fs", "net", "server", "client", "game", "sound", "input", "video", "render", "model", "map", "perf" };
 const char		*kplog_level_names[LL_NUM] = { "off", "error", "warn", "info", "debug", "trace" };
 
 static unsigned char	lv_keep[LA_NUM], lv_con[LA_NUM], lv_file[LA_NUM];
-static cvar_t	*log_file, *log_level, *log_keep, *log_flush, *con_loglevel;
+static cvar_t	*log_file, *log_level, *log_keep, *log_flush, *log_private, *con_loglevel;
 static int		log_inited;
-static CRITICAL_SECTION	log_cs;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// the operating system: the lock, the clock and the file. The rest of the file calls only these, except the facts about
+// the machine further down, which are gathered differently on each system.
+//
+// The crash path (KPLog_CrashLine, KPLog_DumpRing) uses OsTryLock, KPLog_Time, OsFileWrite, FileText and FormatLine.
+// None of them allocates or waits: the lock is only tried, a file write is a system call, and no line formatted there is
+// truncated (the line buffers hold MAX_LINE + 256 characters, a crash line and the ring's text less than MAX_LINE), so
+// the MSVC-style _snprintf of q_platform.h never takes its allocating path.
+
+#ifdef _WIN32
+
+typedef HANDLE	osfile_t;
+#define OSFILE_NONE			INVALID_HANDLE_VALUE
+#define OS_HOME_VAR			"USERPROFILE"	// the environment variables of the player's home folder and user name
+#define OS_USER_VAR			"USERNAME"
+
+static CRITICAL_SECTION	log_cs;		// a thread that holds it can take it again
 static LARGE_INTEGER	log_t0, log_freq;
+
+static void OsLockInit (void)	{ InitializeCriticalSection (&log_cs); }
+static void Lock (void)		{ EnterCriticalSection (&log_cs); }
+static void Unlock (void)	{ LeaveCriticalSection (&log_cs); }
+static int OsTryLock (void)	{ return TryEnterCriticalSection (&log_cs); }
+
+static void OsClockStart (void)
+{
+	QueryPerformanceFrequency (&log_freq);
+	QueryPerformanceCounter (&log_t0);
+}
+
+double KPLog_Time (void)
+{
+	LARGE_INTEGER	t;
+
+	if (!log_inited)
+		return 0;
+	QueryPerformanceCounter (&t);
+	return (double)(t.QuadPart - log_t0.QuadPart) / (double)log_freq.QuadPart;
+}
+
+// an empty file at path; OSFILE_NONE when another process has the file open
+static osfile_t OsFileCreate (const char *path)
+{
+	return CreateFileA (path, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+}
+
+// renames the file at path to to, replacing to; 0 when another process has the file at path open
+static int OsFileRename (const char *path, const char *to)
+{
+	return MoveFileExA (path, to, MOVEFILE_REPLACE_EXISTING) || GetLastError () != ERROR_SHARING_VIOLATION;
+}
+
+static void OsFileWrite (osfile_t f, const char *s, int len)
+{
+	DWORD	written;
+
+	WriteFile (f, s, len, &written, NULL);
+}
+
+static void OsFileClose (osfile_t f)	{ CloseHandle (f); }
+static unsigned OsLastError (void)		{ return (unsigned)GetLastError (); }
+
+#else	// !_WIN32
+
+typedef int		osfile_t;
+#define OSFILE_NONE			(-1)
+#define OS_HOME_VAR			"HOME"		// the environment variables of the player's home folder and user name
+#define OS_USER_VAR			"USER"
+
+static pthread_mutex_t	log_mutex;	// recursive, as Windows' critical section
+static struct timespec	log_t0;
+
+static void OsLockInit (void)
+{
+	pthread_mutexattr_t	attr;
+
+	pthread_mutexattr_init (&attr);
+	pthread_mutexattr_settype (&attr, PTHREAD_MUTEX_RECURSIVE);
+	pthread_mutex_init (&log_mutex, &attr);
+	pthread_mutexattr_destroy (&attr);
+}
+
+static void Lock (void)		{ pthread_mutex_lock (&log_mutex); }
+static void Unlock (void)	{ pthread_mutex_unlock (&log_mutex); }
+static int OsTryLock (void)	{ return pthread_mutex_trylock (&log_mutex) == 0; }
+
+static void OsClockStart (void)	{ clock_gettime (CLOCK_MONOTONIC, &log_t0); }
+
+double KPLog_Time (void)
+{
+	struct timespec	t;
+
+	if (!log_inited)
+		return 0;
+	clock_gettime (CLOCK_MONOTONIC, &t);
+	return (double)(t.tv_sec - log_t0.tv_sec) + (double)(t.tv_nsec - log_t0.tv_nsec) * 1e-9;
+}
+
+// an empty file at path, locked while it is open; OSFILE_NONE when another process holds the lock
+static osfile_t OsFileCreate (const char *path)
+{
+	int		f = open (path, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+
+	if (f < 0)
+		return OSFILE_NONE;
+	if (flock (f, LOCK_EX | LOCK_NB) || ftruncate (f, 0))
+	{
+		close (f);
+		return OSFILE_NONE;
+	}
+	return f;
+}
+
+// renames the file at path to to, replacing to; 0 when another process holds the file at path locked
+static int OsFileRename (const char *path, const char *to)
+{
+	int			f = open (path, O_RDONLY | O_CLOEXEC), ok;
+	struct stat	locked, now;
+
+	if (f < 0)
+		return 1;
+	ok = !flock (f, LOCK_EX | LOCK_NB) && !fstat (f, &locked) && !stat (path, &now)
+		&& locked.st_dev == now.st_dev && locked.st_ino == now.st_ino;
+	if (ok)
+		rename (path, to);
+	close (f);
+	return ok;
+}
+
+static void OsFileWrite (osfile_t f, const char *s, int len)
+{
+	while (len > 0)
+	{
+		ssize_t	n = write (f, s, (size_t)len);
+
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n <= 0)
+			return;
+		s += n;
+		len -= (int)n;
+	}
+}
+
+static void OsFileClose (osfile_t f)	{ close (f); }
+static unsigned OsLastError (void)		{ return (unsigned)errno; }
+
+#endif	// !_WIN32
+
+// ---------------------------------------------------------------------------------------------------------------------
+
 static int		log_frame;
 static unsigned	log_count[LL_NUM];	// records made per level (KPLog_Count)
 static kplog_consink_t	log_consink;
@@ -47,6 +222,10 @@ static kplog_consink_t	log_consink;
 
 // the console: info, but the perf windows (every perf_window seconds) only in the file and the ring
 #define CON_LOGLEVEL_DEFAULT	"info,perf=warn"
+
+#define MAX_LOGPATH			1024			// the log file's full path
+#define FILE_ORDINARY_MAX	(1 << 20)		// a log file takes records below warn up to this size (then one log.full line),
+#define FILE_TOTAL_MAX		(4 << 20)		// warnings up to this one, and errors always
 
 typedef struct
 {
@@ -67,23 +246,16 @@ static char		pend[MAX_LINE];
 static int		pend_len, pend_active, pend_area, pend_level, pend_flags;
 
 // the file sink
-static HANDLE	file_h = INVALID_HANDLE_VALUE;
-static char		file_name[MAX_OSPATH];
+static osfile_t	file_h = OSFILE_NONE;
+static char		file_name[MAX_LOGPATH];
 static char		file_buf[65536];
 static int		file_len;
+static int		file_size, file_full;		// bytes written to the file; whether log.full was written
 
-static void Lock (void)		{ EnterCriticalSection (&log_cs); }
-static void Unlock (void)	{ LeaveCriticalSection (&log_cs); }
-
-double KPLog_Time (void)
-{
-	LARGE_INTEGER	t;
-
-	if (!log_inited)
-		return 0;
-	QueryPerformanceCounter (&t);
-	return (double)(t.QuadPart - log_t0.QuadPart) / (double)log_freq.QuadPart;
-}
+// the last record written to the file, and how often it came again since (written as log.repeats when another comes)
+static char		last_text[MAX_LINE];
+static int		last_level, last_area, last_flags, last_frame, last_repeats;
+static double	last_t;
 
 unsigned KPLog_Count (int level)
 {
@@ -238,14 +410,297 @@ static int FormatLine (double t, int frame, int level, int area, int flags, cons
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// privacy (log_private 1, the default): what the log file and a crash report get has the home folder as ~, the user name
+// as <user>, the values of password cvars and the word after a word that names a password as ***, internet addresses
+// without their last part, rcon and say commands without their arguments, and no chat. The ring and the console
+// keep the text as it was printed.
+
+#define PRIV_SECRETS	8
+
+static char		priv_home[MAX_LOGPATH], priv_user[64];
+static cvar_t	*priv_vars[PRIV_SECRETS];			// the cvars named *password* (PrivacyFrame)
+static char		priv_secret[PRIV_SECRETS][256];		// their values, copied on the main thread
+static int		priv_numvars;
+static int		priv_on = 1;						// log_private, copied on the main thread
+static const char	*priv_commands[] = { "rcon", "say", "say_team" };	// commands written without their arguments
+
+static int IsSep (int c)
+{
+	return c == '/' || c == '\\';
+}
+
+// a path component ends at a slash, a quote, a space or the end of the text
+static int ComponentEnd (int c)
+{
+	return !c || IsSep (c) || c == '"' || c == ' ';
+}
+
+// the length of the path pat at s, 0 when it is not there: letters match in either case, either slash matches either,
+// and a doubled backslash (as a quoted logfmt value writes one) matches one
+static int PathAt (const char *s, const char *pat)
+{
+	const char	*p = s;
+
+	for ( ; *pat ; pat++)
+	{
+		if (IsSep (*pat) && IsSep (*p))
+			p += (p[0] == '\\' && p[1] == '\\') ? 2 : 1;
+		else if (*p && tolower ((unsigned char)*p) == tolower ((unsigned char)*pat))
+			p++;
+		else
+			return 0;
+	}
+	return (int)(p - s);
+}
+
+// the first place word is in s, letters in either case; NULL when it is not there
+static const char *FindWord (const char *s, const char *word)
+{
+	int		len = (int)strlen (word);
+
+	for ( ; *s ; s++)
+		if (!Q_strncasecmp ((char *)s, (char *)word, len))
+			return s;
+	return NULL;
+}
+
+// text into buf (size characters), cut if it is longer; returns the length copied
+static int CopyText (char *buf, int size, const char *text)
+{
+	buf[0] = 0;
+	strncat (buf, text, size - 1);
+	return (int)strlen (buf);
+}
+
+// puts rep in place of the len characters at s in text (*n long, in a buffer of size characters); returns the end of rep
+static char *Splice (char *text, int *n, int size, char *s, int len, const char *rep)
+{
+	int		at = (int)(s - text), r = (int)strlen (rep), tail = *n - at - len;
+
+	if (at + r + tail > size - 1)
+		tail = size - 1 - at - r;
+	if (tail < 0)
+	{
+		r += tail;
+		tail = 0;
+	}
+	memmove (s + r, s + len, tail);
+	strncpy (s, rep, r);
+	*n = at + r + tail;
+	text[*n] = 0;
+	return s + r;
+}
+
+// the IPv4 address at s (not part of a longer run of digits and dots) and its four parts; its length, 0 when there is none
+static int AddressAt (const char *s, int *part)
+{
+	const char	*p = s;
+	int			i, digits;
+
+	for (i = 0 ; i < 4 ; i++)
+	{
+		if (i && *p++ != '.')
+			return 0;
+		part[i] = 0;
+		for (digits = 0 ; isdigit ((unsigned char)*p) ; digits++)
+			part[i] = part[i] * 10 + *p++ - '0';
+		if (!digits || digits > 3 || part[i] > 255)
+			return 0;
+	}
+	if (isdigit ((unsigned char)*p) || (*p == '.' && isdigit ((unsigned char)p[1])))
+		return 0;
+	return (int)(p - s);
+}
+
+// an address that can tell who someone is: not this host, a private or shared network, link-local, multicast or reserved
+static int AddressPublic (const int *a)
+{
+	return !(a[0] == 0 || a[0] == 10 || a[0] == 127 || a[0] >= 224
+		|| (a[0] == 100 && a[1] >= 64 && a[1] < 128)
+		|| (a[0] == 169 && a[1] == 254)
+		|| (a[0] == 172 && a[1] >= 16 && a[1] < 32)
+		|| (a[0] == 192 && a[1] == 168));
+}
+
+static void PrivacyInit (void)
+{
+	const char	*home = getenv (OS_HOME_VAR), *user = getenv (OS_USER_VAR);
+	int			n;
+
+	if (home)
+	{
+		Com_sprintf (priv_home, sizeof(priv_home), "%s", home);
+		for (n = (int)strlen (priv_home) ; n > 0 && IsSep (priv_home[n - 1]) ; )
+			priv_home[--n] = 0;
+		if (n <= 3)
+			priv_home[0] = 0;		// "/" or "C:\" is not a home folder to hide
+	}
+	if (user && strlen (user) >= 2)
+		Com_sprintf (priv_user, sizeof(priv_user), "%s", user);
+}
+
+// on the main thread: log_private and the values of the password cvars, which other threads and a crash report cannot
+// read from the cvars themselves. The cvars are looked for again every 64 frames.
+static void PrivacyFrame (void)
+{
+	cvar_t	*var;
+	int		i, on;
+
+	on = log_private->value != 0;
+	if (on != priv_on)
+	{
+		Lock ();
+		priv_on = on;
+		Unlock ();
+	}
+	if (!(log_frame & 63))
+	{
+		Lock ();
+		priv_numvars = 0;
+		for (var = cvar_vars ; var && priv_numvars < PRIV_SECRETS ; var = var->next)
+			if (FindWord (var->name, "password"))
+				priv_vars[priv_numvars++] = var;
+		Unlock ();
+	}
+	for (i = 0 ; i < priv_numvars ; i++)
+		if (strncmp (priv_secret[i], priv_vars[i]->string, sizeof(priv_secret[i]) - 1))
+		{
+			Lock ();
+			CopyText (priv_secret[i], sizeof(priv_secret[i]), priv_vars[i]->string);
+			Unlock ();
+		}
+}
+
+// the home folder as ~ and the user name, as a folder name, as <user>
+static void HidePaths (char *buf, int *n, int size)
+{
+	char	*s;
+	int		len;
+
+	if (priv_home[0])
+		for (s = buf ; *s ; )
+		{
+			len = PathAt (s, priv_home);
+			if (len && ComponentEnd (s[len]))
+				s = Splice (buf, n, size, s, len, "~");
+			else
+				s++;
+		}
+
+	len = (int)strlen (priv_user);
+	if (len && *n)
+		for (s = buf + 1 ; *s ; )
+		{
+			if (IsSep (s[-1]) && !Q_strncasecmp (s, priv_user, len) && ComponentEnd (s[len]))
+				s = Splice (buf, n, size, s, len, "<user>");
+			else
+				s++;
+		}
+}
+
+// the values of the password cvars, and a value given after the name of a password (a command line, a typed command, a
+// cvar not made yet), as ***
+static void HideSecrets (char *buf, int *n, int size)
+{
+	char	*s;
+	int		i, len, quoted;
+
+	for (i = 0 ; i < priv_numvars ; i++)
+	{
+		len = (int)strlen (priv_secret[i]);
+		if (len < 3)
+			continue;
+		for (s = strstr (buf, priv_secret[i]) ; s ; s = strstr (s, priv_secret[i]))
+			s = Splice (buf, n, size, s, len, "***");
+	}
+
+	for (s = buf ; (s = (char *)FindWord (s, "password")) != NULL ; )
+	{
+		while (*s && *s != ' ' && *s != '"')
+			s++;
+		if (*s == '"')
+			s++;
+		while (*s == ' ')
+			s++;
+		quoted = *s == '"' || (s[0] == '\\' && s[1] == '"');
+		if (quoted)
+			s += 1 + (*s == '\\');
+		for (len = 0 ; s[len] && s[len] != '"' && (quoted || s[len] != ' ') ; len++)
+			;
+		if (quoted && len && s[len - 1] == '\\')
+			len--;
+		if (len)
+			s = Splice (buf, n, size, s, len, "***");
+	}
+}
+
+// rcon, say and say_team at the start of a record (as the console echoes a typed command, after "]", or as a server prints
+// a remote rcon) without their arguments
+static void HideCommand (char *buf, int *n)
+{
+	char	*s = buf;
+	int		i, len;
+
+	if (s[0] == ']')
+		s += 1 + IsSep (s[1]);
+	for (i = 0 ; i < (int)(sizeof(priv_commands) / sizeof(priv_commands[0])) ; i++)
+	{
+		len = (int)strlen (priv_commands[i]);
+		if (!Q_strncasecmp (s, (char *)priv_commands[i], len) && (!s[len] || s[len] == ' '))
+		{
+			s[len] = 0;
+			*n = (int)(s + len - buf);
+			return;
+		}
+	}
+}
+
+// the last part of a public internet address as x
+static void HideAddresses (char *buf, int *n, int size)
+{
+	char	*s, *cut;
+	int		len, part[4];
+
+	for (s = buf ; *s ; )
+	{
+		if ((s == buf || (!isdigit ((unsigned char)s[-1]) && s[-1] != '.'))
+			&& (len = AddressAt (s, part)) != 0 && AddressPublic (part))
+		{
+			cut = s + len;
+			while (cut[-1] != '.')
+				cut--;
+			s = Splice (buf, n, size, cut, (int)(s + len - cut), "x");
+		}
+		else
+			s++;
+	}
+}
+
+// the text a record has in the log file and in a crash report: text itself when log_private is 0, else its private parts
+// taken out into buf; NULL when the record is left out
+static const char *FileText (int flags, const char *text, char *buf, int size)
+{
+	int		n;
+
+	if (!priv_on)
+		return text;
+	if (flags & LF_CHAT)
+		return NULL;
+	n = CopyText (buf, size, text);
+	HidePaths (buf, &n, size);
+	HideSecrets (buf, &n, size);
+	HideCommand (buf, &n);
+	HideAddresses (buf, &n, size);
+	return buf;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // the file sink
 
 static void FileWriteRaw (const char *s, int len)
 {
-	DWORD	written;
-
-	if (file_h != INVALID_HANDLE_VALUE)
-		WriteFile (file_h, s, len, &written, NULL);
+	if (file_h != OSFILE_NONE)
+		OsFileWrite (file_h, s, len);
 }
 
 void KPLog_Flush (void)
@@ -259,7 +714,7 @@ void KPLog_Flush (void)
 
 static void FileAppend (const char *s, int len)
 {
-	if (file_h == INVALID_HANDLE_VALUE)
+	if (file_h == OSFILE_NONE)
 		return;
 	if (file_len + len > (int)sizeof(file_buf))
 		KPLog_Flush ();
@@ -272,17 +727,88 @@ static void FileAppend (const char *s, int len)
 	file_len += len;
 }
 
-static void FileRecord (double t, int frame, int level, int area, int flags, const char *text)
+// one line in the file: the record through the privacy filter, counted against the size limits
+static void FileLine (double t, int frame, int level, int area, int flags, const char *text)
 {
-	char	line[MAX_LINE + 256];
+	char	line[MAX_LINE + 256], buf[MAX_LINE];
 	int		n;
 
-	if (file_h == INVALID_HANDLE_VALUE || (level > lv_file[area] && !(flags & LF_HEADER)))
+	text = FileText (flags, text, buf, sizeof(buf));
+	if (!text)
+		return;
+	n = FormatLine (t, frame, level, area, flags, text, line, sizeof(line));
+	file_size += n;
+	FileAppend (line, n);
+}
+
+// a line of the file sink's own (log.start, log.full, log.end): written whatever the levels and the size limits say
+static void FileControl (const char *event, const char *fmt, ...)
+{
+	va_list	args;
+	char	text[MAX_LINE];
+	int		n;
+
+	n = _snprintf (text, sizeof(text), "%s ", event);
+	va_start (args, fmt);
+	_vsnprintf (text + n, sizeof(text) - n, fmt, args);
+	va_end (args);
+	text[sizeof(text) - 1] = 0;
+	FileLine (KPLog_Time (), log_frame, LL_INFO, LA_CORE, LF_EVENT, text);
+}
+
+// whether the size limits leave room for a record of that level
+static int FileRoom (int level)
+{
+	if (level <= LL_ERROR)
+		return 1;
+	if (file_size >= FILE_TOTAL_MAX)
+		return 0;
+	if (level <= LL_WARN || file_size < FILE_ORDINARY_MAX)
+		return 1;
+	if (!file_full)
+	{
+		file_full = 1;
+		FileControl ("log.full", "bytes=%d kept=warn", file_size);
+	}
+	return 0;
+}
+
+// how often the last record came again since it was written
+static void FileRepeats (void)
+{
+	char	text[64];
+
+	if (!last_repeats)
+		return;
+	if (FileRoom (last_level))
+	{
+		_snprintf (text, sizeof(text), "log.repeats repeats=%d", last_repeats);
+		FileLine (last_t, last_frame, last_level, last_area, last_flags | LF_EVENT, text);
+	}
+	last_repeats = 0;
+}
+
+static void FileRecord (double t, int frame, int level, int area, int flags, const char *text)
+{
+	if (file_h == OSFILE_NONE || (level > lv_file[area] && !(flags & LF_HEADER)))
 		return;
 	if (!(flags & LF_EVENT) && !text[0])
 		return;		// the console's spacing lines say nothing in a file
-	n = FormatLine (t, frame, level, area, flags, text, line, sizeof(line));
-	FileAppend (line, n);
+	if (level == last_level && area == last_area && flags == last_flags && !strcmp (text, last_text))
+	{
+		last_repeats++;
+		last_t = t;
+		last_frame = frame;
+		return;
+	}
+	FileRepeats ();
+	CopyText (last_text, sizeof(last_text), text);
+	last_level = level;
+	last_area = area;
+	last_flags = flags;
+	if (!FileRoom (level))
+		return;
+	FileLine (t, frame, level, area, flags, text);
 	if (level <= LL_WARN || (log_flush && log_flush->value))
 		KPLog_Flush ();
 }
@@ -339,8 +865,14 @@ void KPLog_Print (int area, int level, int flags, const char *text)
 		KPLog_Init ();
 	if ((unsigned)area >= LA_NUM)
 		area = LA_CORE;
+	s = text;
+	if (*s == 1 || *s == 2)
+	{
+		flags |= LF_ALT;		// the console draws every line of the print in the alternate characters
+		s++;
+	}
 	Lock ();
-	for (s = text ; *s ; )
+	while (*s)
 	{
 		const char	*e;
 		int			n;
@@ -352,12 +884,6 @@ void KPLog_Print (int area, int level, int flags, const char *text)
 			pend_level = level;
 			pend_flags = flags & ~LF_EVENT;
 			pend_len = 0;
-			if (*s == 1 || *s == 2)
-			{
-				pend_flags |= LF_ALT;		// the console draws the line in the alternate characters
-				s++;
-				continue;
-			}
 		}
 		else if (level < pend_level && level <= LL_WARN)
 			pend_level = level;		// a later fragment can make the line a warning or error, never lift detail to info
@@ -424,7 +950,7 @@ void KPLog_Printf (int area, int level, const char *fmt, ...)
 	KPLog_Print (area, level, 0, msg);
 }
 
-static void EventFlagsV (int area, int level, int flags, const char *event, const char *fmt, char *args)
+static void EventFlagsV (int area, int level, int flags, const char *event, const char *fmt, va_list args)
 {
 	char	msg[MAX_LINE];
 	int		n;
@@ -458,7 +984,7 @@ static void EventFlagsV (int area, int level, int flags, const char *event, cons
 	Unlock ();
 }
 
-void KPLog_EventV (int area, int level, const char *event, const char *fmt, char *args)
+void KPLog_EventV (int area, int level, const char *event, const char *fmt, va_list args)
 {
 	EventFlagsV (area, level, 0, event, fmt, args);
 }
@@ -563,7 +1089,7 @@ static void Recompute (void)
 
 		if (lv_con[i] > m)
 			m = lv_con[i];
-		if (file_h != INVALID_HANDLE_VALUE && lv_file[i] > m)
+		if (file_h != OSFILE_NONE && lv_file[i] > m)
 			m = lv_file[i];
 		kplog_max[i] = m;
 	}
@@ -596,35 +1122,37 @@ static void ConsoleLevels (void)
 // ---------------------------------------------------------------------------------------------------------------------
 // facts about the machine (into the ring at startup, so every log and every crash report has them)
 
+// the SHA-256 of a file as 64 hex digits, or "unknown" when it cannot be read
 static void Sha256File (const char *path, char *hex)
 {
-	HCRYPTPROV	prov = 0;
-	HCRYPTHASH	hash = 0;
-	HANDLE		f;
-	BYTE		buf[65536], digest[32];
-	DWORD		got, dlen = sizeof(digest);
-	int			i, ok = 0;
+	sha256_t		c;
+	FILE			*f = fopen (path, "rb");
+	unsigned char	buf[65536];
+	size_t			got;
 
 	strcpy (hex, "unknown");
-	f = CreateFileA (path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
-	if (f == INVALID_HANDLE_VALUE)
+	if (!f)
 		return;
-	if (CryptAcquireContextA (&prov, NULL, NULL, PROV_RSA_AES, CRYPT_VERIFYCONTEXT) && CryptCreateHash (prov, CALG_SHA_256, 0, 0, &hash))
+	SHA256_Init (&c);
+	do
 	{
-		ok = 1;
-		while (ReadFile (f, buf, sizeof(buf), &got, NULL) && got)
-			if (!CryptHashData (hash, buf, got, 0))
-				ok = 0;
-		if (ok && CryptGetHashParam (hash, HP_HASHVAL, digest, &dlen, 0) && dlen == 32)
-			for (i = 0 ; i < 32 ; i++)
-				sprintf (hex + i * 2, "%02x", digest[i]);
-	}
-	if (hash)
-		CryptDestroyHash (hash);
-	if (prov)
-		CryptReleaseContext (prov, 0);
-	CloseHandle (f);
+		got = fread (buf, 1, sizeof(buf), f);
+		SHA256_Update (&c, buf, got);
+	} while (got == sizeof(buf));
+	if (!ferror (f))
+		SHA256_Hex (&c, hex);
+	fclose (f);
 }
+
+static void ModuleEvent (const char *what, const char *path, uintptr_t base)
+{
+	char	hex[SHA256_HEX];
+
+	Sha256File (path, hex);
+	HeaderEvent ("module", "name=%s base=0x%08" PRIxPTR " sha256=%s path=%s", what, base, hex, KPLog_Q (path));
+}
+
+#ifdef _WIN32
 
 // Windows' compatibility fixes are DLLs it loads into a process it has an entry for (chosen by executable name and the
 // files beside it); which of them are loaded, comma separated, or "-"
@@ -652,23 +1180,27 @@ const char *KPLog_ShimDlls (void)
 
 void KPLog_Module (const char *what, void *module)
 {
-	char	path[MAX_PATH], hex[80];
+	char	path[MAX_PATH];
 
-	if (!GetModuleFileNameA ((HMODULE)module, path, sizeof(path)))
-		return;
-	Sha256File (path, hex);
-	HeaderEvent ("module", "name=%s base=0x%08x sha256=%s path=%s", what, module ? (unsigned)module : (unsigned)GetModuleHandle (NULL),
-		hex, KPLog_Q (path));
+	if (GetModuleFileNameA ((HMODULE)module, path, sizeof(path)))
+		ModuleEvent (what, path, module ? (uintptr_t)module : (uintptr_t)GetModuleHandle (NULL));
 }
 
-typedef LONG (WINAPI *rtlgetversion_t) (OSVERSIONINFOW *);
+int KPLog_OsVersion (OSVERSIONINFOW *v)
+{
+	typedef LONG (WINAPI *rtlgetversion_t) (OSVERSIONINFOW *);
+	rtlgetversion_t	rgv = (rtlgetversion_t)GetProcAddress (GetModuleHandleA ("ntdll.dll"), "RtlGetVersion");
+
+	memset (v, 0, sizeof(*v));
+	v->dwOSVersionInfoSize = sizeof(*v);
+	return rgv && rgv (v) == 0;
+}
 
 static void SystemFacts (void)
 {
 	OSVERSIONINFOW		ov;
 	MEMORYSTATUSEX		ms;
 	SYSTEM_INFO			si;
-	rtlgetversion_t		rgv;
 	int					regs[4];
 	char				brand[49];
 	char				cmdline[1000];
@@ -682,11 +1214,7 @@ static void SystemFacts (void)
 	HeaderEvent ("process", "date=%04d-%02d-%02dT%02d:%02d:%02d pid=%u cmdline=%s", lt.wYear, lt.wMonth, lt.wDay,
 		lt.wHour, lt.wMinute, lt.wSecond, (unsigned)GetCurrentProcessId (), KPLog_Q (cmdline));
 
-	memset (&ov, 0, sizeof(ov));
-	ov.dwOSVersionInfoSize = sizeof(ov);
-	rgv = (rtlgetversion_t)GetProcAddress (GetModuleHandleA ("ntdll.dll"), "RtlGetVersion");
-	if (rgv)
-		rgv (&ov);
+	KPLog_OsVersion (&ov);
 
 	memset (brand, 0, sizeof(brand));
 	__cpuid (regs, 0x80000000);
@@ -721,6 +1249,120 @@ static void SystemFacts (void)
 	KPLog_Module ("kingpin.exe", NULL);
 }
 
+#else	// !_WIN32
+
+// no compatibility fix DLLs outside Windows
+const char *KPLog_ShimDlls (void)
+{
+	return "-";
+}
+
+// a loaded module's file (module: a dlopen handle; NULL: the executable) and the address it is loaded at; 0 when unknown
+static int ModuleFile (void *module, char *path, int size, uintptr_t *base)
+{
+	struct link_map	*lm;
+	Dl_info			info;
+	ssize_t			n;
+
+	if (module)
+	{
+		if (dlinfo (module, RTLD_DI_LINKMAP, &lm) || !lm->l_name || !lm->l_name[0])
+			return 0;
+		Com_sprintf (path, size, "%s", lm->l_name);
+		*base = (uintptr_t)lm->l_addr;
+		return 1;
+	}
+	n = readlink ("/proc/self/exe", path, (size_t)size - 1);
+	if (n <= 0)
+		return 0;
+	path[n] = 0;
+	*base = dladdr ((void *)ModuleFile, &info) ? (uintptr_t)info.dli_fbase : 0;
+	return 1;
+}
+
+void KPLog_Module (const char *what, void *module)
+{
+	char		path[PATH_MAX];
+	uintptr_t	base;
+
+	if (ModuleFile (module, path, sizeof(path), &base))
+		ModuleEvent (what, path, base);
+}
+
+// the command line, the arguments joined by spaces
+static void CommandLine (char *cmdline, int size)
+{
+	int		fd, n, i;
+
+	cmdline[0] = 0;
+	fd = open ("/proc/self/cmdline", O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return;
+	n = (int)read (fd, cmdline, (size_t)size - 1);
+	close (fd);
+	if (n < 0)
+		n = 0;
+	while (n > 0 && !cmdline[n - 1])
+		n--;
+	for (i = 0 ; i < n ; i++)
+		if (!cmdline[i])
+			cmdline[i] = ' ';
+	cmdline[n] = 0;
+}
+
+// the processor's brand string, empty when it has none
+static void CpuBrand (char *brand, int size)
+{
+	memset (brand, 0, size);
+#if defined __i386__ || defined __x86_64__
+	{
+		unsigned	r[4], i;
+
+		if (size >= 49 && __get_cpuid (0x80000000, &r[0], &r[1], &r[2], &r[3]) && r[0] >= 0x80000004)
+			for (i = 0 ; i < 3 ; i++)
+			{
+				__get_cpuid (0x80000002 + i, &r[0], &r[1], &r[2], &r[3]);
+				memcpy (brand + i * 16, r, 16);
+			}
+	}
+#endif
+}
+
+// os= is the kernel release; there is no compat line (Windows' compatibility fixes)
+static void SystemFacts (void)
+{
+	struct utsname	u;
+	struct tm		lt;
+	time_t			now;
+	unsigned		ver[3] = { 0, 0, 0 };
+	long			threads, pages, pagesize;
+	char			brand[49], cmdline[1000], exe[PATH_MAX], *name;
+	uintptr_t		base;
+
+	now = time (NULL);
+	if (!localtime_r (&now, &lt))
+		memset (&lt, 0, sizeof(lt));
+	CommandLine (cmdline, sizeof(cmdline));
+	HeaderEvent ("process", "date=%04d-%02d-%02dT%02d:%02d:%02d pid=%u cmdline=%s", lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday,
+		lt.tm_hour, lt.tm_min, lt.tm_sec, (unsigned)getpid (), KPLog_Q (cmdline));
+
+	if (!uname (&u))
+		sscanf (u.release, "%u.%u.%u", &ver[0], &ver[1], &ver[2]);
+	CpuBrand (brand, sizeof(brand));
+	threads = sysconf (_SC_NPROCESSORS_ONLN);
+	pages = sysconf (_SC_PHYS_PAGES);
+	pagesize = sysconf (_SC_PAGESIZE);
+	HeaderEvent ("system", "os=%u.%u.%u cpu=%s threads=%u ram_mb=%u", ver[0], ver[1], ver[2], KPLog_Q (brand),
+		threads > 0 ? (unsigned)threads : 0, pages > 0 && pagesize > 0 ? (unsigned)(((uint64_t)pages * (uint64_t)pagesize) >> 20) : 0);
+
+	if (!ModuleFile (NULL, exe, sizeof(exe), &base))
+		return;
+	name = strrchr (exe, '/');
+	ModuleEvent (name ? name + 1 : exe, exe, base);
+}
+
+#endif	// !_WIN32
+
 // ---------------------------------------------------------------------------------------------------------------------
 // setup
 
@@ -728,9 +1370,8 @@ void KPLog_Init (void)
 {
 	if (log_inited)
 		return;
-	InitializeCriticalSection (&log_cs);
-	QueryPerformanceFrequency (&log_freq);
-	QueryPerformanceCounter (&log_t0);
+	OsLockInit ();
+	OsClockStart ();
 	log_inited = 1;
 	// until the cvars exist: keep debug in the ring, show info on the console, no file
 	memset (lv_keep, LL_DEBUG, LA_NUM);
@@ -738,61 +1379,108 @@ void KPLog_Init (void)
 	lv_con[LA_PERF] = LL_WARN;		// as CON_LOGLEVEL_DEFAULT
 	memset (lv_file, LL_OFF, LA_NUM);
 	Recompute ();
+	PrivacyInit ();
 	SystemFacts ();
 }
 
 static void FileClose (void)
 {
-	if (file_h == INVALID_HANDLE_VALUE)
+	if (file_h == OSFILE_NONE)
 		return;
+	FileRepeats ();
+	FileControl ("log.end", "bytes=%d", file_size);
 	KPLog_Flush ();
-	CloseHandle (file_h);
-	file_h = INVALID_HANDLE_VALUE;
+	OsFileClose (file_h);
+	file_h = OSFILE_NONE;
 	file_name[0] = 0;
 }
 
-// opens log_file (appending; a relative name is under the game directory) and writes the ring into it, so the log has the
-// startup lines even when a config turned it on
+// how the run that wrote the log file at path ended, from the file's last lines: "quit" (the log was closed), "crash" (a
+// crash or a fatal error), "unknown" (killed, hung, or the power went); NULL when there is no such file
+static const char *FileEnd (const char *path)
+{
+	FILE	*f;
+	char	tail[4096];
+	long	size;
+	size_t	n;
+
+	f = fopen (path, "rb");
+	if (!f)
+		return NULL;
+	fseek (f, 0, SEEK_END);
+	size = ftell (f);
+	fseek (f, size > (long)sizeof(tail) - 1 ? size - ((long)sizeof(tail) - 1) : 0, SEEK_SET);
+	n = fread (tail, 1, sizeof(tail) - 1, f);
+	fclose (f);
+	tail[n] = 0;
+	if (strstr (tail, " area=core ev=crash ") || strstr (tail, " area=core ev=fatal ")
+		|| strstr (tail, " area=core ev=sys.error "))
+		return "crash";
+	if (strstr (tail, " area=core ev=log.end "))
+		return "quit";
+	return "unknown";
+}
+
+// opens log_file, a file name ending in .log, in Sys_LogDir, and writes the ring into it, so the log has the startup
+// lines. The file starts empty: the one already there is kept with ".prev" before ".log" (last-run.prev.log)
 static void FileOpen (void)
 {
-	char		path[MAX_OSPATH], line[MAX_LINE + 256], text[MAX_LINE];
+	char		path[MAX_LOGPATH], prev[MAX_LOGPATH + 8], text[MAX_LINE];
+	const char	*name = log_file->string, *end;
+	int			len = (int)strlen (name);
 	unsigned	seq;
 	logrecord_t	r;
-	int			n;
+	osfile_t	f;
 
-	if (!log_file->string[0])
+	if (!len)
 		return;
-	if (log_file->string[0] == '/' || log_file->string[0] == '\\' || strchr (log_file->string, ':'))
-		Com_sprintf (path, sizeof(path), "%s", log_file->string);
-	else
-		Com_sprintf (path, sizeof(path), "%s/%s", FS_Gamedir (), log_file->string);
-	FS_CreatePath (path);
-	file_h = CreateFileA (path, FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-	if (file_h == INVALID_HANDLE_VALUE)
+	if (len < 5 || Q_stricmp ((char *)name + len - 4, ".log") || strpbrk (name, "/\\:") || strstr (name, ".."))
 	{
-		Com_Printf ("WARNING: log_file: cannot open %s (error %u)\n", path, (unsigned)GetLastError ());
+		Com_Printf ("WARNING: log_file \"%s\": expected a file name ending in .log, without a folder\n", name);
 		return;
 	}
-	Com_sprintf (file_name, sizeof(file_name), "%s", path);
-	Recompute ();
+	Com_sprintf (path, sizeof(path), "%s/%s", Sys_LogDir (), name);
+	Com_sprintf (prev, sizeof(prev), "%s/%.*s.prev.log", Sys_LogDir (), len - 4, name);
+	FS_CreatePath (path);
+
+	end = FileEnd (path);
+	if (end && !OsFileRename (path, prev))
+	{
+		Com_Printf ("WARNING: log_file: %s is in use by another program\n", path);
+		return;
+	}
+	f = OsFileCreate (path);
+	if (f == OSFILE_NONE)
+	{
+		Com_Printf ("WARNING: log_file: cannot open %s (error %u)\n", path, OsLastError ());
+		return;
+	}
+	PrivacyFrame ();
 
 	Lock ();
-	n = _snprintf (line, sizeof(line), "t=%.3f f=%d lvl=info area=core ev=log.start file=%s log_level=%s log_keep=%s replay_from=%u\n",
-		KPLog_Time (), log_frame, KPLog_Q (path), KPLog_Q (log_level->string), KPLog_Q (log_keep->string), KPLog_First ());
-	FileAppend (line, n);
+	file_h = f;
+	Com_sprintf (file_name, sizeof(file_name), "%s", path);
+	file_size = file_full = 0;
+	last_text[0] = 0;
+	last_level = last_area = last_flags = last_repeats = 0;
+	Recompute ();
+	FileControl ("log.start", "file=%s log_level=%s log_keep=%s log_private=%s replay_from=%u", KPLog_Q (path),
+		KPLog_Q (log_level->string), KPLog_Q (log_keep->string), KPLog_Q (log_private->string), KPLog_First ());
 	for (seq = KPLog_First () ; seq != rec_next ; seq++)
-		if (KPLog_Record (seq, &r, text, sizeof(text)) && (r.level <= lv_file[r.area] || (r.flags & LF_HEADER)) && ((r.flags & LF_EVENT) || r.text[0]))
-			FileAppend (line, FormatLine (r.t, r.frame, r.level, r.area, r.flags, r.text, line, sizeof(line)));
+		if (KPLog_Record (seq, &r, text, sizeof(text)))
+			FileRecord (r.t, r.frame, r.level, r.area, r.flags, r.text);
+	HeaderEvent ("log.prev", "end=%s", end ? end : "none");
 	KPLog_Flush ();
 	Unlock ();
 }
 
 void KPLog_InitCvars (void)
 {
-	log_file = Cvar_Get ("log_file", "", 0);
+	log_file = Cvar_Get ("log_file", "last-run.log", 0);
 	log_level = Cvar_Get ("log_level", "info", 0);
 	log_keep = Cvar_Get ("log_keep", "debug", 0);
 	log_flush = Cvar_Get ("log_flush", "0", 0);
+	log_private = Cvar_Get ("log_private", "1", 0);
 	con_loglevel = Cvar_Get ("con_loglevel", CON_LOGLEVEL_DEFAULT, 0);	// not archived: a saved level would outlive a changed default
 
 	ParseCvar (log_level, lv_file, "info");
@@ -807,20 +1495,12 @@ void KPLog_InitCvars (void)
 void KPLog_Frame (void)
 {
 	static float	dev_was = -1, verbose_was = -1;
-	extern void		Con_LogLevelsChanged (void);
 	int				con_changed = 0;
 
 	log_frame++;
 	if (!log_file)
 		return;
-	if (log_file->modified)
-	{
-		log_file->modified = false;
-		Lock ();
-		FileClose ();
-		Unlock ();
-		FileOpen ();
-	}
+	PrivacyFrame ();
 	if (log_level->modified)
 	{
 		log_level->modified = false;
@@ -830,6 +1510,14 @@ void KPLog_Frame (void)
 	{
 		log_keep->modified = false;
 		ParseCvar (log_keep, lv_keep, "debug");
+	}
+	if (log_file->modified)
+	{
+		log_file->modified = false;
+		Lock ();
+		FileClose ();
+		Unlock ();
+		FileOpen ();
 	}
 	if (con_loglevel->modified || (developer && developer->value != dev_was) || (verbose && verbose->value != verbose_was))
 	{
@@ -867,11 +1555,11 @@ void KPLog_SetConsoleSink (kplog_consink_t sink)
 // ---------------------------------------------------------------------------------------------------------------------
 // crash reports (sys_crash.c). No lock waits here: the crash may have happened while the lock was held
 
-void KPLog_DumpRing (void *file)
+void KPLog_DumpRing (kplog_file_t file)
 {
-	char		line[MAX_LINE + 256], text[MAX_LINE];
+	char		line[MAX_LINE + 256], text[MAX_LINE], buf[MAX_LINE];
+	const char	*shown;
 	unsigned	seq, first;
-	DWORD		written;
 	rec_t		*r;
 	int			n, len;
 
@@ -883,8 +1571,11 @@ void KPLog_DumpRing (void *file)
 		r = &ring_recs[seq & (RING_RECS - 1)];
 		len = r->len < MAX_LINE - 1 ? r->len : MAX_LINE - 1;
 		CopyOut (r->off, len, text);
-		n = FormatLine (r->t, r->frame, r->level, r->area, r->flags, text, line, sizeof(line));
-		WriteFile ((HANDLE)file, line, n, &written, NULL);
+		shown = FileText (r->flags, text, buf, sizeof(buf));
+		if (!shown)
+			continue;
+		n = FormatLine (r->t, r->frame, r->level, r->area, r->flags, shown, line, sizeof(line));
+		OsFileWrite (file, line, n);
 	}
 }
 
@@ -894,7 +1585,7 @@ void KPLog_CrashLine (const char *text)
 
 	if (!log_inited)
 		return;
-	locked = TryEnterCriticalSection (&log_cs);
+	locked = OsTryLock ();
 	Commit (LA_CORE, LL_ERROR, LF_EVENT, text, (int)strlen (text));
 	KPLog_Flush ();
 	if (locked)

@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026 The kp-refgl contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -376,7 +376,7 @@ typedef struct rmodel_s
 
 	unsigned		*vertinfo;			// [num_poseverts], MDX ofs_vertexinfo verbatim (NULL for MD2)
 	int				num_objects;		// as declared by the file (MDX num_subobjects), 0 for MD2
-	float			*object_bounds;		// [num_objects][num_frames][6], r_showbbox only
+	dmdxbbox_t		*object_bounds;		// [num_objects][num_frames], r_showbbox only
 	int				maxobj;				// highest sub-object number used by the cmds (-1 if none)
 	byte			dismember_block_mask;	// sub-object bits refused for invisible_objects (protects player torsos / non-standard custom models)
 
@@ -434,6 +434,8 @@ typedef struct
 } rm_arena_t;
 
 void	RM_ArenaInit (rm_arena_t *a, int hunk);
+void	*RM_Alloc (rm_arena_t *a, size_t size);		// from the arena (hunk or malloc'd), zeroed; counts a->total; NULL for size 0
+void	*RM_AllocArray (rm_arena_t *a, size_t count, size_t size);	// RM_Alloc (count * size), refused if the product wraps
 void	RM_ArenaFree (rm_arena_t *a);		// malloc'd arenas only; the hunk is freed by Mod_Free
 
 typedef struct
@@ -471,7 +473,7 @@ void		RM_GltfColourCheck (const rmodel_t *rm, const char *name);
 // what RM_GltfCompare finds when a replacement is compared with its original (the identity proof for an unchanged conversion)
 typedef struct
 {
-	unsigned __int64	layout_o, layout_g;		// FNV-1a 64 of the draw-order triangles: object, s and t bits (no vertex numbers)
+	uint64_t	layout_o, layout_g;		// FNV-1a 64 of the draw-order triangles: object, s and t bits (no vertex numbers)
 	int					same_counts, same_layout, same_indexes;
 	int					skeletal;				// the replacement is skeletal: only frames and emitters are compared
 	long				norm_n, norm_same;		// normal index per vertex per frame
@@ -518,7 +520,7 @@ const char	*RM_RepFormat (int kind);
 #define MD3_NEAR_POS	(1.0 / 128.0 + 1e-4)
 typedef struct
 {
-	unsigned __int64	layout_o, layout_g;
+	uint64_t	layout_o, layout_g;
 	int					corners_o, corners_g;		// triangle corners drawn
 	int					objects_same;				// 1: every triangle has the original's sub-object
 	double				max_pos;					// largest per-axis position difference, all corners, all frames
@@ -530,6 +532,9 @@ typedef struct
 } rm_md3cmp_t;
 int			RM_Md3Compare (const rmodel_t *o, const rmodel_t *g, rm_md3cmp_t *c);
 extern cvar_t	*r_md3;
+extern cvar_t	*r_gltf;			// gl_rmgltf.c
+extern cvar_t	*r_dewobble;		// gl_rmhd.c
+extern cvar_t	*r_pbr;				// gl_model.c
 
 // the hide test of the MDX draw: object numbers 0..7 are maskable, 8..31 never hidden, 32 and up alias modulo 32 as the
 // x86 shift does
@@ -617,7 +622,7 @@ int		RM_WorldMat (rm_wmat_t *w, int flags, const rm_propset_t *set);
 #define RMD_NOTE		4		// information for the author (how a value is drawn): the engine prints it in developer mode, kpvalidate as a note (no exit code)
 typedef void	(*rm_diag_t) (int severity, const char *file, int line, const char *msg);
 extern rm_diag_t	rm_diag;
-void	RM_Diag (int severity, const char *file, int line, const char *fmt, ...);	// file may be "" ; line 0: not a line of a text file
+void	RM_Diag (int severity, const char *file, int line, const char *fmt, ...) KP_PRINTF (4, 5);	// file may be "" ; line 0: not a line of a text file
 
 extern rmp_report_t	rmp_report;						// where RM_PropsResolve reports (the console in the game)
 void	RM_PropsDefaults (rm_props_t *p);			// layer 1: the engine defaults
@@ -687,12 +692,13 @@ typedef struct
 } fx_props_t;
 
 void	FX_PropsDefaults (fx_props_t *p);								// layer 1
-void	FX_PropsDerive (fx_props_t *p, int id, const char *image, int renderer8add, const float *ramp);	// layer 2 (image: the type's image path or NULL)
+void	FX_PropsDerive (fx_props_t *p, int id, const char *image, const float *ramp);	// layer 2 (image: the type's image path or NULL)
 int		FX_PropsApply (fx_props_t *p, int id, const rm_propset_t *set, int layer, rmp_report_t report, const char *label);	// layers 4 / 5; lines that applied
 void	FX_PropsDiffers (fx_props_t *p, const fx_props_t *derived);		// the differs bits against the derived record
 int		FX_PropsFormat (const fx_props_t *p, int id, char *out, int size);	// one line (r_fxdigest)
 rm_propset_t	*FX_PropsLoad (const char *name, int kind);			// a .props text by name (RMP_FILE_EFFECTS / RMP_FILE_SPRITE), parsed; NULL when absent or empty
 int		RM_ImagePropsWrap (const rm_propset_t *set);				// texture wrap: 1 = clamp
+qboolean	RM_ImagePropsAlpha (const rm_propset_t *set);				// whether it sets the alpha (world textures)
 const char *FX_EffectName (int id, char *buf, int size);				// "9", "particle 50", "weather", "beam"
 
 // gl_rmdraw.c
@@ -700,7 +706,7 @@ void	RM_EnsurePoseScratch (int num_poseverts);
 void	RM_FreePoseScratch (void);
 void	R_DrawMeshModel (entity_t *e, int pass);
 void	RM_DrawShutdown (void);						// R_Shutdown: frees the scratch memory of the draws
-int		RM_ModelReflects (const struct model_s *mod);	// the two-pass reflection of an entity's model (R_DrawEntitiesOnList's 0x2000)
+int		RM_ModelReflects (const struct model_s *mod);	// the two-pass reflection of an entity's model (RF_REFL_MAP, set by R_DrawEntitiesOnList)
 int		RM_ModelBlends (const struct model_s *mod);		// alpha = blend: drawn in the translucent pass
 const rm_matprops_t	*RM_FirstMat (const rmodel_t *rm);	// the material of the model's first triangles (decides reflection and alpha mode per model)
 
@@ -725,5 +731,11 @@ extern int	rm_pbr_disabled;
 int		RM_PropsHasPbr (const rm_propset_t *set);
 float	RM_SrgbToLinear (float c);
 float	RM_LinearToSrgb (float x);
+
+// gl_model.c: the images and the pbr rules of a glTF model, run by the model loader (and by r_modeltest on a model of its own)
+struct model_s;
+void	Mod_PropsImages (struct model_s *mod, rmodel_t *rm, const byte *glb);
+int		Mod_PbrErrors (rmodel_t *rm, const char *name);
+int		Mod_PbrDisabled (void);
 
 #endif

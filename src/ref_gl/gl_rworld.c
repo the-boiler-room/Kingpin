@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026 The kp-refgl contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -104,13 +104,13 @@ static fl_uniforms_t	wl_fl;
 static float		wl_xform[12] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0 };
 static float		wl_ls[256 * 3];
 static int			wl_uniform_frame = -1;	// r_framecount the style table and the light arrays were last uploaded for
+static const entity_t	*wl_uniform_ent;	// and the brush entity (NULL: the world) the light arrays were made for
 static glprog_t		wl_pprog;			// the same program with PROPS (built when a map first has such a surface)
 static int			wl_pready, wl_pfailed;
 static int			wlp_u_tex, wlp_u_lm[4], wlp_u_ls, wlp_u_dl, wlp_u_dc, wlp_u_fogon, wlp_u_rgb, wlp_u_env, wlp_u_eye, wlp_u_envtex, wlp_u_xform;
 static fl_uniforms_t	wlp_fl;
 static int			wlp_uniform_frame = -1;
-extern image_t		*env_refl_image;
-const float			*R_ModelOrg (void);	// gl_rsurf.c: the view origin in the space of what is being drawn
+static const entity_t	*wlp_uniform_ent;
 
 // dlight: auto (the derived value) = no dynamic lights on a specular surface while gl_specular is on; on / off from a texture's .props
 qboolean RW_NoDlights (const mtexinfo_t *ti)
@@ -118,23 +118,21 @@ qboolean RW_NoDlights (const mtexinfo_t *ti)
 	const rm_wmat_t	*w = ti->wmat;
 
 	if (w->dlight == RMW_DLIGHT_AUTO)
-		return gl_specular->value && w->spec && (ti->flags & 0x400);
+		return gl_specular->value && w->spec && (ti->flags & SURF_SPECULAR);
 	return w->dlight == RMW_DLIGHT_OFF;
 }
-
-int OVL_NumPages (model_t *mod);						// gl_rovl.c
-byte *OVL_SlotImage (int p, int k, int *w, int *h);
 
 static qboolean RW_Eligible (const msurface_t *s)
 {
 	const glpoly_t	*p = s->polys;
 	qboolean		alpha_mask = (s->texinfo->wmat->alpha == RMW_ALPHA_MASK)
-		&& !(s->texinfo->flags & (SURF_SKY | SURF_WARP | SURF_TRANS66))
-		&& !(s->flags & (SURF_DRAWTURB | SURF_DRAWSKY | SURF_OVERLAY));
+		&& !s->texinfo->image->alpha_border
+		&& !(s->texinfo->flags & (SURF_NOLIGHTMAP | SURF_TRANS66))
+		&& !(s->flags & (SURF_DRAWTURB | SURF_DRAWSKY | SURF_OVERLAY | SURF_CLAMP_T));
 
-	if (s->texinfo->flags & (SURF_SKY | SURF_WARP | SURF_TRANS66))
+	if (s->texinfo->flags & (SURF_NOLIGHTMAP | SURF_TRANS66))
 		return false;
-	if ((s->texinfo->flags & SURF_TRANS33) && !alpha_mask)
+	if ((s->texinfo->flags & (SURF_TRANS33 | SURF_ALPHA)) && !alpha_mask)
 		return false;
 	return p && !p->chain && !p->next && p->numverts >= 3;
 }
@@ -161,6 +159,8 @@ static void WL_Free (void)
 	wl_ddirty = 0;
 	wl_ready = 0;
 	wl_uniform_frame = -1;
+	wlp_uniform_frame = -1;
+	wl_uniform_ent = wlp_uniform_ent = NULL;
 }
 
 void RW_Free (void)
@@ -245,8 +245,8 @@ static const char wl_vs[] =
 
 static const char wl_fs[] =
 	"uniform sampler2D u_tex, u_lm0, u_lm1, u_lm2, u_lm3;\n"
-	"uniform vec4 u_dl[32];\n"			// xyz origin, w intensity (radius)
-	"uniform vec4 u_dc[32];\n"			// rgb colour, w = 1 when the light is negative (any channel < 0)
+	"uniform vec4 u_dl[MAX_DLIGHTS];\n"	// xyz origin, w intensity (radius)
+	"uniform vec4 u_dc[MAX_DLIGHTS];\n"	// rgb colour, w = 1 when the light is negative (any channel < 0)
 	"varying vec2 v_st, v_lm;\n"
 	"varying vec3 v_pos, v_wpos, v_s0, v_s1, v_s2, v_s3, v_vec0, v_vec1;\n"
 	"varying vec4 v_dli;\n"
@@ -256,6 +256,11 @@ static const char wl_fs[] =
 	"uniform vec3 u_eye;\n"
 	"uniform sampler2D u_envtex;\n"
 	"#endif\n"
+	"float axis_dist (vec3 dp, vec3 axis)\n"	// as R_AddDynamicLights: in world units, but under 16 texture units never longer
+	"{\n"
+	"\tfloat d = abs (dot (dp, axis)), k = inversesqrt (dot (axis, axis));\n"
+	"\treturn floor (d >= 16.0 || k < 1.0 ? d * k : d);\n"
+	"}\n"
 	"void main ()\n"
 	"{\n"
 	"\tvec4 base = texture2D (u_tex, v_st);\n"
@@ -281,7 +286,7 @@ static const char wl_fs[] =
 	"\t\t\tif (frad < 0.0)\n"
 	"\t\t\t\tcontinue;\n"
 	"\t\t\tvec3 dp = d - n * fdist;\n"
-	"\t\t\tfloat sd = floor (abs (dot (dp, v_vec0))), td = floor (abs (dot (dp, v_vec1)));\n"
+	"\t\t\tfloat sd = axis_dist (dp, v_vec0), td = axis_dist (dp, v_vec1);\n"
 	"\t\t\tfloat fd = sd > td ? sd + floor (td * 0.5) : td + floor (sd * 0.5);\n"
 	"\t\t\tif (fd >= frad)\n"
 	"\t\t\t\tcontinue;\n"
@@ -386,9 +391,9 @@ static void WL_UploadSlots (msurface_t *s, int create, byte **pages)
 			{
 				if (src)
 				{
-					dst[j * 4 + 0] = src[(i * smax + j) * 3 + 0];
+					dst[j * 4 + 0] = src[(i * smax + j) * 3 + 2];
 					dst[j * 4 + 1] = src[(i * smax + j) * 3 + 1];
-					dst[j * 4 + 2] = src[(i * smax + j) * 3 + 2];
+					dst[j * 4 + 2] = src[(i * smax + j) * 3 + 0];
 				}
 				else
 					dst[j * 4 + 0] = dst[j * 4 + 1] = dst[j * 4 + 2] = 255;
@@ -399,7 +404,7 @@ static void WL_UploadSlots (msurface_t *s, int create, byte **pages)
 			GL_SelectTexture (GL_TEXTURE1_SGIS);
 			qglBindTexture (GL_TEXTURE_2D, wl_slot_tex[s->lightmaptexturenum][k]);
 			gl_state.currenttextures[1] = -1;
-			qglTexSubImage2D (GL_TEXTURE_2D, 0, s->light_s, s->light_t, smax, tmax, GL_RGBA, GL_UNSIGNED_BYTE, tmp);
+			qglTexSubImage2D (GL_TEXTURE_2D, 0, s->light_s, s->light_t, smax, tmax, GL_LIGHTMAP_FORMAT, GL_LIGHTMAP_TYPE, tmp);
 			PROF_COUNT (PROFC_WL_LM_UPLOADS, 1);
 		}
 	}
@@ -412,9 +417,7 @@ void WL_SurfaceChanged (msurface_t *s)
 		WL_UploadSlots (s, 0, NULL);
 }
 
-extern int LM_NumPages (void);
-
-// what the shader needs: 256 vec3 in the vertex stage, 2 x 32 vec4 in the fragment stage, 5 samplers, 14 attributes, 32 varying floats
+// what the shader needs: 256 vec3 in the vertex stage, 2 x MAX_DLIGHTS vec4 in the fragment stage, 5 samplers, 14 attributes, 32 varying floats
 static const char *WL_Capability (void)
 {
 	if (!glcaps.gpu_ok)
@@ -427,7 +430,7 @@ static const char *WL_Capability (void)
 		return "fewer than 14 vertex attributes";
 	if (glcaps.max_vertex_uniform_components < 256 * 3 + 64)
 		return "vertex uniform limit too low for the lightstyle table";
-	if (glcaps.max_fragment_uniform_components < 64 * 4 + 64)
+	if (glcaps.max_fragment_uniform_components < 2 * MAX_DLIGHTS * 4 + 64)
 		return "fragment uniform limit too low for the light arrays";
 	if (glcaps.max_varying_floats < 32)
 		return "fewer than 32 varying floats";
@@ -450,7 +453,7 @@ static void WL_Prepare (model_t *m)
 	}
 	if (!wl_prog.id)
 	{
-		char	vs[8192], fs[12288];
+		char	vs[8192], fs[12288], defs[64];
 
 		memset ((void *)attribs, 0, sizeof (attribs));
 		attribs[WL_A_STYLES] = "a_styles";
@@ -459,7 +462,8 @@ static void WL_Prepare (model_t *m)
 		attribs[WL_A_VEC1] = "a_vec1";
 		sprintf (vs, "%s%s", glp_snip_fog_vs, wl_vs);
 		sprintf (fs, "%s%s%s", glp_snip_fog_fs, FL_SnipFS (), wl_fs);
-		if (!GLP_Build (&wl_prog, "world", vs, fs, "", attribs, 14))
+		sprintf (defs, "#define MAX_DLIGHTS %d\n", MAX_DLIGHTS);
+		if (!GLP_Build (&wl_prog, "world", vs, fs, defs, attribs, 14))
 		{
 			r_logstats.map.lighting_cpu = 1;	// gl_logstats.c
 			Com_sprintf (r_logstats.map.lighting_reason, sizeof(r_logstats.map.lighting_reason), "shader did not build");
@@ -560,7 +564,7 @@ static void WL_Prepare (model_t *m)
 				qglTexParameterf (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 				qglTexParameterf (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, 0x812F);	// GL_CLAMP_TO_EDGE
 				qglTexParameterf (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F);
-				qglTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+				qglTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_LIGHTMAP_FORMAT, GL_LIGHTMAP_TYPE, px);
 				if (px != black)
 					free (px);
 			}
@@ -664,7 +668,7 @@ static qboolean WL_Lights (msurface_t *surf, byte idx[4])
 		return true;
 	if (RW_NoDlights (surf->texinfo))
 		return true;		// R_AddDynamicLights skips these
-	for (i = 0; i < r_newrefdef.num_dlights && i < 32; i++)
+	for (i = 0; i < r_newrefdef.num_dlights; i++)
 	{
 		if (!(surf->dlightbits & (1u << i)))
 			continue;
@@ -714,7 +718,7 @@ static void WL_LightsAny (msurface_t *surf, byte idx[4])
 	idx[0] = idx[1] = idx[2] = idx[3] = 255;
 	if (surf->dlightframe != r_framecount || !r_newrefdef.num_dlights || RW_NoDlights (surf->texinfo))
 		return;
-	for (i = 0; i < r_newrefdef.num_dlights && i < 32 && n < WL_MAXLIGHTS; i++)
+	for (i = 0; i < r_newrefdef.num_dlights && n < WL_MAXLIGHTS; i++)
 		if (surf->dlightbits & (1u << i))
 			idx[n++] = (byte)i;
 }
@@ -723,7 +727,7 @@ static void WL_LightsAny (msurface_t *surf, byte idx[4])
 static qboolean WL_PropsReady (void)
 {
 	const char	*attribs[16];
-	char		vs[8192], fs[12288];
+	char		vs[8192], fs[12288], defs[64];
 
 	if (wl_pready)
 		return true;
@@ -736,7 +740,8 @@ static qboolean WL_PropsReady (void)
 	attribs[WL_A_VEC1] = "a_vec1";
 	sprintf (vs, "%s%s", glp_snip_fog_vs, wl_vs);
 	sprintf (fs, "%s%s%s", glp_snip_fog_fs, FL_SnipFS (), wl_fs);
-	if (!GLP_Build (&wl_pprog, "world_props", vs, fs, "#define PROPS\n", attribs, 14))
+	sprintf (defs, "#define PROPS\n#define MAX_DLIGHTS %d\n", MAX_DLIGHTS);
+	if (!GLP_Build (&wl_pprog, "world_props", vs, fs, defs, attribs, 14))
 	{
 		R_Printf (PRINT_ALL, "world lighting: the PROPS program did not build: texture .props are not drawn\n");
 		wl_pfailed = 1;
@@ -770,7 +775,7 @@ qboolean WL_Queue (msurface_t *surf, image_t *image)
 	int			bucket, vertnum;
 	int			lm_page = surf->lightmaptexturenum;
 
-	if (!wl_on || surf->vbo_n <= 0 || lm_page <= 0 || lm_page >= wl_npages || (surf->flags & 0x100))
+	if (!wl_on || surf->vbo_n <= 0 || lm_page <= 0 || lm_page >= wl_npages || (surf->flags & SURF_RECACHE))
 		return false;
 
 	if (WL_PropsSurface (surf->texinfo->wmat) && WL_PropsReady ())
@@ -905,7 +910,7 @@ void RW_Begin (void)
 void RW_BeginEntity (void)
 {
 	if (rw_vbo.id && qglMTexCoord2fSGIS && qglClientActiveTextureARB && !gl_lightmap->value && rw_surfaces == r_worldmodel->surfaces && !rw_active
-		&& !(currententity->flags & RF_TRANSLUCENT) && !(currententity->renderfx2 & 0x200))
+		&& !(currententity->flags & RF_TRANSLUCENT) && !(currententity->renderfx2 & RF2_SURF_ALPHA))
 	{
 		WL_SetBrushEntityXform (currententity);
 		rw_active = 2;
@@ -1295,77 +1300,72 @@ static void RW_DrawAlphaUnlit (rw_set_t *S)
 	GL_TexEnv (GL_MODULATE);
 }
 
-// the style table and the light arrays hold for the whole frame: uploaded by the first flush of a frame only
-static void WL_FrameUniforms (void)
+// the frame's dynamic lights as the shader reads them: origins in the space of the surfaces drawn (a brush entity's own space, see
+// R_DlightOrigin), radius, colour and the sign flag
+static void WL_LightArrays (float *dl, float *dc)
 {
-	int			i, n;
-	float		dl[32 * 4], dc[32 * 4];
-	const lightstyle_t	*ls = r_newrefdef.lightstyles;
+	int		i;
 
-	if (wl_uniform_frame == r_framecount)
-		return;
-	wl_uniform_frame = r_framecount;
-	for (i = 0; i < 256; i++)
-	{
-		wl_ls[i * 3 + 0] = ls[i].rgb[0] * gl_modulate->value;
-		wl_ls[i * 3 + 1] = ls[i].rgb[1] * gl_modulate->value;
-		wl_ls[i * 3 + 2] = ls[i].rgb[2] * gl_modulate->value;
-	}
-	wl_ls[254 * 3 + 0] = wl_ls[254 * 3 + 1] = wl_ls[254 * 3 + 2] = 1.0f;		// fullbright surface without lightmap data
-	memset (dl, 0, sizeof (dl));
-	memset (dc, 0, sizeof (dc));
-	n = r_newrefdef.num_dlights > 32 ? 32 : r_newrefdef.num_dlights;
-	for (i = 0; i < n; i++)
+	memset (dl, 0, MAX_DLIGHTS * 4 * sizeof (float));
+	memset (dc, 0, MAX_DLIGHTS * 4 * sizeof (float));
+	for (i = 0; i < r_newrefdef.num_dlights; i++)
 	{
 		const dlight_t	*l = &r_newrefdef.dlights[i];
 
-		dl[i * 4 + 0] = l->origin[0];
-		dl[i * 4 + 1] = l->origin[1];
-		dl[i * 4 + 2] = l->origin[2];
+		R_DlightOrigin (l, &dl[i * 4]);
 		dl[i * 4 + 3] = l->intensity;
 		dc[i * 4 + 0] = l->color[0];
 		dc[i * 4 + 1] = l->color[1];
 		dc[i * 4 + 2] = l->color[2];
 		dc[i * 4 + 3] = (l->color[0] < 0 || l->color[1] < 0 || l->color[2] < 0) ? 1.0f : 0.0f;
 	}
+}
+
+// the style table holds for the whole frame, the light arrays for the frame and the brush entity (or the world) drawn: each uploaded by
+// the first flush that needs it
+static void WL_FrameUniforms (void)
+{
+	int			i;
+	float		dl[MAX_DLIGHTS * 4], dc[MAX_DLIGHTS * 4];
+	const lightstyle_t	*ls = r_newrefdef.lightstyles;
+
+	if (wl_uniform_frame == r_framecount && wl_uniform_ent == r_dlight_ent)
+		return;
 	GLP_Use (&wl_prog);
-	GLP_Set3fvN (&wl_prog, wl_u_ls, 256, wl_ls);
-	GLP_Set4fvN (&wl_prog, wl_u_dl, 32, dl);
-	GLP_Set4fvN (&wl_prog, wl_u_dc, 32, dc);
+	if (wl_uniform_frame != r_framecount)
+	{
+		for (i = 0; i < 256; i++)
+		{
+			wl_ls[i * 3 + 0] = ls[i].rgb[0] * gl_modulate->value;
+			wl_ls[i * 3 + 1] = ls[i].rgb[1] * gl_modulate->value;
+			wl_ls[i * 3 + 2] = ls[i].rgb[2] * gl_modulate->value;
+		}
+		wl_ls[254 * 3 + 0] = wl_ls[254 * 3 + 1] = wl_ls[254 * 3 + 2] = 1.0f;		// fullbright surface without lightmap data
+		GLP_Set3fvN (&wl_prog, wl_u_ls, 256, wl_ls);
+	}
+	wl_uniform_frame = r_framecount;
+	wl_uniform_ent = r_dlight_ent;
+	WL_LightArrays (dl, dc);
+	GLP_Set4fvN (&wl_prog, wl_u_dl, MAX_DLIGHTS, dl);
+	GLP_Set4fvN (&wl_prog, wl_u_dc, MAX_DLIGHTS, dc);
 }
 
 // the frame's style table and lights for the PROPS program (only on frames that draw such a surface)
 static void WL_FrameUniformsProps (void)
 {
+	float		dl[MAX_DLIGHTS * 4], dc[MAX_DLIGHTS * 4];
+
 	WL_FrameUniforms ();			// fills wl_ls and uploads the plain program's (the arrays below are made the same way)
-	if (wlp_uniform_frame == r_framecount)
+	if (wlp_uniform_frame == r_framecount && wlp_uniform_ent == r_dlight_ent)
 		return;
-	wlp_uniform_frame = r_framecount;
-	{
-		int			i, n;
-		float		dl[32 * 4], dc[32 * 4];
-
-		memset (dl, 0, sizeof (dl));
-		memset (dc, 0, sizeof (dc));
-		n = r_newrefdef.num_dlights > 32 ? 32 : r_newrefdef.num_dlights;
-		for (i = 0; i < n; i++)
-		{
-			const dlight_t	*l = &r_newrefdef.dlights[i];
-
-			dl[i * 4 + 0] = l->origin[0];
-			dl[i * 4 + 1] = l->origin[1];
-			dl[i * 4 + 2] = l->origin[2];
-			dl[i * 4 + 3] = l->intensity;
-			dc[i * 4 + 0] = l->color[0];
-			dc[i * 4 + 1] = l->color[1];
-			dc[i * 4 + 2] = l->color[2];
-			dc[i * 4 + 3] = (l->color[0] < 0 || l->color[1] < 0 || l->color[2] < 0) ? 1.0f : 0.0f;
-		}
-		GLP_Use (&wl_pprog);
+	GLP_Use (&wl_pprog);
+	if (wlp_uniform_frame != r_framecount)
 		GLP_Set3fvN (&wl_pprog, wlp_u_ls, 256, wl_ls);
-		GLP_Set4fvN (&wl_pprog, wlp_u_dl, 32, dl);
-		GLP_Set4fvN (&wl_pprog, wlp_u_dc, 32, dc);
-	}
+	wlp_uniform_frame = r_framecount;
+	wlp_uniform_ent = r_dlight_ent;
+	WL_LightArrays (dl, dc);
+	GLP_Set4fvN (&wl_pprog, wlp_u_dl, MAX_DLIGHTS, dl);
+	GLP_Set4fvN (&wl_pprog, wlp_u_dc, MAX_DLIGHTS, dc);
 }
 
 static void WL_Draw (int props)

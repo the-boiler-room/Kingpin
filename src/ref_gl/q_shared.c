@@ -1,6 +1,6 @@
 /*
 Copyright (C) 1997-2001 Id Software, Inc.
-Copyright (C) 2026 The kp-refgl contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -24,9 +24,23 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 vec3_t vec3_origin = {0,0,0};
 
+// the Windows C runtime's rand and srand: its generator, results 0 to Q_RAND_MAX, seed 1
+static unsigned int	q_holdrand = 1;
+
+int Q_rand (void)
+{
+	q_holdrand = q_holdrand * 214013u + 2531011u;
+	return (int)((q_holdrand >> 16) & Q_RAND_MAX);
+}
+
+void Q_srand (unsigned int seed)
+{
+	q_holdrand = seed;
+}
+
 //============================================================================
 
-#ifdef _WIN32
+#ifdef _MSC_VER
 #pragma optimize( "", off )
 #endif
 
@@ -112,7 +126,7 @@ void RotatePointAroundVector( vec3_t dst, const vec3_t dir, const vec3_t point, 
 	}
 }
 
-#ifdef _WIN32
+#ifdef _MSC_VER
 #pragma optimize( "", on )
 #endif
 
@@ -289,7 +303,7 @@ float Q_fabs (float f)
 #endif
 }
 
-#if defined _M_IX86 && !defined C_ONLY
+#if id386
 #pragma warning (disable:4035)
 __declspec( naked ) long Q_ftol( float f )
 {
@@ -336,7 +350,7 @@ float	anglemod(float a)
 	else
 		a += 360*( 1 + (int)(-a/360) );
 #endif
-	a = (360.0/65536) * ((int)(a*(65536/360.0)) & 65535);
+	a = (360.0/65536) * (AngleToInt(a*(65536/360.0)) & 65535);
 	return a;
 }
 
@@ -383,7 +397,7 @@ BoxOnPlaneSide
 Returns 1, 2, or 1 + 2
 ==================
 */
-#if !id386 || defined __linux__ 
+#if !id386
 int BoxOnPlaneSide (vec3_t emins, vec3_t emaxs, struct cplane_s *p)
 {
 	float	dist1, dist2;
@@ -762,6 +776,13 @@ void VectorMA (vec3_t veca, float scale, vec3_t vecb, vec3_t vecc)
 }
 
 
+void VectorScale (vec3_t src, vec_t factor, vec3_t dst)
+{
+	dst[0] = src[0] * factor;
+	dst[1] = src[1] * factor;
+	dst[2] = src[2] * factor;
+}
+
 vec_t _DotProduct (vec3_t v1, vec3_t v2)
 {
 	return v1[0]*v2[0] + v1[1]*v2[1] + v1[2]*v2[2];
@@ -929,6 +950,12 @@ void COM_FilePath (char *in, char *out)
 {
 	char *s;
 	
+	if (!*in)
+	{
+		out[0] = 0;
+		return;
+	}
+
 	s = in + strlen(in) - 1;
 	
 	while (s != in && *s != '/')
@@ -1084,7 +1111,6 @@ va
 
 does a varargs printf into a temp buffer, so I don't need to have
 varargs versions of all text functions.
-FIXME: make this buffer size safe someday
 ============
 */
 char	*va(char *format, ...)
@@ -1093,7 +1119,7 @@ char	*va(char *format, ...)
 	static char		string[1024];
 	
 	va_start (argptr, format);
-	vsprintf (string, format,argptr);
+	vsnprintf (string, sizeof(string), format, argptr);
 	va_end (argptr);
 
 	return string;	
@@ -1164,6 +1190,8 @@ static char *COM_ParseLimited (char **text_p, int max_len)
 			if (ch == '\"' || !ch)
 			{
 				com_token[token_len] = 0;
+				if (!ch)
+					cursor--;	// no closing quote: stay on the terminator
 				*text_p = cursor;
 				return com_token;
 			}
@@ -1267,14 +1295,14 @@ void Com_sprintf (char *dest, int size, char *fmt, ...)
 {
 	int		len;
 	va_list		argptr;
-	char	bigbuffer[0x10000];
 
+	if (size <= 0)
+		return;
 	va_start (argptr,fmt);
-	len = vsprintf (bigbuffer,fmt,argptr);
+	len = vsnprintf (dest, size, fmt, argptr);
 	va_end (argptr);
 	if (len >= size)
 		Com_Printf ("Com_sprintf: overflow of %i in %i\n", len, size);
-	strncpy (dest, bigbuffer, size-1);
 }
 
 // lower-cases the ASCII letters of a string in place; returns it
@@ -1385,7 +1413,7 @@ void Info_RemoveKey (char *s, char *key)
 
 		if (!strcmp (key, pkey) )
 		{
-			strcpy (start, s);	// remove this part
+			memmove (start, s, strlen (s) + 1);	// remove this part (the strings overlap)
 			return;
 		}
 

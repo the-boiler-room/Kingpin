@@ -162,6 +162,55 @@ typedef struct
 /*
 ========================================================================
 
+.MDX Kingpin model file format: an alias model split into sub-objects, with
+sprite effects attached to vertices or triangles
+
+========================================================================
+*/
+
+#define IDMDXHEADER		(('X'<<24)+('P'<<16)+('D'<<8)+'I')
+#define MDX_VERSION		4
+
+typedef struct
+{
+	int			ident;
+	int			version;
+
+	int			skinwidth;
+	int			skinheight;
+	int			framesize;		// byte size of each frame
+
+	int			num_skins;		// MAX_SKINNAME bytes each
+	int			num_xyz;
+	int			num_tris;
+	int			num_glcmds;		// dwords in strip/fan command list
+	int			num_frames;
+	int			num_sfxdefines;
+	int			num_sfxentries;
+	int			num_subobjects;
+
+	int			ofs_skins;
+	int			ofs_tris;
+	int			ofs_frames;
+	int			ofs_glcmds;
+	int			ofs_vertexinfo;	// one int per vertex: the sub-object it belongs to
+	int			ofs_sfxdefines;
+	int			ofs_sfxentries;
+	int			ofs_bboxframes;	// num_subobjects * num_frames dmdxbbox_t
+	int			ofs_dist;
+	int			ofs_end;		// end of file
+} dmdx_t;
+
+// one sub-object's bounding box in one frame
+typedef struct
+{
+	float		mins[3];
+	float		maxs[3];
+} dmdxbbox_t;
+
+/*
+========================================================================
+
 .SP2 sprite file format
 
 ========================================================================
@@ -534,3 +583,34 @@ typedef struct
 	int		numareaportals;
 	int		firstareaportal;
 } darea_t;
+
+// the structures above are read from and written to files as they are: their sizes are the file formats' and must
+// not depend on the compiler or the architecture
+_Static_assert (sizeof (dpackfile_t) == 64, "dpackfile_t_size");
+_Static_assert (sizeof (dpackheader_t) == 12, "dpackheader_t_size");
+_Static_assert (sizeof (pcx_t) == 130, "pcx_t_size");
+_Static_assert (sizeof (dstvert_t) == 4, "dstvert_t_size");
+_Static_assert (sizeof (dtriangle_t) == 12, "dtriangle_t_size");
+_Static_assert (sizeof (dtrivertx_t) == 4, "dtrivertx_t_size");
+_Static_assert (sizeof (daliasframe_t) == 44, "daliasframe_t_size");
+_Static_assert (sizeof (dmdl_t) == 68, "dmdl_t_size");
+_Static_assert (sizeof (dmdx_t) == 92, "dmdx_t_size");
+_Static_assert (sizeof (dmdxbbox_t) == 24, "dmdxbbox_t_size");
+_Static_assert (sizeof (dsprframe_t) == 80, "dsprframe_t_size");
+_Static_assert (sizeof (dsprite_t) == 92, "dsprite_t_size");
+_Static_assert (sizeof (miptex_t) == 100, "miptex_t_size");
+_Static_assert (sizeof (lump_t) == 8, "lump_t_size");
+_Static_assert (sizeof (dheader_t) == 160, "dheader_t_size");
+_Static_assert (sizeof (dmodel_t) == 48, "dmodel_t_size");
+_Static_assert (sizeof (dvertex_t) == 12, "dvertex_t_size");
+_Static_assert (sizeof (dplane_t) == 20, "dplane_t_size");
+_Static_assert (sizeof (dnode_t) == 28, "dnode_t_size");
+_Static_assert (sizeof (texinfo_t) == 76, "texinfo_t_size");
+_Static_assert (sizeof (dedge_t) == 4, "dedge_t_size");
+_Static_assert (sizeof (dface_t) == 20, "dface_t_size");
+_Static_assert (sizeof (dleaf_t) == 28, "dleaf_t_size");
+_Static_assert (sizeof (dbrushside_t) == 4, "dbrushside_t_size");
+_Static_assert (sizeof (dbrush_t) == 12, "dbrush_t_size");
+_Static_assert (sizeof (dvis_t) == 68, "dvis_t_size");
+_Static_assert (sizeof (dareaportal_t) == 8, "dareaportal_t_size");
+_Static_assert (sizeof (darea_t) == 8, "darea_t_size");

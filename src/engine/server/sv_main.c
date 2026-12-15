@@ -72,7 +72,7 @@ cvar_t	*sv_kpx_force;
 cvar_t	*sv_require_kpx;
 cvar_t	*sv_kpx_advertise;
 static time_t	sv_start_time;	// SV_Init, for sv_uptime
-
+static unsigned int	sv_randseed;	// SV_Rand's generator: sv_seed, or from the system's random source (SV_Init)
 void Master_Shutdown (void);
 
 
@@ -205,7 +205,7 @@ Responds with all the info that qplug or qspy can see
 void SVC_Status (void)
 {
 	Com_BeginRedirect (RD_PACKET, sv_outputbuf, SV_OUTPUTBUF_LENGTH, SV_FlushRedirect);
-	Com_Printf (SV_StatusString());
+	Com_Printf ("%s", SV_StatusString());
 	Com_EndRedirect ();
 }
 
@@ -240,7 +240,7 @@ void SVC_Info (void)
 	version = atoi (Cmd_Argv(1));
 
 	if (version != PROTOCOL_VERSION)
-		Com_sprintf (string, sizeof(string), "%s: wrong version\n", hostname->string, sizeof(string));
+		Com_sprintf (string, sizeof(string), "%s: wrong version\n", hostname->string);
 	else
 	{
 		count = 0;
@@ -270,6 +270,33 @@ void SVC_Ping (void)
 	Netchan_OutOfBandPrint (NS_SERVER, net_from, "ack");
 }
 
+
+/*
+=================
+SV_Rand
+
+The server's own random numbers, 0 to Q_RAND_MAX
+=================
+*/
+int SV_Rand (void)
+{
+	return Q_rand_r (&sv_randseed);
+}
+
+/*
+=================
+SV_StepClientRand
+
+Takes one number from Q_rand, which the client's effects draw from, when a client runs in
+this process (a listen server, a demo). The server does so at every frame and at every new
+game, as Kingpin 1.21 does, so the effects get the same numbers.
+=================
+*/
+void SV_StepClientRand (void)
+{
+	if (!dedicated->value)
+		Q_rand ();
+}
 
 /*
 =================
@@ -306,7 +333,8 @@ void SVC_GetChallenge (void)
 	if (i == MAX_CHALLENGES)
 	{
 		// overwrite the oldest
-		svs.challenges[oldest].challenge = ((rand() << 16) ^ rand()) & 0x7fffffff;
+		Sys_RandomBytes (&svs.challenges[oldest].challenge, sizeof(svs.challenges[oldest].challenge));
+		svs.challenges[oldest].challenge &= 0x7fffffff;
 		svs.challenges[oldest].adr = net_from;
 		svs.challenges[oldest].time = curtime;
 		i = oldest;
@@ -352,7 +380,7 @@ void SVC_DirectConnect (void)
 
 	if (version != PROTOCOL_VERSION && version != PROTOCOL_KPX)
 	{
-		Netchan_OutOfBandPrint (NS_SERVER, adr, "print\nServer is version %4.2f.\n", VERSION);
+		Netchan_OutOfBandPrint (NS_SERVER, adr, "print\nServer is version %s.\n", Com_VersionString ());
 		Com_DPrintf ("    rejected connect from version %i\n", version);
 		return;
 	}
@@ -515,7 +543,6 @@ gotnewcl:
 		else if (!strcmp (Cmd_Argv (i), "kpxopts=1"))
 			newcl->kpx_opts_proto = true;
 	}
-
 	// get the game a chance to reject this connection or modify the userinfo
 	if (!(ge->ClientConnect (ent, userinfo)))
 	{
@@ -530,6 +557,7 @@ gotnewcl:
 
 	// parse some info from the info strings
 	strncpy (newcl->userinfo, userinfo, sizeof(newcl->userinfo)-1);
+	newcl->userinfo[sizeof(newcl->userinfo)-1] = 0;		// (already 0: newcl was cleared)
 	SV_UserinfoChanged (newcl);
 
 	// send the connect packet to the client
@@ -553,7 +581,6 @@ gotnewcl:
 		Netchan_EnableKPX (&newcl->netchan, (int)sv.kpx_caps.max_msglen);
 	newcl->lastmessage = svs.realtime;	// don't timeout
 	newcl->lastconnect = svs.realtime;
-
 	if (g_idle && g_idle->value)
 		Cvar_ForceSet ("g_idle", "0");		// a client wakes a game that suspended itself (SV_IdleFrame)
 }
@@ -587,7 +614,7 @@ Shift down the remaining args
 Redirect all printfs
 ===============
 */
-void SVC_RemoteCommand (void)
+void SVC_RemoteCommand (char *line)
 {
 	int		i;
 	char	remaining[1024];
@@ -595,9 +622,9 @@ void SVC_RemoteCommand (void)
 	i = Rcon_Validate ();
 
 	if (i == 0)
-		Com_Printf ("Bad rcon from %s:\n%s\n", NET_AdrToString (net_from), net_message.data+4);
+		Com_Printf ("Bad rcon from %s:\n%s\n", NET_AdrToString (net_from), line);
 	else
-		Com_Printf ("Rcon from %s:\n%s\n", NET_AdrToString (net_from), net_message.data+4);
+		Com_Printf ("Rcon from %s:\n%s\n", NET_AdrToString (net_from), line);
 
 	Com_BeginRedirect (RD_PACKET, sv_outputbuf, SV_OUTPUTBUF_LENGTH, SV_FlushRedirect);
 
@@ -611,11 +638,17 @@ void SVC_RemoteCommand (void)
 
 		for (i=2 ; i<Cmd_Argc() ; i++)
 		{
+			// the argument, a space and the terminator must fit
+			if (strlen (remaining) + strlen (Cmd_Argv(i)) + 2 > sizeof(remaining))
+				break;
 			strcat (remaining, Cmd_Argv(i) );
 			strcat (remaining, " ");
 		}
 
-		Cmd_ExecuteString (remaining);
+		if (i < Cmd_Argc())
+			Com_Printf ("Rcon command too long.\n");
+		else
+			Cmd_ExecuteString (remaining);
 	}
 
 	Com_EndRedirect ();
@@ -659,7 +692,7 @@ void SV_ConnectionlessPacket (void)
 	else if (!strcmp(c,"connect"))
 		SVC_DirectConnect ();
 	else if (!strcmp(c, "rcon"))
-		SVC_RemoteCommand ();
+		SVC_RemoteCommand (s);
 	else
 		Com_Printf ("bad connectionless packet from %s:\n%s\n"
 		, NET_AdrToString (net_from), s);
@@ -763,12 +796,17 @@ void SV_ReadPackets (void)
 		net_message.maxsize = sizeof(net_message_buffer);
 		if (!NET_GetPacket (NS_SERVER, &net_from, &net_message))
 			break;
-		// check for connectionless packet (0xffffffff) first
-		if (*(int *)net_message.data == -1)
+		// check for connectionless packet (0xffffffff) first; a datagram shorter than the marker is neither
+		if (net_message.cursize >= 4 && *(int *)net_message.data == -1)
 		{
-			SV_ConnectionlessPacket ();
+			if (!sv.demofile)
+				SV_ConnectionlessPacket ();
 			continue;
 		}
+
+		// a sequenced packet has two sequence numbers and the qport (4 + 4 + 2 bytes)
+		if (net_message.cursize < 10)
+			continue;
 
 		// read the qport out of the message so we can fix up
 		// stupid address translating routers
@@ -798,6 +836,9 @@ void SV_ReadPackets (void)
 				{
 					cl->lastmessage = svs.realtime;	// don't timeout
 					SV_ExecuteClientMessage (cl);
+
+					if (cl->state == cs_connected && cl->netchan.message.cursize)
+						Netchan_Transmit (&cl->netchan, 0, NULL);
 				}
 			}
 			break;
@@ -893,14 +934,12 @@ void SV_RunGameFrame (void)
 	// compression can get confused when a client
 	// has the "current" frame
 	sv.framenum++;
-	sv.time = sv.framenum*100;
+	sv.time = sv.framenum*SV_DemoFrameMsec ();
 
 	// don't run if paused
 	if (!sv_paused->value || maxclients->value > 1)
 	{
 		{
-			extern int cl_lag_on;
-			extern double cl_lag_game_ms, CL_LagMs (void);
 			double lag_t0 = cl_lag_on ? CL_LagMs () : 0;
 			double perf_t = perf_on ? KPLog_Time () : 0;	// the perf window's game share (kpperf.c)
 
@@ -988,6 +1027,8 @@ SV_Frame
 */
 void SV_Frame (int msec)
 {
+	int		i, due, realtime;
+
 	time_before_game = time_after_game = 0;
 
 	// if server is not active, do nothing
@@ -996,8 +1037,7 @@ void SV_Frame (int msec)
 
     svs.realtime += msec;
 
-	// keep the random time dependent
-	rand ();
+	SV_StepClientRand ();
 
 	// check timeouts
 	SV_CheckTimeouts ();
@@ -1057,13 +1097,14 @@ void SV_Frame (int msec)
 	SV_GiveMsec ();
 
 	// High-speed demo playback (>16x, e.g. 32x / 64x): pump extra demo packets when svs.realtime
-	// is multiple ticks ahead of sv.time instead of clamping them away in SV_RunGameFrame.
-	if (sv.state == ss_demo && sv.demofile && !sv_paused->value)
+	// is well ahead of sv.time instead of clamping them away in SV_RunGameFrame.
+	if (sv.state == ss_demo && sv.demofile && !sv_paused->value && !SV_DemoStopped ())
 	{
 		extern int SV_DemoFastForwardStep (int max_packets);
 		extern int SV_DemoClientActive (void);
-		int extra = (int)((svs.realtime - sv.time) / 100);
-		if (extra > 1 && SV_DemoClientActive ())
+		int frame_ms = SV_DemoFrameMsec ();
+		int extra = (frame_ms > 0) ? (int)((svs.realtime - sv.time) / frame_ms) : 0;
+		if (extra > 16 && SV_DemoClientActive ())
 		{
 			int to_skip = extra - 1;
 			int skipped;
@@ -1071,22 +1112,37 @@ void SV_Frame (int msec)
 				to_skip = 16;
 			skipped = SV_DemoFastForwardStep (to_skip);
 			sv.framenum += skipped;
-			sv.time = sv.framenum * 100;
+			sv.time = sv.framenum * frame_ms;
 		}
 	}
 
-	// let everything in the world think and move
-	SV_RunGameFrame ();
+	// a demo that plays faster than a message a frame has several frames due: each is run and its message sent, with the
+	// client taking it in before the next goes (the loopback queue holds a few packets). The time not yet played stays.
+	due = SV_DemoFramesDue ();
+	realtime = svs.realtime;
+	for (i = 0; i < due; i++)
+	{
+		if (due > 1)
+			CL_ReadPackets ();
+
+		// let everything in the world think and move
+		SV_RunGameFrame ();
 #ifdef KP_OPTIONAL_RAGDOLL
-	rd_joy_server_frame_end ();
+		rd_joy_server_frame_end ();
 #endif
 
-	SV_GameSpyFrame ();
-	SV_Vote_Frame ();
-	SV_CheckKPXOptionsSync ();
+		SV_GameSpyFrame ();
+		SV_Vote_Frame ();
+		SV_CheckKPXOptionsSync ();
 
-	// send messages back to the clients that had packets read this frame
-	SV_SendClientMessages ();
+		// send messages back to the clients that had packets read this frame
+		SV_SendClientMessages ();
+
+		if (!SV_DemoPlaying () || SV_DemoStopped ())
+			break;		// the demo has ended (or waits at its end)
+	}
+	if (due > 1)
+		svs.realtime = realtime < sv.time ? realtime : (int)sv.time;
 
 	// save the entire world state if recording a serverdemo
 	SV_RecordDemoMessage ();
@@ -1210,7 +1266,7 @@ void SV_UserinfoChanged (client_t *cl)
 		cl->rate = 5000;
 
 	// msg command
-	// ver command (Kingpin addition; field at 0x28c, client_version)
+	// ver command (Kingpin addition: client_version)
 	val = Info_ValueForKey (cl->userinfo, "ver");
 	if (val && strlen(val))
 	{
@@ -1266,6 +1322,7 @@ void SV_Init (void)
 	sv_showclamp = Cvar_Get ("showclamp", "0", 0);
 	sv_paused = Cvar_Get ("paused", "0", 0);
 	sv_timedemo = Cvar_Get ("timedemo", "0", 0);
+	SV_DemoInit ();
 	sv_enforcetime = Cvar_Get ("sv_enforcetime", "0", 0);
 	allow_download = Cvar_Get ("allow_download", "1", 0);
 	allow_download_players  = Cvar_Get ("allow_download_players", "1", CVAR_ARCHIVE);
@@ -1286,7 +1343,9 @@ void SV_Init (void)
 	sv_require_kpx = Cvar_Get ("sv_require_kpx", "0", CVAR_SERVERINFO | CVAR_ARCHIVE);	// 1: require Full KPX clients without forcing Protocol 33
 	sv_kpx_advertise = Cvar_Get ("sv_kpx_advertise", "1", CVAR_ARCHIVE);	// 1: notify legacy clients about KPX once per connection
 	sv_start_time = time (NULL);
-
+	sv_randseed = (unsigned int)strtoul (Cvar_Get ("sv_seed", "0", CVAR_NOSET)->string, NULL, 10);
+	if (!sv_randseed)
+		Sys_RandomBytes (&sv_randseed, sizeof(sv_randseed));
 	sv_noreload = Cvar_Get ("sv_noreload", "0", 0);
 
 	if (!dedicated->value)
@@ -1400,7 +1459,7 @@ void SV_GameSpyBasic (char *out)
 
 	/* The default is "0", as in the original game. */
 	location = Cvar_Get ("location", "0", 0);
-	sprintf (out, "\\gamename\\%s\\gamever\\%3.2f\\location\\%s", "kingpin", 1.21, location->string);
+	sprintf (out, "\\gamename\\%s\\gamever\\%s\\location\\%s", "kingpin", Com_VersionString (), location->string);
 }
 
 void SV_GameSpyInfo (char *out)

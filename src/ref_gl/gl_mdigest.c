@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026 The kp-refgl contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -42,10 +42,10 @@ See the GNU General Public License for more details.
 #include "gl_prof.h"
 #include "gl_rmodel.h"
 
-#define FNV_BASIS	0xcbf29ce484222325ui64
-#define FNV_PRIME	0x100000001b3ui64
+#define FNV_BASIS	UINT64_C(0xcbf29ce484222325)
+#define FNV_PRIME	UINT64_C(0x100000001b3)
 
-static void Dig_Bytes (unsigned __int64 *h, const unsigned char *p, int n)
+static void Dig_Bytes (uint64_t *h, const unsigned char *p, int n)
 {
 	while (n-- > 0)
 	{
@@ -54,7 +54,7 @@ static void Dig_Bytes (unsigned __int64 *h, const unsigned char *p, int n)
 	}
 }
 
-static void Dig_Word (unsigned __int64 *h, unsigned v)
+static void Dig_Word (uint64_t *h, unsigned v)
 {
 	unsigned char	b[4];
 
@@ -71,7 +71,7 @@ static void Mdl_DigestModel (FILE *log, const char *name, const unsigned char *f
 	rm_arena_t			arena;
 	rm_error_t			err;
 	rmodel_t			*rm;
-	unsigned __int64	geomhash = FNV_BASIS, emithash = FNV_BASIS, filehash = FNV_BASIS;
+	uint64_t	geomhash = FNV_BASIS, emithash = FNV_BASIS, filehash = FNV_BASIS;
 	int					i, j, k, mdx;
 	int					groups = 0, strips = 0, fans = 0, verts = 0;
 	int					emit_vert = 0, emit_muzzle = 0, emit_tri = 0;
@@ -123,7 +123,7 @@ static void Mdl_DigestModel (FILE *log, const char *name, const unsigned char *f
 		Dig_Word (&emithash, (unsigned)em->kind);
 		Dig_Word (&emithash, (unsigned)em->src_vertex);
 		Dig_Word (&emithash, (unsigned)em->define);
-		for (k = 0; k < 17; k++)
+		for (k = 0; k < (int)(sizeof(sfxdef_t) / 4); k++)
 			Dig_Word (&emithash, ((const unsigned *)def)[k]);
 		if (em->kind == 0)
 		{
@@ -166,7 +166,7 @@ static void Mdl_DigestModel (FILE *log, const char *name, const unsigned char *f
 		fprintf (log, " sfxdef=%i sfxent=%i", rm->hdr_num_sfxdefines, rm->hdr_num_sfxentries);
 	fprintf (log, " | groups=%i strips=%i fans=%i drawn_tris=%i verts=%i maxobj=%i oob_idx=%i oob_lerp=%i",
 		groups, strips, fans, rm->num_indexes / 3, verts, rm->maxobj, rm->report.oob_index, rm->report.oob_s_lerped);
-	fprintf (log, " | emit=%i muzzle=%i tri_emit=%i | geom=%016I64x emit=%016I64x file=%016I64x | notes=%s\n",
+	fprintf (log, " | emit=%i muzzle=%i tri_emit=%i | geom=%016" PRIx64 " emit=%016" PRIx64 " file=%016" PRIx64 " | notes=%s\n",
 		emit_vert, emit_muzzle, emit_tri, geomhash, emithash, filehash, notes[0] ? notes : "-");
 
 	// the resolved properties: with no .props file these are the values derived from the file
@@ -219,13 +219,13 @@ static void Mdl_DigestModel (FILE *log, const char *name, const unsigned char *f
 			rmodel_t			*g;
 			rm_gltfcmp_t		c;
 			rm_error_t			gerr;
-			unsigned __int64	mfile = FNV_BASIS;
+			uint64_t	mfile = FNV_BASIS;
 
 			Dig_Bytes (&mfile, glb, glblen);
 			RM_ArenaInit (&marena, 0);
 			g = RM_LoadMd3 (&marena, name, rm, glb, glblen, 0, &gerr);
 			if (!g)
-				fprintf (log, "%s | md3 | file=%i md3file=%016I64x | %s\n", name, glblen, mfile, gerr.digest_msg);
+				fprintf (log, "%s | md3 | file=%i md3file=%016" PRIx64 " | %s\n", name, glblen, mfile, gerr.digest_msg);
 			else
 			{
 				int			e;
@@ -237,7 +237,7 @@ static void Mdl_DigestModel (FILE *log, const char *name, const unsigned char *f
 				for (e = 0; e < g->num_emitters; e++)
 					if (g->emitters[e].attach_dist > attach)
 						attach = g->emitters[e].attach_dist;
-				fprintf (log, "%s | md3 | file=%i md3file=%016I64x | frames=%i verts=%i/%i markers=%i tris=%i/%i meshes=%i/%i materials=%i emit=%i/%i | layout=%016I64x/%016I64x | smooth=%i attach=%.4f | maxpos=%.5f normals=%ld/%ld marker=%.5f | %s\n",
+				fprintf (log, "%s | md3 | file=%i md3file=%016" PRIx64 " | frames=%i verts=%i/%i markers=%i tris=%i/%i meshes=%i/%i materials=%i emit=%i/%i | layout=%016" PRIx64 "/%016" PRIx64 " | smooth=%i attach=%.4f | maxpos=%.5f normals=%ld/%ld marker=%.5f | %s\n",
 					name, glblen, mfile, g->num_frames, rm->num_verts, g->num_verts - g->num_markers, g->num_markers, rm->num_indexes / 3, g->num_indexes / 3, rm->num_meshes, g->num_meshes,
 					g->num_materials, rm->num_emitters, g->num_emitters, c.layout_o, c.layout_g, g->smooth, attach, mc.max_pos, mc.norm_same, mc.norm_n, mc.max_marker,
 					mc.is_near ? "NEAR" : "DIFFERS");
@@ -252,20 +252,20 @@ static void Mdl_DigestModel (FILE *log, const char *name, const unsigned char *f
 			rmodel_t		*g;
 			rm_gltfcmp_t	c;
 			rm_error_t		gerr;
-			unsigned __int64	gfile = FNV_BASIS;
+			uint64_t	gfile = FNV_BASIS;
 
 			Dig_Bytes (&gfile, glb, glblen);
 			RM_ArenaInit (&garena, 0);
 			g = RM_LoadGltf (&garena, name, rm, glb, glblen, 0, &gerr);
 			if (!g)
-				fprintf (log, "%s | gltf | file=%i gltffile=%016I64x | %s\n", name, glblen, gfile, gerr.digest_msg);
+				fprintf (log, "%s | gltf | file=%i gltffile=%016" PRIx64 " | %s\n", name, glblen, gfile, gerr.digest_msg);
 			else
 			{
 				int		bad = RM_GltfCompare (rm, g, &c);
 
 				if (c.skeletal)
 				{
-					fprintf (log, "%s | gltf | file=%i gltffile=%016I64x | skeletal frames=%i verts=%i/%i tris=%i/%i joints=%i clips=%i ranges=%i palettes=%i (<= %i joints) emit=%i/%i attach=%.4f | %s\n",
+					fprintf (log, "%s | gltf | file=%i gltffile=%016" PRIx64 " | skeletal frames=%i verts=%i/%i tris=%i/%i joints=%i clips=%i ranges=%i palettes=%i (<= %i joints) emit=%i/%i attach=%.4f | %s\n",
 						name, glblen, gfile, g->num_frames, rm->num_verts, g->num_verts, rm->num_indexes / 3, g->num_indexes / 3, g->skel->num_joints, g->skel->num_clips,
 						g->skel->num_ranges, g->skel->num_palettes, g->skel->max_palette, rm->num_emitters, g->num_emitters, c.max_attach, bad ? "DIFFERS" : "SKELETAL");
 					RM_ArenaFree (&garena);
@@ -273,7 +273,7 @@ static void Mdl_DigestModel (FILE *log, const char *name, const unsigned char *f
 					goto skeletal_done;
 				}
 
-				fprintf (log, "%s | gltf | file=%i gltffile=%016I64x | frames=%i verts=%i/%i tris=%i/%i meshes=%i/%i emit=%i/%i | layout=%016I64x/%016I64x idx=%s | normals=%ld/%ld shadowz=%ld/%ld | maxpos=%.3g maxemit=%.3g attach=%.4f | %s\n",
+				fprintf (log, "%s | gltf | file=%i gltffile=%016" PRIx64 " | frames=%i verts=%i/%i tris=%i/%i meshes=%i/%i emit=%i/%i | layout=%016" PRIx64 "/%016" PRIx64 " idx=%s | normals=%ld/%ld shadowz=%ld/%ld | maxpos=%.3g maxemit=%.3g attach=%.4f | %s\n",
 					name, glblen, gfile, g->num_frames, rm->num_verts, g->num_verts, rm->num_indexes / 3, g->num_indexes / 3, rm->num_meshes, g->num_meshes,
 					rm->num_emitters, g->num_emitters, c.layout_o, c.layout_g, c.same_indexes ? "same" : "differ", c.norm_same, c.norm_n, c.shadowz_same, c.shadowz_n,
 					c.max_pos, c.max_emit, c.max_attach, bad ? "DIFFERS" : "IDENTICAL");
@@ -405,9 +405,6 @@ static void Mdl_Digest_f (void)
 	free (text);
 	ri.Con_Printf (PRINT_ALL, "r_modeldigest: %i models, %i not found, written to %s\n", nout, nmiss, path);
 }
-
-void Mdl_TestInit (void);
-void Mdl_TestShutdown (void);
 
 void Mdl_DigestInit (void)
 {

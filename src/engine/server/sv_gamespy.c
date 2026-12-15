@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026 The kp-engine contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -20,8 +20,8 @@ See the GNU General Public License for more details.
 //   to the master (UDP port 27900), at start and every five minutes:
 //       \heartbeat\<query port>\gamename\kingpin
 //   queries arriving on the query port (the game port - 10), and what is sent back:
-//       \basic\              \gamename\ \gamever\ \location\
-//       \info\               \hostname\ \hostport\ \mapname\ \gametype\ \numplayers\ \maxplayers\ \gamemode\
+//       \basic\              \gamename\ \gamever\ \location\ (keys, each with its value)
+//       \info\               \hostname\ \hostport\ \mapname\ \gametype\ \numplayers\ \maxplayers\ \gamemode\ (likewise)
 //       \rules\              the server info string
 //       \players\            \player_N\ \frags_N\ \ping_N\ \deaths_N\ for each player
 //       \status\             basic, info, rules and players
@@ -31,7 +31,7 @@ See the GNU General Public License for more details.
 //   A reply is one or more datagrams of at most GS_PAYLOAD bytes of key/value text, split between pairs. Each one
 //   ends with \queryid\<query number>.<datagram number>, and the last one of a reply also carries \final\.
 
-#include <winsock.h>
+#include "../qcommon/q_socket.h"
 #include "server.h"
 
 #define	GS_MASTER			"master.gamespy.com"
@@ -88,7 +88,7 @@ static qboolean SV_GameSpyAddress (const char *host, int port, struct sockaddr_i
 	h = gethostbyname (host);
 	if (!h)
 		return false;
-	adr->sin_addr.s_addr = *(unsigned long *)h->h_addr_list[0];
+	memcpy (&adr->sin_addr.s_addr, h->h_addr_list[0], sizeof(adr->sin_addr.s_addr));	// an IPv4 address: 4 bytes
 	return true;
 }
 
@@ -99,8 +99,10 @@ static void SV_GameSpyClose (void)
 	if (gs.master != INVALID_SOCKET)
 		closesocket (gs.master);
 	gs.query = gs.master = INVALID_SOCKET;
+#ifdef _WIN32
 	if (gs.active)
 		WSACleanup ();
+#endif
 	gs.active = false;
 }
 
@@ -114,15 +116,19 @@ socket to the master. Dedicated servers only. Returns false when GameSpy reporti
 */
 qboolean SV_GameSpyInit (int queryport, char *ip)
 {
+#ifdef _WIN32
 	WSADATA				wsa;
+#endif
 	struct sockaddr_in	adr;
-	unsigned long		nonblocking = 1;
+	kp_ioctlarg_t		nonblocking = 1;
 
 	SV_GameSpyClose ();
 	if (!dedicated->value)
 		return false;
+#ifdef _WIN32
 	if (WSAStartup (MAKEWORD(1, 1), &wsa))
 		return false;
+#endif
 	gs.active = true;
 
 	gs.query = socket (AF_INET, SOCK_DGRAM, 0);
@@ -376,7 +382,8 @@ Called every server frame: sends the heartbeat when it is due and answers the qu
 void SV_GameSpyFrame (void)
 {
 	struct sockaddr	from;
-	int				fromlen, len;
+	kp_socklen_t	fromlen;
+	int				len;
 	char			query[1024];
 
 	if (!gs.active || !public_server->value)
@@ -388,7 +395,14 @@ void SV_GameSpyFrame (void)
 	while (1)
 	{
 		fromlen = sizeof(from);
+#ifdef _WIN32
 		len = recvfrom (gs.query, query, sizeof(query) - 1, 0, &from, &fromlen);
+#else
+		// a longer datagram is cut to the buffer without an error here; MSG_TRUNC returns its full length instead
+		len = recvfrom (gs.query, query, sizeof(query) - 1, MSG_TRUNC, &from, &fromlen);
+		if (len >= (int)sizeof(query))
+			continue;		// longer than any query: dropped, as Winsock does
+#endif
 		if (len == SOCKET_ERROR)
 		{
 			if (WSAGetLastError () == WSAEMSGSIZE)

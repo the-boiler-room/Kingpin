@@ -1,6 +1,6 @@
 /*
 Copyright (C) 1997-2001 Id Software, Inc.
-Copyright (C) 2026 The kp-refgl contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -33,12 +33,19 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include <stdio.h>
 
 #include <GL/gl.h>
+#ifdef _WIN32
 #include <GL/glu.h>
-#include <math.h>
-
-#ifndef GL_COLOR_INDEX8_EXT
-#define GL_COLOR_INDEX8_EXT GL_COLOR_INDEX
+#else
+// what <windows.h> brings in on Windows and the renderer uses
+#include <ctype.h>
+#ifndef max
+#define max(a, b)	(((a) > (b)) ? (a) : (b))
 #endif
+#ifndef min
+#define min(a, b)	(((a) < (b)) ? (a) : (b))
+#endif
+#endif
+#include <math.h>
 
 #include "ref.h"
 
@@ -59,7 +66,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 typedef struct
 {
-	unsigned		width, height;			// coordinates from main game
+	int			width, height;			// coordinates from main game
 } viddef_t;
 
 extern	viddef_t	vid;
@@ -90,8 +97,7 @@ typedef enum
 } imagetype_t;
 
 // passed as plain numbers by the world and sky loaders
-#define	IT_ALPHA_WALL	7		// world textures with SURF_ALPHA (always mipmapped)
-#define	IT_SKY_PCX		8		// paletted sky faces (mipmapped)
+#define	IT_ALPHA_WALL	7		// world textures with SURF_ALPHA (one level, sized and light-scaled as the other world textures)
 
 typedef struct image_s
 {
@@ -105,9 +111,11 @@ typedef struct image_s
 	float	sl, tl, sh, th;				// 0,0 - 1,1 unless part of the scrap
 	qboolean	scrap;
 	qboolean	has_alpha;
+	qboolean	alpha_border;				// a world texture with alpha whose edges are transparent all round (a picture that does not tile)
+	qboolean	hires;						// the pixels came from the hires/ overlay (marked H by imagelist)
 
-	qboolean paletted;
 	int		filter_min, filter_mag;		// a glTF sampler's NEAREST filters, kept when gl_texturemode changes; 0 = the engine's mode
+	qboolean	single_level;				// uploaded with its first level only (an alpha wall or an alpha texture): sampled without mipmaps
 	void		*props;					// the image's own X.props (an rm_propset_t, gl_rmprops.c), NULL when it has none
 	int			pbr;					// a pbr upload (PBR_IMG_*: 1 colour, 2 normal, 3 data, 4 environment, 5 water ripple normal)
 	int			levels;					// mip levels uploaded (pbr uploads)
@@ -174,6 +182,8 @@ extern	int			max_gltextures;
 
 extern	image_t		*r_notexture;
 extern	image_t		*r_particletexture;
+extern	image_t		*r_lasertexture;
+extern	image_t		*draw_chars, *font_alt, *font_note, *font_score;	// the fonts (gl_draw.c)
 extern	entity_t	*currententity;
 extern	model_t		*currentmodel;
 extern	int			r_visframecount;
@@ -256,6 +266,7 @@ extern	cvar_t	*gl_mode;
 extern	cvar_t	*gl_log;
 extern	cvar_t	*gl_lightmap;
 extern	cvar_t	*gl_shadows;
+extern	cvar_t	*gl_shadowstyle;		// 0 = Kingpin 1.21 shadows (opaque), 1 = the community patch's (blended, fading with height)
 extern	cvar_t	*gl_dynamic;
 /*
  * MH Community Patch v12 gl_dynamic semantics (backwards-compatible with 1999 Kingpin):
@@ -296,9 +307,9 @@ extern	cvar_t	*gl_drawbuffer;
 extern	cvar_t	*gl_3dlabs_broken;
 extern  cvar_t  *gl_driver;
 extern	cvar_t	*gl_swapinterval;
+extern	cvar_t	*gl_allow_software;
 extern	cvar_t	*gl_anisotropy;
 extern	cvar_t	*gl_multisample;
-void	GL_SetAnisotropy (void);
 void	GL_UpdateAnisotropy (void);
 extern	cvar_t	*gl_texturemode;
 extern	cvar_t	*gl_texturealphamode;
@@ -349,6 +360,14 @@ image_t *GL_FindPbr (const char *name, int kind);						// an existing pbr upload
 float GL_GammaCurve (float x);										// the vid_gamma curve of the upload tables, continuous (pbr colour factors)
 byte *GL_DecodePath (const char *path, int *w, int *h, const char **reason);	// a PNG, JPEG or TGA file -> malloc'd RGBA (skin = PATH under pbr)
 void GL_EnableMultitexture( qboolean enable );
+
+// gl_image.c: the picture scrap, the loading cvars, and the images the overlay and the model loaders make from decoded pixels
+extern qboolean	scrap_dirty;			// a picture was added to the scrap since Scrap_Upload
+void Scrap_Upload (void);
+extern cvar_t	*gl_pow2;				// 0: textures upload at their own size (GL 2.0)
+extern cvar_t	*r_hires;				// the hires/ overlay of the community patch
+image_t *GL_LoadDecodedWall (char *name, byte *pixels, int w, int h);
+image_t *GL_LoadDecodedEmissive (char *name, byte *pixels, int w, int h);
 
 // allocation that cannot fail: out of memory stops the game (ERR_FATAL) naming the size and the caller's tag; a size of 0 gives a valid 1-byte block
 void *R_Malloc (size_t size, const char *tag);
@@ -450,9 +469,30 @@ int OVL_DownHit (const float *p, float maxdown, float *z, int *water, int *surf,
 int OVL_SurfaceLight (int idx, const float *p, float *color);	// gl_rovl.c: the light of overlay surface idx at p (as RecursiveLightPoint)
 qboolean R_FogOn (void);					// gl_rmain.c: gl_fog on and the map overlay does not turn fog off
 void R_DrawOverlaySurface (msurface_t *surf);
-void LM_UploadOverlayPage (int page, int w, int h, const byte *rgba);
+void LM_UploadOverlayPage (int page, int w, int h, const byte *bgra);
+// the surface drawing, lightmap and light paint code (gl_rsurf.c, gl_light.c, gl_lpaint.c)
+const float *R_ModelOrg (void);					// gl_rsurf.c: the view origin in the space of what is being drawn (the world shader's eye)
+image_t *R_TextureAnimation (mtexinfo_t *tex);
+int LM_NumPages (void);
+void GL_BuildPolygonFromSurface (msurface_t *fa);
+void GL_CreateSurfaceLightmap (msurface_t *surf);
+qboolean GL_LightmapFits (int w, int h);
+void GL_BeginBuildingLightmaps (model_t *m);
+void GL_EndBuildingLightmaps (void);
+void R_SetCacheState (msurface_t *surf);		// gl_light.c
+void R_BuildLightMap (msurface_t *surf, byte *dest, int stride);
+qboolean LP_PaintSurface (lightpaint_t *lp, msurface_t *surf, float dist, int ownOffset);
+
+// the texels of every lightmap page: blue, green, red, alpha, the layout drivers keep textures in (gl_core.h)
+#define GL_LIGHTMAP_FORMAT	GLC_BGRA
+#define GL_LIGHTMAP_TYPE	GLC_UNSIGNED_INT_8_8_8_8_REV
 void GL_SelectTexture( GLenum );
 
+extern int r_lp_dlights;		// R_LightPoint adds the dynamic lights (1) or not (0)
+extern float r_lp_dlscale;		// the dynamic light falloff of a model that sets its own (0: the plain formula)
+extern int r_lp_paint;			// RecursiveLightPoint reads the light paint's samples (1) or the map's own (0)
+extern vec3_t pointcolor;		// the light RecursiveLightPoint found
+int RecursiveLightPoint (mnode_t *node, vec3_t start, vec3_t end);	// traces a segment through the world for the lightmap colour it first meets
 void R_LightPoint (vec3_t p, vec3_t color);
 void R_LightPointGround (vec3_t p, float depth, vec3_t color);
 
@@ -491,6 +531,38 @@ typedef struct
 } ml_post_t;
 extern ml_post_t	ml_post;
 extern int			ml_post_off;		// the model-picture tests draw with the plain 12-light sum
+// the model drawing state shared by gl_mesh.c, gl_mlight.c, gl_envmap.c and gl_light.c (gl_rmdraw.c reads it)
+#define SHADEDOT_QUANT	16			// the angles the shading dot table is quantised to
+extern float	r_avertexnormals[NUMVERTEXNORMALS][3];	// the vertex normal directions
+extern float	r_avertexnormal_dots[SHADEDOT_QUANT][256];
+extern vec3_t	shadevector;
+extern float	shadelight[3];
+extern float	*shadedots;
+extern int		ml_shadows_ok;		// model shadows allowed by the frame rate gate
+extern int		em_ray_per_vertex;	// line of sight per vertex (close to the viewer)
+// the model lighting lights of the model being drawn (gl_mlight.c): up to 12, from ML_Gather
+extern int		ml_directional;		// the 12-light directional model lighting is on
+extern int		ml_count;
+extern vec3_t	ml_origins[12];
+extern vec3_t	ml_dirs[12];
+extern vec3_t	ml_shade[12];
+extern int		ml_shadowed[12];
+extern int		rm_bml_max, rm_bml_static;	// the model's lighting lights: most lights, and how many of them are static
+extern int		rm_bml_nodl;		// the dynamic lights are not among the 12 (the shader adds them per vertex)
+extern float	rm_lfv_ambient;		// the model's lighting ambient
+extern vec3_t	*OutVertexColors;
+void ML_Gather (vec3_t sample_origin);
+float ML_VertexLight (int vert, int normal_a, int normal_b, float blend);
+void ML_EntityMatrix (float *rot);
+// the entity transform and eye ray (gl_envmap.c)
+extern float	em_rot[9];			// the entity's model to world rotation, row-major (its transpose maps world to model)
+extern float	em_trans[3];
+extern float	em_vieworg[3];
+extern float	em_eye_ray[3];		// viewer to entity, normalised
+void EnvMap_EntityTransform (float *origin, float *angles);
+// gl_light.c: the vertices of a pose, from the frame's compressed positions
+void GL_LerpVerts (int numVerts, dtrivertx_t *curVert, dtrivertx_t *oldVert, dtrivertx_t *normalVerts, float *outXyz, float *translate, float *curScale, float *oldScale, int reserved1, int reserved2);
+void GL_LerpVerts_SameFrame (int numVerts, byte *frameVerts, float *outXyz, float *translate, float *frameScale, int reserved1, int reserved2);
 void ML_PostSetup (const entity_t *ent, float glow_pulse, float glow_floor);
 void ML_PostFloor (float *color, float normal_z);
 void ML_PostFinish (float *color);
@@ -501,20 +573,27 @@ void R_PushDlights (void);
 extern	model_t	*r_worldmodel;
 
 extern	unsigned	d_8to24table[256];
+extern	unsigned	r_rawpalette[256];		// the palette Draw_StretchRaw draws through (set by R_SetPalette)
 
 extern	int		registration_sequence;
 
 
 void V_AddBlend (float r, float g, float b, float a, float *v_blend);
 
-int 	R_Init( void *hinstance, void *hWnd );
+qboolean R_Init( void *hinstance, void *hWnd );
 void	R_Shutdown( void );
 
 void R_RenderView (refdef_t *fd);
 
 // view set-up
+#define R_ZNEAR	4.0			// the view's near plane
+#define R_ZFAR	57344.0		// the view's far plane: the sky box (R_SKYSIZE, corners at 1.73 times that) lies inside it
+#define R_SKYSIZE	33100	// half the sky box's width: beyond every point a map can hold
 void MYgluPerspective (GLdouble fovy, GLdouble aspect, GLdouble zNear, GLdouble zFar);
 void R_SetupFog (void);
+void R_SetupGL (void);
+void R_SetFrustum (void);
+void R_SetGL2D (void);
 void LP_ApplyFrame (void);
 // effects and helpers drawn with the view
 void R_DrawNullModel (void);
@@ -523,12 +602,13 @@ void REFL_DrawWindows (void);
 void SPR_Init (void);
 void SPR_Shutdown (void);
 void SPR_DrawAll (void);
+int SPR_Count (void);
 void R_DrawViewFlash (void);
-void GL_DrawStereoPattern (void);
 void R_BurnPickColor_f (void);
 float R_GunNear (void);					// r_gunnear, checked
 void R_GunPerspective (float zNear);	// the view weapon's projection (multiplies the current matrix)
 void GL_ScreenShot_f (void);
+void GL_Strings_f (void);
 void R_DrawBrushModel (entity_t *e);
 void R_DrawSpriteModel (entity_t *e);
 void R_DrawBeam( entity_t *e );
@@ -536,7 +616,21 @@ void R_DrawWorld (void);
 void R_RenderDlights (void);
 void R_DrawAlphaSurfaces (void);
 qboolean R_SurfaceIsLit (const msurface_t *surf);
+void R_RotateForBrushEntity (entity_t *e);
+
+// the translucent entities of the view, far to near (R_DrawEntitiesOnList); R_DrawAlphaSurfaces draws them between the translucent faces
+typedef struct
+{
+	entity_t	*ent;			// NULL once drawn
+	vec3_t		center;			// the entity's origin and the middle of its model's bounds
+	float		dist;			// squared distance from the eye to the center
+} r_transent_t;
+extern r_transent_t	r_transents[MAX_ENTITIES];
+extern int			r_num_transents;
+void R_DrawTranslucentEntity (entity_t *e);
+extern msurface_t	*r_alpha_surfaces;	// translucent surfaces of the frame, drawn and emptied by R_DrawAlphaSurfaces
 void R_RenderBrushPoly (msurface_t *fa);
+lightstyle_t *GL_NeutralStyles (void);
 void R_InitParticleTexture (void);
 void Draw_InitLocal (void);
 void GL_SubdivideSurface (msurface_t *fa);
@@ -545,11 +639,12 @@ void R_RotateForEntity (entity_t *e);
 void R_MarkLeaves (void);
 
 glpoly_t *WaterWarpPolyVerts (glpoly_t *p);
+extern float	r_turbsin[256];		// the water warp table (gl_warp.c)
 void EmitWaterPolys (msurface_t *fa);
 void R_AddSkySurface (msurface_t *fa);
 void R_ClearSkyBox (void);
 void R_DrawSkyBox (void);
-void R_MarkLights (dlight_t *light, int bit, mnode_t *node);
+void R_MarkLights (dlight_t *light, const vec3_t origin, unsigned bit, mnode_t *node);
 
 #if 0
 short LittleShort (short l);
@@ -557,7 +652,7 @@ short BigShort (short l);
 int	LittleLong (int l);
 float LittleFloat (float f);
 
-char	*va(char *format, ...);
+char	*va(char *format, ...) KP_PRINTF (1, 2);
 // does a varargs printf into a temp buffer
 #endif
 
@@ -590,16 +685,16 @@ image_t *GL_LoadPic (char *name, byte *pic, int width, int height, imagetype_t t
 image_t	*GL_FindImage (char *name, imagetype_t type);
 image_t	*GL_TintBase (image_t *image);	// the picture's brightness copy (grey = largest channel, same alpha), made on first use
 image_t *GL_LoadPicPalette (char *name, byte *pic, int width, int height, imagetype_t type, int bits, byte *palette);
-qboolean GL_UploadAlphaWall (unsigned *data, int width, int height, qboolean mipmap, image_t *image);
+qboolean GL_UploadAlphaWall (unsigned *data, int width, int height, image_t *image);
 void	GL_TextureMode( char *string );
 void	GL_ImageList_f (void);
 
-void	GL_SetTexturePalette( unsigned palette[256] );
 
 void	GL_InitImages (void);
 void	GL_ShutdownImages (void);
 
 void	GL_FreeUnusedImages (void);
+void	GL_FreeImages (void);	// refexport slot 39
 
 void GL_TextureAlphaMode( char *string );
 void GL_TextureSolidMode( char *string );
@@ -613,7 +708,11 @@ void PART_DrawWeather (int n, const particle_t particles[], const unsigned color
 void PART_DrawWeatherSprites (int n, const particle_t particles[]);
 
 // marking the surfaces a dynamic light or a light paint reaches
-void R_MarkLineLight (dlight_t *light, int bit);
+extern const entity_t	*r_dlight_ent;		// the brush entity being drawn (its surfaces are lit in its own space), NULL for the world
+void R_BrushEntitySpace (const entity_t *ent, const vec3_t point, vec3_t out);
+void R_DlightOrigin (const dlight_t *light, vec3_t origin);
+void R_TexAxisScale (const mtexinfo_t *texinfo, float *scale);
+void R_MarkLineLight (dlight_t *light, unsigned bit);
 void LP_MarkSurfaces (lightpaint_t *paint, mnode_t *node, model_t *model);
 
 // fog
@@ -676,6 +775,16 @@ typedef struct spr_s
 
 #define	MAX_SPR_TYPES	256
 extern spr_t	*spr_lists[MAX_SPR_TYPES];
+void SPR_Free (spr_t *sprite);
+// sprite-effect timers (gl_sprfx.c): the reftime at which each interval last elapsed (see R_DrawEntitiesOnList)
+extern float	spr_tick_005;
+extern float	spr_tick_010;
+extern float	spr_tick_020;
+extern float	spr_tick_050;
+extern float	spr_tick_100;
+extern int		spr_ticks;			// the intervals that elapsed this frame: 1 = 0.05 s, 2 = 0.1 s, 4 = 0.2 s, 8 = 0.5 s, 0x10 = 1 s
+// r_modeltest (gl_rmtest.c) records the calls instead of spawning
+extern void		(*rm_sprite_hook) (int type, int flags, vec3_t origin, vec3_t dir, int extra, float life, float alpha_start, float alpha_end, float fade_time, float width_start, float width_end, float height_start, float height_end);
 
 // the view weapon's muzzle flash quad
 typedef struct
@@ -717,7 +826,7 @@ void	Draw_StretchPicFaded (int x, int y, int w, int h, char *name, float alpha);
 void	Draw_FillColor (int x, int y, int w, int h, float r, float g, float b, float a);
 void	Draw_AltChar (int x, int y, int ch);
 void	Draw_NoteChar (int x, int y, int ch);
-void	Draw_ScoreChar (int x, int y, int num, float *color, float scale, float alpha);
+void	Draw_ScoreChar (int x, int y, int num, const float *color, float scale, float alpha);
 
 void	R_EndFrame (void);
 void	SPR_Spawn (int type, int flags, vec3_t origin, vec3_t dir, int extra, float life, float alpha_start, float alpha_end,
@@ -730,55 +839,12 @@ struct image_s	*Draw_FindPic (char *name);
 /*
 ** GL config stuff
 */
-#define GL_RENDERER_VOODOO		0x00000001
-#define GL_RENDERER_VOODOO2   	0x00000002
-#define GL_RENDERER_VOODOO_RUSH	0x00000004
-#define GL_RENDERER_BANSHEE		0x00000008
-#define		GL_RENDERER_3DFX		0x0000000F
-
-#define GL_RENDERER_PCX1		0x00000010
-#define GL_RENDERER_PCX2		0x00000020
-#define GL_RENDERER_PMX			0x00000040
-#define		GL_RENDERER_POWERVR		0x00000070
-
-#define GL_RENDERER_PERMEDIA2	0x00000100
-#define GL_RENDERER_GLINT_MX	0x00000200
-#define GL_RENDERER_GLINT_TX	0x00000400
-#define GL_RENDERER_3DLABS_MISC	0x00000800
-#define		GL_RENDERER_3DLABS	0x00000F00
-
-#define GL_RENDERER_REALIZM		0x00001000
-#define GL_RENDERER_REALIZM2	0x00002000
-#define		GL_RENDERER_INTERGRAPH	0x00003000
-
-#define GL_RENDERER_3DPRO		0x00004000
-#define GL_RENDERER_REAL3D		0x00008000
-#define GL_RENDERER_RIVA128		0x00010000
-#define GL_RENDERER_DYPIC		0x00020000
-
-#define GL_RENDERER_V1000		0x00040000
-#define GL_RENDERER_V2100		0x00080000
-#define GL_RENDERER_V2200		0x00100000
-#define		GL_RENDERER_RENDITION	0x001C0000
-
-#define GL_RENDERER_O2          0x00100000
-#define GL_RENDERER_IMPACT      0x00200000
-#define GL_RENDERER_RE			0x00400000
-#define GL_RENDERER_IR			0x00800000
-#define		GL_RENDERER_SGI			0x00F00000
-
-#define GL_RENDERER_MCD			0x01000000
-#define GL_RENDERER_OTHER		0x80000000
-
 typedef struct
 {
-	int         renderer;
 	const char *renderer_string;
 	const char *vendor_string;
 	const char *version_string;
 	const char *extensions_string;
-
-	qboolean	allow_cds;
 } glconfig_t;
 
 typedef struct
@@ -787,8 +853,6 @@ typedef struct
 	qboolean fullscreen;
 
 	int     prev_mode;
-
-	unsigned char *d_16to8table;
 
 	int lightmap_textures;
 
@@ -815,6 +879,7 @@ IMPORTED FUNCTIONS
 */
 
 extern	refimport_t	ri;
+extern	qboolean	ref_retail_host;
 
 // the log (kplog.h, refimport_t slots 18-20). The test comes first, so a disabled call formats nothing.
 //   RLOG (LA_MODEL, LL_WARN, "gltf.tangent", "file=%s tris=%d", KPLOG_RQ (name), n);		a structured event
@@ -851,7 +916,7 @@ typedef struct
 
 typedef struct
 {
-	int			mode_w, mode_h, fullscreen, msaa;	// glw_imp.c: the mode that took effect
+	int			mode_w, mode_h, fullscreen, msaa;	// R_SetMode, glimp: the mode that took effect
 	r_logmap_t	map;
 } r_logstats_t;
 
@@ -868,13 +933,27 @@ IMPLEMENTATION SPECIFIC FUNCTIONS
 ====================================================================
 */
 
-void		GLimp_BeginFrame( float camera_separation );
-void		GLimp_EndFrame( void );
-int 		GLimp_Init( void *hinstance, void *hWnd );
-void		GLimp_Shutdown( void );
-int     	GLimp_SetMode( int *pwidth, int *pheight, int mode, qboolean fullscreen );
-void		GLimp_AppActivate( qboolean active );
-void		GLimp_CheckResize( void );
+// the window and its GL context: glw_imp.c (Win32 and wgl: the original kingpin.exe, and any host that does not offer
+// SDL3) or glw_sdl.c (SDL3: an extended host with REFEX_HOST_SDL). GetRefAPI / GetRefAPIEx choose one before
+// anything else runs.
+typedef struct
+{
+	qboolean	(*Init) (void *hinstance, void *wndproc);	// true when it can make windows; the arguments of R_Init
+	void	(*Shutdown) (void);							// destroys the window and context (SetMode calls it too)
+	rserr_t	(*SetMode) (int *pwidth, int *pheight, int mode, qboolean fullscreen);	// a new window and context
+	void	(*CheckResize) (void);						// follows a resized window (vid_nativefs)
+	void	(*EndFrame) (void);							// swaps the buffers
+	void	(*AppActivate) (qboolean active);			// the refexport_t slot
+} glimp_t;
+
+extern const glimp_t	*glimp;
+#ifdef _WIN32
+extern const glimp_t	glimp_wgl;
+#endif
+extern const glimp_t	glimp_sdl;
+qboolean	GLimp_SDLUsable (void);		// glw_sdl.c: SDL3 is in the process, new enough for this renderer
+void		R_WindowResized (int w, int h);	// gl_rmain.c: CheckResize found a new client size
+
 void		GLimp_EnableLogging( qboolean enable );
 void		GLimp_LogNewFrame( void );
 

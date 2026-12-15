@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026 The kp-refgl contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -29,8 +29,9 @@ See the GNU General Public License for more details.
 #define PGL_RENDERBUFFER			0x8D41
 #define PGL_COLOR_ATTACHMENT0		0x8CE0
 #define PGL_DEPTH_ATTACHMENT		0x8D00
+#define PGL_DEPTH_STENCIL_ATTACHMENT	0x821A
 #define PGL_FRAMEBUFFER_COMPLETE	0x8CD5
-#define PGL_DEPTH_COMPONENT24		0x81A6
+#define PGL_DEPTH24_STENCIL8		0x88F0
 #define PGL_RGBA8					0x8058
 #define PGL_RGBA16F					0x881A
 #define PGL_HALF_FLOAT				0x140B
@@ -79,8 +80,8 @@ static struct
 	int		ztrick_said;
 	int		half_float;				// RGBA16F bloom levels
 	int		skip_decode;			// EXT_texture_sRGB_decode: an sRGB texture can be read as its stored bytes
-	int		srgb;					// the scene is resolved gamma-correctly (sRGB storage, resolved with FRAMEBUFFER_SRGB): 26.10
-	int		located;				// the frame's sample locations were set to the window's (ARB / NV_sample_locations): 26.10
+	int		srgb;					// the scene is resolved gamma-correctly (sRGB storage, resolved with FRAMEBUFFER_SRGB)
+	int		located;				// the frame's sample locations were set to the window's (ARB / NV_sample_locations)
 	int		max_samples, max_rb;
 	// the scene (window-sized)
 	GLuint	fbo, rb_color, rb_depth;	// rb_color only when multisampled
@@ -177,23 +178,34 @@ static int POST_Entry (void)
 	if (post.state)
 		return post.state > 0;
 	post.state = -1;
-#define PLOAD(v, n)	(*(void **)&(v) = (void *)qwglGetProcAddress (n))
-	PLOAD (pglGenFramebuffers, "glGenFramebuffers");
-	PLOAD (pglDeleteFramebuffers, "glDeleteFramebuffers");
-	PLOAD (pglBindFramebuffer, "glBindFramebuffer");
-	PLOAD (pglFramebufferTexture2D, "glFramebufferTexture2D");
-	PLOAD (pglFramebufferRenderbuffer, "glFramebufferRenderbuffer");
-	PLOAD (pglCheckFramebufferStatus, "glCheckFramebufferStatus");
-	PLOAD (pglBlitFramebuffer, "glBlitFramebuffer");
-	PLOAD (pglGenRenderbuffers, "glGenRenderbuffers");
-	PLOAD (pglDeleteRenderbuffers, "glDeleteRenderbuffers");
-	PLOAD (pglBindRenderbuffer, "glBindRenderbuffer");
-	PLOAD (pglRenderbufferStorage, "glRenderbufferStorage");
-	PLOAD (pglRenderbufferStorageMultisample, "glRenderbufferStorageMultisample");
-	PLOAD (pglGetMultisamplefv, "glGetMultisamplefv");
-	PLOAD (pglFramebufferParameteri, "glFramebufferParameteri");
-	PLOAD (pglFramebufferSampleLocationsfv, "glFramebufferSampleLocationsfvARB");
-	if (!pglFramebufferSampleLocationsfv)
+#define PLOAD(v, n)	(*(void **)&(v) = QGL_GetProcAddress (n))
+	// each group is fetched only when the version or the extension has it (a stub for an unknown name is not NULL; qgl.h)
+	pglGenFramebuffers = NULL;
+	if (GLC_Version (3, 0) || GLC_Extension ("GL_ARB_framebuffer_object"))
+	{
+		PLOAD (pglGenFramebuffers, "glGenFramebuffers");
+		PLOAD (pglDeleteFramebuffers, "glDeleteFramebuffers");
+		PLOAD (pglBindFramebuffer, "glBindFramebuffer");
+		PLOAD (pglFramebufferTexture2D, "glFramebufferTexture2D");
+		PLOAD (pglFramebufferRenderbuffer, "glFramebufferRenderbuffer");
+		PLOAD (pglCheckFramebufferStatus, "glCheckFramebufferStatus");
+		PLOAD (pglBlitFramebuffer, "glBlitFramebuffer");
+		PLOAD (pglGenRenderbuffers, "glGenRenderbuffers");
+		PLOAD (pglDeleteRenderbuffers, "glDeleteRenderbuffers");
+		PLOAD (pglBindRenderbuffer, "glBindRenderbuffer");
+		PLOAD (pglRenderbufferStorage, "glRenderbufferStorage");
+		PLOAD (pglRenderbufferStorageMultisample, "glRenderbufferStorageMultisample");
+	}
+	pglGetMultisamplefv = NULL;
+	if (GLC_Version (3, 2) || GLC_Extension ("GL_ARB_texture_multisample"))
+		PLOAD (pglGetMultisamplefv, "glGetMultisamplefv");
+	pglFramebufferParameteri = NULL;
+	if (GLC_Version (4, 3) || GLC_Extension ("GL_ARB_framebuffer_no_attachments"))
+		PLOAD (pglFramebufferParameteri, "glFramebufferParameteri");
+	pglFramebufferSampleLocationsfv = NULL;
+	if (GLC_Extension ("GL_ARB_sample_locations"))
+		PLOAD (pglFramebufferSampleLocationsfv, "glFramebufferSampleLocationsfvARB");
+	if (!pglFramebufferSampleLocationsfv && GLC_Extension ("GL_NV_sample_locations"))
 		PLOAD (pglFramebufferSampleLocationsfv, "glFramebufferSampleLocationsfvNV");
 #undef PLOAD
 	if (!pglGenFramebuffers || !pglDeleteFramebuffers || !pglBindFramebuffer || !pglFramebufferTexture2D || !pglFramebufferRenderbuffer
@@ -232,8 +244,8 @@ static int POST_Entry (void)
 		POST_UnitsDone ();
 		qglDeleteTextures (1, &t);
 	}
-	post.half_float = glcaps.version_major >= 3 || (strstr (gl_config.extensions_string, "GL_ARB_texture_float")
-		&& strstr (gl_config.extensions_string, "GL_ARB_half_float_pixel"));
+	post.half_float = glcaps.version_major >= 3 || (GLC_Extension ("GL_ARB_texture_float")
+		&& GLC_Extension ("GL_ARB_half_float_pixel"));
 	if (!post.half_float)
 		ri.Con_Printf (PRINT_ALL, "post effects: no half-float textures: bloom levels are 8 bit (faint glow may band)\n");
 	post.state = 1;
@@ -326,7 +338,7 @@ static int POST_Scene (void)
 		&& (post.mode == 0 || post.resolve == (int)pv_resolve))
 		return 1;
 	POST_FreeScene ();
-	if ((int)vid.width > post.max_rb || (int)vid.height > post.max_rb)
+	if (vid.width > post.max_rb || vid.height > post.max_rb)
 		return POST_Fail ("the window is larger than the largest framebuffer", 0);
 	if (pv_frame == 0)
 	{
@@ -376,7 +388,7 @@ static int POST_Scene (void)
 	if (samples)
 	{
 		pglGenRenderbuffers (1, &post.rb_color);
-		pglRenderbufferStorageMultisample (PGL_RENDERBUFFER, samples, PGL_DEPTH_COMPONENT24, vid.width, vid.height);
+		pglRenderbufferStorageMultisample (PGL_RENDERBUFFER, samples, PGL_DEPTH24_STENCIL8, vid.width, vid.height);
 		pglBindRenderbuffer (PGL_RENDERBUFFER, post.rb_color);
 		pglRenderbufferStorageMultisample (PGL_RENDERBUFFER, samples, post.srgb ? PGL_SRGB8_ALPHA8 : PGL_RGBA8, vid.width, vid.height);
 		pglFramebufferRenderbuffer (PGL_FRAMEBUFFER, PGL_COLOR_ATTACHMENT0, PGL_RENDERBUFFER, post.rb_color);
@@ -402,10 +414,10 @@ static int POST_Scene (void)
 	}
 	else
 	{
-		pglRenderbufferStorage (PGL_RENDERBUFFER, PGL_DEPTH_COMPONENT24, vid.width, vid.height);
+		pglRenderbufferStorage (PGL_RENDERBUFFER, PGL_DEPTH24_STENCIL8, vid.width, vid.height);
 		pglFramebufferTexture2D (PGL_FRAMEBUFFER, PGL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, post.tex, 0);
 	}
-	pglFramebufferRenderbuffer (PGL_FRAMEBUFFER, PGL_DEPTH_ATTACHMENT, PGL_RENDERBUFFER, post.rb_depth);
+	pglFramebufferRenderbuffer (PGL_FRAMEBUFFER, PGL_DEPTH_STENCIL_ATTACHMENT, PGL_RENDERBUFFER, post.rb_depth);
 	pglBindRenderbuffer (PGL_RENDERBUFFER, 0);
 	if ((err = qglGetError ()) != GL_NO_ERROR)
 		return POST_Fail ("the offscreen frame could not be made (out of memory?)", err);
@@ -649,8 +661,6 @@ The frame
 =====================================================================================================================================
 */
 
-void R_SetupGL (void);
-
 static float	post_emis_scale;
 
 static void POST_EmisColor (const float *rgb)
@@ -684,7 +694,7 @@ static void POST_Emissive (GLuint src)
 		{
 			pglGenRenderbuffers (1, &post.rdepth);
 			pglBindRenderbuffer (PGL_RENDERBUFFER, post.rdepth);
-			pglRenderbufferStorage (PGL_RENDERBUFFER, PGL_DEPTH_COMPONENT24, post.w, post.h);
+			pglRenderbufferStorage (PGL_RENDERBUFFER, PGL_DEPTH24_STENCIL8, post.w, post.h);
 			pglBindFramebuffer (PGL_FRAMEBUFFER, post.rfbo);
 			pglFramebufferRenderbuffer (PGL_FRAMEBUFFER, PGL_DEPTH_ATTACHMENT, PGL_RENDERBUFFER, post.rdepth);
 		}
@@ -692,7 +702,7 @@ static void POST_Emissive (GLuint src)
 		{
 			pglGenRenderbuffers (1, &post.bdepth);
 			pglBindRenderbuffer (PGL_RENDERBUFFER, post.bdepth);
-			pglRenderbufferStorage (PGL_RENDERBUFFER, PGL_DEPTH_COMPONENT24, post.bw[1], post.bh[1]);
+			pglRenderbufferStorage (PGL_RENDERBUFFER, PGL_DEPTH24_STENCIL8, post.bw[1], post.bh[1]);
 			pglBindFramebuffer (PGL_FRAMEBUFFER, post.bfbo[1]);
 			pglFramebufferRenderbuffer (PGL_FRAMEBUFFER, PGL_DEPTH_ATTACHMENT, PGL_RENDERBUFFER, post.bdepth);
 		}
@@ -838,7 +848,7 @@ void POST_Begin (void)
 		qglGetBooleanv (GL_DEPTH_WRITEMASK, &dm);
 		if (!dm)
 			qglDepthMask (GL_TRUE);
-		qglClear (gl_clear->value ? (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT) : GL_DEPTH_BUFFER_BIT);
+		qglClear (gl_clear->value ? (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT) : (GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT));
 		if (!dm)
 			qglDepthMask (GL_FALSE);
 	}

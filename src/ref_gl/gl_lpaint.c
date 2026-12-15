@@ -1,7 +1,7 @@
 /*
 gl_lpaint.c -- light paint: patches of light painted into the world lightmaps
 
-Copyright (C) 2026 The kp-refgl contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or modify it under the terms of the GNU
 General Public License as published by the Free Software Foundation; either version 2 of the License,
@@ -14,42 +14,38 @@ or (at your option) any later version. See LICENSE.
 #include "gl_core.h"
 #include "gl_rmgpu.h"
 
-extern model_t	*loadmodel;		// the brush model being loaded (gl_model.c)
-
 /*
 ===============
 LP_PaintSurface
 
 Paints light into (or out of) the stored lightmap of a surface around the
-point of the source projected onto it
+point of the source projected onto it. The map's own light is the copy
+ownOffset bytes on in the same lighting data: paint never darkens a sample
+below a quarter of it. Returns whether any sample changed.
 ===============
 */
-void LP_PaintSurface (lightpaint_t *paint, msurface_t *surf, float planeDist)
+qboolean LP_PaintSurface (lightpaint_t *paint, msurface_t *surf, float planeDist, int ownOffset)
 {
 	int			sampleW, sampleH, styleSize;
 	int			sampleS, sampleT, channel, styleNum;
 	int			distS, distT, sampleDist;
-	float		posS, posT, scaleS, scaleT;
+	float		posS, posT;
 	float		brightness, sum;
 	vec3_t		impact, impactST;
 	mtexinfo_t	*texinfo;
 	byte		*styleMap, *texel, *origStyleMap, *origTexel;
-	int			axis;
+	float		axisScale[2];
+	int			axis, value, darkest;
+	qboolean	changed = false;
 
 	if (!surf->samples)
-		return;
+		return false;
 
 	sampleW = (surf->extents[0]>>4)+1;
 	sampleH = (surf->extents[1]>>4)+1;
 	styleSize = sampleW*sampleH;
 	texinfo = surf->texinfo;
-
-	scaleS = VectorLength (texinfo->vecs[0]);
-	scaleT = VectorLength (texinfo->vecs[1]);
-	if (scaleS < 0.001f)
-		scaleS = 1.0f;
-	if (scaleT < 0.001f)
-		scaleT = 1.0f;
+	R_TexAxisScale (texinfo, axisScale);
 
 	for (axis = 0; axis < 3; axis++)
 		impact[axis] = paint->origin[axis] - surf->plane->normal[axis]*planeDist;
@@ -65,11 +61,11 @@ void LP_PaintSurface (lightpaint_t *paint, msurface_t *surf, float planeDist)
 		origTexel = origStyleMap;
 		for (sampleT = 0, posT = 0; sampleT < sampleH; sampleT++, posT += 16)
 		{
-			distT = (int)(fabsf (impactST[1] - posT) / scaleT);
+			distT = (int)(fabs (impactST[1] - posT) * axisScale[1]);
 
 			for (sampleS = 0, posS = 0; sampleS < sampleW; sampleS++, posS += 16, texel += 3, origTexel = origTexel ? (origTexel + 3) : NULL)
 			{
-				distS = (int)(fabsf (impactST[0] - posS) / scaleS);
+				distS = (int)(fabs (impactST[0] - posS) * axisScale[0]);
 
 				// cheap distance estimate: the larger axis plus half the smaller
 				if (distS > distT)
@@ -88,32 +84,31 @@ void LP_PaintSurface (lightpaint_t *paint, msurface_t *surf, float planeDist)
 
 				brightness = (paint->radius - sampleDist) / paint->radius * paint->kp_param[0];
 
-				if (brightness > 0)
+				for (channel = 0; channel < 3; channel++)
 				{
-					for (channel = 0; channel < 3; channel++)
+					if (brightness > 0)
 					{
 						sum = texel[channel] + brightness * paint->kp_param[1+channel] * 255.0f;
-						if (sum > 255)
-							sum = 255;
-						texel[channel] = (byte)(int)sum;
+						value = (int)(sum > 255 ? 255 : sum);
 					}
-				}
-				else
-				{
-					for (channel = 0; channel < 3; channel++)
+					else
+						value = texel[channel] + (int)(texel[channel] * paint->kp_param[1+channel] * brightness);
+
+					darkest = ownOffset > 0 ? (texel[ownOffset + channel] >> 2) : (origTexel ? (origTexel[channel] >> 2) : 0);
+					if (value < darkest)
+						value = darkest;
+					if (value > 255)
+						value = 255;
+					if (value != texel[channel])
 					{
-						int min_val = origTexel ? (origTexel[channel] >> 2) : 0;
-						int nv = (int)texel[channel] + (int)(texel[channel] * paint->kp_param[1+channel] * brightness);
-						if (nv < min_val)
-							nv = min_val;
-						if (nv > 255)
-							nv = 255;
-						texel[channel] = (byte)nv;
+						texel[channel] = (byte)value;
+						changed = true;
 					}
 				}
 			}
 		}
 	}
+	return changed;
 }
 
 
@@ -165,13 +160,16 @@ void LP_MarkSurfaces (lightpaint_t *paint, mnode_t *node, model_t *model)
 		if ((surf->texinfo->flags & SURF_LIGHT) || (surf->flags & SURF_LIGHT))
 			continue;
 
-		if (!R_SurfaceIsLit (surf))
+		// no lightmap: sky, water, and translucent faces drawn flat
+		if ((surf->texinfo->flags & SURF_NOLIGHTMAP) || (surf->flags & SURF_UNLIT) || !R_SurfaceIsLit (surf))
 			continue;
 
-		LP_PaintSurface (paint, surf, planeDist);
-		surf->flags |= 0x100;		// lightmap changed: rebuilt before the surface is next drawn
-		WL_SurfaceChanged (surf);
-		RC_InvalidateSurface (surf);
+		if (LP_PaintSurface (paint, surf, planeDist, model->lightsize))
+		{
+			surf->flags |= SURF_RECACHE;		// lightmap changed: rebuilt before the surface is next drawn
+			WL_SurfaceChanged (surf);
+			RC_InvalidateSurface (surf);
+		}
 		OVL_LightPaint (paint, surf);
 	}
 

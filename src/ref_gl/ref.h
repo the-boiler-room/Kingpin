@@ -1,6 +1,6 @@
 /*
 Copyright (C) 1997-2001 Id Software, Inc.
-Copyright (C) 2026 The kp-refgl contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -25,7 +25,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "../engine/qcommon/kplog.h"	// log levels and areas (the renderer logs through refimport_t slots 18-20)
 
 #define	MAX_DLIGHTS		32
-#define	MAX_ENTITIES	256		// retail 128 (kingpin.exe V_AddEntity cap 0x80); 256 as the community patch. Engine-side array only (r_entities); ref_gl loops num_entities
+#define	MAX_ENTITIES	256		// retail 128 (kingpin.exe V_AddEntity cap 0x80); 256 as the community patch. The engine's r_entities; ref_gl loops num_entities and sorts up to this many translucent ones
 #define	MAX_PARTICLES	4096
 #define POWERSUIT_SCALE		4.0F
 #define SHELL_RED_COLOR		0xF2

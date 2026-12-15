@@ -1,6 +1,6 @@
 /*
 Copyright (C) 1997-2001 Id Software, Inc.
-Copyright (C) 2026 The kp-refgl contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -34,9 +34,6 @@ DYNAMIC LIGHTS BLEND RENDERING
 
 =============================================================================
 */
-
-// traces a segment through the world for the lightmap colour it first meets
-int RecursiveLightPoint (mnode_t *node, vec3_t segStart, vec3_t segEnd);
 
 void R_RenderDlight (dlight_t *light)
 {
@@ -116,12 +113,90 @@ DYNAMIC LIGHTS
 =============================================================================
 */
 
+// the brush entity whose surfaces are being lit: its surfaces are in its own space, so the lights are brought into it (NULL: the world)
+const entity_t	*r_dlight_ent;
+
+/*
+=============
+R_DlightOrigin
+
+The light's origin in the space of the surfaces being lit: unchanged for the world, else in the brush entity's own space
+=============
+*/
+void R_DlightOrigin (const dlight_t *dlight, vec3_t origin)
+{
+	if (r_dlight_ent)
+		R_BrushEntitySpace (r_dlight_ent, dlight->origin, origin);
+	else
+		VectorCopy (dlight->origin, origin);
+}
+
+/*
+=============
+R_TexAxisScale
+
+The reciprocal lengths of a surface's texture axes: a distance along an axis in texture units, times this, is
+the distance in world units (the axes are not unit length on a scaled texture)
+=============
+*/
+void R_TexAxisScale (const mtexinfo_t *texinfo, float *scale)
+{
+	vec3_t	axisVec;
+	int		axis;
+	float	length;
+
+	for (axis = 0; axis < 2; axis++)
+	{
+		VectorCopy (texinfo->vecs[axis], axisVec);
+		length = VectorLength (axisVec);
+		scale[axis] = length > 0 ? 1 / length : 1;
+	}
+}
+
+/*
+=============
+R_LightReaches
+
+Whether a light at origin (in the space of the surface) can light the surface: it is on the side the surface
+faces (a translucent surface takes light from both sides), and the point of the surface nearest to it is
+within the light's radius of the lightmap's rectangle, measured on the texture axes in world units
+=============
+*/
+static qboolean R_LightReaches (const dlight_t *dlight, const vec3_t origin, const msurface_t *surf)
+{
+	const mtexinfo_t	*texinfo = surf->texinfo;
+	float				planeDist, reach, along, scale[2];
+	int					axis;
+	vec3_t				impact;
+
+	planeDist = DotProduct (origin, surf->plane->normal) - surf->plane->dist;
+	if (planeDist != 0 && !(texinfo->flags & (SURF_TRANS33|SURF_TRANS66)) && (planeDist < 0) != ((surf->flags & SURF_PLANEBACK) != 0))
+		return false;
+
+	reach = dlight->intensity - fabs (planeDist);
+	if (reach <= 0)
+		return false;
+
+	for (axis = 0; axis < 3; axis++)
+		impact[axis] = origin[axis] - planeDist * surf->plane->normal[axis];
+	R_TexAxisScale (texinfo, scale);
+	for (axis = 0; axis < 2; axis++)
+	{
+		along = DotProduct (impact, texinfo->vecs[axis]) + texinfo->vecs[axis][3] - surf->texturemins[axis];
+		if (along * scale[axis] <= -reach || (along - surf->extents[axis]) * scale[axis] >= reach)
+			return false;
+	}
+	return true;
+}
+
 /*
 =============
 R_MarkLights
+
+Flags the surfaces of the nodes the light reaches; origin is the light's origin in the space of the nodes
 =============
 */
-void R_MarkLights (dlight_t *dlight, int lightBit, mnode_t *node)
+void R_MarkLights (dlight_t *dlight, const vec3_t origin, unsigned lightBit, mnode_t *node)
 {
 	cplane_t	*nodePlane;
 	float		planeDist;
@@ -132,27 +207,25 @@ void R_MarkLights (dlight_t *dlight, int lightBit, mnode_t *node)
 		return;
 
 	nodePlane = node->plane;
-	planeDist = DotProduct (dlight->origin, nodePlane->normal) - nodePlane->dist;
+	planeDist = DotProduct (origin, nodePlane->normal) - nodePlane->dist;
 
 	if (planeDist > dlight->intensity)
 	{
-		R_MarkLights (dlight, lightBit, node->children[0]);
+		R_MarkLights (dlight, origin, lightBit, node->children[0]);
 		return;
 	}
 	if (planeDist < -dlight->intensity)
 	{
-		R_MarkLights (dlight, lightBit, node->children[1]);
+		R_MarkLights (dlight, origin, lightBit, node->children[1]);
 		return;
 	}
 
-	// the light spans this node's plane: flag the surfaces on it
+	// the light spans this node's plane: flag the surfaces on it that it reaches
 	surf = r_worldmodel->surfaces + node->firstsurface;
 	for (surfNum = 0; surfNum < node->numsurfaces; surfNum++, surf++)
 	{
-		if (((surf->flags & SURF_PLANEBACK) && planeDist > 0) ||
-			(!(surf->flags & SURF_PLANEBACK) && planeDist < 0))
+		if (!R_LightReaches (dlight, origin, surf))
 			continue;
-
 		if (surf->dlightframe != r_dlightframecount)
 		{
 			surf->dlightbits = 0;
@@ -161,8 +234,8 @@ void R_MarkLights (dlight_t *dlight, int lightBit, mnode_t *node)
 		surf->dlightbits |= lightBit;
 	}
 
-	R_MarkLights (dlight, lightBit, node->children[0]);
-	R_MarkLights (dlight, lightBit, node->children[1]);
+	R_MarkLights (dlight, origin, lightBit, node->children[0]);
+	R_MarkLights (dlight, origin, lightBit, node->children[1]);
 }
 
 
@@ -174,7 +247,7 @@ Walks a segment through the tree and marks every lit surface on each
 node plane it crosses with the given dynamic light bit
 =============
 */
-int R_MarkSegment (mnode_t *node, float *segStart, float *segEnd, int lightBit, float lightRadius)
+int R_MarkSegment (mnode_t *node, float *segStart, float *segEnd, unsigned lightBit, float lightRadius)
 {
 	float		startDist, endDist, crossFrac;
 	int			nearSide;
@@ -231,7 +304,7 @@ A line light: marks the surfaces along the line from the start point in
 kp_ext[1..3] through the light origin, out to twice that distance
 =============
 */
-void R_MarkLineLight (dlight_t *dlight, int lightBit)
+void R_MarkLineLight (dlight_t *dlight, unsigned lightBit)
 {
 	vec3_t	lineStart, lineEnd;
 	int		axis;
@@ -267,9 +340,9 @@ void R_PushDlights (void)
 	for (lightNum = 0; lightNum < r_newrefdef.num_dlights; lightNum++, dlight++)
 	{
 		if (*(int *)&dlight->kp_ext[0])
-			R_MarkLineLight (dlight, 1<<lightNum);
+			R_MarkLineLight (dlight, 1u << lightNum);
 		else
-			R_MarkLights (dlight, 1<<lightNum, r_worldmodel->nodes);
+			R_MarkLights (dlight, dlight->origin, 1u << lightNum, r_worldmodel->nodes);
 	}
 }
 
@@ -285,6 +358,21 @@ LIGHT SAMPLING
 vec3_t			pointcolor;
 cplane_t		*lightplane;		// used as shadow plane
 vec3_t			lightspot;
+
+// Light paint changes surf->samples. The map's own light is the copy lightsize bytes on, which RecursiveLightPoint reads unless r_lp_paint is set:
+// the light of what is seen (the drips' landing light), or what lights a props model (R_LightPoint of a model under models/props/)
+int				r_lp_paint;
+
+static byte *LightSamples (const msurface_t *surf)
+{
+	return r_lp_paint ? surf->samples : surf->samples + r_worldmodel->lightsize;
+}
+
+// R_LightPoint for the model being drawn
+static int PropsModelDrawn (void)
+{
+	return currentmodel && !strncmp (currentmodel->name, "models/props/", 13);
+}
 
 int RecursiveLightPoint (mnode_t *node, vec3_t segStart, vec3_t segEnd)
 {
@@ -353,8 +441,7 @@ int RecursiveLightPoint (mnode_t *node, vec3_t segStart, vec3_t segEnd)
 
 		VectorCopy (vec3_origin, pointcolor);
 
-		sample = ((surf->orig_samples && !(currententity && currententity->model && !strncmp (currententity->model->name, "models/props/", 13)))
-			? surf->orig_samples : surf->samples) + 3*(offsetT * ((surf->extents[0]>>4)+1) + offsetS);
+		sample = LightSamples (surf) + 3*(offsetT * ((surf->extents[0]>>4)+1) + offsetS);
 		for (styleNum = 0; styleNum < MAXLIGHTMAPS && surf->styles[styleNum] != 255; styleNum++)
 		{
 			vec3_t		styleScale;
@@ -392,7 +479,6 @@ void R_LightPoint (vec3_t p, vec3_t color)
 	float		r;
 	int			lnum;
 	dlight_t	*dl;
-	float		light;
 	vec3_t		dist;
 	float		add;
 	
@@ -406,7 +492,9 @@ void R_LightPoint (vec3_t p, vec3_t color)
 	end[1] = p[1];
 	end[2] = p[2] - 2048;
 	
+	r_lp_paint = PropsModelDrawn ();
 	r = RecursiveLightPoint (r_worldmodel->nodes, p, end);
+	r_lp_paint = 0;
 	
 	if (r == -1)
 	{
@@ -420,14 +508,10 @@ void R_LightPoint (vec3_t p, vec3_t color)
 	//
 	// add dynamic lights
 	//
-	light = 0;
 	dl = r_newrefdef.dlights;
 	for (lnum=0 ; lnum<((r_lp_dlights && R_GLDynamicFull ()) ? r_newrefdef.num_dlights : 0) ; lnum++, dl++)
 	{
-		const float *light_org = currententity ? currententity->origin : p;
-		VectorSubtract (light_org,
-						dl->origin,
-						dist);
+		VectorSubtract (p, dl->origin, dist);
 		add = dl->intensity - VectorLength(dist);
 		if (r_lp_dlscale)
 			add /= r_lp_dlscale;
@@ -448,7 +532,8 @@ void R_LightPoint (vec3_t p, vec3_t color)
 R_LightPointGround
 
 The world light colour under p: the lightmap sample (with its light styles) where a line straight down for depth units first
-meets a lit surface, without dynamic lights. White when the map has no lighting or the line hits nothing.
+meets a lit surface, without dynamic lights. White when the map has no lighting, the line hits nothing, or the
+view draws no world (a model on the HUD or in a menu, which has no light styles).
 ===============
 */
 void R_LightPointGround (vec3_t p, float depth, vec3_t color)
@@ -457,14 +542,16 @@ void R_LightPointGround (vec3_t p, float depth, vec3_t color)
 	cplane_t	*saved_plane = lightplane;
 	int			r;
 
-	if (!r_worldmodel || !r_worldmodel->lightdata || (r_newrefdef.rdflags & RDF_NOWORLDMODEL) || !r_newrefdef.lightstyles)
+	if (!r_worldmodel || !r_worldmodel->lightdata || (r_newrefdef.rdflags & (RDF_NOWORLDMODEL | RDF_NOWORLDMODELALPHA)) || !r_newrefdef.lightstyles)
 	{
 		color[0] = color[1] = color[2] = 1.0f;
 		return;
 	}
 	VectorCopy (lightspot, saved_spot);
 	VectorSet (end, p[0], p[1], p[2] - depth);
+	r_lp_paint = PropsModelDrawn ();
 	r = RecursiveLightPoint (r_worldmodel->nodes, p, end);
+	r_lp_paint = 0;
 	if (r == -1)
 		color[0] = color[1] = color[2] = 1.0f;
 	else
@@ -660,6 +747,18 @@ void R_LightPointFX (const vec3_t pos, const vec3_t normal, vec3_t out_rgb)
 //===================================================================
 
 static float s_blocklights[34*34*3];
+
+// a distance along a texture axis in world units (scale from R_TexAxisScale), truncated; under 16 texture units it is
+// never made longer
+static int DlightAxisDist (float dist, float scale)
+{
+	double	d = fabs (dist);
+
+	if (d >= 16 || scale < 1)
+		d *= scale;
+	return (int)d;
+}
+
 /*
 ===============
 R_AddDynamicLights
@@ -677,7 +776,9 @@ void R_AddDynamicLights (msurface_t *surf)
 	mtexinfo_t	*texinfo;
 	dlight_t	*dlight;
 	float		*block;
-	float		posS, posT, scaleS, scaleT;
+	float		posS, posT;
+	float		axisScale[2];
+	vec3_t		lightOrigin;
 	qboolean	darkening;
 
 	if (RW_NoDlights (surf->texinfo))
@@ -689,20 +790,16 @@ void R_AddDynamicLights (msurface_t *surf)
 	sampleW = (surf->extents[0]>>4)+1;
 	sampleH = (surf->extents[1]>>4)+1;
 	texinfo = surf->texinfo;
-	scaleS = VectorLength (texinfo->vecs[0]);
-	scaleT = VectorLength (texinfo->vecs[1]);
-	if (scaleS < 0.001f)
-		scaleS = 1.0f;
-	if (scaleT < 0.001f)
-		scaleT = 1.0f;
+	R_TexAxisScale (texinfo, axisScale);
 
 	for (lightNum = 0; lightNum < r_newrefdef.num_dlights; lightNum++)
 	{
-		if (!(surf->dlightbits & (1<<lightNum)))
+		if (!(surf->dlightbits & (1u << lightNum)))
 			continue;		// this light was not marked on the surface
 
 		dlight = &r_newrefdef.dlights[lightNum];
-		planeDist = DotProduct (dlight->origin, surf->plane->normal) - surf->plane->dist;
+		R_DlightOrigin (dlight, lightOrigin);
+		planeDist = DotProduct (lightOrigin, surf->plane->normal) - surf->plane->dist;
 		// the light's remaining radius where it meets the plane
 		planeRadius = dlight->intensity - fabs (planeDist);
 		if (planeRadius < 0)
@@ -711,7 +808,7 @@ void R_AddDynamicLights (msurface_t *surf)
 		darkening = (dlight->color[0] < 0 || dlight->color[1] < 0 || dlight->color[2] < 0);
 
 		for (axis = 0; axis < 3; axis++)
-			impact[axis] = dlight->origin[axis] - surf->plane->normal[axis]*planeDist;
+			impact[axis] = lightOrigin[axis] - surf->plane->normal[axis]*planeDist;
 
 		impactST[0] = DotProduct (impact, texinfo->vecs[0]) + texinfo->vecs[0][3] - surf->texturemins[0];
 		impactST[1] = DotProduct (impact, texinfo->vecs[1]) + texinfo->vecs[1][3] - surf->texturemins[1];
@@ -719,11 +816,11 @@ void R_AddDynamicLights (msurface_t *surf)
 		block = s_blocklights;
 		for (sampleT = 0, posT = 0; sampleT < sampleH; sampleT++, posT += 16)
 		{
-			distT = (int)(fabsf (impactST[1] - posT) / scaleT);
+			distT = DlightAxisDist (impactST[1] - posT, axisScale[1]);
 
 			for (sampleS = 0, posS = 0; sampleS < sampleW; sampleS++, posS += 16, block += 3)
 			{
-				distS = (int)(fabsf (impactST[0] - posS) / scaleS);
+				distS = DlightAxisDist (impactST[0] - posS, axisScale[0]);
 
 				// cheap distance estimate: the larger axis plus half the smaller
 				if (distS > distT)
@@ -795,10 +892,9 @@ void R_BuildLightMap (msurface_t *surf, byte *dest, int stride)
 	float		scale[4];
 	int			nummaps;
 	float		*bl;
-	lightstyle_t	*style;
 	int monolightmap;
 
-	if ( !R_SurfaceIsLit (surf) )
+	if ( surf->texinfo->flags & SURF_NOLIGHTMAP )
 		ri.Sys_Error (ERR_DROP, "R_BuildLightMap called for non-lit surface");
 
 	smax = (surf->extents[0]>>4)+1;
@@ -810,15 +906,8 @@ void R_BuildLightMap (msurface_t *surf, byte *dest, int stride)
 // set to full bright if no light data
 	if (!surf->samples)
 	{
-		int maps;
-
 		for (i=0 ; i<size*3 ; i++)
 			s_blocklights[i] = 255;
-		for (maps = 0 ; maps < MAXLIGHTMAPS && surf->styles[maps] != 255 ;
-			 maps++)
-		{
-			style = &r_newrefdef.lightstyles[surf->styles[maps]];
-		}
 		goto store;
 	}
 
@@ -907,7 +996,7 @@ void R_BuildLightMap (msurface_t *surf, byte *dest, int stride)
 	if (surf->dlightframe == r_framecount && R_GLDynamicFull ())
 		R_AddDynamicLights (surf);
 
-// put into texture format
+// put into texture format (blue, green, red, alpha: GL_LIGHTMAP_FORMAT)
 store:
 	stride -= (smax<<2);
 	bl = s_blocklights;
@@ -964,9 +1053,9 @@ store:
 					a = a*t;
 				}
 
-				dest[0] = r;
+				dest[0] = b;
 				dest[1] = g;
-				dest[2] = b;
+				dest[2] = r;
 				dest[3] = a;
 
 				bl += 3;
@@ -1049,9 +1138,9 @@ store:
 					break;
 				}
 
-				dest[0] = r;
+				dest[0] = b;
 				dest[1] = g;
-				dest[2] = b;
+				dest[2] = r;
 				dest[3] = a;
 
 				bl += 3;
@@ -1106,17 +1195,11 @@ MODEL VERTEX INTERPOLATION
 =============================================================================
 */
 
-// shared with the model code: the precomputed vertex normal directions
-extern float	r_avertexnormals[NUMVERTEXNORMALS][3];
-
-// any shell colour pushes the vertices out along their normals
-#define SHELL_FLAGS		(RF_SHELL_RED|RF_SHELL_GREEN|RF_SHELL_BLUE)
-
 void GL_LerpVerts (int numVerts, dtrivertx_t *curVert, dtrivertx_t *oldVert, dtrivertx_t *normalVerts, float *outXyz, float *translate, float *curScale, float *oldScale, int reserved1, int reserved2)
 {
 	int		vertNum;
 
-	if (currententity->flags & SHELL_FLAGS)
+	if (currententity->flags & RF_SHELL_MASK)
 	{
 		for (vertNum = 0; vertNum < numVerts; vertNum++, curVert++, oldVert++, outXyz += 4)
 		{
@@ -1145,7 +1228,7 @@ void GL_LerpVerts_SameFrame (int numVerts, byte *frameVerts, float *outXyz, floa
 	int			vertNum;
 	byte		*vert;
 
-	if (currententity->flags & SHELL_FLAGS)
+	if (currententity->flags & RF_SHELL_MASK)
 	{
 		for (vertNum = 0, vert = frameVerts; vertNum < numVerts; vertNum++, vert += 4, outXyz += 4)
 		{

@@ -16,7 +16,7 @@ static int	checks, failures;
 #define CHECK(c, ...)	do { checks++; if (!(c)) { failures++; printf ("FAIL %s:%i: ", __FILE__, __LINE__); printf (__VA_ARGS__); printf ("\n"); } } while (0)
 
 // ---- stubs of the engine (what kplog.c calls) ----
-cvar_t	*developer, *verbose;
+cvar_t	*developer, *verbose, *cvar_vars;
 static cvar_t	cvars[16];
 static int		ncvars;
 
@@ -47,6 +47,22 @@ void Com_sprintf (char *dest, int size, char *fmt, ...)
 int Q_stricmp (char *a, char *b)						{ return _stricmp (a, b); }
 int Q_strncasecmp (char *a, char *b, int n)			{ return _strnicmp (a, b, n); }
 char *FS_Gamedir (void)								{ return "."; }
+const char *Sys_LogDir (void)
+{
+	static char	dir[MAX_PATH];
+	char		*slash;
+
+	if (!dir[0])
+	{
+		GetModuleFileNameA (NULL, dir, sizeof(dir));
+		slash = strrchr (dir, '\\');
+		if (slash)
+			*slash = 0;
+		else
+			strcpy (dir, ".");
+	}
+	return dir;
+}
 void FS_CreatePath (char *path)						{ (void)path; }
 int Sys_Milliseconds (void)							{ return (int)GetTickCount (); }
 void Con_LogLevelsChanged (void)					{ }

@@ -31,11 +31,13 @@ typedef struct
 } viddef_t;
 
 extern	viddef_t	viddef;				// global video state
+extern	cvar_t		*vid_ref, *vid_fullscreen, *vid_gamma, *vid_nativefs;	// the video menu's settings (win32/vid_dll.c, sdl/vid_sdl.c)
 
 // Video module initialisation etc
 void	VID_Init (void);
 void	VID_Shutdown (void);
 void	VID_CheckChanges (void);
+void	VID_PumpEvents (void);
 
 // the video modes the menu offers (classic modes + the display's modes + the current size)
 typedef struct

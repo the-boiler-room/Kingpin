@@ -21,8 +21,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "qcommon.h"
 
-void Cmd_ForwardToServer (void);
-
 #define	MAX_ALIAS_NAME	32
 
 typedef struct cmdalias_s
@@ -30,6 +28,7 @@ typedef struct cmdalias_s
 	struct cmdalias_s	*next;
 	char	name[MAX_ALIAS_NAME];
 	char	*value;
+	qboolean	from_server;	// defined by text the server sent: it runs as server text again
 } cmdalias_t;
 
 cmdalias_t	*cmd_alias;
@@ -67,15 +66,23 @@ void Cmd_Wait_f (void)
 
 #define CMD_TEXT_BUF_SIZE	131072
 
-sizebuf_t	cmd_text;
-byte		cmd_text_buf[CMD_TEXT_BUF_SIZE];
-byte		cmd_text_stuffed[CMD_TEXT_BUF_SIZE];
+/*
+Text the server sends (svc_stufftext) goes into the buffer between the marker bytes CBUF_SERVER and CBUF_LOCAL, so that Cbuf_Execute
+knows which lines came from the server: it sets cmd_from_server while they run, and Cmd_LocalOnly refuses them the commands and cvars
+that only the player may use. Only the functions here write the marker bytes: they are dropped from all other text (a file that exec
+reads may be one the server sent). Text that a line of server text adds or inserts (an alias, an exec, a command that queues text) is
+server text too. The end of the buffer is always the player's text.
+*/
+#define	CBUF_SERVER		1		// the text after this byte came from the server
+#define	CBUF_LOCAL		2		// the text after this byte is the player's own
 
-byte		defer_text_buf[CMD_TEXT_BUF_SIZE + 1];
-byte		defer_text_stuffed[CMD_TEXT_BUF_SIZE + 1];
-
+static qboolean	cmd_from_server;
 qboolean	cl_config_exec_failed = false;
 qboolean	cmd_from_server_stufftext = false;
+
+sizebuf_t	cmd_text;
+byte		cmd_text_buf[CMD_TEXT_BUF_SIZE];
+byte		defer_text_buf[sizeof(cmd_text_buf) + 2];		// the text, the mark before it and the terminating 0
 
 /*
 ============
@@ -85,25 +92,49 @@ Cbuf_Init
 void Cbuf_Init (void)
 {
 	SZ_Init (&cmd_text, cmd_text_buf, sizeof(cmd_text_buf));
-	memset (cmd_text_stuffed, 0, sizeof(cmd_text_stuffed));
-	memset (defer_text_stuffed, 0, sizeof(defer_text_stuffed));
+	cmd_from_server = false;
 	cmd_from_server_stufftext = false;
 }
 
-static void Cbuf_AddTextEx (const char *text, byte stuffed)
+// writes one marker byte at the end of the buffer
+static void Cbuf_Mark (byte mark)
 {
-	int		l;
-	
-	l = (int)strlen (text);
+	SZ_Write (&cmd_text, &mark, 1);
+}
 
-	if (cmd_text.cursize + l >= cmd_text.maxsize)
+/*
+============
+Cbuf_Write
+
+Writes text at the end of the buffer without the marker bytes in it, between the marks of server text when server is set
+============
+*/
+static void Cbuf_Write (char *text, qboolean server)
+{
+	if (server)
+		Cbuf_Mark (CBUF_SERVER);
+	for ( ; *text ; text++)
+		if (*text != CBUF_SERVER && *text != CBUF_LOCAL)
+			SZ_Write (&cmd_text, text, 1);
+	if (server)
+		Cbuf_Mark (CBUF_LOCAL);
+}
+
+/*
+============
+Cbuf_Add
+
+Adds command text at the end of the buffer, as server text when server is set
+============
+*/
+static void Cbuf_Add (char *text, qboolean server)
+{
+	if (cmd_text.cursize + (int)strlen (text) + 2 >= cmd_text.maxsize)
 	{
 		Com_Printf ("Cbuf_AddText: overflow\n");
 		return;
 	}
-	if (l > 0)
-		memset (cmd_text_stuffed + cmd_text.cursize, stuffed, (size_t)l);
-	SZ_Write (&cmd_text, (void *)text, l);
+	Cbuf_Write (text, server);
 }
 
 /*
@@ -115,7 +146,7 @@ Adds command text at the end of the buffer
 */
 void Cbuf_AddText (char *text)
 {
-	Cbuf_AddTextEx (text, 0);
+	Cbuf_Add (text, cmd_from_server);
 }
 
 /*
@@ -123,63 +154,118 @@ void Cbuf_AddText (char *text)
 Cbuf_AddStuffText
 
 Adds server-stuffed command text at the end of the buffer so keybind
-protection can distinguish server stufftext from user binds.
+protection and Cmd_LocalOnly isolate server stufftext from user binds.
 ============
 */
 void Cbuf_AddStuffText (const char *text)
 {
-	Cbuf_AddTextEx (text, 1);
+	Cbuf_Add ((char *)text, true);
 }
 
+qboolean Cbuf_HasServerText (void)
+{
+	if (cmd_from_server || cmd_from_server_stufftext)
+		return true;
+	if (cmd_text.data && cmd_text.cursize > 0 && memchr (cmd_text.data, CBUF_SERVER, (size_t)cmd_text.cursize))
+		return true;
+	if (defer_text_buf[0] && strchr ((const char *)defer_text_buf, CBUF_SERVER))
+		return true;
+	return false;
+}
+
+/*
+============
+Cbuf_AddServerText
+
+Adds command text the server sent at the end of the buffer
+============
+*/
+void Cbuf_AddServerText (char *text)
+{
+	Cbuf_Add (text, true);
+}
+
+/*
+============
+Cbuf_AddLocalText
+
+Adds command text the engine made from the player's own files at the end of the buffer, as the player's text even while
+server text runs
+============
+*/
+void Cbuf_AddLocalText (char *text)
+{
+	Cbuf_Add (text, false);
+}
+
+/*
+============
+Cbuf_Insert
+
+Adds command text immediately after the current command, as server text when server is set (text inserted while a line of server text
+runs is server text). deferred: the text is the deferred buffer, which keeps its marks and ends as the player's text.
+============
+*/
+static void Cbuf_Insert (char *text, qboolean server, qboolean deferred)
+{
+	byte	*temp = NULL;
+	int		templen = cmd_text.cursize;
+	int		l = (int)strlen (text);
+
+	if (templen + l + 2 >= cmd_text.maxsize)
+	{
+		Com_Printf ("Cbuf_InsertText: overflow (need %d, max %d)\n", templen + l + 2, cmd_text.maxsize);
+		return;
+	}
+
+// copy off any commands still remaining in the exec buffer
+	if (templen)
+	{
+		temp = Z_Malloc (templen);
+		memcpy (temp, cmd_text.data, templen);
+		SZ_Clear (&cmd_text);
+	}
+
+// add the entire text of the file
+	if (!deferred)
+		Cbuf_Write (text, server && !cmd_from_server);
+	else
+	{
+		SZ_Write (&cmd_text, text, l);
+		if (cmd_from_server)
+			Cbuf_Mark (CBUF_SERVER);		// the rest is the current line's server text
+	}
+
+// add the copied off data
+	if (templen)
+	{
+		SZ_Write (&cmd_text, temp, templen);
+		Z_Free (temp);
+	}
+}
 
 /*
 ============
 Cbuf_InsertText
 
 Adds command text immediately after the current command
-Adds a \n to the text
-FIXME: actually change the command buffer to do less copying
 ============
 */
 void Cbuf_InsertText (char *text)
 {
-	char	*temp;
-	byte	*temp_stuffed = NULL;
-	int		templen;
-	int		l;
-	byte	stuffed = cmd_from_server_stufftext ? 1 : 0;
+	Cbuf_Insert (text, cmd_from_server, false);
+}
 
-	l = (int)strlen (text);
-	if (cmd_text.cursize + l >= cmd_text.maxsize)
-	{
-		Com_Printf ("Cbuf_InsertText: overflow (need %d, max %d)\n", cmd_text.cursize + l, cmd_text.maxsize);
-		return;
-	}
+/*
+============
+Cbuf_InsertServerText
 
-// copy off any commands still remaining in the exec buffer
-	templen = cmd_text.cursize;
-	if (templen)
-	{
-		temp = Z_Malloc (templen);
-		temp_stuffed = Z_Malloc (templen);
-		memcpy (temp, cmd_text.data, templen);
-		memcpy (temp_stuffed, cmd_text_stuffed, templen);
-		SZ_Clear (&cmd_text);
-	}
-	else
-		temp = NULL;	// shut up compiler
-		
-// add the entire text of the file
-	Cbuf_AddTextEx (text, stuffed);
-	
-// add the copied off data
-	if (templen)
-	{
-		memcpy (cmd_text_stuffed + cmd_text.cursize, temp_stuffed, templen);
-		SZ_Write (&cmd_text, temp, templen);
-		Z_Free (temp_stuffed);
-		Z_Free (temp);
-	}
+Adds command text immediately after the current command, as server text
+============
+*/
+void Cbuf_InsertServerText (char *text)
+{
+	Cbuf_Insert (text, true, false);
 }
 
 
@@ -190,10 +276,12 @@ Cbuf_CopyToDefer
 */
 void Cbuf_CopyToDefer (void)
 {
-	memcpy(defer_text_buf, cmd_text_buf, cmd_text.cursize);
-	memcpy(defer_text_stuffed, cmd_text_stuffed, cmd_text.cursize);
-	defer_text_buf[cmd_text.cursize] = 0;
-	defer_text_stuffed[cmd_text.cursize] = 0;
+	int		len = 0;
+
+	if (cmd_from_server)
+		defer_text_buf[len++] = CBUF_SERVER;		// the rest of the current line's server text
+	memcpy (defer_text_buf + len, cmd_text_buf, cmd_text.cursize);
+	defer_text_buf[len + cmd_text.cursize] = 0;
 	cmd_text.cursize = 0;
 }
 
@@ -204,29 +292,8 @@ Cbuf_InsertFromDefer
 */
 void Cbuf_InsertFromDefer (void)
 {
-	int		l = (int)strlen ((char *)defer_text_buf);
-
-	if (l > 0)
-	{
-		if (cmd_text.cursize + l >= cmd_text.maxsize)
-		{
-			Com_Printf ("Cbuf_InsertFromDefer: overflow (need %d, max %d)\n", cmd_text.cursize + l, cmd_text.maxsize);
-		}
-		else
-		{
-			int templen = cmd_text.cursize;
-			if (templen)
-			{
-				memmove (cmd_text.data + l, cmd_text.data, templen);
-				memmove (cmd_text_stuffed + l, cmd_text_stuffed, templen);
-			}
-			memcpy (cmd_text.data, defer_text_buf, l);
-			memcpy (cmd_text_stuffed, defer_text_stuffed, l);
-			cmd_text.cursize += l;
-		}
-	}
+	Cbuf_Insert ((char *)defer_text_buf, false, true);
 	defer_text_buf[0] = 0;
-	defer_text_stuffed[0] = 0;
 }
 
 
@@ -255,6 +322,26 @@ void Cbuf_ExecuteText (int exec_when, char *text)
 
 /*
 ============
+Cbuf_SetSource
+
+Commands run as server text from here on when server is set; the text left in the buffer starts in the mode it was in (the
+size checks leave room for the mark)
+============
+*/
+static void Cbuf_SetSource (qboolean server)
+{
+	if (cmd_text.cursize && cmd_from_server != server && cmd_text.cursize + 1 < cmd_text.maxsize)
+	{
+		memmove (cmd_text.data + 1, cmd_text.data, cmd_text.cursize);
+		cmd_text.data[0] = cmd_from_server ? CBUF_SERVER : CBUF_LOCAL;
+		cmd_text.cursize++;
+	}
+	cmd_from_server = server;
+	cmd_from_server_stufftext = server;
+}
+
+/*
+============
 Cbuf_Execute
 ============
 */
@@ -262,23 +349,32 @@ void Cbuf_Execute (void)
 {
 	int		i;
 	char	*text;
-	char	line[1024];
+	char	line[MAX_STRING_CHARS];
 	int		quotes;
+	qboolean	outer = cmd_from_server;
 
 	alias_count = 0;		// don't allow infinite alias loops
 
 	while (cmd_text.cursize)
 	{
-		qboolean line_stuffed;
-		qboolean prev_stuffed;
+		text = (char *)cmd_text.data;
+
+// a marker byte: the text after it has another source
+		if (text[0] == CBUF_SERVER || text[0] == CBUF_LOCAL)
+		{
+			cmd_from_server = (text[0] == CBUF_SERVER);
+			cmd_from_server_stufftext = cmd_from_server;
+			cmd_text.cursize--;
+			memmove (text, text+1, cmd_text.cursize);
+			continue;
+		}
 
 // find a \n or ; line break
-		text = (char *)cmd_text.data;
-		line_stuffed = (cmd_text_stuffed[0] != 0) ? true : false;
-
 		quotes = 0;
 		for (i=0 ; i< cmd_text.cursize ; i++)
 		{
+			if (text[i] == CBUF_SERVER || text[i] == CBUF_LOCAL)
+				break;	// it stays in the buffer: what the line inserts goes before it, in the line's mode
 			if (text[i] == '"')
 				quotes++;
 			if ( !(quotes&1) &&  text[i] == ';')
@@ -288,10 +384,15 @@ void Cbuf_Execute (void)
 		}
 			
 				
+		if (i < MAX_STRING_CHARS)
 		{
-			int copylen = (i < (int)sizeof(line) - 1) ? i : ((int)sizeof(line) - 1);
-			memcpy (line, text, copylen);
-			line[copylen] = 0;
+			memcpy (line, text, i);
+			line[i] = 0;
+		}
+		else
+		{
+			Com_Printf ("Line exceeded %i chars, discarded.\n", MAX_STRING_CHARS);
+			line[0] = 0;
 		}
 		
 // delete the text from the command buffer and move remaining commands down
@@ -302,17 +403,15 @@ void Cbuf_Execute (void)
 			cmd_text.cursize = 0;
 		else
 		{
-			i++;
+			if (text[i] != CBUF_SERVER && text[i] != CBUF_LOCAL)
+				i++;
 			cmd_text.cursize -= i;
 			memmove (text, text+i, cmd_text.cursize);
-			memmove (cmd_text_stuffed, cmd_text_stuffed+i, cmd_text.cursize);
 		}
 
 // execute the command line
-		prev_stuffed = cmd_from_server_stufftext;
-		cmd_from_server_stufftext = line_stuffed;
+		cmd_from_server_stufftext = cmd_from_server;
 		Cmd_ExecuteString (line);
-		cmd_from_server_stufftext = prev_stuffed;
 		
 		if (cmd_wait)
 		{
@@ -322,6 +421,20 @@ void Cbuf_Execute (void)
 			break;
 		}
 	}
+
+	Cbuf_SetSource (outer);
+}
+
+/*
+============
+Cbuf_Abort
+
+After an error left a command (Com_Error): the text left in the buffer keeps its mode, and what runs next is the player's
+============
+*/
+void Cbuf_Abort (void)
+{
+	Cbuf_SetSource (false);
 }
 
 
@@ -370,7 +483,7 @@ void Cbuf_AddEarlyCommands (qboolean clear)
 Cbuf_AddLateCommands
 
 Adds command line parameters as script statements
-Commands lead with a + and continue until another + or -
+Commands lead with a + and continue until a + that starts a word
 quake +vid_ref gl +map amlev1
 
 Returns true if any late commands were added, which
@@ -414,7 +527,7 @@ qboolean Cbuf_AddLateCommands (void)
 		{
 			i++;
 
-			for (j=i ; (text[j] != '+') && (text[j] != '-') && (text[j] != 0) ; j++)
+			for (j=i ; (text[j] != '+' || text[j-1] != ' ') && (text[j] != 0) ; j++)
 				;
 
 			c = text[j];
@@ -460,6 +573,7 @@ void Cmd_Exec_f (void)
 	qboolean is_main_cfg = (!Q_stricmp (arg, "config.cfg") ||
 							!Q_stricmp (arg, "kpx_config.cfg") ||
 							!Q_stricmp (arg, "config.cfg.bak"));
+	qboolean	fromserver = false;
 
 	if (Cmd_Argc () != 2)
 	{
@@ -467,7 +581,10 @@ void Cmd_Exec_f (void)
 		return;
 	}
 
-	len = FS_LoadFile (Cmd_Argv(1), (void **)&f);
+	if (!FS_NameInGame (Cmd_Argv(1)))
+		return;
+
+	len = FS_LoadExecFile (Cmd_Argv(1), (void **)&f, &fromserver);
 	if (!f)
 	{
 		if (is_main_cfg)
@@ -475,7 +592,7 @@ void Cmd_Exec_f (void)
 			char disk_path[512];
 			FILE *chk;
 			Com_sprintf (disk_path, sizeof(disk_path), "%s/%s", FS_Gamedir(), arg);
-			chk = fopen (disk_path, "rb");
+			chk = FS_fopen (disk_path, "rb");
 			if (chk)
 			{
 				fclose (chk);
@@ -493,12 +610,16 @@ void Cmd_Exec_f (void)
 	f2[len] = '\n';
 	f2[len+1] = 0;
 
-	if (cmd_text.cursize + len + 1 >= cmd_text.maxsize)
+	if (cmd_text.cursize + len + 3 >= cmd_text.maxsize)
 	{
 		Com_Printf ("Cmd_Exec_f: %s (%d bytes) exceeds command buffer (%d bytes); not executed\n",
 			Cmd_Argv(1), len, cmd_text.maxsize);
 		if (is_main_cfg)
 			cl_config_exec_failed = true;
+	}
+	else if (fromserver)
+	{
+		Cbuf_InsertServerText (f2);		// a config file of a downloaded pak runs as the server's text
 	}
 	else
 	{
@@ -572,6 +693,7 @@ void Cmd_Alias_f (void)
 		cmd_alias = a;
 	}
 	strcpy (a->name, s);	
+	a->from_server = cmd_from_server;
 
 // copy the rest of the command line
 	cmd[0] = 0;		// start out with a null string
@@ -688,7 +810,7 @@ char *Cmd_MacroExpandString (char *text)
 		token = Cvar_VariableString (token);
 
 		j = strlen(token);
-		len += j;
+		len = i + j + strlen (start);
 		if (len >= MAX_STRING_CHARS)
 		{
 			Com_Printf ("Expanded line exceeded %i chars, discarded.\n", MAX_STRING_CHARS);
@@ -892,6 +1014,66 @@ char *Cmd_CompleteCommand (char *partial)
 }
 
 
+#define	CMD_REFUSED_ARGS	256		// the most of a refused command's arguments a refusal shows
+
+// src into dst (size characters) without its control characters, cut to fit
+void Cmd_PrintableText (char *dst, int size, const char *src)
+{
+	int		n = 0;
+
+	for ( ; *src && n < size - 1 ; src++)
+		if ((unsigned char)*src >= ' ' && *src != 127)
+			dst[n++] = *src;
+	dst[n] = 0;
+}
+
+/*
+============
+Cmd_FromServer
+
+True while a line of server text runs
+============
+*/
+qboolean Cmd_FromServer (void)
+{
+	return cmd_from_server || cmd_from_server_stufftext;
+}
+
+/*
+============
+Cmd_LocalOnly
+
+True, with a message, when a line of server text names a command or cvar that only the player may use: the libraries the engine loads,
+the files it writes under a name the command or cvar gives, a file read in place of another (link), the player's key bindings (unbind,
+unbindall), a local game (map, gamemap, demomap: demomap plays a demo from any full path) and text the engine runs later
+(nextserver). The console, the config files and the command line use them as before.
+============
+*/
+qboolean Cmd_LocalOnly (char *name)
+{
+	static char *const local_only[] = {
+		"gl_driver", "vid_ref",
+		"log_file", "cl_animlog", "cl_casinglog", "s_capture", "r_lightlevel_log", "r_fxdigest", "patch_snapshotfile",
+		"r_modeldigest", "r_modeltest", "r_fxtest", "r_pbrtest", "patch_snapshot", "patch_create",
+		"link", "nextserver", "unbind", "unbindall", "map", "gamemap", "demomap"
+	};
+	char	cmd[MAX_QPATH], args[CMD_REFUSED_ARGS];
+	int		i;
+
+	if (!Cmd_FromServer ())
+		return false;
+	for (i = 0 ; i < (int)(sizeof(local_only) / sizeof(local_only[0])) ; i++)
+		if (!Q_strcasecmp (name, local_only[i]))
+		{
+			Cmd_PrintableText (cmd, sizeof(cmd), cmd_argv[0]);
+			Cmd_PrintableText (args, sizeof(args), cmd_args);
+			Com_Printf ("%s can only be used locally: %s%s%s\n", name, cmd, args[0] ? " " : "", args);
+			KPLOG (LA_CORE, LL_INFO, "cmd.refused", "cmd=%s args=%s", KPLog_Q (cmd), KPLog_Q (args));
+			return true;
+		}
+	return false;
+}
+
 /*
 ============
 Cmd_ExecuteString
@@ -910,6 +1092,25 @@ void	Cmd_ExecuteString (char *text)
 	// execute the command line
 	if (!Cmd_Argc())
 		return;		// no tokens
+
+	if (Cmd_LocalOnly (cmd_argv[0]))
+		return;
+
+	// a first word longer than a token comes back empty: the line goes out whole as chat
+	if (!cmd_argv[0][0] && !cmd_from_server)
+	{
+		char	*s = text;
+		char	line[MAX_STRING_CHARS];
+
+		while (*s && *s <= ' ')
+			s++;
+		if (*s && *s != '\"')
+		{
+			Com_sprintf (line, sizeof(line), "say %s", s);
+			Cmd_ExecuteString (line);
+			return;
+		}
+	}
 
 	// check functions
 	for (cmd=cmd_functions ; cmd ; cmd=cmd->next)
@@ -936,7 +1137,7 @@ void	Cmd_ExecuteString (char *text)
 				Com_Printf ("ALIAS_LOOP_COUNT\n");
 				return;
 			}
-			Cbuf_InsertText (a->value);
+			Cbuf_Insert (a->value, a->from_server || cmd_from_server, false);		// what the server defined runs as server text
 			return;
 		}
 	}

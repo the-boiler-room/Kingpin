@@ -21,7 +21,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #define KPLOG_AREA	LA_CLIENT		// this file's prints are in this log area (qcommon.h, kplog.h)
 #include "client.h"
-#include <windows.h>
+#include "cl_sys.h"
 #include "cl_srvlist.h"
 #ifdef KP_OPTIONAL_RAGDOLL
 #include "rd_engine_joy.h"
@@ -35,6 +35,10 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "../qcommon/kp_svopts.h"
 #include <errno.h>
 #include <time.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 
 char	parental_buf[32];
 cvar_t	*cam_dist;
@@ -89,6 +93,7 @@ cvar_t	*cl_async;		// as the community patch
 cvar_t	*cl_async_smooth;	// 0 = with cl_async the view moves only when a command is sent, as before (for comparison)
 cvar_t	*r_maxfps;
 cvar_t	*cl_gun;
+cvar_t	*cl_gunalpha;
 
 cvar_t	*cl_add_particles;
 cvar_t	*cl_add_lights;
@@ -110,6 +115,8 @@ cvar_t	*m_pitch;
 cvar_t	*m_yaw;
 cvar_t	*m_forward;
 cvar_t	*m_side;
+
+cvar_t	*in_script;			// console scripts play without input devices, on the fixedtime clock (cl_input.c)
 
 cvar_t	*cl_lightlevel;
 
@@ -165,8 +172,6 @@ void CL_EnsureParseEntities (void)
 
 void CL_FreeStatePools (void)
 {
-	extern float		*cl_lightflare_pool;
-	extern float		*cl_junior_pool;
 	extern void			**flame_heads;
 	extern void			**flame_juncs2;
 	extern void			CL_FreeFlameChains (void);
@@ -177,6 +182,8 @@ void CL_FreeStatePools (void)
 	cl.configstrings = NULL;
 	free (cl.model_draw);
 	cl.model_draw = NULL;
+	free (cl.model_missing);
+	cl.model_missing = NULL;
 	free (cl.model_clip);
 	cl.model_clip = NULL;
 	free (cl.sound_precache);
@@ -204,8 +211,6 @@ void CL_FreeStatePools (void)
 
 void CL_AllocStatePools (const kpx_caps_t *caps_in)
 {
-	extern float		*cl_lightflare_pool;
-	extern float		*cl_junior_pool;
 	extern void			**flame_heads;
 	extern void			**flame_juncs2;
 	kpx_caps_t			caps;
@@ -225,6 +230,7 @@ void CL_AllocStatePools (const kpx_caps_t *caps_in)
 
 	cl.configstrings = (char (*)[MAX_QPATH])calloc ((size_t)caps.max_configstrings, MAX_QPATH);
 	cl.model_draw = (struct model_s **)calloc ((size_t)caps.max_models, sizeof(struct model_s *));
+	cl.model_missing = (qboolean *)calloc ((size_t)caps.max_models, sizeof(qboolean));
 	cl.model_clip = (struct cmodel_s **)calloc ((size_t)caps.max_models, sizeof(struct cmodel_s *));
 	cl.sound_precache = (struct sfx_s **)calloc ((size_t)caps.max_sounds, sizeof(struct sfx_s *));
 	cl.image_precache = (struct image_s **)calloc ((size_t)caps.max_images, sizeof(struct image_s *));
@@ -233,12 +239,12 @@ void CL_AllocStatePools (const kpx_caps_t *caps_in)
 	cl_entities = (centity_t *)calloc ((size_t)caps.max_edicts, sizeof(centity_t));
 	cl_max_entities = (int)caps.max_edicts;
 
-	cl_lightflare_pool = (float *)calloc ((size_t)caps.max_lightflares * 5u, sizeof(float));
-	cl_junior_pool = (float *)calloc ((size_t)caps.max_juniors * 8u, sizeof(float));
+	cl_lightflare_pool = (kp_lightflare_t *)calloc ((size_t)caps.max_lightflares, sizeof(kp_lightflare_t));
+	cl_junior_pool = (kp_junior_t *)calloc ((size_t)caps.max_juniors, sizeof(kp_junior_t));
 	flame_heads = (void **)calloc ((size_t)caps.max_edicts, sizeof(void *));
 	flame_juncs2 = (void **)calloc ((size_t)caps.max_edicts, sizeof(void *));
 
-	if (!cl.configstrings || !cl.model_draw || !cl.model_clip || !cl.sound_precache
+	if (!cl.configstrings || !cl.model_draw || !cl.model_missing || !cl.model_clip || !cl.sound_precache
 		|| !cl.image_precache || !cl.clientinfo || !cl_entities
 		|| !cl_lightflare_pool || !cl_junior_pool || !flame_heads || !flame_juncs2)
 	{
@@ -248,12 +254,6 @@ void CL_AllocStatePools (const kpx_caps_t *caps_in)
 	CL_AnimResize ((int)caps.max_edicts);
 	CL_EnsureParseEntities ();
 }
-
-extern	cvar_t *allow_download;
-extern	cvar_t *allow_download_players;
-extern	cvar_t *allow_download_models;
-extern	cvar_t *allow_download_sounds;
-extern	cvar_t *allow_download_maps;
 
 //======================================================================
 
@@ -267,7 +267,6 @@ Dumps the current net message, prefixed by the length
 */
 void CL_WriteDemoMessage (void)
 {
-	extern int	cl_dlranges[16][2], cl_numdlranges;
 	int		len, swlen, i, pos;
 	int		hdr = (cls.netchan.kpx_frag_recv_buf && net_message.data == cls.netchan.kpx_frag_recv_buf) ? 0 : 8;
 
@@ -296,6 +295,24 @@ void CL_WriteDemoMessage (void)
 	swlen = LittleLong(len);
 	fwrite (&swlen, 4, 1, cls.demofile);
 	fwrite (net_message.data + hdr, len, 1, cls.demofile);
+}
+
+/*
+====================
+CL_CopyString
+
+What strncpy (dst, src, size - 1) followed by dst[size - 1] = 0 does: at most size - 1 characters, the rest of dst
+zeroed. Names longer than the buffer are cut on purpose here.
+====================
+*/
+void CL_CopyString (char *dst, const char *src, int size)
+{
+	int		i;
+
+	for (i = 0; i < size - 1 && src[i]; i++)
+		dst[i] = src[i];
+	for ( ; i < size; i++)
+		dst[i] = 0;
 }
 
 
@@ -441,6 +458,9 @@ static void CL_RecordStart (const char *demoname, qboolean is_auto)
 		CL_PruneAutoDemos (demdir, "auto_", cap);
 	}
 
+	if (!FS_NameInGame (demoname))
+		return;
+
 	//
 	// open the demo file (Protocol 33 demos go into kpx_demos/ so classic kingpin.exe never sees incompatible P33 demos)
 	//
@@ -451,7 +471,7 @@ static void CL_RecordStart (const char *demoname, qboolean is_auto)
 
 	Com_Printf ("%srecording to %s.\n", is_auto ? "Auto-" : "", name);		// the command's answer (the demo.record event comes when it stops)
 	FS_CreatePath (name);
-	cls.demofile = fopen (name, "wb");
+	cls.demofile = FS_fopen (name, "wb");
 	if (!cls.demofile)
 	{
 		if (!is_auto)
@@ -523,7 +543,7 @@ static void CL_RecordStart (const char *demoname, qboolean is_auto)
 	for (i=0; i<max_edicts ; i++)
 	{
 		ent = &cl_entities[i].baseline;
-		if (!ent->modelindex)
+		if (!ent->number)
 			continue;
 
 		if (buf.cursize + 64 > buf.maxsize)
@@ -642,9 +662,18 @@ void CL_Setenv_f( void )
 	{
 		char buffer[1000];
 		int i;
+		size_t len = 0;
 
-		strcpy( buffer, Cmd_Argv(1) );
-		strcat( buffer, "=" );
+		for ( i = 2; i < argc; i++ )
+			len += strlen( Cmd_Argv( i ) ) + 1;
+
+		if ( len >= sizeof(buffer) )
+		{
+			Com_Printf( "setenv: value too long (%d characters, at most %d)\n", (int)len, (int)sizeof(buffer) - 1 );
+			return;
+		}
+
+		buffer[0] = 0;
 
 		for ( i = 2; i < argc; i++ )
 		{
@@ -652,7 +681,7 @@ void CL_Setenv_f( void )
 			strcat( buffer, " " );
 		}
 
-		putenv( buffer );
+		Sys_Setenv( Cmd_Argv(1), buffer );
 	}
 	else if ( argc == 2 )
 	{
@@ -664,7 +693,7 @@ void CL_Setenv_f( void )
 		}
 		else
 		{
-			Com_Printf( "%s undefined\n", Cmd_Argv(1), env );
+			Com_Printf( "%s undefined\n", Cmd_Argv(1) );
 		}
 	}
 }
@@ -884,14 +913,7 @@ void CL_MarkStuffedQueued (void)
 
 static qboolean CL_CmdBufHasStuffed (void)
 {
-	extern sizebuf_t	cmd_text;
-	extern byte			cmd_text_stuffed[];
-	int					i;
-
-	for (i = 0; i < cmd_text.cursize; i++)
-		if (cmd_text_stuffed[i])
-			return true;
-	return false;
+	return Cbuf_HasServerText ();
 }
 
 void CL_SaveStartupCvars (void)
@@ -1116,6 +1138,8 @@ char *CL_Userinfo (void)
 	return info;
 }
 
+static netadr_t	cl_connect_adr;		// the server being connected to (the address its replies must come from)
+
 /*
 =======================
 CL_SendConnectPacket
@@ -1137,6 +1161,7 @@ void CL_SendConnectPacket (void)
 	}
 	if (adr.port == 0)
 		adr.port = BigShort (PORT_SERVER);
+	cl_connect_adr = adr;
 
 	port = Cvar_VariableValue ("qport");
 	userinfo_modified = false;
@@ -1213,6 +1238,7 @@ void CL_CheckForResend (void)
 	if (adr.port == 0)
 		adr.port = BigShort (PORT_SERVER);
 
+	cl_connect_adr = adr;
 	cls.connect_time = cls.realtime;	// for retransmit requests
 
 	// the first attempt answers the connect command; retries and the reconnects of a map change are debug
@@ -1256,7 +1282,7 @@ void CL_Connect_f (void)
 	M_ForceMenuOff ();
 	if (Com_ServerState ())
 	{	// if running a local server, kill it and reissue
-		SV_Shutdown (va("Server quit\n", msg), false);
+		SV_Shutdown ("Server quit\n", false);
 	}
 	else
 	{
@@ -1270,6 +1296,7 @@ void CL_Connect_f (void)
 	CL_Disconnect ();
 
 	cls.state = ca_connecting;
+	cl_connect_adr.type = NA_BROADCAST;		// no reply is accepted until CL_CheckForResend has resolved the name
 	strncpy (cls.servername, server, sizeof(cls.servername)-1);
 	cl_redl_auto_tried = false;
 	cl_redl_saw_pak_kick = false;
@@ -1374,16 +1401,10 @@ void CL_ClearState (void)
 	CL_AllocStatePools (NULL);
 	if (cl_entities && cl_max_entities > 0)
 		memset (cl_entities, 0, sizeof(centity_t) * (size_t)cl_max_entities);
-	{
-		extern void CL_AnimClear (void);	/* cl_anim.c */
-
-		CL_AnimClear ();
-	}
-	{
-		extern void CL_CasingsClear (void);	/* cl_casings.c */
-
-		CL_CasingsClear ();
-	}
+	CL_AnimClear ();
+	CL_FlamesClear ();
+	CL_ViewEaseClear ();
+	CL_CasingsClear ();
 
 	SZ_Clear (&cls.netchan.message);
 
@@ -1456,21 +1477,15 @@ void CL_Disconnect (void)
 	if (cls.demorecording)
 		CL_Stop_f ();
 
-	{
-		extern void CL_DownloadClearMissing (void);
-
-		extern void CL_DownloadClearNewModels (void);
-
-		CL_DownloadClearMissing ();		// the next server may have those files
-		CL_DownloadClearNewModels ();
-	}
+	CL_DownloadClearMissing ();		// the next server may have those files
+	CL_DownloadClearNewModels ();
 
 	// send a disconnect message to the server
 	final[0] = clc_stringcmd;
 	strcpy ((char *)final+1, "disconnect");
-	Netchan_Transmit (&cls.netchan, strlen(final), final);
-	Netchan_Transmit (&cls.netchan, strlen(final), final);
-	Netchan_Transmit (&cls.netchan, strlen(final), final);
+	Netchan_Transmit (&cls.netchan, strlen((char *)final), final);
+	Netchan_Transmit (&cls.netchan, strlen((char *)final), final);
+	Netchan_Transmit (&cls.netchan, strlen((char *)final), final);
 
 	CL_ClearState ();
 #ifdef KP_OPTIONAL_RAGDOLL
@@ -1486,21 +1501,22 @@ void CL_Disconnect (void)
 		if (!cl_redl_reconnecting &&
 			(!cl_log_reconnect || (com_drop_reason && !strcmp (com_drop_reason, "user"))))
 		{
+			if (cl_remote_gamedir_changed)
+			{
+				if (fs_gamedirvar && strcmp (fs_gamedirvar->string, cl_startup_gamedir) != 0)
+					Cvar_Set ("game", cl_startup_gamedir);
+				cl_remote_gamedir_changed = false;
+			}
 			if (Key_HasStartupBindings ())
 				Key_RestoreStartupBindings (true);
 			if (CL_HasStartupCvars ())
 				CL_RestoreStartupCvars (true);
-			if (cl_remote_gamedir_changed)
-			{
-				cl_remote_gamedir_changed = false;
-				if (fs_gamedirvar && strcmp (fs_gamedirvar->string, cl_startup_gamedir) != 0)
-					Cvar_Set ("game", cl_startup_gamedir);
-			}
 			if (cl_config_dirty)
 				CL_WriteConfiguration ();
 		}
 	}
 	Netchan_FreeKPX (&cls.netchan);
+	CL_ResetServerRate ();
 
 	// stop download
 	if (cls.download) {
@@ -1594,7 +1610,8 @@ A reply from an address not in the table (a broadcast answer) is timed from the 
 =================
 */
 #define CL_MAX_SERVERLIST	256				// servers.txt entries pinged at most
-#define CL_MAX_PINGSENT		(16 + CL_MAX_SERVERLIST + 4)
+#define CL_MAX_ADDRESSBOOK	127				// address book cvars adr0 .. adr126 pinged (the menu edits the first few)
+#define CL_MAX_PINGSENT		(CL_MAX_ADDRESSBOOK + CL_MAX_SERVERLIST + 4)
 
 static struct
 {
@@ -1608,6 +1625,14 @@ static struct
 static int		cl_numpingsent;
 static int		cl_broadcast_time;
 static qboolean	cl_vote_quiet_ping;
+
+// While the Join Server menu is open, the addresses of the last search that have not answered are asked again: at most
+// CL_PING_REFRESHES times after a search, CL_PING_REFRESH_MS apart, among the first CL_PING_REFRESH_MAX addresses pinged.
+#define CL_PING_REFRESHES		2
+#define CL_PING_REFRESH_MS		1000
+#define CL_PING_REFRESH_MAX		50
+static int		cl_refreshes_done;
+static int		cl_refresh_time;
 
 static void CL_NotePingSent (netadr_t adr, int gs)
 {
@@ -1623,18 +1648,26 @@ static void CL_NotePingSent (netadr_t adr, int gs)
 	}
 }
 
-static void CL_SendInfoPing (netadr_t adr)
-{
-	Netchan_OutOfBandPrint (NS_CLIENT, adr, va("info %i", PROTOCOL_VERSION));
-	CL_NotePingSent (adr, 0);
-}
-
 // servers.txt lists GameSpy query ports: a plain datagram "\info\" with no 0xffffffff header (see cl_srvlist.h).
 // \info\ returns hostname, hostport, mapname, gametype, numplayers, maxplayers in ~170 bytes; \status\ packs the
 // full player list into a single datagram that exceeds MAX_MSGLEN (1400 bytes) on busy servers and drops with WSAEMSGSIZE.
+static void CL_SendQuery (netadr_t adr, int gs)
+{
+	if (gs)
+		NET_SendPacket (NS_CLIENT, 6, "\\info\\", adr);
+	else
+		Netchan_OutOfBandPrint (NS_CLIENT, adr, "info %i", PROTOCOL_VERSION);
+}
+
+static void CL_SendInfoPing (netadr_t adr)
+{
+	CL_SendQuery (adr, 0);
+	CL_NotePingSent (adr, 0);
+}
+
 static void CL_SendGameSpyQuery (netadr_t adr)
 {
-	NET_SendPacket (NS_CLIENT, 6, "\\info\\", adr);
+	CL_SendQuery (adr, 1);
 	CL_NotePingSent (adr, 1);
 }
 
@@ -1742,6 +1775,8 @@ void CL_ParseStatusMessage (void)
 		if (ping < 0)
 			ping = 0;
 	}
+	if (i < cl_numpingsent && cl_pingsent[i].ping < 0)
+		cl_pingsent[i].ping = ping;
 	M_AddToServerList (net_from, s, ping, NULL);
 	SRVL_SplitInfo (s, name, sizeof(name), map, sizeof(map), &num, &max);
 	CL_Vote_ObserveServer (&net_from, name[0] ? name : NET_AdrToString (net_from), map, "", num, max, ping);
@@ -1847,7 +1882,7 @@ static void CL_PingServerList (void)
 	if (!CL_ServerListReadPath (path, sizeof(path)))
 		return;
 
-	f = fopen (path, "rb");
+	f = FS_fopen (path, "rb");
 	if (!f)
 	{
 		if (Q_stricmp (cv->string, "kpx_servers.txt"))		// the default file is optional; a name the player chose must exist
@@ -1924,7 +1959,7 @@ list arrives it is saved to servers.txt and the servers not queried yet are quer
 */
 static int CL_FileSame (const char *path, const char *text, int len)
 {
-	FILE	*f = fopen (path, "rb");
+	FILE	*f = FS_fopen (path, "rb");
 	char	*buf;
 	int		same = 0;
 
@@ -1945,6 +1980,7 @@ static int CL_WriteServerListFile (const char *path, const char *text, int len)
 {
 	char	tmp[MAX_OSPATH + 8], bak[MAX_OSPATH + 8];
 	FILE	*f;
+	int		ok, err;
 
 	if (strlen (path) + 5 >= sizeof(tmp))
 	{
@@ -1956,32 +1992,38 @@ static int CL_WriteServerListFile (const char *path, const char *text, int len)
 	FS_CreatePath ((char *)path);
 	sprintf (tmp, "%s.tmp", path);
 	sprintf (bak, "%s.bak", path);
-	f = fopen (tmp, "wb");
-	if (!f || (int)fwrite (text, 1, len, f) != len || fflush (f) || fclose (f))
+	errno = 0;
+	f = FS_fopen (tmp, "wb");
+	ok = f && (int)fwrite (text, 1, len, f) == len && !fflush (f);
+	err = errno;
+	if (f && fclose (f) && ok)
 	{
-		Com_Printf ("%s: cannot write the server list (%s); the old file is kept\n", tmp, strerror (errno));
-		if (f)
-			fclose (f);
-		remove (tmp);
+		ok = 0;
+		err = errno;
+	}
+	if (!ok)
+	{
+		Com_Printf ("%s: cannot write the server list (%s); the old file is kept\n", tmp, err ? strerror (err) : "write failed");
+		FS_remove (tmp);
 		return -1;
 	}
-	f = fopen (path, "rb");
+	f = FS_fopen (path, "rb");
 	if (f)
 	{
 		fclose (f);
-		remove (bak);
-		if (rename (path, bak))
+		FS_remove (bak);
+		if (FS_rename (path, bak))
 		{
 			Com_Printf ("%s: cannot keep the old list as %s; the new list is not saved\n", path, bak);
-			remove (tmp);
+			FS_remove (tmp);
 			return -1;
 		}
 	}
-	if (rename (tmp, path))
+	if (FS_rename (tmp, path))
 	{
 		Com_Printf ("%s: cannot put the new list in place (%s)\n", path, strerror (errno));
-		rename (bak, path);		// put the old one back
-		remove (tmp);
+		FS_rename (bak, path);		// put the old one back
+		FS_remove (tmp);
 		return -1;
 	}
 	return 1;
@@ -2065,9 +2107,9 @@ static void CL_MasterRefresh (void)
 
 	if (!cl_master || !cl_master->string[0])
 		return;
-	if (last_start && now - last_start < 5000)
-		return;				// refreshed a moment ago
-	if (CL_MasterStart (cl_master->string))
+	if (last_start && now - last_start < CL_SEARCH_INTERVAL)
+		return;				// asked a moment ago
+	if (CL_MasterStart (cl_master->string, Com_VersionString ()))
 	{
 		last_start = now;
 		if (!cl_vote_quiet_ping)
@@ -2094,6 +2136,8 @@ static void CL_PingServersInternal (qboolean quiet)
 
 	cl_numpingsent = 0;
 	cl_broadcast_time = Sys_Milliseconds ();
+	cl_refreshes_done = 0;
+	cl_refresh_time = cl_broadcast_time;
 
 	// send a broadcast packet
 	if (!quiet)
@@ -2104,7 +2148,7 @@ static void CL_PingServersInternal (qboolean quiet)
 	{
 		adr.type = NA_BROADCAST;
 		adr.port = BigShort(PORT_SERVER);
-		Netchan_OutOfBandPrint (NS_CLIENT, adr, va("info %i", PROTOCOL_VERSION));
+		Netchan_OutOfBandPrint (NS_CLIENT, adr, "info %i", PROTOCOL_VERSION);
 	}
 
 	noipx = Cvar_Get ("noipx", "0", CVAR_NOSET);
@@ -2112,19 +2156,17 @@ static void CL_PingServersInternal (qboolean quiet)
 	{
 		adr.type = NA_BROADCAST_IPX;
 		adr.port = BigShort(PORT_SERVER);
-		Netchan_OutOfBandPrint (NS_CLIENT, adr, va("info %i", PROTOCOL_VERSION));
+		Netchan_OutOfBandPrint (NS_CLIENT, adr, "info %i", PROTOCOL_VERSION);
 	}
 
 	// send a packet to each address book entry
-	for (i=0 ; i<16 ; i++)
+	for (i=0 ; i<CL_MAX_ADDRESSBOOK ; i++)
 	{
 		Com_sprintf (name, sizeof(name), "adr%i", i);
 		adrstring = Cvar_VariableString (name);
 		if (!adrstring || !adrstring[0])
 			continue;
 
-		if (!quiet)
-			Com_Printf ("pinging %s...\n", adrstring);
 		if (!NET_StringToAdr (adrstring, &adr))
 		{
 			if (!quiet)
@@ -2133,6 +2175,10 @@ static void CL_PingServersInternal (qboolean quiet)
 		}
 		if (!adr.port)
 			adr.port = BigShort(PORT_SERVER);
+		if (CL_PingAlreadySent (adr))
+			continue;
+		if (!quiet)
+			Com_Printf ("pinging %s...\n", adrstring);
 		CL_SendInfoPing (adr);
 	}
 
@@ -2156,9 +2202,42 @@ void CL_RefreshPublicServers (void)
 
 /*
 =================
+CL_RefreshServerPings
+
+Called while the Join Server menu is drawn: sends the query of the last search again (an "info" packet, or the "\status\"
+query of a servers.txt entry) to each address that has not answered yet, once a second, twice after each search. Its reply
+is timed from this send.
+=================
+*/
+void CL_RefreshServerPings (void)
+{
+	int		i, n, now;
+
+	if (cl_refreshes_done >= CL_PING_REFRESHES || !cl_numpingsent)
+		return;
+	now = Sys_Milliseconds ();
+	if (now - cl_refresh_time < CL_PING_REFRESH_MS)
+		return;
+	cl_refresh_time = now;
+	cl_refreshes_done++;
+
+	n = cl_numpingsent < CL_PING_REFRESH_MAX ? cl_numpingsent : CL_PING_REFRESH_MAX;
+	for (i = 0; i < n; i++)
+	{
+		if (cl_pingsent[i].ping >= 0)
+			continue;
+		CL_SendQuery (cl_pingsent[i].adr, cl_pingsent[i].gs);
+		SRVL_GSInit (&cl_pingsent[i].acc);
+		cl_pingsent[i].time = now;
+	}
+}
+
+
+/*
+=================
 CL_Skins_f
 
-Load or download any custom player skins and models
+List the players' skins
 =================
 */
 void CL_Skins_f (void)
@@ -2171,15 +2250,28 @@ void CL_Skins_f (void)
 	{
 		if (!cl.configstrings[cs_playerskins+i][0])
 			continue;
-		Com_Printf ("client %i: %s\n", i, cl.configstrings[cs_playerskins+i]); 
-		SCR_UpdateScreen ();
-		Sys_SendKeyEvents ();	// pump message loop
-		CL_ParseClientinfo (i);
+		Com_Printf ("client %i: %s\n", i, cl.configstrings[cs_playerskins+i]);
 	}
 }
 
 
 
+
+/*
+=================
+CL_FromServerConnecting
+
+True when the packet being read comes from the server this client is connecting to.
+=================
+*/
+static qboolean CL_FromServerConnecting (void)
+{
+	if (cls.state == ca_connecting && NET_CompareAdr (net_from, cl_connect_adr))
+		return true;
+
+	Com_DPrintf ("%s: reply ignored, not from the server being connected to\n", NET_AdrToString (net_from));
+	return false;
+}
 
 /*
 =================
@@ -2212,6 +2304,8 @@ void CL_ConnectionlessPacket (void)
 			Com_Printf ("Dup connect received.  Ignored.\n");
 			return;
 		}
+		if (!CL_FromServerConnecting ())
+			return;
 		Netchan_FreeKPX (&cls.netchan);
 		Netchan_Setup (NS_CLIENT, &cls.netchan, net_from, cls.quakePort);
 		cls.serverProtocol = PROTOCOL_VERSION;
@@ -2309,7 +2403,7 @@ void CL_ConnectionlessPacket (void)
 			}
 		}
 #endif
-		Com_Printf (s);
+		Com_Printf ("%s", s);
 		return;
 	}
 
@@ -2323,6 +2417,8 @@ void CL_ConnectionlessPacket (void)
 	// challenge from the server we are connecting to
 	if (!strcmp(c, "challenge"))
 	{
+		if (!CL_FromServerConnecting ())
+			return;
 		cls.challenge = atoi(Cmd_Argv(1));
 		CL_SendConnectPacket ();
 		return;
@@ -2347,8 +2443,6 @@ static void CL_MasterPoll (void);
 
 void CL_ReadPackets (void)
 {
-	extern void	CL_ParseRestore (void);
-
 	CL_MasterPoll ();
 	CL_ParseRestore ();		// fast-downloads: an error inside an svc_cpacket left net_message on its content
 
@@ -2362,7 +2456,7 @@ void CL_ReadPackets (void)
 		//
 		// remote command packet
 		//
-		if (*(int *)net_message.data == -1)
+		if (net_message.cursize >= 4 && *(int *)net_message.data == -1)
 		{
 			CL_ConnectionlessPacket ();
 			continue;
@@ -2473,12 +2567,6 @@ byte *precache_model; // used for skin checking in alias models
 
 
 
-extern int			precache_tex;
-extern int			numtexinfo;
-extern mapsurface_t	*map_surfaces;
-extern void CL_GetSkinFolders (char *dir, char **parts);	/* cl_parse.c: reads <dir>skinfolder.txt, parts[0..2] = body / head / legs folder names */
-extern qboolean CL_ReadExtras (const char *dir, char names[512]);	/* cl_parse.c */
-
 /*
 As the community patch: more of what a map and its players need is downloaded, all over the stock "download" /
 "download5" requests (no protocol change): sounds with the "sound/" prefix, the sky's six sides and its window reflection, the skins named
@@ -2487,6 +2575,8 @@ inside every .md2 / .mdx (downloaded or not), and a new player model's skinfolde
 static int	dl_skin_model;		// models phase: the CS_MODELS index whose skins are being checked
 static int	dl_skin_index;		// and the next skin in it
 static int	dl_sky;				// sky phase: next of the 7 files
+static int	dl_fixed;			// sounds phase: the next of dl_fixed_files to ask for
+static int	dl_gender;			// sounds phase: which gender (0 male, 1 female) of a "*" player sound is asked for next
 static char	dl_paks[64][64];	// the .pak files the server's configstrings name (cl_dlsched.h), downloaded first
 static int	dl_num_paks;
 static int	dl_pak_next;
@@ -2511,13 +2601,94 @@ static qboolean CL_DownloadNewModel (const char *model, qboolean add)
 			return true;
 	if (add && dl_numnewmodels < KPX_DEFAULT_MAX_CLIENTS)
 	{
-		strncpy (dl_newmodels[dl_numnewmodels], model, MAX_QPATH - 1);
-		dl_newmodels[dl_numnewmodels++][MAX_QPATH - 1] = 0;
+		CL_CopyString (dl_newmodels[dl_numnewmodels++], model, MAX_QPATH);
 		return true;
 	}
 	return false;
 }
 static int	dl_extra;			// the current player's next extras entry
+
+// As the community patch: files every game needs (armour and health pictures, player sounds, weapon sounds and models)
+// that a server does not list, asked for at the start of the sounds phase.
+static char	*dl_fixed_files[] = {
+	"pics/armor.tga",
+	"pics/armor_bg.tga",
+	"pics/armor_br.tga",
+	"pics/armor_br2.tga",
+	"pics/armor_by.tga",
+	"pics/armor_hg.tga",
+	"pics/armor_hr.tga",
+	"pics/armor_hr2.tga",
+	"pics/armor_hv_b.tga",
+	"pics/armor_hv_h.tga",
+	"pics/armor_hv_l.tga",
+	"pics/armor_hy.tga",
+	"pics/armor_lg.tga",
+	"pics/armor_lr.tga",
+	"pics/armor_lr2.tga",
+	"pics/armor_lt_b.tga",
+	"pics/armor_lt_h.tga",
+	"pics/armor_lt_l.tga",
+	"pics/armor_ly.tga",
+	"pics/h_backpack.tga",
+	"pics/h_bazooka.tga",
+	"pics/h_chest_hvy.tga",
+	"pics/h_chest_lt.tga",
+	"pics/h_grenade_l.tga",
+	"pics/h_heavymachinegun_cooling.tga",
+	"pics/h_helmet_hvy.tga",
+	"pics/h_helmet_lt.tga",
+	"pics/h_hmg.tga",
+	"pics/h_hmg_clip.tga",
+	"pics/h_pants_hvy.tga",
+	"pics/h_pants_lt.tga",
+	"pics/net.tga",
+	"pics/note.tga",
+	"pics/team1_icon.tga",
+	"pics/team2_icon.tga",
+	"sound/actors/player/bodyfalls/jibs.wav",
+	"sound/actors/player/lava_in.wav",
+	"sound/actors/player/male/watr_in.wav",
+	"sound/actors/player/male/watr_out.wav",
+	"sound/actors/player/male/watr_un.wav",
+	"sound/actors/player/step water/watr_in.wav",
+	"sound/misc/talk.wav",
+	"sound/misc/tele1.wav",
+	"sound/weapons/bullethit_armor1.wav",
+	"sound/weapons/bullethit_armor2.wav",
+	"sound/weapons/bullethit_armor3.wav",
+	"sound/weapons/bullethit_wood1.wav",
+	"sound/weapons/bullethit_wood2.wav",
+	"sound/weapons/bullethit_wood3.wav",
+	"sound/weapons/grenade_launcher/gl_fire.wav",
+	"sound/weapons/grenade_launcher/grenade bounce1.wav",
+	"sound/weapons/grenade_launcher/grenade bounce2.wav",
+	"sound/weapons/grenade_launcher/grenade bounce3.wav",
+	"sound/weapons/grenade_launcher/reload.wav",
+	"sound/weapons/hmg/hmg.wav",
+	"sound/weapons/hmg/hmgcock.wav",
+	"sound/weapons/hmg/single.wav",
+	"sound/weapons/noammo.wav",
+	"sound/weapons/rocket_launcher/reload.wav",
+	"sound/weapons/rocket_launcher/rl_fire.wav",
+	"sound/weapons/rocket_launcher/rl_rocket.wav",
+	"sound/weapons/rocket_launcher/rocklf1a.wav",
+	"sound/world/explosion2.wav",
+	"sound/world/shock.wav",
+	"models/weapons/grenade/grenade.tga",
+	"models/weapons/grenade/tris.md2",
+	"models/weapons/shella/tris.md2",
+	"models/weapons/v_grenade_launcher/clip.mdx",
+	"models/weapons/v_grenade_launcher/lhand.mdx",
+	"models/weapons/v_hmg/clip.mdx",
+	"models/weapons/v_hmg/lhand.mdx",
+	"models/weapons/v_hmgcool/hmgcool.mdx",
+	"models/weapons/v_rocket_launcher/clip.mdx",
+	"models/weapons/v_rocket_launcher/hand.mdx",
+	"models/weapons/v_rocket_launcher/shell_a.mdx",
+	"models/weapons/v_tomgun/lhand.mdx",
+	"models/weapons/v_tomgun/rhand.mdx"
+};
 static const char	*dl_sky_suf[7] = { "rt", "bk", "lf", "ft", "up", "dn", "winrefl" };
 
 // the skins named in model file `name` (.md2 / .mdx); false when a download was started (*idx is the next skin to check)
@@ -2531,25 +2702,28 @@ static qboolean CL_CheckModelSkins (const char *name, int *idx)
 	if (n < 5 || name[0] == '*' || name[0] == '#' || (Q_stricmp ((char *)name + n - 4, ".md2") && Q_stricmp ((char *)name + n - 4, ".mdx")))
 		return true;
 	len = FS_LoadFile ((char *)name, (void **)&buf);
-	if (len < 0x5C || !buf)
-	{
-		if (buf)
-			FS_FreeFile (buf);
+	if (!buf)
 		return true;
+
+	num = 0;
+	ofs = 0;
+	if (len >= (int)sizeof(dmdl_t) && LittleLong (((dmdl_t *)buf)->ident) == IDALIASHEADER)
+	{
+		num = LittleLong (((dmdl_t *)buf)->num_skins);
+		ofs = LittleLong (((dmdl_t *)buf)->ofs_skins);
 	}
-	num = LittleLong (((int *)buf)[5]);								// num_skins at 0x14 in both
-	if (!memcmp (buf, "IDP2", 4))
-		ofs = LittleLong (((int *)buf)[11]);						// dmdl_t.ofs_skins 0x2C
-	else if (!memcmp (buf, "IDPX", 4))
-		ofs = LittleLong (((int *)buf)[13]);						// dmdx_t.ofs_skins 0x34
-	else
-		num = 0, ofs = 0;
-	if (num < 0 || num > 32 || ofs < 0 || ofs + num * 64 > len)
+	else if (len >= (int)sizeof(dmdx_t) && LittleLong (((dmdx_t *)buf)->ident) == IDMDXHEADER)
+	{
+		num = LittleLong (((dmdx_t *)buf)->num_skins);
+		ofs = LittleLong (((dmdx_t *)buf)->ofs_skins);
+	}
+	if (num < 0 || num > MAX_MD2SKINS || ofs < 0 || ofs > len - num * MAX_SKINNAME)
 		num = 0;
+
 	for (k = *idx; k < num; k++)
 	{
-		memcpy (skin, buf + ofs + k * 64, 63);
-		skin[63] = 0;
+		memcpy (skin, buf + ofs + k * MAX_SKINNAME, sizeof(skin) - 1);
+		skin[sizeof(skin) - 1] = 0;
 		*idx = k + 1;
 		if (skin[0] && !CL_CheckOrDownloadFile (skin))
 		{
@@ -2622,17 +2796,31 @@ void CL_RequestNextDownload (void)
 		precache_check = cs_sounds;
 	}
 	if (precache_check >= cs_sounds && precache_check < cs_sounds+max_sounds) {
-		if (precache_check == cs_sounds)
+		if (precache_check == cs_sounds) {
+			while (dl_fixed < (int)(sizeof(dl_fixed_files) / sizeof(dl_fixed_files[0])))
+				if (!CL_CheckOrDownloadFile (dl_fixed_files[dl_fixed++]))
+					return; // started a download
 			precache_check++;	// 0 isn't used
+		}
 		while (precache_check < cs_sounds+max_sounds &&
 				cl.configstrings[precache_check][0]) {
 			// sounds live under sound/ (the original asked for the bare name, which no server has, every time); "*" names are
-			// per-model player sounds, "#" names are full paths (S_RegisterSound)
-			char	*s = cl.configstrings[precache_check++];
+			// per-gender player sounds (sound/actors/player/male/ and female/, as S_RegisterSexedSound looks them up), "#" names
+			// are full paths (S_RegisterSound)
+			char	*s = cl.configstrings[precache_check];
+			char	*name;
 
-			if (s[0] == '*')
-				continue;
-			if (!CL_CheckOrDownloadFile(s[0] == '#' ? s + 1 : va ("sound/%s", s)))
+			if (s[0] == '*') {
+				name = va ("sound/actors/player/%s/%s", dl_gender ? "female" : "male", s + 1);
+				if (++dl_gender == 2) {
+					dl_gender = 0;
+					precache_check++;
+				}
+			} else {
+				name = s[0] == '#' ? s + 1 : va ("sound/%s", s);
+				precache_check++;
+			}
+			if (!CL_CheckOrDownloadFile(name))
 				return; // started a download
 		}
 		precache_check = cs_images;
@@ -2640,11 +2828,12 @@ void CL_RequestNextDownload (void)
 	if (precache_check >= cs_images && precache_check < cs_images+max_images) {
 		while (precache_check < cs_images+max_images &&
 			cl.configstrings[precache_check][0]) {
-			if (cl.configstrings[precache_check][0] == '@') {
-				precache_check++;
+			// an image name is a path from the game folder after a '/' ("/pics/...")
+			char	*s = cl.configstrings[precache_check++];
+
+			if (s[0] == '@')
 				continue;
-			}
-			if (!CL_CheckOrDownloadFile(cl.configstrings[precache_check++]))
+			if (!CL_CheckOrDownloadFile(s[0] == '/' ? s + 1 : s))
 				return; // started a download
 		}
 		precache_check = cs_playerskins;
@@ -2656,7 +2845,7 @@ void CL_RequestNextDownload (void)
 	if (precache_check >= cs_playerskins && precache_check < cs_playerskins + max_clients * PLAYER_MULT) {
 		while (precache_check < cs_playerskins + max_clients * PLAYER_MULT) {
 				int i;
-				char model[MAX_QPATH], skin[MAX_QPATH], *p;
+				char model[MAX_QPATH], skin[MAX_QPATH] = "", *p;
 
 				i = (precache_check - cs_playerskins)/PLAYER_MULT;
 				n = (precache_check - cs_playerskins)%PLAYER_MULT;
@@ -2679,6 +2868,8 @@ void CL_RequestNextDownload (void)
 					strcpy(skin, p);
 				} else
 					*skin = 0;
+				if (strlen (skin) < 11)
+					strcpy (skin, DEFAULT_PLAYER_SKINS);
 			strcat (model, "/");
 
 			switch (n) {
@@ -2723,42 +2914,49 @@ void CL_RequestNextDownload (void)
 						precache_check = cs_playerskins + i * PLAYER_MULT + 5;
 						return; // started a download
 					}
+				/* fall through */
 			case 5:
 				Com_sprintf(fn, sizeof(fn), "players/%sw_grenade launcher.mdx", model);
 				if (!CL_CheckOrDownloadFile(fn)) {
 					precache_check = cs_playerskins + i * PLAYER_MULT + 6;
 					return; // started a download
 				}
+				/* fall through */
 			case 6:
 				Com_sprintf(fn, sizeof(fn), "players/%sw_heavy machinegun.mdx", model);
 				if (!CL_CheckOrDownloadFile(fn)) {
 					precache_check = cs_playerskins + i * PLAYER_MULT + 7;
 					return; // started a download
 				}
+				/* fall through */
 			case 7:
 				Com_sprintf(fn, sizeof(fn), "players/%sw_pipe.mdx", model);
 				if (!CL_CheckOrDownloadFile(fn)) {
 					precache_check = cs_playerskins + i * PLAYER_MULT + 8;
 					return; // started a download
 				}
+				/* fall through */
 			case 8:
 				Com_sprintf(fn, sizeof(fn), "players/%sw_pistol.mdx", model);
 				if (!CL_CheckOrDownloadFile(fn)) {
 					precache_check = cs_playerskins + i * PLAYER_MULT + 9;
 					return; // started a download
 				}
+				/* fall through */
 			case 9:
 				Com_sprintf(fn, sizeof(fn), "players/%sw_shotgun.mdx", model);
 				if (!CL_CheckOrDownloadFile(fn)) {
 					precache_check = cs_playerskins + i * PLAYER_MULT + 10;
 					return; // started a download
 				}
+				/* fall through */
 			case 10:
 				Com_sprintf(fn, sizeof(fn), "players/%sw_tommygun.mdx", model);
 				if (!CL_CheckOrDownloadFile(fn)) {
 					precache_check = cs_playerskins + i * PLAYER_MULT + 11;
 					return; // started a download
 				}
+				/* fall through */
 			case 11:
 				// a model the client did not have: its skinfolder.txt (where its skins are) and extras.txt (its accessories);
 				// both are optional, so a server without them answers "not found" once
@@ -2769,6 +2967,7 @@ void CL_RequestNextDownload (void)
 						return; // started a download
 					}
 				}
+				/* fall through */
 			case 12:
 				if (dl_player_new) {
 					Com_sprintf(fn, sizeof(fn), "players/%sextras.txt", model);
@@ -2779,6 +2978,7 @@ void CL_RequestNextDownload (void)
 					}
 				}
 				dl_extra = 0;
+				/* fall through */
 			case 13:
 				// the extras models the player's variant (the characters after the three skin numbers) selects, as CL_LoadClientModelParts
 				if (strlen (skin) > 12) {
@@ -2798,6 +2998,7 @@ void CL_RequestNextDownload (void)
 						}
 					}
 				}
+				/* fall through */
 			case 14:
 				CL_GetSkinFolders (va ("players/%s", model), parts);
 				Com_sprintf(fn, sizeof(fn), "%shead_%c%c%c.tga", parts[1], skin[0], skin[1], skin[2]);
@@ -2805,6 +3006,7 @@ void CL_RequestNextDownload (void)
 					precache_check = cs_playerskins + i * PLAYER_MULT + 15;
 					return; // started a download
 				}
+				/* fall through */
 			case 15:
 				CL_GetSkinFolders (va ("players/%s", model), parts);
 				Com_sprintf(fn, sizeof(fn), "%sbody_%c%c%c.tga", parts[0], skin[4], skin[5], skin[6]);
@@ -2812,6 +3014,7 @@ void CL_RequestNextDownload (void)
 					precache_check = cs_playerskins + i * PLAYER_MULT + 16;
 					return; // started a download
 				}
+				/* fall through */
 			case 16:
 				CL_GetSkinFolders (va ("players/%s", model), parts);
 				Com_sprintf(fn, sizeof(fn), "%slegs_%c%c%c.tga", parts[2], skin[8], skin[9], skin[10]);
@@ -2896,7 +3099,7 @@ The server's own wording of the kick is not known without a wire capture, so thi
 */
 static int CL_RedlExists (void *ctx, const char *name)
 {
-	FILE	*f = fopen (name, "rb");
+	FILE	*f = FS_fopen (name, "rb");
 
 	if (!f)
 		return 0;
@@ -2907,12 +3110,11 @@ static int CL_RedlExists (void *ctx, const char *name)
 static int CL_RedlMove (const char *relname)
 {
 	char	path[MAX_OSPATH], bak[MAX_OSPATH + 8];
-	extern char	*FS_Gamedir (void);
 	int		dirs, found = 0;
 
 	for (dirs = 0; dirs < 2; dirs++)
 	{
-		Com_sprintf (path, sizeof(path), "%s/%s", dirs ? BASEDIRNAME : FS_Gamedir (), relname);
+		Com_sprintf (path, sizeof(path), "%s/%s", dirs ? FS_BaseGamedir () : FS_Gamedir (), relname);
 		if (!CL_RedlExists (NULL, path))
 			continue;
 		found = 1;
@@ -2921,7 +3123,7 @@ static int CL_RedlMove (const char *relname)
 			Com_Printf ("redownload: no free backup name for %s\n", path);
 			continue;
 		}
-		if (rename (path, bak))
+		if (FS_rename (path, bak))
 			Com_Printf ("redownload: cannot move %s (in use?)\n", path);
 		else
 			Com_Printf ("redownload: %s kept as %s\n", path, bak);
@@ -3009,75 +3211,43 @@ void CL_Precache_f (void)
 	dl_skin_model = 1;		// (0 isn't used)
 	dl_skin_index = 0;
 	dl_sky = 0;
+	dl_gender = 0;
+	dl_fixed = 0;
 
 	CL_RequestNextDownload();
 }
 
-extern char		parental_buf[];	// char[32]
-void CL_ReadParentalLock (void)	/* reads the parental lock password from the registry (called by CL_InitLocal) */
+void CL_ReadParentalLock (void)	/* the installer's parental lock and its password, from the platform layer (called by CL_InitLocal) */
 {
-	HKEY	hKey;
-	DWORD	size;
-	DWORD	type;
-	LONG	status;
-	BYTE	buf[256];
-
-	size = 0x100;
-	if (RegOpenKeyEx (HKEY_LOCAL_MACHINE, "Software\\Xatrix\\Kingpin\\1.00.000", 0, KEY_QUERY_VALUE, &hKey) == 0)
-	{
-		status = RegQueryValueEx (hKey, "ParentalLock", NULL, &type, buf, &size);
-		size = 0x100;
-		if (status == 0 && buf[0] != 0)
-		{
-			if (RegQueryValueEx (hKey, "Password", NULL, &type, buf, &size) == 0)
-			{
-				strcpy (parental_buf, buf);
-				Cvar_ForceSet ("cl_parental_lock", "1");
-			}
-		}
-		RegCloseKey (hKey);
-	}
+	if (Sys_ParentalLock (parental_buf, sizeof(parental_buf)))
+		Cvar_ForceSet ("cl_parental_lock", "1");
 }
 
 void CL_CheckSystem (void)
 {
-	MEMORYSTATUSEX	msex;
-	MEMORYSTATUS	ms;
-	double			mb;
 	char			mem[256];
 	int				megs;
 	cvar_t			*cfgver;
 
 	Com_Printf ("\n------- Checking System ------------\n");
-	msex.dwLength = sizeof (msex);
-	if (GlobalMemoryStatusEx (&msex))
-		mb = (double)msex.ullTotalPhys * (1.0 / 1048576.0);
-	else
-	{
-		GlobalMemoryStatus (&ms);
-		mb = (double)ms.dwTotalPhys * (1.0 / 1048576.0);
-	}
-	mb = ceil (mb);
-	if (mb > 2147483647.0)
-		mb = 2147483647.0;
-	megs = (int)mb;
-	_itoa (megs, mem, 10);
+	megs = (int)ceil (Sys_PhysicalMemory () * (1.0 / 1048576.0));
+	Com_sprintf (mem, sizeof(mem), "%i", megs);
 	cl_physical_memory = Cvar_Get ("cl_physical_memory", "0", CVAR_NOSET);
 	Cvar_ForceSet ("cl_physical_memory", mem);
 	if (cl_physical_memory->value < 128)
 	{
-		Cvar_Get ("gl_maxtexsize", "128", CVAR_ARCHIVE);
+		Cvar_Get ("gl_maxtexsize", "128", 0);
 		Cvar_ForceSet ("gl_maxtexsize", "128");
 	}
 	else
-		Cvar_Get ("gl_maxtexsize", "4096", CVAR_ARCHIVE);	// 4096 as the community patch (the original: 256)
+		Cvar_Get ("gl_maxtexsize", "4096", 0);	// 4096 as the community patch (the original: 256)
 
 	// a config.cfg written by the original game or an older build archives gl_maxtexsize 128 or 256 (and on >2GB RAM
 	// stock 1.21 wrote s_loadas8bit 1 / s_khz 11). Migrate once; cfg_version records that the config has been through this.
 	cfgver = Cvar_Get ("cfg_version", "0", CVAR_ARCHIVE);
 	if (cfgver->value < 1)
 	{
-		cvar_t	*mts = Cvar_Get ("gl_maxtexsize", "4096", CVAR_ARCHIVE);
+		cvar_t	*mts = Cvar_Get ("gl_maxtexsize", "4096", 0);
 
 		if (cl_physical_memory->value >= 128 && (mts->value == 128 || mts->value == 256))
 		{
@@ -3106,13 +3276,14 @@ void CL_CheckSystem (void)
 	Com_Printf ("------------------------------------\n\n ");
 }
 
-/* prints the local time; no caller (a debug leftover) */
+/* the "time" command: prints the local time */
 void CL_PrintTime (void)
 {
 	char	timebuf[128];
+	time_t	now;
 
-	_tzset ();
-	_strtime (timebuf);
+	time (&now);
+	strftime (timebuf, sizeof(timebuf), "%H:%M:%S", localtime (&now));
 	Com_Printf ("The current time is: %s\n", timebuf);
 }
 
@@ -3140,14 +3311,6 @@ static void CL_DemoSpeed_f (void);
 
 void CL_InitLocal (void)
 {
-	/* Kingpin cvars defined elsewhere (data map); listed locally, not in a shared header */
-	extern cvar_t	*hudtalk, *hudguys, *props;
-	extern cvar_t	*cam_zofs, *cam_speed, *cam_dist;
-	extern cvar_t	*r_sfx_pause, *r_lightflares, *cl_fireworks, *cl_bloodtime, *cl_captions;
-	extern cvar_t	*directional_lighting, *cl_parental_lock, *cl_parental_password;
-	extern cvar_t	*cl_parental_override, *cl_oldchat, *extras;
-	extern void		PlayerConfig_ClearSkinSelection ();	/* menu.c: clears the per-model skin selection (called without arguments) */
-
 	cls.state = ca_disconnected;
 	cls.realtime = Sys_Milliseconds ();
 	if (fs_gamedirvar && fs_gamedirvar->string[0])
@@ -3158,16 +3321,8 @@ void CL_InitLocal (void)
 	else
 		cl_startup_gamedir[0] = 0;
 	cl_remote_gamedir_changed = false;
-	{
-		extern void CL_AnimInit (void);	/* cl_anim.c */
-
-		CL_AnimInit ();
-	}
-	{
-		extern void CL_CasingsInit (void);	/* cl_casings.c */
-
-		CL_CasingsInit ();
-	}
+	CL_AnimInit ();
+	CL_CasingsInit ();
 #ifdef KP_OPTIONAL_RAGDOLL
 	rd_joy_init ();
 	kpx_version_cvar = Cvar_Get ("kpx_version", KPX_VERSION_STR, CVAR_NOSET);
@@ -3197,6 +3352,7 @@ void CL_InitLocal (void)
 	cl_add_particles = Cvar_Get ("cl_particles", "1", 0);
 	cl_add_entities = Cvar_Get ("cl_entities", "1", 0);
 	cl_gun = Cvar_Get ("cl_gun", "1", 0);
+	cl_gunalpha = Cvar_Get ("cl_gunalpha", "1", CVAR_ARCHIVE);		// community patch: the view weapon's opacity, 0 = not drawn
 	cl_demowait = Cvar_Get ("cl_demowait", "1", CVAR_ARCHIVE);
 	cl_footsteps = Cvar_Get ("cl_footsteps", "1", 0);
 	cl_noskins = Cvar_Get ("cl_noskins", "0", 0);
@@ -3213,7 +3369,7 @@ void CL_InitLocal (void)
 	CL_ResetServerRate ();
 	cl_redownload_cvar = Cvar_Get ("cl_redownload", "0", CVAR_ARCHIVE);	// 1: automatically issue redownload after map/PAK mismatch kick
 	cl_master = Cvar_Get ("cl_master", "master.kingpin.info", CVAR_ARCHIVE);		// the master server for the Join Server list ("host[:port]", default port 28900); empty = none
-	cl_async = Cvar_Get ("cl_async", "1", CVAR_ARCHIVE);		// community patch names: 0 = one command per frame, as the original game
+	cl_async = Cvar_Get ("cl_async", "1", 0);		// 0 = one command per frame, as the original game
 	// 1: with cl_async the view and the other players move in every frame drawn (a clock finer than a millisecond, the
 	// movement predicted between commands, a clock that follows the snapshots without jumps). 0: the view moves only
 	// when a command is sent, as before; for comparison and troubleshooting. Not saved, so a 0 cannot be left behind
@@ -3254,9 +3410,9 @@ void CL_InitLocal (void)
 	cl_lightlevel = Cvar_Get ("r_lightlevel", "0", 0);
 
 	// Kingpin: third person camera, light flares, blood, captions, parental lock
-	cam_zofs = Cvar_Get ("cam_zofs", "30", CVAR_ARCHIVE);
-	cam_speed = Cvar_Get ("cam_speed", "4", CVAR_ARCHIVE);
-	cam_dist = Cvar_Get ("cam_dist", "45", CVAR_ARCHIVE);
+	cam_zofs = Cvar_Get ("cam_zofs", "30", 0);
+	cam_speed = Cvar_Get ("cam_speed", "4", 0);
+	cam_dist = Cvar_Get ("cam_dist", "45", 0);
 	r_sfx_pause = Cvar_Get ("r_sfx_pause", "0", 0);
 	r_lightflares = Cvar_Get ("r_lightflares", "1", CVAR_ARCHIVE);
 	cl_fireworks = Cvar_Get ("cl_fireworks", "1", CVAR_ARCHIVE);
@@ -3278,18 +3434,14 @@ void CL_InitLocal (void)
 	name = Cvar_Get ("name", "unnamed", CVAR_USERINFO | CVAR_ARCHIVE);
 	skin = Cvar_Get ("skin", "male_thug/001 001 001", CVAR_USERINFO | CVAR_ARCHIVE);
 	extras = Cvar_Get ("extras", "0", CVAR_USERINFO | CVAR_ARCHIVE);
-	rate = Cvar_Get ("rate", "25000", CVAR_USERINFO | CVAR_ARCHIVE);	// the original: 4000; 25000 as the community patch (the menu's "T1/LAN")
-	msg = Cvar_Get ("msg", "1", CVAR_USERINFO | CVAR_ARCHIVE);
+	rate = Cvar_Get ("rate", "25000", CVAR_USERINFO);	// the original: 4000; 25000 as the community patch (the menu's "T1/LAN")
+	msg = Cvar_Get ("msg", "0", CVAR_USERINFO);
 	hand = Cvar_Get ("hand", "0", CVAR_USERINFO | CVAR_ARCHIVE);
 	fov = Cvar_Get ("fov", "90", CVAR_USERINFO | CVAR_ARCHIVE);	// the 4:3 angle; Hor+ makes it 106 x 74 at 16:9. The game DLL sees it
 #ifdef KP_OPTIONAL_RAGDOLL
 	Cvar_Get ("ver", "122kpx" KPX_VERSION_STR, CVAR_USERINFO | CVAR_NOSET); // KPX native ver (atoi=122 for kpded2 >121 features & 1.22 status/players; full ver in userdump)
 #else
-	{	// the client's version for servers and game DLLs: major * 100 + minor of this release (KP_RELEASE "1.22.x": 122)
-		const char	*dot = strchr (KP_RELEASE, '.');
-
-		Cvar_Get ("ver", va("%i", atoi (KP_RELEASE) * 100 + (dot ? atoi (dot + 1) : 0)), CVAR_USERINFO);
-	}
+	Cvar_Get ("ver", va("%i", Com_VersionNumber ()), CVAR_USERINFO);	// the client's version for servers and game DLLs
 #endif
 
 	cl_vwep = Cvar_Get ("cl_vwep", "1", CVAR_ARCHIVE);
@@ -3299,7 +3451,6 @@ void CL_InitLocal (void)
 	Cvar_Get ("cl_reload_anim", "1", CVAR_ARCHIVE);
 	Cvar_Get ("cl_flashlight_model", "1", CVAR_ARCHIVE);
 	Cvar_Get ("cl_flashlight_smooth", "1", CVAR_ARCHIVE);
-	Cvar_Get ("cl_gunalpha", "1", CVAR_ARCHIVE);
 	Cvar_Get ("cl_mp_hands", "1", CVAR_ARCHIVE);
 	cl_autorecord = Cvar_Get ("cl_autorecord", "0", CVAR_ARCHIVE);
 	cl_autorecord_max = Cvar_Get ("cl_autorecord_max", "20", CVAR_ARCHIVE);
@@ -3401,7 +3552,7 @@ void CL_InitLocal (void)
 ===============
 CL_WriteConfiguration
 
-Writes key bindings and archived cvars to kpx_config.cfg
+Writes key bindings and archived cvars to kpx_config.cfg (never overwriting vanilla config.cfg)
 ===============
 */
 qboolean cl_config_loaded = false;
@@ -3419,6 +3570,8 @@ void CL_WriteConfiguration (void)
 
 	if (cls.state == ca_uninitialized || !cl_config_loaded || cl_config_exec_failed)
 		return;
+
+	Con_SaveHistory ();
 
 	if (remote_mod)
 	{
@@ -3517,6 +3670,37 @@ void CL_WriteConfiguration (void)
 #endif
 }
 
+/*
+===============
+CL_GamedirChange
+
+Before the game directory changes: the binds go back to those of main's config.cfg (after the commands already in
+the buffer), the sounds stop, and the sounds and images are freed so that they load again from the new game
+directory (the fonts stay); a map in play is registered again before it is next drawn
+===============
+*/
+void CL_GamedirChange (void)
+{
+	if (cls.state == ca_uninitialized)
+		return;
+
+	if (Key_HasStartupBindings ())
+	{
+		Key_RestoreStartupBindings (false);
+		Com_Printf ("Reloaded binds\n");
+	}
+	else if (Key_QueueBindings (va ("%s/kpx_config.cfg", FS_BaseGamedir ()))
+		|| Key_QueueBindings (va ("%s/config.cfg", FS_BaseGamedir ())))
+	{
+		Com_Printf ("Reloaded binds\n");
+	}
+	S_StopAllSounds ();
+	S_FreeSounds ();
+	if (re.FreeImages)
+		re.FreeImages ();
+	cl.refresh_prepped = false;
+}
+
 
 /*
 ==================
@@ -3541,7 +3725,6 @@ cheatvar_t	cheatvars[] = {
 	{"r_drawflat", "0"},
 	{"paused", "0"},
 	{"fixedtime", "0"},
-	{"sw_draworder", "0"},
 	{"gl_lightmap", "0"},
 	{"gl_modulate", "1"},
 	{"gl_saturatelighting", "0"},
@@ -3680,16 +3863,10 @@ void CL_SendCommand (void)
 
 
 
-extern cvar_t	*s_reverb_test;			// snd_dma's cvar "s_reverb_test"
-extern cvar_t	*cl_parental_password;	// CL_Frame compares its string with parental_buf
-extern char		parental_buf[];	// char[32]
-extern cvar_t	*s_khz;
-extern cvar_t	*s_reverb_delay;
-extern cvar_t	*s_reverb_count;
-extern cvar_t	*s_reverb_volscale;
 int		CL_UpdateReverb_count = 0;
 
-// traces up from the view origin; a high open ceiling turns on the reverb (s_reverb_test) and sets its delay / count / volume
+// s_reverb 1: traces up from the view origin; a high open ceiling turns on the reverb (s_reverb_test) and sets its delay / count / volume.
+// Any other s_reverb leaves the echoes off; 2 and up measure the room for the reverb of snd_reverb.c
 void CL_UpdateReverb (void)
 {
 	vec3_t	end;
@@ -3698,13 +3875,25 @@ void CL_UpdateReverb (void)
 	double	f;
 	static vec3_t	last_loc;
 
+	S_ReverbListener (s_reverb->value >= 2 && cls.state == ca_active, cl.refdef.vieworg, cl.frame.playerstate.rdflags & RDF_UNDERWATER);
+	if (s_reverb->value != 1)
+	{
+		s_reverb_test->value = 0;
+		return;
+	}
+
+	if (s_khz->value != 22)
+	{
+		s_reverb_test->value = 0;
+		return;
+	}
 	if (VectorDistance (cl.refdef.vieworg, last_loc) > 8)
 	{
 		VectorCopy (cl.refdef.vieworg, last_loc);
 		VectorCopy (cl.refdef.vieworg, end);
 		end[2] += 2048;
 		tr = CL_PMTrace (cl.refdef.vieworg, vec3_origin, vec3_origin, end);
-		if (tr.fraction >= 1 || (h = tr.endpos[2] - cl.refdef.vieworg[2]) <= 64 || (tr.surface->flags & 4))
+		if (tr.fraction >= 1 || (h = tr.endpos[2] - cl.refdef.vieworg[2]) <= 64 || (tr.surface->flags & SURF_SKY))
 		{
 			CL_UpdateReverb_count -= 2;
 			if (CL_UpdateReverb_count <= 0)
@@ -3757,7 +3946,6 @@ CL_Frame
 
 ==================
 */
-extern int Sys_FramePaced;
 float	cl_time_frac;		// milliseconds to add to cl.time for the exact time of this frame (see CL_Frame); 0 = cl.time is all there is
 float	cl_move_frac;		// the same for the predicted movement: not reset when cl.time is clamped to a snapshot (the commands' time runs on)
 
@@ -3815,7 +4003,6 @@ double			cl_lag_game_ms;
 static int		lag_max, lag_n, lag_nev, lag_active_frames, lag_inactive_run;
 static lagfrec_t	*lag_rec, lag_cur;
 static lagfev_t	*lag_ev;
-static double	lag_prev_t0, lag_qpc_ms;
 static int		lag_sndloads;
 static float	lag_sndload_ms;
 static double	lag_pump2_us;		// perf_pump2_us at the frame's start
@@ -3823,16 +4010,7 @@ static unsigned	lag_msgs[4];		// the message totals at the end of the frame befo
 
 double CL_LagMs (void)
 {
-	static double	freq;
-	LARGE_INTEGER	t;
-
-	if (!freq)
-	{
-		QueryPerformanceFrequency (&t);
-		freq = 1000.0 / (double)t.QuadPart;
-	}
-	QueryPerformanceCounter (&t);
-	return (double)t.QuadPart * freq;
+	return Sys_MicroSeconds () * 0.001;
 }
 
 #define LAG_T(x)	do { if (cl_lag_on) lag_cur.x = CL_LagMs (); } while (0)
@@ -3887,7 +4065,7 @@ void CL_LagDump (const char *why)
 	}
 	cl_lag_on = 0;
 	Com_sprintf (path, sizeof (path), "%s/kplag_eng.csv", FS_Gamedir ());
-	f = fopen (path, "w");
+	f = FS_fopen (path, "w");
 	if (f)
 	{
 		fprintf (f, "frame,t0_ms,t1_ms,period_ms,work_ms,msec,ran,state,framecount,cl_time,sv_ms,game_ms,net_ms,prep_ms,scr_ms,snd_ms,tail_ms,ents,snd_loads,snd_load_ms,msg_ms,late_ms,waited,sent,pend_ms,cmd_msec,time_frac,lerp,clamp,yaw,pitch,dyaw,org_x,org_y,org_z,dorg,slew_ms,snapshot,clock_err_ms,resync,swap_ms,t_present_ms,present_period_ms,post_ms,pump_ms,wait_ms,pre_ms,pump2_ms,msgs,raw_msgs,move_msgs,key_msgs\n");
@@ -3950,7 +4128,7 @@ void CL_LagDump (const char *why)
 		fclose (f);
 	}
 	Com_sprintf (path, sizeof (path), "%s/kplag_eng_events.csv", FS_Gamedir ());
-	f = fopen (path, "w");
+	f = FS_fopen (path, "w");
 	if (f)
 	{
 		fprintf (f, "t_ms,frame,kind,ms,name\n");
@@ -4013,9 +4191,6 @@ void CL_LagFrameBegin (int msec)
 	lag_cur.t0 = CL_LagMs ();
 	lag_cur.msec = msec;
 	{
-		extern double cl_lag_msg_ms, cl_lag_late_ms;
-		extern int cl_lag_waited;
-		extern double cl_lag_loop_us[4];
 		lag_cur.t_top = cl_lag_loop_us[0] * 0.001;
 		lag_cur.t_pump0 = cl_lag_loop_us[1] * 0.001;
 		lag_cur.t_pump1 = cl_lag_loop_us[2] * 0.001;
@@ -4085,9 +4260,12 @@ void CL_LagFrameEnd (void)
 /*
 As the community patch: asynchronous render and network. With cl_async 1 (the default) and a running game, the frame
 rate is r_maxfps (0 = no limit) and commands go to the server at cl_maxfps, as the patch describes; a command is sent at once when the
-fire button goes down ("instant shots"), and only every 100 ms while nothing is pressed, moved or turned ("reduced idle bandwidth").
+fire button goes down ("instant shots"), and only about 20 times a second while nothing is pressed, moved or turned ("reduced idle
+bandwidth"): at once when a snapshot arrives, because the server takes the time to its acknowledgement as the ping, and once in between.
 cl_async 0, timedemos, and every state before the game runs take the synchronous path: one command per frame at cl_maxfps, as before.
 */
+#define CL_IDLE_MS		60		// idle: the command between two snapshots 100 ms apart; past the middle, so a late snapshot brings no third
+
 static qboolean CL_AsyncActive (void)
 {
 	return cl_async && cl_async->value && !cl_timedemo->value && cls.state == ca_active;
@@ -4095,7 +4273,6 @@ static qboolean CL_AsyncActive (void)
 
 // Between two commands the view follows the input: the time since the last command is predicted as a pending command
 // (cl_pred.c). Only in live play at the real clock: demo playback, fixedtime and timescale keep the view of the commands sent.
-extern cvar_t	*fixedtime, *timescale;
 int				cl_async_on;			// this frame took the cl_async path
 int				cl_pending_msec;		// the time the pending command covers; 0 = none
 
@@ -4174,11 +4351,12 @@ void CL_Frame (int msec)
 	static double	extra_exact;	// as extratime, from the performance counter
 	double			rate_clock;		// the clock before this frame's time (the perf window's check)
 	int				rate_live, rate_pend = 0;
-	extern double	sys_frame_exact_ms;	/* sys_win.c */
 	int			frame_ms;
 
 	if (dedicated->value)
 		return;
+
+	CL_DemoFrame ();		// the wheel's change of a demo's speed, or its going back
 
 	extratime += msec;
 	extra_exact += sys_frame_exact_ms;
@@ -4231,6 +4409,8 @@ void CL_Frame (int msec)
 	}
 
 	CL_NetStats_Frame ();		// net.window (cl_netstats.c)
+
+	CL_ScriptFrame ();
 
 	// let the mouse activate or deactivate
 	IN_Frame ();
@@ -4304,7 +4484,7 @@ void CL_Frame (int msec)
 	// the perf window's check of the clocks (kpperf.c): how far the client's clock went in this frame, against the
 	// performance counter. Only frames of a running game at the real clock count (not a hitch, where the times are capped)
 	rate_live = perf_on && cls.state == ca_active && !cl_paused->value && !cl_timedemo->value && !fixedtime->value
-		&& (!timescale->value || timescale->value == 1) && extra_exact <= 200;
+		&& (!timescale->value || timescale->value == 1) && SV_DemoTimeScale () == 1 && extra_exact <= 200;
 	if (rate_live)
 	{
 		perf_real_ms += extra_exact;
@@ -4338,9 +4518,6 @@ void CL_Frame (int msec)
 	// send a new command message to the server
 	if (CL_AsyncActive ())
 	{
-		extern void		CL_AsyncInput (void);
-		extern qboolean	CL_AsyncFirePressed (void);
-		extern qboolean	CL_InputIdle (void);
 		float			interval = cl_maxfps->value > 0 ? 1000 / cl_maxfps->value : 0;
 		float			idle_ms = cls.sv_fps > 10 ? 1000.0f / cls.sv_fps : CL_IDLE_MS;	// a kpded2 server above 10 wants a command a server frame
 		qboolean		send, ack = false;
@@ -4409,13 +4586,7 @@ void CL_Frame (int msec)
 	CL_PredictMovement ();
 
 	if (s_reverb_test)
-	{
-		extern cvar_t *s_reverb;
-		if (s_reverb && s_reverb->value <= 0)
-			s_reverb_test->value = 0;
-		else
-			CL_UpdateReverb ();
-	}
+		CL_UpdateReverb ();
 
 	LAG_T (t_net);
 
@@ -4440,11 +4611,7 @@ void CL_Frame (int msec)
 	LAG_T (t_scr1);
 
 	// update audio
-	{
-		extern void CL_AnimEventsFrame (void);	/* cl_anim.c: the view weapon's predicted events */
-
-		CL_AnimEventsFrame ();
-	}
+	CL_AnimEventsFrame ();
 	S_Update (cl.refdef.vieworg, cl.v_forward, cl.v_right, cl.v_up);
 	LAG_T (t_snd1);
 
@@ -4658,71 +4825,6 @@ static void CL_DemoSpeed_f (void)
 	sv_demo_hud_until = cls.realtime + 2000;
 }
 
-void CL_DemoWheel (int dir, qboolean ctrl, qboolean shift)
-{
-	extern int sv_demo_hud_until;
-	extern void SV_DemoSeekPackets (int delta_packets, qboolean restart);
-	extern void SV_DemoStepFrame (void);
-	static const float speeds[] = { 0.0f, 0.25f, 0.5f, 1.0f, 2.0f, 4.0f, 8.0f, 16.0f, 32.0f, 64.0f };
-	const int nspeeds = (int)(sizeof(speeds) / sizeof(speeds[0]));
-	int i, best = 3;
-	float cur = timescale ? timescale->value : 1.0f;
-	qboolean paused = Cvar_VariableValue ("paused") != 0.0f;
-
-	if (!cl.attractloop)
-		return;
-
-	sv_demo_hud_until = cls.realtime + 2000;
-
-	if (ctrl)
-	{
-		if (!paused)
-			Cvar_SetValue ("paused", 1);
-		if (dir > 0)
-			SV_DemoStepFrame ();
-		else
-			SV_DemoSeekPackets (-1, false);
-		return;
-	}
-
-	if (paused)
-	{
-		if (dir > 0)
-		{
-			Cvar_SetValue ("paused", 0);
-			Cvar_SetValue ("timescale", 0.25f);
-		}
-		else if (shift)
-		{
-			SV_DemoSeekPackets (0, true);
-		}
-		else
-		{
-			SV_DemoSeekPackets (-10, false);
-		}
-		return;
-	}
-
-	for (i = 1; i < nspeeds; i++)
-	{
-		if (fabsf (speeds[i] - cur) < fabsf (speeds[best] - cur))
-			best = i;
-	}
-
-	if (dir > 0)
-	{
-		if (best < nspeeds - 1)
-			Cvar_SetValue ("timescale", speeds[best + 1]);
-	}
-	else
-	{
-		if (best <= 1)
-			Cvar_SetValue ("paused", 1);
-		else
-			Cvar_SetValue ("timescale", speeds[best - 1]);
-	}
-}
-
 
 //============================================================================
 
@@ -4736,7 +4838,6 @@ the client's logfmt fields for the startup event: the renderer's video/GL fields
 */
 int CL_LogFields (char *buf, int size)
 {
-	extern int	S_LogFields (char *buf, int size);
 	int			n = 0;
 
 	buf[0] = 0;
@@ -4764,6 +4865,8 @@ void CL_Init (void)
 		return;		// nothing running on the client
 
 	// all archived variables will now be loaded
+
+	in_script = Cvar_Get ("in_script", "0", CVAR_NOSET);	// before the window, whose keys it stops
 
 	Con_Init ();
 	Key_LoadConHistory ();
@@ -4811,8 +4914,9 @@ void CL_Init (void)
 ===============
 CL_Shutdown
 
-FIXME: this is a callback from Sys_Quit and Com_Error.  It would be better
-to run quit through here before the final handoff to the sys code.
+Com_Quit and Com_Error call this before the log file is closed, and Sys_Error
+for the fatal errors that do not come through Com_Error.  When Com_Error's
+Sys_Error calls it again, it returns at once.
 ===============
 */
 void CL_Shutdown(void)
@@ -4820,21 +4924,18 @@ void CL_Shutdown(void)
 	static qboolean isdown = false;
 	
 	if (isdown)
-	{
-		printf ("recursive shutdown\n");
 		return;
-	}
 	isdown = true;
 
+	if (cl_remote_gamedir_changed)
+	{
+		FS_SetGamedir (cl_startup_gamedir);
+		cl_remote_gamedir_changed = false;
+	}
 	if (Key_HasStartupBindings ())
 		Key_RestoreStartupBindings (true);
 	if (CL_HasStartupCvars ())
 		CL_RestoreStartupCvars (true);
-	if (cl_remote_gamedir_changed)
-	{
-		cl_remote_gamedir_changed = false;
-		FS_SetGamedir (cl_startup_gamedir);
-	}
 
 	CL_WriteConfiguration (); 
 #ifdef KP_OPTIONAL_RAGDOLL

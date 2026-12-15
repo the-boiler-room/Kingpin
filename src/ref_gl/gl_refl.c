@@ -1,7 +1,7 @@
 /*
 gl_refl.c -- reflections: window reflections, environment images and map fog setup
 
-Copyright (C) 2026 The kp-refgl contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or modify it under the terms of the GNU
 General Public License as published by the Free Software Foundation; either version 2 of the License,
@@ -81,8 +81,7 @@ void REFL_DrawWindows (void)
 		strength = surf->texinfo->wmat->refl_strength;
 		if (strength <= 0)
 			continue;
-		if (!(gl_config.renderer & GL_RENDERER_3DFX))
-			strength *= 2;
+		strength *= 2;
 		if (!surf->polys)
 			continue;
 
@@ -133,19 +132,10 @@ void REFL_DrawWindows (void)
 image_t		*refl_window_image;
 
 // the level's fog and the images of the reflection and fire effects
-void __cdecl R_SetMapEnvironment(float fog_density, vec3_t fog_color, float voodoo_fog_density, vec3_t voodoo_fog_color)
+void __cdecl R_SetMapEnvironment(float density, vec3_t fogval, float density2, vec3_t fogval2)
 {
-	// Voodoo boards get the level's second fog setting
-	if (gl_config.renderer & (GL_RENDERER_VOODOO | GL_RENDERER_VOODOO2))
-	{
-		VectorCopy (voodoo_fog_color, map_fog_color);
-		map_fog_density = voodoo_fog_density;
-	}
-	else
-	{
-		VectorCopy (fog_color, map_fog_color);
-		map_fog_density = fog_density;
-	}
+	VectorCopy (fogval, map_fog_color);
+	map_fog_density = density;
 
 	env_refl_image = GL_FindImage ("textures/reflmap.tga", it_skin);
 	env_spec_image = GL_FindImage ("textures/specular.tga", it_skin);

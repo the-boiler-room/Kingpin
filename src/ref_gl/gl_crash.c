@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026 The kp-refgl contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -35,10 +35,13 @@ See the GNU General Public License for more details.
  *
  * Always on: nothing leaves the player's computer unless they attach a folder to a report themselves.
  */
+#include <stdatomic.h>
 #include "gl_local.h"
 #include "gl_imgenc.h"
 #include "gl_crash.h"
 #include "ref_build.h"
+
+#ifdef _WIN32	// the whole of the problem reports is Windows-only; other platforms get the entry points at the end, doing nothing
 
 #define CR_MAGIC		"KPRSES4"
 #define CR_RING			16384
@@ -47,9 +50,22 @@ See the GNU General Public License for more details.
 #define CR_NOTED_EXCEPTIONS	8		// serious exceptions that are not ours: the first ones are noted in the record
 #define CR_MAXROOT		200			// longest reports folder path (report paths must fit MAX_PATH)
 
-enum { CR_NONE, CR_RUNNING, CR_CLEAN };
+// Addresses and stack slots are pointer-sized (DWORD_PTR, the same type as DWORD on 32-bit Windows). A full address is
+// printed with CR_ADDR and CR_A: eight hex digits on 32-bit, the pointer's width on 64-bit; offsets into a module fit
+// in a DWORD on both. CR_SP and CR_IP: a thread context's stack and instruction pointers.
+#ifdef _WIN64
+#define CR_ADDR			"%p"
+#define CR_A(a)			((void *)(a))
+#define CR_SP(c)		((c)->Rsp)
+#define CR_IP(c)		((c)->Rip)
+#else
+#define CR_ADDR			"%08lX"
+#define CR_A(a)			((DWORD)(a))
+#define CR_SP(c)		((c)->Esp)
+#define CR_IP(c)		((c)->Eip)
+#endif
 
-extern qboolean	ref_retail_host;
+enum { CR_NONE, CR_RUNNING, CR_CLEAN };
 
 typedef struct
 {
@@ -90,14 +106,14 @@ static int			cr_root_ready;
 static int			cr_started;
 
 static HMODULE		cr_module;				// this DLL
-static DWORD		cr_base, cr_size;
-static DWORD		cr_icd_base, cr_icd_size;	// the OpenGL driver (its own threads can fault without the renderer on their stack)
+static DWORD_PTR	cr_base, cr_icd_base;
+static DWORD		cr_size, cr_icd_size;	// the OpenGL driver (its own threads can fault without the renderer on their stack)
 static char			cr_dllpath[MAX_PATH];
 static char			cr_exename[64];
 static char			cr_build[192];
 
 static void			*cr_veh;
-static volatile LONG	cr_fired;
+static _Atomic int		cr_fired;
 
 typedef BOOL (WINAPI *minidump_fn_t) (HANDLE, DWORD, HANDLE, int, void *, void *, void *);
 static minidump_fn_t	cr_minidump;
@@ -169,7 +185,7 @@ MODULES AND STACKS (no locks: usable inside the crash handler)
 */
 
 // the image that holds addr: its base and a name (the export name, the host's file name, or the base)
-static int CR_ModuleOf (DWORD addr, DWORD *base, char *name, int size)
+static int CR_ModuleOf (DWORD_PTR addr, DWORD_PTR *base, char *name, int size)
 {
 	MEMORY_BASIC_INFORMATION	mbi;
 	const BYTE					*b;
@@ -177,10 +193,10 @@ static int CR_ModuleOf (DWORD addr, DWORD *base, char *name, int size)
 	if (!VirtualQuery ((void *)addr, &mbi, sizeof (mbi)) || mbi.Type != MEM_IMAGE || mbi.State != MEM_COMMIT)
 		return 0;
 	b = (const BYTE *)mbi.AllocationBase;
-	*base = (DWORD)b;
+	*base = (DWORD_PTR)b;
 	if (name)
 	{
-		wsprintfA (name, "image@%08lX", (DWORD)b);
+		wsprintfA (name, "image@" CR_ADDR, CR_A (b));
 		__try
 		{
 			const IMAGE_NT_HEADERS	*nt = (const IMAGE_NT_HEADERS *)(b + ((const IMAGE_DOS_HEADER *)b)->e_lfanew);
@@ -198,7 +214,7 @@ static int CR_ModuleOf (DWORD addr, DWORD *base, char *name, int size)
 	return 1;
 }
 
-static int CR_IsExecutable (DWORD addr)
+static int CR_IsExecutable (DWORD_PTR addr)
 {
 	MEMORY_BASIC_INFORMATION	mbi;
 
@@ -207,13 +223,23 @@ static int CR_IsExecutable (DWORD addr)
 	return (mbi.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) != 0;
 }
 
-// a return address follows a call instruction (E8 rel32, or FF /2 with a 2..7 byte operand)
-static int CR_AfterCall (DWORD addr)
+// n bytes at addr, copied by the system; 0 when they cannot be read. The scans read other functions' stack frames and
+// code that can be unloaded meanwhile: a load could fault, and a sanitizer build reports it
+static int CR_Read (const void *addr, void *out, SIZE_T n)
 {
-	const BYTE	*p = (const BYTE *)addr;
+	SIZE_T	got;
+
+	return ReadProcessMemory (GetCurrentProcess (), addr, out, n, &got) && got == n;
+}
+
+// a return address follows a call instruction (E8 rel32, or FF /2 with a 2..7 byte operand)
+static int CR_AfterCall (DWORD_PTR addr)
+{
+	BYTE		code[7];
+	const BYTE	*p = code + sizeof (code);		// p[-k]: the byte k before addr
 	int			k;
 
-	if (!CR_IsExecutable (addr - 7) || !CR_IsExecutable (addr - 1))
+	if (!CR_IsExecutable (addr - 7) || !CR_IsExecutable (addr - 1) || !CR_Read ((const void *)(addr - 7), code, sizeof (code)))
 		return 0;
 	if (p[-5] == 0xE8)
 		return 1;
@@ -223,74 +249,71 @@ static int CR_AfterCall (DWORD addr)
 	return 0;
 }
 
-static int CR_Ours (DWORD addr)
+static int CR_Ours (DWORD_PTR addr)
 {
 	return cr_base && addr - cr_base < cr_size;
 }
 
 // a scan starts at esp (aligned) only when it lies inside this thread's stack [StackLimit, StackBase); top is StackBase
-static const DWORD *CR_ScanStart (DWORD esp, const DWORD *top)
+static const DWORD_PTR *CR_ScanStart (DWORD_PTR esp, const DWORD_PTR *top)
 {
-	const DWORD	*low = (const DWORD *)((NT_TIB *)NtCurrentTeb ())->StackLimit;
-	const DWORD	*p = (const DWORD *)(esp & ~3u);
+	const DWORD_PTR	*low = (const DWORD_PTR *)((NT_TIB *)NtCurrentTeb ())->StackLimit;
+	const DWORD_PTR	*p = (const DWORD_PTR *)(esp & ~(DWORD_PTR)(sizeof (DWORD_PTR) - 1));
 
 	return (p >= low && p < top) ? p : top;
 }
 
 // the code addresses on a stack, as "module+offset" lines; returns how many were renderer addresses
-static int CR_StackList (DWORD eip, const DWORD *esp, const DWORD *top, char *out, int size)
+static int CR_StackList (DWORD_PTR eip, const DWORD_PTR *esp, const DWORD_PTR *top, char *out, int size)
 {
 	char		name[64], line[160];
-	DWORD		base;
+	DWORD_PTR	base;
 	int			n = 0, ours = 0, slots = 0, len = 0;
 
 	out[0] = 0;
-	esp = (const DWORD *)((DWORD)esp & ~3u);
+	esp = (const DWORD_PTR *)((DWORD_PTR)esp & ~(DWORD_PTR)(sizeof (DWORD_PTR) - 1));
 	if (eip && CR_ModuleOf (eip, &base, name, sizeof (name)))
 	{
-		len += wsprintfA (out + len, "  eip      %s+0x%08lX\r\n", name, eip - base);
+		len += wsprintfA (out + len, "  eip      %s+0x%08lX\r\n", name, (DWORD)(eip - base));
 		ours += CR_Ours (eip);
 	}
 	else if (eip)
-		len += wsprintfA (out + len, "  eip      %08lX (not in a module)\r\n", eip);
-	__try
+		len += wsprintfA (out + len, "  eip      " CR_ADDR " (not in a module)\r\n", CR_A (eip));
+	for (; esp < top && slots < CR_SCAN && n < CR_FRAMES; esp++, slots++)
 	{
-		for (; esp < top && slots < CR_SCAN && n < CR_FRAMES; esp++, slots++)
-		{
-			DWORD	v = *esp;
+		DWORD_PTR	v;
 
-			if (v < 0x10000 || !CR_AfterCall (v) || !CR_ModuleOf (v, &base, name, sizeof (name)))
-				continue;
-			wsprintfA (line, "  [%05lX]  %s+0x%08lX%s\r\n", (DWORD)slots * 4, name, v - base, CR_Ours (v) ? "  *" : "");
-			if (len + lstrlenA (line) >= size)
-				break;
-			lstrcpyA (out + len, line);
-			len += lstrlenA (line);
-			ours += CR_Ours (v);
-			n++;
-		}
-	}
-	__except (EXCEPTION_EXECUTE_HANDLER)
-	{
+		if (!CR_Read (esp, &v, sizeof (v)))
+			break;
+		if (v < 0x10000 || !CR_AfterCall (v) || !CR_ModuleOf (v, &base, name, sizeof (name)))
+			continue;
+		wsprintfA (line, "  [%05lX]  %s+0x%08lX%s\r\n", (DWORD)slots * (DWORD)sizeof (DWORD_PTR), name, (DWORD)(v - base),
+			CR_Ours (v) ? "  *" : "");
+		if (len + lstrlenA (line) >= size)
+			break;
+		lstrcpyA (out + len, line);
+		len += lstrlenA (line);
+		ours += CR_Ours (v);
+		n++;
 	}
 	return ours;
 }
 
 // is the renderer on this stack at all (eip, or a return address into it)?
-static int CR_Involved (DWORD eip, const DWORD *esp, const DWORD *top)
+static int CR_Involved (DWORD_PTR eip, const DWORD_PTR *esp, const DWORD_PTR *top)
 {
 	int		slots = 0;
 
 	if (CR_Ours (eip))
 		return 1;
-	__try
+	for (; esp < top && slots < CR_SCAN; esp++, slots++)
 	{
-		for (; esp < top && slots < CR_SCAN; esp++, slots++)
-			if (CR_Ours (*esp) && CR_AfterCall (*esp))
-				return 1;
-	}
-	__except (EXCEPTION_EXECUTE_HANDLER)
-	{
+		DWORD_PTR	v;
+
+		if (!CR_Read (esp, &v, sizeof (v)))
+			break;
+		if (CR_Ours (v) && CR_AfterCall (v))
+			return 1;
 	}
 	return 0;
 }
@@ -326,10 +349,10 @@ void CR_SetGLStrings (const char *vendor, const char *renderer, const char *vers
 	cr_icd_base = cr_icd_size = 0;
 	if (qwglGetProcAddress)
 	{
-		DWORD	fn = (DWORD)qwglGetProcAddress ("glBindBuffer"), base;
+		DWORD_PTR	fn = (DWORD_PTR)qwglGetProcAddress ("glBindBuffer"), base;
 
 		if (!fn)
-			fn = (DWORD)qwglGetProcAddress ("glActiveTextureARB");
+			fn = (DWORD_PTR)qwglGetProcAddress ("glActiveTextureARB");
 		if (fn && CR_ModuleOf (fn, &base, NULL, 0) && (HMODULE)base != cr_module)
 		{
 			const IMAGE_NT_HEADERS	*nt = (const IMAGE_NT_HEADERS *)(base + ((const IMAGE_DOS_HEADER *)base)->e_lfanew);
@@ -365,16 +388,22 @@ static void CR_Now (char *out, int dashed)
 		wsprintfA (out, "%04d-%02d-%02d %02d:%02d:%02d", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
 }
 
-static void CR_OsVersion (char *out)
+static int R_OsVersion (OSVERSIONINFOW *v)
 {
 	typedef LONG (WINAPI *rtlgetversion_t) (OSVERSIONINFOW *);
 	HMODULE			ntdll = GetModuleHandleA ("ntdll.dll");
 	rtlgetversion_t	fn = ntdll ? (rtlgetversion_t)GetProcAddress (ntdll, "RtlGetVersion") : NULL;
+
+	memset (v, 0, sizeof (*v));
+	v->dwOSVersionInfoSize = sizeof (*v);
+	return fn && fn (v) == 0;
+}
+
+static void CR_OsVersion (char *out)
+{
 	OSVERSIONINFOW	v;
 
-	memset (&v, 0, sizeof (v));
-	v.dwOSVersionInfoSize = sizeof (v);
-	if (fn && fn (&v) == 0)
+	if (R_OsVersion (&v))
 		wsprintfA (out, "Windows %lu.%lu.%lu", v.dwMajorVersion, v.dwMinorVersion, v.dwBuildNumber);
 	else
 		Cpy (out, "Windows (version unknown)", 48);
@@ -527,8 +556,8 @@ static CONTEXT				cr_ctx;
 static EXCEPTION_POINTERS	cr_eps = { &cr_er, &cr_ctx };
 static EXCEPTION_POINTERS	*cr_ep = &cr_eps;
 static DWORD				cr_thread;
-static const DWORD			*cr_stacktop, *cr_stackstart;
-static volatile LONG		cr_writer;
+static const DWORD_PTR		*cr_stacktop, *cr_stackstart;
+static _Atomic int			cr_writer;
 static volatile DWORD		cr_scanning;			// the thread scanning in the handler: a fault while scanning is not looked at
 static char					cr_stack[6000];
 
@@ -553,9 +582,9 @@ static void CR_WriteCrash (int inline_write)
 	const EXCEPTION_RECORD	*er = cr_ep->ExceptionRecord;
 	const CONTEXT			*c = cr_ep->ContextRecord;
 	char					folder[64], path[MAX_PATH], file[MAX_PATH], name[64];
-	DWORD					base;
+	DWORD_PTR				base;
 
-	if (InterlockedCompareExchange (&cr_writer, 1, 0) != 0)
+	if (atomic_exchange (&cr_writer, 1))
 		return;			// the other path writes it
 	if (!CR_NewFolder ("crash", folder, path))
 		return;
@@ -564,19 +593,25 @@ static void CR_WriteCrash (int inline_write)
 	cr_text[0] = 0;
 	CR_Text ("kp-refgl crash report\r\n\r\n");
 	CR_Text ("exception  %08lX %s\r\n", er->ExceptionCode, CR_CodeName (er->ExceptionCode));
-	if (CR_ModuleOf ((DWORD)er->ExceptionAddress, &base, name, sizeof (name)))
-		CR_Text ("address    %s+0x%08lX\r\n", name, (DWORD)er->ExceptionAddress - base);
+	if (CR_ModuleOf ((DWORD_PTR)er->ExceptionAddress, &base, name, sizeof (name)))
+		CR_Text ("address    %s+0x%08lX\r\n", name, (DWORD)((DWORD_PTR)er->ExceptionAddress - base));
 	else
-		CR_Text ("address    %08lX\r\n", (DWORD)er->ExceptionAddress);
+		CR_Text ("address    " CR_ADDR "\r\n", CR_A (er->ExceptionAddress));
 	if (er->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && er->NumberParameters >= 2)
-		CR_Text ("access     %s %08lX\r\n", er->ExceptionInformation[0] == 0 ? "read of" : er->ExceptionInformation[0] == 1 ? "write to" : "execution of",
-			(DWORD)er->ExceptionInformation[1]);
+		CR_Text ("access     %s " CR_ADDR "\r\n", er->ExceptionInformation[0] == 0 ? "read of" : er->ExceptionInformation[0] == 1 ? "write to" : "execution of",
+			CR_A (er->ExceptionInformation[1]));
 	CR_Text ("thread     %lu\r\n", cr_thread);
+#ifdef _WIN64
+	CR_Text ("registers  rax %p rbx %p rcx %p rdx %p rsi %p rdi %p\r\n", CR_A (c->Rax), CR_A (c->Rbx), CR_A (c->Rcx),
+		CR_A (c->Rdx), CR_A (c->Rsi), CR_A (c->Rdi));
+	CR_Text ("           rsp %p rbp %p rip %p efl %08lX\r\n", CR_A (c->Rsp), CR_A (c->Rbp), CR_A (c->Rip), c->EFlags);
+#else
 	CR_Text ("registers  eax %08lX ebx %08lX ecx %08lX edx %08lX esi %08lX edi %08lX\r\n",
 		c->Eax, c->Ebx, c->Ecx, c->Edx, c->Esi, c->Edi);
 	CR_Text ("           esp %08lX ebp %08lX eip %08lX efl %08lX\r\n", c->Esp, c->Ebp, c->Eip, c->EFlags);
+#endif
 	CR_Text ("\r\nstack (code addresses, newest first; * = renderer):\r\n");
-	CR_StackList (c->Eip, cr_stackstart, cr_stacktop, cr_stack, sizeof (cr_stack));
+	CR_StackList (CR_IP (c), cr_stackstart, cr_stacktop, cr_stack, sizeof (cr_stack));
 	CR_TextRaw (cr_stack, lstrlenA (cr_stack));
 	CR_Text ("\r\n");
 	CR_TextRecord (cr);
@@ -618,42 +653,42 @@ static LONG CALLBACK CR_Vectored (EXCEPTION_POINTERS *ep)
 {
 	DWORD	code = ep->ExceptionRecord->ExceptionCode, self = GetCurrentThreadId ();
 	HANDLE	t;
-	const DWORD	*top, *start;
+	const DWORD_PTR	*top, *start;
 	int		ours;
 
-	if ((code >> 30) != 3 || code == 0xE06D7363 || InterlockedCompareExchange (&cr_fired, 0, 0) || IsDebuggerPresent ())
+	if ((code >> 30) != 3 || code == 0xE06D7363 || atomic_load (&cr_fired) || IsDebuggerPresent ())
 		return EXCEPTION_CONTINUE_SEARCH;		// not an error (or a C++ exception, which its own code handles)
 	if (cr_scanning == self)
 		return EXCEPTION_CONTINUE_SEARCH;		// a read of the scan below faulted: its own __except handles it
-	top = (const DWORD *)((NT_TIB *)NtCurrentTeb ())->StackBase;
-	start = CR_ScanStart (ep->ContextRecord->Esp, top);
+	top = (const DWORD_PTR *)((NT_TIB *)NtCurrentTeb ())->StackBase;
+	start = CR_ScanStart (CR_SP (ep->ContextRecord), top);
 
 	cr_scanning = self;
-	ours = CR_CodeName (code) && (CR_Involved (ep->ContextRecord->Eip, start, top)
-		|| (cr_icd_base && ep->ContextRecord->Eip - cr_icd_base < cr_icd_size));
+	ours = CR_CodeName (code) && (CR_Involved (CR_IP (ep->ContextRecord), start, top)
+		|| (cr_icd_base && CR_IP (ep->ContextRecord) - cr_icd_base < cr_icd_size));
 	if (!ours)
 	{
 		// not a crash of the renderer or the driver: keep a note in case the host stops the game over it
 		char	name[64];
-		DWORD	base, eip = (DWORD)ep->ExceptionRecord->ExceptionAddress;
+		DWORD_PTR	base, eip = (DWORD_PTR)ep->ExceptionRecord->ExceptionAddress;
 
 		if (++cr->exceptions <= CR_NOTED_EXCEPTIONS)
 		{
 			if (CR_ModuleOf (eip, &base, name, sizeof (name)))
 				wsprintfA (cr->lastexc, "%08lX %s at %s+0x%08lX, thread %lu", code, CR_CodeName (code) ? CR_CodeName (code) : "",
-					name, eip - base, self);
+					name, (DWORD)(eip - base), self);
 			else
-				wsprintfA (cr->lastexc, "%08lX %s at %08lX, thread %lu", code, CR_CodeName (code) ? CR_CodeName (code) : "",
-					eip, self);
+				wsprintfA (cr->lastexc, "%08lX %s at " CR_ADDR ", thread %lu", code, CR_CodeName (code) ? CR_CodeName (code) : "",
+					CR_A (eip), self);
 			cr->lastexcstack[0] = 0;
 			if (code != EXCEPTION_STACK_OVERFLOW)
-				CR_StackList (ep->ContextRecord->Eip, start, top, cr->lastexcstack, sizeof (cr->lastexcstack));
+				CR_StackList (CR_IP (ep->ContextRecord), start, top, cr->lastexcstack, sizeof (cr->lastexcstack));
 		}
 		cr_scanning = 0;
 		return EXCEPTION_CONTINUE_SEARCH;
 	}
 	cr_scanning = 0;
-	if (InterlockedExchange (&cr_fired, 1))
+	if (atomic_exchange (&cr_fired, 1))
 		return EXCEPTION_CONTINUE_SEARCH;
 
 	cr_er = *ep->ExceptionRecord;
@@ -668,7 +703,7 @@ static LONG CALLBACK CR_Vectored (EXCEPTION_POINTERS *ep)
 	t = CreateThread (NULL, 256 * 1024, CR_CrashThread, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
 	if (!t || WaitForSingleObject (t, 20000) != WAIT_OBJECT_0)
 	{
-		if (t && InterlockedCompareExchange (&cr_writer, 0, 0))
+		if (t && atomic_load (&cr_writer))
 			WaitForSingleObject (t, 60000);		// it is writing: let it finish
 		else
 			CR_WriteCrash (1);
@@ -1062,7 +1097,7 @@ static void CR_SysError (int err_level, char *fmt, ...)
 	if (err_level == ERR_FATAL && cr_started && cr_root[0])
 	{
 		char	folder[64], dir[MAX_PATH], path[MAX_PATH];
-		DWORD	here = 0;		// its address: where this thread's stack is now
+		DWORD_PTR	here = 0;		// its address: where this thread's stack is now
 
 		if (CR_NewFolder ("error", folder, dir))
 		{
@@ -1071,7 +1106,7 @@ static void CR_SysError (int err_level, char *fmt, ...)
 			CR_Text ("kp-refgl report: a fatal error ended the game\r\n\r\n");
 			CR_Text ("error      %s\r\n", text);
 			CR_Text ("\r\nstack at the error (code addresses, newest first; * = renderer):\r\n");
-			CR_StackList (0, &here, (const DWORD *)((NT_TIB *)NtCurrentTeb ())->StackBase, cr_stack, sizeof (cr_stack));
+			CR_StackList (0, &here, (const DWORD_PTR *)((NT_TIB *)NtCurrentTeb ())->StackBase, cr_stack, sizeof (cr_stack));
 			CR_TextRaw (cr_stack, lstrlenA (cr_stack));
 			CR_Text ("\r\n");
 			CR_TextRecord (cr);
@@ -1313,9 +1348,6 @@ r_bugreport AND r_crashtest
 ==============================================================================
 */
 
-extern model_t	mod_known[];
-extern int		mod_numknown;
-
 static void CR_BugReport_f (void)
 {
 	char		folder[64], dir[MAX_PATH], path[MAX_PATH];
@@ -1353,9 +1385,11 @@ static void CR_BugReport_f (void)
 	Com_sprintf (path, sizeof (path), "%s\\models.txt", dir);
 	if ((f = fopen (path, "w")) != NULL)
 	{
-		for (i = 0; i < mod_numknown; i++)
-			if (mod_known[i].name[0])
-				fprintf (f, "%s\n", mod_known[i].name);
+		model_t	*mod;
+
+		for (i = 0; (mod = Mod_KnownModel (i)) != NULL; i++)
+			if (mod->name[0])
+				fprintf (f, "%s\n", mod->name);
 		fclose (f);
 	}
 	Com_sprintf (path, sizeof (path), "%s\\images.txt", dir);
@@ -1513,8 +1547,8 @@ void CR_Start (void)
 	cr->report[0] = 0;
 	cr->exitnote[0] = 0;
 	cr->exitstack[0] = 0;
-	cr_fired = 0;
-	cr_writer = 0;
+	atomic_store (&cr_fired, 0);
+	atomic_store (&cr_writer, 0);
 	cr_veh = AddVectoredExceptionHandler (1, CR_Vectored);
 	cr_started = 1;
 }
@@ -1589,11 +1623,11 @@ static void CR_Detach (int process_exit)
 	if (process_exit)
 	{
 		NT_TIB	*tib = (NT_TIB *)NtCurrentTeb ();
-		DWORD	here = 0;		// its address: where this thread's stack is now
+		DWORD_PTR	here = 0;		// its address: where this thread's stack is now
 
 		// this thread is the one that called ExitProcess: its stack shows who did
 		Cpy (cr->exitnote, "the process called ExitProcess without shutting the renderer down", sizeof (cr->exitnote));
-		CR_StackList (0, &here, (const DWORD *)tib->StackBase, cr->exitstack, sizeof (cr->exitstack));
+		CR_StackList (0, &here, (const DWORD_PTR *)tib->StackBase, cr->exitstack, sizeof (cr->exitstack));
 	}
 	else
 		Cpy (cr->exitnote, "the renderer was unloaded without being shut down", sizeof (cr->exitnote));
@@ -1609,7 +1643,7 @@ BOOL WINAPI DllMain (HINSTANCE inst, DWORD reason, LPVOID reserved)
 		char					exe[MAX_PATH], *slash;
 
 		cr_module = inst;
-		cr_base = (DWORD)b;
+		cr_base = (DWORD_PTR)b;
 		cr_size = nt->OptionalHeader.SizeOfImage;
 		GetModuleFileNameA (inst, cr_dllpath, sizeof (cr_dllpath));
 		GetModuleFileNameA (NULL, exe, sizeof (exe));
@@ -1620,3 +1654,47 @@ BOOL WINAPI DllMain (HINSTANCE inst, DWORD reason, LPVOID reserved)
 		CR_Detach (reserved != NULL);
 	return TRUE;
 }
+
+#else	// !_WIN32
+
+// No problem reports outside Windows yet: no session record, crash handler or report commands. The entry points keep
+// the build line and otherwise do nothing.
+
+#if defined __clang__
+#define CR_COMPILER		"Clang " __clang_version__
+#elif defined __GNUC__
+#define CR_COMPILER		"GCC " __VERSION__
+#else
+#define CR_COMPILER		"unknown compiler"
+#endif
+
+const char *CR_BuildString (void)
+{
+	return REF_PRODUCT_NAME " " REF_VERSION_STRING " (" REF_BUILD_REVISION ", " CR_COMPILER ")";
+}
+
+void CR_HookImports (void)
+{
+}
+
+void CR_WrapExports (refexport_t *re)
+{
+}
+
+void CR_Start (void)
+{
+}
+
+void CR_Stop (void)
+{
+}
+
+void CR_SetGLStrings (const char *vendor, const char *renderer, const char *version)
+{
+}
+
+void CR_Asset (const char *name)
+{
+}
+
+#endif	// !_WIN32

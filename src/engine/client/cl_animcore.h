@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026 The kp-engine contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -43,7 +43,7 @@ typedef struct
 	int		serverframe;		// the server frame number (gaps = lost packets)
 	int		servertime;			// ms; the display of this frame starts at servertime - 100
 	int		frame;				// the gun / entity frame
-	int		snap;				// rdflags bit 8 (RF2_8): the server says: no lerp this step
+	int		snap;				// rdflags RDF_NOLERP: the server says: no lerp this step
 	int		identity;			// a number that changes when the model or weapon changes (a change resets)
 	int		force_reset;		// the frame-0 rule: just changed weapons
 } cla_obs_t;
@@ -62,7 +62,7 @@ typedef struct
 	int					step;				// signed frame step of a CONTINUE / JOINED (loops: shortest way round)
 	int					step_time;			// ms: where the lerp of the last observation starts (servertime - 100)
 	int					t_enter;			// ms: where the current state was entered (the free clock's zero)
-	// the sample stack (13.3.1): [nst - 1] is the live sample (its position is computed from the state and the clock), the ones below are frozen positions fading
+	// the sample stack: [nst - 1] is the live sample (its position is computed from the state and the clock), the ones below are frozen positions fading
 	// out under the newer ones. The weight of sample k is fade_k * prod (1 - fade_j, j newer than k); the bottom one has no fade-in of its own.
 	int					nst;
 	struct

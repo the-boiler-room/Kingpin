@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026 The kp-engine contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -19,6 +19,7 @@ See the GNU General Public License for more details.
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include "../qcommon/q_platform.h"
 #include "cl_srvlist.h"
 
 #define SRVL_MAX_LINE	256

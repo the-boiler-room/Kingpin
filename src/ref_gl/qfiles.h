@@ -1,6 +1,6 @@
 /*
 Copyright (C) 1997-2001 Id Software, Inc.
-Copyright (C) 2026 The kp-refgl contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -89,7 +89,7 @@ typedef struct
 
 #define	MAX_TRIANGLES	4096
 #define MAX_VERTS		2048
-#define RM_MAX_POSEVERTS	32768	// pose vertices of a replacement (glTF) model; the MD2/MDX loaders still enforce MAX_VERTS. Sizes s_lerped and the reflection-map per-vertex caches (gl_envmap.c uses the literal)
+#define RM_MAX_POSEVERTS	32768	// pose vertices of a replacement (glTF) model; the MD2/MDX loaders still enforce MAX_VERTS. Sizes s_lerped and the reflection-map per-vertex caches
 #define MAX_FRAMES		512
 #define MAX_MD2SKINS	64
 #define	MAX_SKINNAME	64
@@ -198,16 +198,23 @@ typedef struct
 	int			ofs_vertexinfo;	// one int per vertex: the sub-object it belongs to
 	int			ofs_sfxdefines;
 	int			ofs_sfxentries;
-	int			ofs_bboxframes;	// num_subobjects * num_frames boxes of 6 floats
+	int			ofs_bboxframes;	// num_subobjects * num_frames dmdxbbox_t
 	int			ofs_dist;
 	int			ofs_end;		// end of file
 } dmdx_t;
+
+// one sub-object's bounding box in one frame
+typedef struct
+{
+	float		mins[3];
+	float		maxs[3];
+} dmdxbbox_t;
 
 // a sprite effect a model can emit
 typedef struct
 {
 	int			type;			// sprite type (99 - 109 are muzzle flashes)
-	int			flags;			// 1: no offset
+	int			flags;			// SFX_FLAG_* of the sprites; SFX_FLAG_GRAVITY also leaves out the offset
 	int			mode;			// 0: along z, 1: along the vertex / triangle normal
 	int			speed;
 	float		offset;
@@ -607,3 +614,30 @@ typedef struct
 	int		numareaportals;
 	int		firstareaportal;
 } darea_t;
+
+// the sizes the files are read with (the loaders also use these numbers directly: 0x44, 0x8c, 12 per triangle)
+_Static_assert (sizeof (dpackfile_t) == 64, "dpackfile_t_size");
+_Static_assert (sizeof (dpackheader_t) == 12, "dpackheader_t_size");
+_Static_assert (sizeof (dstvert_t) == 4, "dstvert_t_size");
+_Static_assert (sizeof (dtriangle_t) == 12, "dtriangle_t_size");
+_Static_assert (sizeof (dtrivertx_t) == 4, "dtrivertx_t_size");
+_Static_assert (sizeof (daliasframe_t) == 44, "daliasframe_t_size");
+_Static_assert (sizeof (dmdl_t) == 68, "dmdl_t_size");
+_Static_assert (sizeof (dmdx_t) == 92, "dmdx_t_size");
+_Static_assert (sizeof (dmdxbbox_t) == 24, "dmdxbbox_t_size");
+_Static_assert (sizeof (sfxdef_t) == 0x44, "sfxdef_t_size");
+_Static_assert (sizeof (sfxentry_t) == 0x8c, "sfxentry_t_size");
+_Static_assert (sizeof (dsprframe_t) == 80, "dsprframe_t_size");
+_Static_assert (sizeof (dheader_t) == 160, "dheader_t_size");
+_Static_assert (sizeof (dmodel_t) == 48, "dmodel_t_size");
+_Static_assert (sizeof (dvertex_t) == 12, "dvertex_t_size");
+_Static_assert (sizeof (dplane_t) == 20, "dplane_t_size");
+_Static_assert (sizeof (dnode_t) == 28, "dnode_t_size");
+_Static_assert (sizeof (texinfo_t) == 76, "texinfo_t_size");
+_Static_assert (sizeof (dedge_t) == 4, "dedge_t_size");
+_Static_assert (sizeof (dface_t) == 20, "dface_t_size");
+_Static_assert (sizeof (dleaf_t) == 28, "dleaf_t_size");
+_Static_assert (sizeof (dbrushside_t) == 4, "dbrushside_t_size");
+_Static_assert (sizeof (dbrush_t) == 12, "dbrush_t_size");
+_Static_assert (sizeof (dareaportal_t) == 8, "dareaportal_t_size");
+_Static_assert (sizeof (darea_t) == 8, "darea_t_size");

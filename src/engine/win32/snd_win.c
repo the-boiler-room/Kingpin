@@ -23,25 +23,26 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "../client/client.h"
 #include "../client/snd_loc.h"
 #include "winquake.h"
+#include <dsound.h>
 
 #define iDirectSoundCreate(a,b,c)	pDirectSoundCreate(a,b,c)
 
-HRESULT (WINAPI *pDirectSoundCreate)(GUID FAR *lpGUID, LPDIRECTSOUND FAR *lplpDS, IUnknown FAR *pUnkOuter);
+static HRESULT (WINAPI *pDirectSoundCreate)(GUID FAR *lpGUID, LPDIRECTSOUND FAR *lplpDS, IUnknown FAR *pUnkOuter);
 
 // 64K is > 1 second at 16-bit, 22050 Hz
 #define	WAV_BUFFERS				64
 #define	WAV_MASK				0x3F
 #define	WAV_BUFFER_SIZE			0x0400
-#define SECONDARY_BUFFER_SIZE	0x10000
 
 typedef enum {SIS_SUCCESS, SIS_FAILURE, SIS_NOTAVAIL} sndinitstat;
 
-cvar_t	*s_wavonly;
-cvar_t	*s_focus;		// as the community patch's "mute when inactive": 1 (the original game) = silent while the window is not active
+static cvar_t	*s_wavonly;
+static cvar_t	*s_focus;		// as the community patch's "mute when inactive": 1 (the original game) = silent while the window is not active
 
 static qboolean	dsound_init;
 static qboolean	wav_init;
 static qboolean	snd_firsttime = true, snd_isdirect, snd_iswave;
+static qboolean	snd_directskipped;	// the last start skipped DirectSound (s_wavonly 1)
 static qboolean	primary_format_set;
 
 // starts at 0 for disabled
@@ -55,26 +56,24 @@ static int	snd_sent, snd_completed;
  */ 
 
 
-HANDLE		hData;
-HPSTR		lpData, lpData2;
+static HANDLE		hData;
+static HPSTR		lpData;
 
-HGLOBAL		hWaveHdr;
-LPWAVEHDR	lpWaveHdr;
+static HGLOBAL		hWaveHdr;
+static LPWAVEHDR	lpWaveHdr;
 
-HWAVEOUT    hWaveOut; 
+static HWAVEOUT	hWaveOut;
 
-WAVEOUTCAPS	wavecaps;
+static DWORD	gSndBufSize;
 
-DWORD	gSndBufSize;
+static MMTIME		mmstarttime;
 
-MMTIME		mmstarttime;
+static LPDIRECTSOUND pDS;
+static LPDIRECTSOUNDBUFFER pDSBuf, pDSPBuf;
 
-LPDIRECTSOUND pDS;
-LPDIRECTSOUNDBUFFER pDSBuf, pDSPBuf;
+static HINSTANCE hInstDS;
 
-HINSTANCE hInstDS;
-
-qboolean SNDDMA_InitDirect (void);
+sndinitstat SNDDMA_InitDirect (void);
 qboolean SNDDMA_InitWav (void);
 
 void FreeSound( void );
@@ -94,6 +93,12 @@ static const char *DSoundError( int error )
 	}
 
 	return "unknown";
+}
+
+// the secondary buffer goes on playing while the window is not active (DSBCAPS_GLOBALFOCUS): muted then, unless s_focus is 0
+static void DS_SetFocusVolume( qboolean active )
+{
+	pDSBuf->lpVtbl->SetVolume( pDSBuf, !active && ( !s_focus || s_focus->value ) ? DSBVOLUME_MIN : DSBVOLUME_MAX );
 }
 
 /*
@@ -165,8 +170,8 @@ static qboolean DS_CreateBuffers( void )
 	// create the secondary buffer we'll actually work with
 		memset (&dsbuf, 0, sizeof(dsbuf));
 		dsbuf.dwSize = sizeof(DSBUFFERDESC);
-		dsbuf.dwFlags = DSBCAPS_CTRLFREQUENCY | DSBCAPS_LOCSOFTWARE | DSBCAPS_GLOBALFOCUS;	// s_focus 0 keeps it playing in the background; s_focus 1 releases it (S_Activate)
-		dsbuf.dwBufferBytes = SECONDARY_BUFFER_SIZE;
+		dsbuf.dwFlags = DSBCAPS_CTRLFREQUENCY | DSBCAPS_CTRLVOLUME | DSBCAPS_LOCSOFTWARE | DSBCAPS_GLOBALFOCUS;	// it keeps playing in the background; S_Activate sets its volume
+		dsbuf.dwBufferBytes = SNDDMA_BUFFER_SIZE;
 		dsbuf.lpwfxFormat = &format;
 
 		memset(&dsbcaps, 0, sizeof(dsbcaps));
@@ -210,11 +215,15 @@ static qboolean DS_CreateBuffers( void )
 		if (DS_OK != pDSPBuf->lpVtbl->GetCaps (pDSPBuf, &dsbcaps))
 		{
 			Com_Printf ("*** GetCaps failed ***\n");
+			FreeSound ();
 			return false;
 		}
 
 		pDSBuf = pDSPBuf;
 	}
+
+	if ( pDSBuf != pDSPBuf )
+		DS_SetFocusVolume( ActiveApp );
 
 	// Make sure mixer is active
 	pDSBuf->lpVtbl->Play(pDSBuf, 0, 0, DSBPLAY_LOOPING);
@@ -339,6 +348,7 @@ void FreeSound (void)
 	hData = 0;
 	hWaveHdr = 0;
 	lpData = NULL;
+	dma.buffer = NULL;
 	lpWaveHdr = NULL;
 	dsound_init = false;
 	wav_init = false;
@@ -359,16 +369,7 @@ sndinitstat SNDDMA_InitDirect (void)
 	dma.channels = 2;
 	dma.samplebits = 16;
 
-	// 1999 set 44100 for s_khz 44 and then overwrote it with 11025 (an "if" where an "else if"
-	// belonged); 48 is new. Kingpin's reverb (CL_UpdateReverb) stays a 22 kHz-only effect, as in 1999.
-	if (s_khz->value == 48)
-		dma.speed = 48000;
-	else if (s_khz->value == 44)
-		dma.speed = 44100;
-	else if (s_khz->value == 22)
-		dma.speed = 22050;
-	else
-		dma.speed = 11025;
+	dma.speed = S_DeviceSpeed ();
 
 	Com_DPrintf( "Initializing DirectSound\n");
 
@@ -385,11 +386,12 @@ sndinitstat SNDDMA_InitDirect (void)
 		}
 
 		Com_DPrintf ("ok\n");
-		pDirectSoundCreate = (void *)GetProcAddress(hInstDS,"DirectSoundCreate");
+		pDirectSoundCreate = (HRESULT (WINAPI *)(GUID FAR *, LPDIRECTSOUND FAR *, IUnknown FAR *))GetProcAddress(hInstDS,"DirectSoundCreate");
 
 		if (!pDirectSoundCreate)
 		{
 			Com_Printf ("*** couldn't get DS proc addr ***\n");
+			FreeSound ();
 			return SIS_FAILURE;
 		}
 	}
@@ -421,8 +423,7 @@ sndinitstat SNDDMA_InitDirect (void)
 	{
 		Com_Printf ("*** couldn't get DS caps ***\n");
 	}
-
-	if ( dscaps.dwFlags & DSCAPS_EMULDRIVER )
+	else if ( dscaps.dwFlags & DSCAPS_EMULDRIVER )
 	{
 		Com_DPrintf ("...no DSound driver found\n" );
 		FreeSound();
@@ -461,16 +462,7 @@ qboolean SNDDMA_InitWav (void)
 	dma.channels = 2;
 	dma.samplebits = 16;
 
-	// 1999 set 44100 for s_khz 44 and then overwrote it with 11025 (an "if" where an "else if"
-	// belonged); 48 is new. Kingpin's reverb (CL_UpdateReverb) stays a 22 kHz-only effect, as in 1999.
-	if (s_khz->value == 48)
-		dma.speed = 48000;
-	else if (s_khz->value == 44)
-		dma.speed = 44100;
-	else if (s_khz->value == 22)
-		dma.speed = 22050;
-	else
-		dma.speed = 11025;
+	dma.speed = S_DeviceSpeed ();
 
 	memset (&format, 0, sizeof(format));
 	format.wFormatTag = WAVE_FORMAT_PCM;
@@ -603,6 +595,7 @@ Returns false if nothing is found.
 int SNDDMA_Init(void)
 {
 	sndinitstat	stat;
+	qboolean	tryall;
 
 	memset ((void *)&dma, 0, sizeof (dma));
 
@@ -613,10 +606,16 @@ int SNDDMA_Init(void)
 
 	stat = SIS_FAILURE;	// assume DirectSound won't initialize
 
+	if (s_wavonly->value)
+		snd_isdirect = false;	// wave output is wanted now, whatever worked before
+
+// on the first start, and when no method worked last time, try both again
+	tryall = snd_firsttime || (!snd_isdirect && !snd_iswave);
+
 	/* Init DirectSound */
 	if (!s_wavonly->value)
 	{
-		if (snd_firsttime || snd_isdirect)
+		if (tryall || snd_isdirect || snd_directskipped)
 		{
 			stat = SNDDMA_InitDirect ();
 
@@ -634,6 +633,7 @@ int SNDDMA_Init(void)
 			}
 		}
 	}
+	snd_directskipped = (s_wavonly->value != 0);
 
 // if DirectSound didn't succeed in initializing, try to initialize
 // waveOut sound, unless DirectSound failed because the hardware is
@@ -641,7 +641,7 @@ int SNDDMA_Init(void)
 // to have sound)
 	if (!dsound_init && (stat != SIS_NOTAVAIL))
 	{
-		if (snd_firsttime || snd_iswave)
+		if (tryall || snd_iswave)
 		{
 
 			snd_iswave = SNDDMA_InitWav ();
@@ -664,8 +664,7 @@ int SNDDMA_Init(void)
 
 	if (!dsound_init && !wav_init)
 	{
-		if (snd_firsttime)
-			Com_Printf ("*** No sound device initialized ***\n");
+		Com_Printf ("*** No sound device initialized ***\n");
 
 		return 0;
 	}
@@ -685,10 +684,10 @@ how many sample are required to fill it up.
 int SNDDMA_GetDMAPos(void)
 {
 	MMTIME	mmtime;
-	int		s;
+	int		s = 0;
 	DWORD	dwWrite;
 
-	if (dsound_init) 
+	if (dsound_init)
 	{
 		mmtime.wType = TIME_SAMPLES;
 		pDSBuf->lpVtbl->GetCurrentPosition(pDSBuf, &mmtime.u.sample, &dwWrite);
@@ -729,12 +728,14 @@ void SNDDMA_BeginPainting (void)
 	// if the buffer was lost or stopped, restore it and/or restart it
 	if (pDSBuf->lpVtbl->GetStatus (pDSBuf, &dwStatus) != DS_OK)
 		Com_Printf ("Couldn't get sound buffer status\n");
-	
-	if (dwStatus & DSBSTATUS_BUFFERLOST)
-		pDSBuf->lpVtbl->Restore (pDSBuf);
-	
-	if (!(dwStatus & DSBSTATUS_PLAYING))
-		pDSBuf->lpVtbl->Play(pDSBuf, 0, 0, DSBPLAY_LOOPING);
+	else
+	{
+		if (dwStatus & DSBSTATUS_BUFFERLOST)
+			pDSBuf->lpVtbl->Restore (pDSBuf);
+
+		if (!(dwStatus & DSBSTATUS_PLAYING))
+			pDSBuf->lpVtbl->Play(pDSBuf, 0, 0, DSBPLAY_LOOPING);
+	}
 
 	// lock the dsound buffer
 
@@ -824,7 +825,7 @@ void SNDDMA_Submit(void)
 		if (wResult != MMSYSERR_NOERROR)
 		{ 
 			Com_Printf ("Failed to write block to device\n");
-			FreeSound ();
+			S_Shutdown ();
 			return; 
 		} 
 	}
@@ -854,22 +855,21 @@ between a deactivate and an activate.
 */
 void S_Activate (qboolean active)
 {
+	if ( !pDS || !cl_hwnd || !snd_isdirect )
+		return;
+
+	if ( pDSBuf && pDSBuf != pDSPBuf )
+	{
+		DS_SetFocusVolume( active );
+		return;
+	}
+
+	// the primary buffer (s_primary 1) has no volume control and cannot play in the background: it goes
 	if ( active )
 	{
-		if ( pDS && cl_hwnd && snd_isdirect && !pDSBuf )		// s_focus 0 kept the buffers: nothing to do
-		{
-			DS_CreateBuffers();
-		}
+		if ( !pDSBuf && !DS_CreateBuffers() )
+			S_Shutdown ();
 	}
 	else
-	{
-		// s_focus 0: the secondary buffer (DSBCAPS_GLOBALFOCUS) keeps playing; the primary buffer (s_primary 1) cannot, so it goes as before
-		if ( s_focus && !s_focus->value && pDSBuf && pDSBuf != pDSPBuf )
-			return;
-		if ( pDS && cl_hwnd && snd_isdirect )
-		{
-			DS_DestroyBuffers();
-		}
-	}
+		DS_DestroyBuffers();
 }
-

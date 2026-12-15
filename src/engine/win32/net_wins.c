@@ -44,8 +44,8 @@ static cvar_t	*noudp;
 static cvar_t	*noipx;
 
 loopback_t	loopbacks[2];
-int			ip_sockets[2];
-int			ipx_sockets[2];
+SOCKET		ip_sockets[2];
+SOCKET		ipx_sockets[2];
 
 char *NET_ErrorString (void);
 
@@ -338,7 +338,7 @@ qboolean	NET_GetPacket (netsrc_t sock, netadr_t *net_from, sizebuf_t *net_messag
 	int 	ret;
 	struct sockaddr from;
 	int		fromlen;
-	int		net_socket;
+	SOCKET	net_socket;
 	int		protocol;
 	int		err;
 
@@ -418,7 +418,7 @@ void NET_SendPacket (netsrc_t sock, int length, void *data, netadr_t to)
 {
 	int		ret;
 	struct sockaddr	addr;
-	int		net_socket;
+	SOCKET	net_socket;
 
 	if ( to.type == NA_LOOPBACK )
 	{
@@ -483,15 +483,15 @@ void NET_SendPacket (netsrc_t sock, int length, void *data, netadr_t to)
 NET_Socket
 ====================
 */
-int NET_IPSocket (char *net_interface, int port)
+SOCKET NET_IPSocket (char *net_interface, int port)
 {
-	int					newsocket;
+	SOCKET				newsocket;
 	struct sockaddr_in	address;
-	qboolean			_true = true;
+	u_long				_true = 1;		// ioctlsocket's argument type
 	int					i = 1;
 	int					err;
 
-	if ((newsocket = socket (PF_INET, SOCK_DGRAM, IPPROTO_UDP)) == -1)
+	if ((newsocket = socket (PF_INET, SOCK_DGRAM, IPPROTO_UDP)) == INVALID_SOCKET)
 	{
 		err = WSAGetLastError();
 		if (err != WSAEAFNOSUPPORT)
@@ -619,14 +619,14 @@ void NET_OpenIP (void)
 IPX_Socket
 ====================
 */
-int NET_IPXSocket (int port)
+SOCKET NET_IPXSocket (int port)
 {
-	int					newsocket;
+	SOCKET				newsocket;
 	struct sockaddr_ipx	address;
 	int					_true = 1;
 	int					err;
 
-	if ((newsocket = socket (PF_IPX, SOCK_DGRAM, NSPROTO_IPX)) == -1)
+	if ((newsocket = socket (PF_IPX, SOCK_DGRAM, NSPROTO_IPX)) == INVALID_SOCKET)
 	{
 		err = WSAGetLastError();
 		if (err != WSAEAFNOSUPPORT)
@@ -766,7 +766,6 @@ void NET_Sleep(int msec)
 {
     struct timeval timeout;
 	fd_set	fdset;
-	extern cvar_t *dedicated;
 
 	if (!ip_sockets[NS_SERVER] || (dedicated && !dedicated->value))
 		return; // we're not a server, just run full speed
@@ -775,7 +774,7 @@ void NET_Sleep(int msec)
 	FD_SET(ip_sockets[NS_SERVER], &fdset); // network socket
 	timeout.tv_sec = msec/1000;
 	timeout.tv_usec = (msec%1000)*1000;
-	select(ip_sockets[NS_SERVER]+1, &fdset, NULL, NULL, &timeout);
+	select((int)ip_sockets[NS_SERVER]+1, &fdset, NULL, NULL, &timeout);
 }
 
 /*

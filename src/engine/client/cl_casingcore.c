@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026 The kp-engine contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -16,7 +16,7 @@ See the GNU General Public License for more details.
  * cl_casingcore.c: the view-weapon casing ejector, the engine-independent part. See cl_casingcore.h.
  *
  * Syntax of X.eject: `key = value[, value]` per line, `#` starts a comment, keys are words separated by single spaces (case and
- * extra spaces ignored). There are no blocks. At most 256 lines and 64 KB, an optional UTF-8 byte order mark. Error policy (18.2): every error is
+ * extra spaces ignored). There are no blocks. At most 256 lines and 64 KB, an optional UTF-8 byte order mark. Every error is
  * reported once with its line, and a file with an error is rejected whole (the caller says so and the weapon ejects nothing). Nothing is clamped at
  * load; the only clamp is the 3 sd of a draw, which is the feature.
  */
@@ -26,14 +26,8 @@ See the GNU General Public License for more details.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../qcommon/q_platform.h"
 #include "cl_casingcore.h"
-
-#ifndef _WIN32
-#define _stricmp	strcasecmp
-#define _strnicmp	strncasecmp
-#define _snprintf	snprintf
-#define _vsnprintf	vsnprintf
-#endif
 
 #define CAS_PI		3.14159265358979323846
 
@@ -272,6 +266,7 @@ static const char *Value (cas_def_t *d, unsigned key, char *v)
 		if (!CAS_CheckModelName (v))
 		{
 			_snprintf (why, sizeof(why), "'%s' is not a model name: an .mdx, .md2, .glb, .gltf or .md3 name, relative, no '..', drive, '*' or '#', printable, under %i characters", v, CAS_MAX_PATH);
+			why[sizeof(why) - 1] = 0;		// (_snprintf leaves a cut-off text without its end)
 			return why;
 		}
 		strcpy (d->model, v);
@@ -282,6 +277,7 @@ static const char *Value (cas_def_t *d, unsigned key, char *v)
 		if (!CAS_CheckAnyModelName (v))
 		{
 			_snprintf (why, sizeof(why), "'%s' is not a model name: a model file name, relative, no '..', drive, '*' or '#', printable, under %i characters", v, CAS_MAX_PATH);
+			why[sizeof(why) - 1] = 0;		// (_snprintf leaves a cut-off text without its end)
 			return why;
 		}
 		strcpy (d->hide_model, v);
@@ -378,6 +374,7 @@ static const char *Value (cas_def_t *d, unsigned key, char *v)
 			if (!SoundNameOk (v))
 			{
 				_snprintf (why, sizeof(why), "'%s' is not a sound name: a .wav or .ogg name below sound/, relative, no '..', drive, '*' or '#', printable, under %i characters", v, CAS_MAX_PATH);
+				why[sizeof(why) - 1] = 0;		// (_snprintf leaves a cut-off text without its end)
 				return why;
 			}
 			strcpy (d->sound[s], v);

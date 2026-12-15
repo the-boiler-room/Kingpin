@@ -19,23 +19,19 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 #define KPLOG_AREA	LA_CLIENT		// this file's prints are in this log area (qcommon.h, kplog.h)
 #include <ctype.h>
-#ifdef _WIN32
-#include <io.h>
-#endif
 #include "client.h"
 #include "cl_vote.h"
 #include "../client/qmenu.h"
 #include "cl_srvlist.h"
 #include "../qcommon/kp_features.h"
 #include "../qcommon/kp_svopts.h"
+#include "cl_sys.h"
 
 /*
 Menu scale (menusize, 0 = automatic): the menus are laid out and drawn in a virtual screen of
 width/s x height/s (re.Set2DScale, as for the HUD), so M_VW/M_VH are the menu's screen size. The Kingpin menus have
 no mouse cursor (keyboard only), so there is nothing to hit-test. 3D viewports (player setup) are in real pixels.
 */
-extern float SCR_MenuScale (void);
-extern float SCR_Active2DScale (void);
 int M_VW (void)
 {
 	float	s = SCR_MenuScale ();
@@ -114,8 +110,6 @@ void M_Banner( char *name );	/* Kingpin's M_Banner draws nothing (empty body, de
 
 /* prototypes for functions defined after their first use */
 static void PlayerSetupFunc( void *unused );
-void GotoHeatFunc( void );
-void WestsideFunc( void );
 void JoinNetworkServerFunc( void *unused );
 void StartNetworkServerFunc( void *unused );
 void Multiplayer_MenuDraw (void);
@@ -176,11 +170,24 @@ void M_PushMenu ( void (*draw) (void), const char *(*key) (int k) )
 	cls.key_dest = key_menu;
 }
 
-/* Quake II 3.19 code, kept as it is. */
+/*
+M_ForceMenuOff
+
+As in MonkeyHarris's community patch, the menu on screen gets its escape key first (so it can apply or write what it holds,
+as the player setup and options menus do), and the leave sound plays when the enter sound has not been played yet.
+*/
 void M_ForceMenuOff (void)
 {
+	const char *(*keyfunc) (int key) = m_keyfunc;
 
 	m_mainmenu_active = 0;
+	m_keyfunc = 0;
+	if (keyfunc)
+	{
+		keyfunc (K_ESCAPE);
+		if (m_entersound)
+			S_StartLocalSound( menu_exit_sound );
+	}
 	m_drawfunc = 0;
 	m_keyfunc = 0;
 	cls.key_dest = key_game;
@@ -391,11 +398,6 @@ main_item_t	main_menu_items[] = {
 };
 static int main_menu_snd_time = 0;
 static int main_menu_anim_time = 0;
-static int main_menu_hover_time = 0;	/* unused */
-static int main_menu_fade_time = 0;	/* unused */
-static int main_menu_last_item = 0;	/* unused */
-extern char *main_menu_amb_sound;	/* "misc/menuamb.wav" */
-
 void M_Main_Draw (void)
 {
 	int		w, h;
@@ -421,7 +423,7 @@ void M_Main_Draw (void)
 		tick = 1;
 		main_menu_anim_time = now + 25;
 	}
-	if ((rand () & 31) == 22)
+	if ((Q_rand () & 31) == 22)
 		jitter = 1;
 
 	re.DrawStretchPic (0, 0, M_VW(), M_VH(), "/pics/backround.tga");
@@ -438,7 +440,7 @@ void M_Main_Draw (void)
 		{
 			strcpy (buf, "/pics/");
 			strcat (buf, main_menu_items[i].name);
-			strcat (buf, suffix[main_menu_items[i].frame]);
+			strcat (buf, suffix[(int)main_menu_items[i].frame]);
 			strcat (buf, ".tga");
 			re.DrawGetPicSize (&w, &h, buf);
 			re.DrawStretchPicAlpha ((int)(main_menu_items[i].x * sx), (int)(main_menu_items[i].y * sy), (int)(w * sx), (int)(h * sy), buf, 1);
@@ -452,7 +454,7 @@ void M_Main_Draw (void)
 
 	strcpy (buf, "/pics/");
 	strcat (buf, main_menu_items[m_main_cursor].name);
-	strcat (buf, suffix[main_menu_items[m_main_cursor].frame]);
+	strcat (buf, suffix[(int)main_menu_items[m_main_cursor].frame]);
 	strcat (buf, ".tga");
 	re.DrawGetPicSize (&w, &h, buf);
 	re.DrawStretchPicAlpha ((int)(main_menu_items[m_main_cursor].x * sx) + jitter*2, (int)(main_menu_items[m_main_cursor].y * sy) + jitter*2, (int)(w * sx), (int)(h * sy), buf, 1);
@@ -547,31 +549,8 @@ static menuaction_s		s_join_network_server_action;
 static menuaction_s		s_start_network_server_action;
 static menuaction_s		s_player_setup_action;
 
-
-
-
-__declspec(dllimport) unsigned int __stdcall WinExec( const char *cmd, unsigned int show );
-
-
-
-
-
-__declspec(dllimport) unsigned int __stdcall WinExec( const char *cmd, unsigned int show );
-
-
-__declspec(dllimport) unsigned short __stdcall GetSystemDefaultLangID( void );
-
-static menuaction_s		s_net_heat_action_btn;
-static menuaction_s		s_get_skins_action;
-
-/* Multiplayer_MenuInit: Kingpin adds "play on heat.net" (only when the system language's sub-language is the default
-   one, SUBLANGID == 1) and an "get new skins" action (WestsideFunc) that is set up but never added to the menu. */
 void Multiplayer_MenuInit( void )
 {
-	int		sublang;
-	int		y;
-
-	sublang = (unsigned short)GetSystemDefaultLangID() >> 10;
 	s_multiplayer_menu.x = M_VW() * 0.50 - 64;
 	s_multiplayer_menu.nitems = 0;
 	s_multiplayer_menu.xoffset = 0;
@@ -598,31 +577,9 @@ void Multiplayer_MenuInit( void )
 	s_player_setup_action.generic.name	= " player setup";
 	s_player_setup_action.generic.callback = PlayerSetupFunc;
 
-	y = 30;
-	if ( sublang == 1 )
-	{
-		y = 40;
-		s_net_heat_action_btn.generic.type	= MTYPE_ACTION;
-		s_net_heat_action_btn.generic.flags  = QMF_LEFT_JUSTIFY;
-		s_net_heat_action_btn.generic.x		= 0;
-		s_net_heat_action_btn.generic.y		= y;
-		s_net_heat_action_btn.generic.name	= " play on heat.net";
-		s_net_heat_action_btn.generic.callback = GotoHeatFunc;
-	}
-
-	y += 15;
-	s_get_skins_action.generic.type	= MTYPE_ACTION;
-	s_get_skins_action.generic.flags  = QMF_LEFT_JUSTIFY;
-	s_get_skins_action.generic.x		= 0;
-	s_get_skins_action.generic.y		= y;
-	s_get_skins_action.generic.name	= " get new skins";
-	s_get_skins_action.generic.callback = WestsideFunc;
-
 	Menu_AddItem( &s_multiplayer_menu, ( void * ) &s_join_network_server_action );
 	Menu_AddItem( &s_multiplayer_menu, ( void * ) &s_start_network_server_action );
 	Menu_AddItem( &s_multiplayer_menu, ( void * ) &s_player_setup_action );
-	if ( sublang == 1 )
-		Menu_AddItem( &s_multiplayer_menu, ( void * ) &s_net_heat_action_btn );
 
 	Menu_SetStatusBar( &s_multiplayer_menu, NULL );
 
@@ -633,18 +590,6 @@ void Multiplayer_MenuInit( void )
 static void PlayerSetupFunc( void *unused )
 {
 	M_Menu_PlayerConfig_f();
-}
-
-void GotoHeatFunc( void )
-{
-	WinExec( ".\\heat\\gotoheat.exe 5185", 1 );
-	CL_Quit_f();
-}
-
-void WestsideFunc( void )
-{
-	WinExec( "explorer.exe http://www.planetkingpin.com/westside", 1 );
-	CL_Quit_f();
 }
 
 void JoinNetworkServerFunc( void *unused )
@@ -871,13 +816,10 @@ static const char *Keys_MenuKey( int key )
 	{	
 		if ( key != K_ESCAPE && key != '`' )
 		{
-			int keys[2];
 			char cmd[1024];
 
-			M_FindKeysForCommand( bindnames[item->generic.localdata[0]][0], keys );
-			if ( keys[1] != -1 )
-				M_UnbindCommand( bindnames[item->generic.localdata[0]][0] );
-
+			// the new key replaces the command's old keys (as in MonkeyHarris's community patch)
+			M_UnbindCommand( bindnames[item->generic.localdata[0]][0] );
 			Com_sprintf (cmd, sizeof(cmd), "bind \"%s\" \"%s\"\n", Key_KeynumToString(key), bindnames[item->generic.localdata[0]][0]);
 			Cbuf_InsertText (cmd);
 		}
@@ -921,7 +863,7 @@ static void M_UnbindCommand (char *command)
 	}
 }
 
-static void KeyBindingFunc( void *self )
+static void KeyBindingFunc( void *unused )
 {
 	bind_grab = true;
 
@@ -939,10 +881,9 @@ The original items p12 dropped (sound quality, sound compatibility, props,
 reset defaults) are gone from the menu; their cvars stay (console). Fireworks, blood time and directional lighting moved
 to the video menu, as in p12. Every item writes its cvar only when it is changed, so opening the menu never rounds a
 value that has no entry (a value from the console shows as the nearest entry).
-Not built yet (a later batch): reverb, buffer / delay, raw mouse input, auto-redownload, the crosshair colour "custom".
+Not built yet (a later batch): reverb, buffer / delay, raw mouse input, auto-redownload.
 =======================================================================
 */
-extern cvar_t *in_joystick;
 
 static menuframework_s	s_options_menu;
 static menuaction_s		s_options_features_action;
@@ -988,16 +929,24 @@ static menulist_s		s_options_f12quit_box;			// win_f12quit
 static int				s_options_y;
 
 static const float	s_mixahead_values[] = { 0.05f, 0.10f, 0.14f, 0.20f };
+
+static int			s_crosshair_count;						// SCR_CrosshairCount() when the menu was built
+static char			crosshair_numbers[MAX_CROSSHAIRS + 1][4];
+static const char	*crosshair_names[MAX_CROSSHAIRS + 2];	// "none", the numbers, 0
+
+// the crosshair colour list (as MonkeyHarris's community patch): each entry's crosshaircolor value, then "custom" for
+// a value that is none of these, which stays as it is until another entry is chosen
+static char			*s_chcolor_values[] = { "0", "999", "900", "090", "009", "990", "909", "099", "090-900", "999-900" };
+#define	CHCOLOR_PRESETS	( sizeof( s_chcolor_values ) / sizeof( s_chcolor_values[0] ) )
+static const char	*s_chcolor_names[CHCOLOR_PRESETS + 2] =
+	{ "original", "white", "red", "green", "blue", "yellow", "magenta", "cyan", "health", "health2", 0, 0 };
+static char			s_chcolor_custom[16];			// the crosshaircolor value when the menu was built, if it is not a preset
+
 static const float	s_chsize_values[] = { 1, 1.5f, 2, 2.5f, 3, 4 };
-static const float	s_conscale_values[] = { 0, 1, 1.25f, 1.5f, 1.75f, 2 };
-static const float	s_conwidth_values[] = { 0, 40, 60, 80, 100, 120, 160 };
-static const float	s_chatlines_values[] = { 1, 2, 3, 4, 5, 6, 8, 10, 12, 16 };
+static const float	s_conscale_values[] = { 0, 1, 1.125f, 1.25f, 1.375f, 1.5f, 1.625f, 1.75f, 1.875f, 2 };
+static const float	s_conwidth_values[] = { 0, 40, 60, 80, 100, 120, 126, 160 };
+static const float	s_chatlines_values[] = { 4, 5, 6, 8, 10, 12, 16 };
 static const int	s_shot_quality[] = { 0, 0, 100, 95, 90, 85 };		// png, targa, then JPEG qualities
-static char			s_crosshair_labels[32][16];
-static const char	*s_crosshair_names[32];
-static int			s_crosshair_values[32];
-static int			s_num_crosshairs;
-static char			s_chcolor_custom_buf[64];
 
 // the entry of v[0..n-1] nearest x (display only: the cvar is not changed)
 static int M_NearestIndex (const float *v, int n, float x)
@@ -1135,9 +1084,7 @@ static void JoystickFunc( void *unused )
 
 static void CrosshairFunc( void *unused )
 {
-	int val = ( s_options_crosshair_box.curvalue >= 0 && s_options_crosshair_box.curvalue < s_num_crosshairs )
-		? s_crosshair_values[s_options_crosshair_box.curvalue] : 0;
-	Cvar_SetValue( "crosshair", val );
+	Cvar_SetValue( "crosshair", s_options_crosshair_box.curvalue );
 }
 
 static void CrosshairSizeFunc( void *unused )
@@ -1145,28 +1092,41 @@ static void CrosshairSizeFunc( void *unused )
 	Cvar_SetValue( "crosshairsize", s_chsize_values[s_options_chsize_box.curvalue] );
 }
 
-static const char * const s_chcolor_values[10] = {
-	"",			/* 0: original */
-	"999",		/* 1: white */
-	"900",		/* 2: red */
-	"090",		/* 3: green */
-	"009",		/* 4: blue */
-	"990",		/* 5: yellow */
-	"909",		/* 6: magenta */
-	"099",		/* 7: cyan */
-	"090-900",	/* 8: health (green -> red) */
-	"999-900",	/* 9: health2 (white -> red) */
-};
+// the list entry for a crosshaircolor value: a preset's own entry (the whole numbers 1 to 6 of the earlier versions show
+// as the preset of the same colour), else "custom", which then keeps the value
+static int M_CrosshairColorEntry( const char *value )
+{
+	static const int	numbers[9] = { 0, 1, 3, 4, 5, 6, 7, 2, 8 };		// 0 to 8 -> the list entry
+	int		i;
 
+	s_chcolor_names[CHCOLOR_PRESETS] = 0;
+	for ( i = 0; i < (int)CHCOLOR_PRESETS; i++ )
+		if ( !strcmp( value, s_chcolor_values[i] ) )
+			return i;
+	if ( !value[0] )
+		return 0;
+	if ( !Q_stricmp( (char *)value, "health" ) )
+		return 8;
+	if ( value[0] >= '0' && value[0] <= '8' && !value[1] )
+		return numbers[value[0] - '0'];
+	Com_sprintf( s_chcolor_custom, sizeof( s_chcolor_custom ), "%s", value );
+	s_chcolor_names[CHCOLOR_PRESETS] = "custom";
+	return CHCOLOR_PRESETS;
+}
+
+#ifdef _MSC_VER
+#pragma optimize( "", off )
+#endif
 static void CrosshairColorFunc( void *unused )
 {
-	if ( s_options_chcolor_box.curvalue == 10 && s_chcolor_custom_buf[0] )
-		Cvar_Set( "crosshaircolor", s_chcolor_custom_buf );
-	else if ( s_options_chcolor_box.curvalue >= 0 && s_options_chcolor_box.curvalue < 10 )
-		Cvar_Set( "crosshaircolor", (char *)s_chcolor_values[s_options_chcolor_box.curvalue] );
+	if ( s_options_chcolor_box.curvalue < (int)CHCOLOR_PRESETS )
+		Cvar_Set( "crosshaircolor", s_chcolor_values[s_options_chcolor_box.curvalue] );
 	else
-		Cvar_Set( "crosshaircolor", "" );
+		Cvar_Set( "crosshaircolor", s_chcolor_custom );
 }
+#ifdef _MSC_VER
+#pragma optimize( "", on )
+#endif
 
 static void CrosshairNamesFunc( void *unused )
 {
@@ -1211,7 +1171,7 @@ static void ConWidthFunc( void *unused )
 
 static void NotifyLinesFunc( void *unused )
 {
-	Cvar_SetValue( "con_notifylines", s_options_notify_box.curvalue );
+	Cvar_SetValue( "con_notifylines", s_options_notify_box.curvalue + 4 );
 }
 
 static void ChatLinesFunc( void *unused )
@@ -1267,8 +1227,6 @@ static void ConsoleFunc( void *unused )
 	/*
 	** the proper way to do this is probably to have ToggleConsole_f accept a parameter
 	*/
-	extern void Key_ClearTyping( void );
-
 	if ( cl.attractloop )
 	{
 		Cbuf_AddText ("killserver\n");
@@ -1284,7 +1242,6 @@ static void ConsoleFunc( void *unused )
 
 static void ControlsSetMenuItemValues( void )
 {
-	extern cvar_t *cl_captions, *cl_oldchat, *hudtalk, *hudguys, *win_allowalttab;
 	int i;
 
 	s_options_sfxvolume_slider.curvalue		= Cvar_VariableValue( "s_volume" ) * 10;
@@ -1316,69 +1273,11 @@ static void ControlsSetMenuItemValues( void )
 	Cvar_SetValue( "in_joystick", ClampCvar( 0, 1, in_joystick->value ) );
 	s_options_joystick_box.curvalue		= in_joystick->value;
 
-	{
-		int ch = (int)crosshair->value;
-		int idx = 0;
-		for ( i = 0; i < s_num_crosshairs; i++ )
-		{
-			if ( s_crosshair_values[i] == ch )
-			{
-				idx = i;
-				break;
-			}
-		}
-		s_options_crosshair_box.curvalue = idx;
-	}
+	i = (int)crosshair->value;		// a number with no picture shows as "none" (the cvar is not changed)
+	s_options_crosshair_box.curvalue		= ( i < 0 || i > s_crosshair_count ) ? 0 : i;
 	s_options_chsize_box.curvalue = M_NearestIndex( s_chsize_values, sizeof( s_chsize_values ) / sizeof( s_chsize_values[0] ),
 		Cvar_Get( "crosshairsize", "1", CVAR_ARCHIVE )->value );
-	{
-		cvar_t *chcol = Cvar_Get( "crosshaircolor", "", CVAR_ARCHIVE );
-		const char *s = chcol->string;
-		int idx = -1;
-
-		if ( !s[0] || !strcmp( s, "0" ) )
-			idx = 0;
-		else if ( !Q_stricmp( (char *)s, "health" ) || !strcmp( s, "8" ) || !strcmp( s, "090-900" ) )
-			idx = 8;
-		else if ( !strcmp( s, "999-900" ) )
-			idx = 9;
-		else if ( !strcmp( s, "1" ) )
-			idx = 1;	/* legacy white */
-		else if ( !strcmp( s, "2" ) )
-			idx = 3;	/* legacy green */
-		else if ( !strcmp( s, "3" ) )
-			idx = 4;	/* legacy blue */
-		else if ( !strcmp( s, "4" ) )
-			idx = 5;	/* legacy yellow */
-		else if ( !strcmp( s, "5" ) )
-			idx = 6;	/* legacy magenta */
-		else if ( !strcmp( s, "6" ) )
-			idx = 7;	/* legacy cyan */
-		else if ( !strcmp( s, "7" ) )
-			idx = 2;	/* legacy red */
-		else
-		{
-			for ( i = 1; i < 10; i++ )
-			{
-				if ( !strcmp( s, s_chcolor_values[i] ) )
-				{
-					idx = i;
-					break;
-				}
-			}
-		}
-
-		if ( idx >= 0 )
-		{
-			s_chcolor_custom_buf[0] = 0;
-			s_options_chcolor_box.curvalue = idx;
-		}
-		else
-		{
-			Com_sprintf( s_chcolor_custom_buf, sizeof( s_chcolor_custom_buf ), "%s", s );
-			s_options_chcolor_box.curvalue = 10;
-		}
-	}
+	s_options_chcolor_box.curvalue = M_CrosshairColorEntry( Cvar_Get( "crosshaircolor", "0", CVAR_ARCHIVE )->string );
 	i = (int)Cvar_Get( "crosshairnames", "2", CVAR_ARCHIVE )->value;
 	s_options_chnames_box.curvalue = ( i < 0 || i > 3 ) ? 2 : i;
 
@@ -1396,9 +1295,9 @@ static void ControlsSetMenuItemValues( void )
 	s_options_conscale_box.curvalue = M_NearestIndex( s_conscale_values, sizeof( s_conscale_values ) / sizeof( s_conscale_values[0] ),
 		Cvar_Get( "con_scale", "0", CVAR_ARCHIVE )->value );
 	s_options_conwidth_box.curvalue = M_NearestIndex( s_conwidth_values, sizeof( s_conwidth_values ) / sizeof( s_conwidth_values[0] ),
-		Cvar_Get( "con_maxwidth", "0", CVAR_ARCHIVE )->value );
+		Cvar_Get( "con_maxwidth", "126", CVAR_ARCHIVE )->value );
 	i = (int)Cvar_Get( "con_notifylines", "4", CVAR_ARCHIVE )->value;
-	s_options_notify_box.curvalue = i < 0 ? 0 : i > 10 ? 10 : i;
+	s_options_notify_box.curvalue = i < 4 ? 0 : i > 10 ? 6 : i - 4;
 	s_options_chatlines_box.curvalue = M_NearestIndex( s_chatlines_values, sizeof( s_chatlines_values ) / sizeof( s_chatlines_values[0] ),
 		Cvar_Get( "cl_chatlines", "8", CVAR_ARCHIVE )->value );
 
@@ -1421,7 +1320,7 @@ static void ControlsSetMenuItemValues( void )
 		s_options_shotname_box.curvalue = Cvar_Get( "screenshot_name", "0", CVAR_ARCHIVE )->value != 0;
 	}
 
-	s_options_redownload_box.curvalue = Cvar_Get( "cl_redownload", "1", CVAR_ARCHIVE )->value != 0;
+	s_options_redownload_box.curvalue = (cl_redownload_cvar ? cl_redownload_cvar : Cvar_Get( "cl_redownload", "0", CVAR_ARCHIVE ))->value != 0;
 	s_options_autorecord_box.curvalue = Cvar_Get( "cl_autorecord", "0", CVAR_ARCHIVE )->value != 0;
 	s_options_cpusleep_box.curvalue = Cvar_Get( "cpusleep", "0", CVAR_ARCHIVE )->value != 0;
 	s_alt_tab_list.curvalue = win_allowalttab->value != 0;
@@ -1431,7 +1330,6 @@ static void ControlsSetMenuItemValues( void )
 
 void Options_MenuInit( void )
 {
-	extern cvar_t *cl_parental_lock;
 	int i;
 
 	static const char *cd_music_items[] = { "disabled", "enabled", 0 };
@@ -1439,19 +1337,26 @@ void Options_MenuInit( void )
 	static const char *reverb_names[] = { "off", "original", "on", 0 };
 	static const char *mixahead_names[] = { "50ms", "100ms", "140ms", "200ms", 0 };
 	static const char *f12quit_names[] = { "no", "confirm", "yes", 0 };
-	static const char *stock_ch_names[] = { "none", "cross", "dot", "angle" };
 	static const char *chsize_names[] = { "1x", "1.5x", "2x", "2.5x", "3x", "4x", 0 };
-	static const char *chcolor_names[] = { "original", "white", "red", "green", "blue", "yellow", "magenta", "cyan", "health", "health2", "custom", 0 };
-	static const char *chcolor_names_nocustom[] = { "original", "white", "red", "green", "blue", "yellow", "magenta", "cyan", "health", "health2", 0 };
 	static const char *chnames_names[] = { "off", "bottom", "below", "above", 0 };
-	static const char *conscale_names[] = { "auto", "100%", "125%", "150%", "175%", "200%", 0 };
-	static const char *conwidth_names[] = { "full", "40", "60", "80", "100", "120", "160", 0 };
-	static const char *notify_names[] = { "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", 0 };
-	static const char *chatlines_names[] = { "1", "2", "3", "4", "5", "6", "8", "10", "12", "16", 0 };
+	static const char *conscale_names[] = { "auto", "100%", "113%", "125%", "138%", "150%", "163%", "175%", "188%", "200%", 0 };
+	static const char *conwidth_names[] = { "full", "40", "60", "80", "100", "120", "126", "160", 0 };
+	static const char *notify_names[] = { "4", "5", "6", "7", "8", "9", "10", 0 };
+	static const char *chatlines_names[] = { "4", "5", "6", "8", "10", "12", "16", 0 };
 	static const char *shotfmt_names[] = { "png", "targa", "jpeg (100% qual)", "jpeg (95% qual)", "jpeg (90% qual)", "jpeg (85% qual)", 0 };
 	static const char *shotname_names[] = { "default", "map name", 0 };
 
 	Cvar_Get( "win_allowalttab", "1", CVAR_ARCHIVE );
+
+	// the crosshairs: none, then 1, 2, ... for the pictures there are (as in MonkeyHarris's community patch)
+	s_crosshair_count = SCR_CrosshairCount();
+	crosshair_names[0] = "none";
+	for ( i = 1; i <= s_crosshair_count; i++ )
+	{
+		Com_sprintf( crosshair_numbers[i], sizeof( crosshair_numbers[i] ), "%i", i );
+		crosshair_names[i] = crosshair_numbers[i];
+	}
+	crosshair_names[i] = 0;
 
 	s_options_menu.x = M_VW() / 2;
 	s_options_menu.y = M_VH() / 2 - 58;
@@ -1476,33 +1381,9 @@ void Options_MenuInit( void )
 	Options_List( &s_options_rawmouse_box, "raw mouse input", yesno_names, RawMouseFunc );
 	Options_List( &s_options_joystick_box, "use joystick", yesno_names, JoystickFunc );
 
-	s_num_crosshairs = 0;
-	Com_sprintf( s_crosshair_labels[0], sizeof( s_crosshair_labels[0] ), "%s", stock_ch_names[0] );
-	s_crosshair_names[0] = s_crosshair_labels[0];
-	s_crosshair_values[0] = 0;
-	s_num_crosshairs = 1;
-	for ( i = 1; i <= 30; i++ )
-	{
-		int w = 0, h = 0;
-		re.DrawGetPicSize( &w, &h, va( "ch%i", i ) );
-		if ( i <= 3 || w > 0 )
-		{
-			if ( i <= 3 )
-				Com_sprintf( s_crosshair_labels[s_num_crosshairs], sizeof( s_crosshair_labels[0] ), "%s", stock_ch_names[i] );
-			else
-				Com_sprintf( s_crosshair_labels[s_num_crosshairs], sizeof( s_crosshair_labels[0] ), "ch%i", i );
-			s_crosshair_names[s_num_crosshairs] = s_crosshair_labels[s_num_crosshairs];
-			s_crosshair_values[s_num_crosshairs] = i;
-			s_num_crosshairs++;
-		}
-	}
-	s_crosshair_names[s_num_crosshairs] = NULL;
-
-	Options_List( &s_options_crosshair_box, "crosshair", s_crosshair_names, CrosshairFunc );
+	Options_List( &s_options_crosshair_box, "crosshair", crosshair_names, CrosshairFunc );
 	Options_List( &s_options_chsize_box, "crosshair size", chsize_names, CrosshairSizeFunc );
-	Options_List( &s_options_chcolor_box, "crosshair color",
-		s_chcolor_custom_buf[0] ? chcolor_names : chcolor_names_nocustom,
-		CrosshairColorFunc );
+	Options_List( &s_options_chcolor_box, "crosshair color", s_chcolor_names, CrosshairColorFunc );
 	Options_List( &s_options_chnames_box, "crosshair names", chnames_names, CrosshairNamesFunc );
 
 	Options_List( &s_options_hudtalk_box, "talk icons", yesno_names, HudTalkFunc );
@@ -1542,7 +1423,6 @@ void Options_MenuInit( void )
 	s_options_console_action.generic.callback = ConsoleFunc;
 
 	ControlsSetMenuItemValues();
-	s_options_chcolor_box.itemnames = s_chcolor_custom_buf[0] ? chcolor_names : chcolor_names_nocustom;
 
 	Options_Add( &s_options_sfxvolume_slider, false );
 	if ( !cl_parental_lock->value )		// the CD music item is hidden by the parental lock (as the original)
@@ -1596,35 +1476,13 @@ void Options_MenuInit( void )
 
 void Options_MenuDraw (void)
 {
-	void *cur;
 	M_Banner( "m_banner_options" );
 	Menu_AdjustCursor( &s_options_menu, 1 );
 	Menu_Draw( &s_options_menu );
 
-	cur = Menu_ItemAtCursor( &s_options_menu );
-	if ( cur == &s_options_crosshair_box || cur == &s_options_chsize_box || cur == &s_options_chcolor_box )
-	{
-		extern const float *SCR_CrosshairColor( void );
-		extern float SCR_CrosshairSize( void );
-		int ch = (int)crosshair->value;
-		if ( ch >= 1 )
-		{
-			char chname[16];
-			int w = 0, h = 0;
-			Com_sprintf( chname, sizeof( chname ), "ch%i", ch );
-			re.DrawGetPicSize( &w, &h, chname );
-			if ( w > 0 && h > 0 )
-			{
-				const float *tint = SCR_CrosshairColor();
-				int px = s_options_menu.x + 150;
-				int py = s_options_menu.y + s_options_chsize_box.generic.y - h / 2;
-				if ( tint && re.DrawPicColor )
-					re.DrawPicColor( px, py, chname, tint );
-				else
-					re.DrawPic( px, py, chname );
-			}
-		}
-	}
+	// the crosshair as it is drawn in the game, to the right of its list (a blend of colours sweeps here)
+	SCR_DrawCrosshairIn( M_VW() / 5 + s_options_menu.x + s_options_crosshair_box.generic.x + 16 + 9 * 8,
+		s_options_menu.y + s_options_crosshair_box.generic.y - 12, 32, 32, SCR_MenuScale() );
 }
 
 const char *Options_MenuKey( int key )
@@ -1663,7 +1521,6 @@ END GAME MENU
 */
 static int credits_start_time;
 static const char **credits;
-static char *creditsIndex[256];
 static char *creditsBuffer;
 static const char *idcredits[] =
 {
@@ -2184,10 +2041,6 @@ const char *M_Credits_Key( int key )
 
 }
 
-extern int Developer_searchpath (int who);
-
-void M_Menu_Credits_f( void );
-
 /*
 =============================================================================
 
@@ -2200,13 +2053,11 @@ static int		m_game_cursor;
 
 static menuframework_s	s_game_menu;
 static menuaction_s		s_novice_game_action;
-static int m_saved_last;	/* unused */
 static menuaction_s		s_easy_game_action;
 static menuaction_s		s_medium_game_action;
 static menuaction_s		s_hard_game_action;
 static menuaction_s		s_real_game_action;
 static menuaction_s		s_load_game_action;
-static int m_mode_old;	/* unused */
 static menuaction_s		s_save_game_action;
 static menuaction_s		s_credits_action;
 static menuseparator_s	s_blankline;
@@ -2230,9 +2081,6 @@ void M_Menu_Credits_f( void )
 
 void Game_MenuInit( void )
 {
-	/* The five skill level names, NULL terminated. Unused: the code below uses the same literals directly. */
-	static const char *skill_names[] = {"novice", "easy", "medium", "hard", "real", 0};
-
 	s_game_menu.x = M_VW() * 0.50;
 	s_game_menu.nitems = 0;
 	s_game_menu.xoffset = -50;
@@ -2417,16 +2265,16 @@ void Create_Savestrings (void)
 	for (i=0 ; i<MAX_SAVEGAMES ; i++)
 	{
 		Com_sprintf (name, sizeof(name), "%s/kpx_save/save%i/server.ssv", gd, i);
-		f = fopen (name, "rb");
+		f = FS_fopen (name, "rb");
 		if (!f && rgd && rgd[0])
 		{
 			Com_sprintf (name, sizeof(name), "%s/save/save%i/server.ssv", rgd, i);
-			f = fopen (name, "rb");
+			f = FS_fopen (name, "rb");
 		}
 		if (!f && gd && rgd && Q_stricmp ((char *)gd, (char *)rgd) != 0)
 		{
 			Com_sprintf (name, sizeof(name), "%s/save/save%i/server.ssv", gd, i);
-			f = fopen (name, "rb");
+			f = FS_fopen (name, "rb");
 		}
 		if (!f)
 		{
@@ -2546,8 +2394,6 @@ static menuseparator_s	s_savegame_title;
 void SaveGame_MenuInit( void )
 {
 	int i;
-	int y;
-	menuaction_s *a;
 
 	s_savegame_menu.x = M_VW() / 2 - 120;
 	s_savegame_menu.y = M_VH() / 2 - 58;
@@ -2627,7 +2473,7 @@ static menuaction_s		s_joinserver_server_actions[JS_MAX_ROWS];
 int		m_num_servers;
 #define	NO_SERVER_STRING	"<no server>"
 
-// the servers heard from, kept sorted by players descending, then ping (unknown last), then arrival order
+// the servers heard from, kept sorted by players descending (most first, unknown last), then lowest ping, then arrival order
 typedef struct
 {
 	netadr_t	adr;
@@ -2646,17 +2492,17 @@ static srvl_layout_t	js_layout;		// the row layout: width and columns that fit b
 static int			js_nrows;		// rows that fit on this screen
 static int			js_first;		// the server shown in the first row
 static int			js_inited;
-static qboolean		js_scrolling;
 static int			js_searching_until;
 
+// Most players first (active human players descending, unknown last), then lowest ping (unknown last), then arrival order.
 static int JS_Compare (const void *pa, const void *pb)
 {
 	const joinserver_t	*a = pa, *b = pb;
-	int					na = a->numplayers > 0 ? a->numplayers : 0;
-	int					nb = b->numplayers > 0 ? b->numplayers : 0;
+	int					na = a->numplayers;
+	int					nb = b->numplayers;
 
 	if (na != nb)
-		return nb - na;
+		return na < nb ? 1 : -1;
 	if ((a->ping < 0) != (b->ping < 0))
 		return a->ping < 0 ? 1 : -1;
 	if (a->ping != b->ping)
@@ -2757,61 +2603,94 @@ static void JS_Rebuild (qboolean follow)
 
 void M_AddToServerList (netadr_t adr, char *info, int ping, const char *gametype)
 {
-	int		i;
+	joinserver_t	s;
+	char			name[96];
+	int				i, j, num, max, cur = s_joinserver_menu.cursor;
+	qboolean		follow = true;
 
 	while ( *info == ' ' )
 		info++;
+
+	s.adr = adr;
+	strncpy (s.info, info, sizeof(s.info) - 1);
+	s.info[sizeof(s.info) - 1] = 0;
+	num = -1;
+	max = -1;
+	SRVL_SplitInfo (s.info, name, sizeof(name), NULL, 0, &num, &max);
+	s.numplayers = num;
+	s.ping = ping;
+	strncpy (s.gametype, gametype ? gametype : "", sizeof(s.gametype) - 1);
+	s.gametype[sizeof(s.gametype) - 1] = 0;
+	s.seq = js_seq;
 
 	// one entry per address: a second answer (a refresh, or broadcast and list both reaching it) replaces the first
 	for (i=0 ; i<m_num_servers ; i++)
 		if (NET_CompareAdr (js_servers[i].adr, adr))
 			break;
 
-	if (i == m_num_servers)
+	if (i < m_num_servers)
+		s.seq = js_servers[i].seq;
+	else if (m_num_servers < MAX_LOCAL_SERVERS)
 	{
-		if (m_num_servers == MAX_LOCAL_SERVERS)
+		m_num_servers++;
+		js_seq++;
+	}
+	else
+	{
+		// full: a server with players takes the place of the last one if it comes before it; an empty one is not listed
+		i = 0;
+		for (j = 1; j < m_num_servers; j++)
+			if (JS_Compare (&js_servers[j], &js_servers[i]) > 0)
+				i = j;
+		if (num <= 0 || JS_Compare (&s, &js_servers[i]) > 0)
 		{
 			if (!js_full_said)
 			{
-				Com_Printf ("server list full (%i servers); the others are not shown\n", MAX_LOCAL_SERVERS);
+				Com_Printf ("server list full (%i servers); servers with fewer players are not shown\n", MAX_LOCAL_SERVERS);
 				js_full_said = 1;
 			}
 			return;
 		}
-		js_servers[i].seq = js_seq++;
-		m_num_servers++;
+		// the cursor was on the server pushed out: it stays on its screen row
+		follow = !(cur >= JS_FIRST_ROW && js_first + cur - JS_FIRST_ROW == i);
+		js_seq++;
 	}
-	js_servers[i].adr = adr;
-	strncpy (js_servers[i].info, info, sizeof(js_servers[i].info) - 1);
-	js_servers[i].info[sizeof(js_servers[i].info) - 1] = 0;
-	{
-		char	name[96], map[SRVL_MAP_W * 4 + 8];
-		int		num = -1, max = -1;
+	js_servers[i] = s;
 
-		SRVL_SplitInfo (js_servers[i].info, name, sizeof(name), map, sizeof(map), &num, &max);
-		js_servers[i].numplayers = num;
-	}
-	js_servers[i].ping = ping;
-	strncpy (js_servers[i].gametype, gametype ? gametype : "", sizeof(js_servers[i].gametype) - 1);
-	js_servers[i].gametype[sizeof(js_servers[i].gametype) - 1] = 0;
-
-	JS_Rebuild (true);
+	JS_Rebuild (follow);
 }
 
 
-void JoinServerFunc( void *self )
+// The server shown on a row's menu item, or NULL for a row without one.
+static joinserver_t *JS_RowServer (void *self)
 {
-	char	buffer[128];
-	int		index;
-
-	index = js_first + (int)(( menuaction_s * ) self - s_joinserver_server_actions);
+	int		index = js_first + (int)(( menuaction_s * ) self - s_joinserver_server_actions);
 
 	if (index < 0 || index >= m_num_servers)
+		return NULL;
+	return &js_servers[index];
+}
+
+void JoinServerFunc( void *self )
+{
+	char			buffer[128];
+	joinserver_t	*s = JS_RowServer (self);
+
+	if (!s)
 		return;
 
-	Com_sprintf (buffer, sizeof(buffer), "connect %s\n", NET_AdrToString (js_servers[index].adr));
+	Com_sprintf (buffer, sizeof(buffer), "connect %s\n", NET_AdrToString (s->adr));
 	Cbuf_AddText (buffer);
 	M_ForceMenuOff ();
+}
+
+// The status line of a server row: the server's address; nothing for a row without a server.
+static void JoinServerStatus( void *self )
+{
+	joinserver_t	*s = JS_RowServer (self);
+
+	if (s)
+		Menu_DrawStatusBar (NET_AdrToString (s->adr));
 }
 
 void AddressBookFunc( void *self )
@@ -2821,9 +2700,22 @@ void AddressBookFunc( void *self )
 
 void SearchLocalGames( void )
 {
+	static int	last_search;
+	int			now = Sys_Milliseconds ();
+
+	// a new search clears the list and asks the master server; within CL_SEARCH_INTERVAL of the last one (the menu opened again, the
+	// refresh button pressed) the servers stay listed and only the pings are sent again
+	js_first = 0;
+	if (last_search && now - last_search < CL_SEARCH_INTERVAL)
+	{
+		JS_Rebuild (false);
+		CL_PingServers_f();
+		return;
+	}
+	last_search = now;
+
 	m_num_servers = 0;
 	js_seq = 0;
-	js_first = 0;
 	js_full_said = 0;
 	js_searching_until = Sys_Milliseconds () + 3000;
 	JS_Rebuild (false);
@@ -2887,7 +2779,7 @@ void JoinServer_MenuInit( void )
 	s_joinserver_search_action.generic.statusbar = "search for servers";
 
 	s_joinserver_server_title.generic.type = MTYPE_SEPARATOR;
-	s_joinserver_server_title.generic.name = "connect to... (players, ping)";
+	s_joinserver_server_title.generic.name = "connect to... (most players first)";
 	s_joinserver_server_title.generic.x    = (int)strlen (s_joinserver_server_title.generic.name) * 8 - 24;	// the text starts where the rows do (it is drawn right to left)
 	s_joinserver_server_title.generic.y	   = 30;
 
@@ -2899,7 +2791,7 @@ void JoinServer_MenuInit( void )
 		s_joinserver_server_actions[i].generic.x		= 0;
 		s_joinserver_server_actions[i].generic.y		= 40 + i*10;
 		s_joinserver_server_actions[i].generic.callback = JoinServerFunc;
-		s_joinserver_server_actions[i].generic.statusbar = "press ENTER to connect";
+		s_joinserver_server_actions[i].generic.statusbarfunc = JoinServerStatus;
 	}
 	strcpy (js_rowtext[0], NO_SERVER_STRING);
 
@@ -2910,6 +2802,8 @@ void JoinServer_MenuDraw(void)
 {
 	char	line[80];
 	int		y, nvis;
+
+	CL_RefreshServerPings ();
 
 	M_Banner( "m_banner_join_server" );
 	Menu_Draw( &s_joinserver_menu );
@@ -2933,7 +2827,7 @@ void JoinServer_MenuDraw(void)
 	else if (m_num_servers > 1)
 	{
 		y = s_joinserver_menu.y + 40 + nvis * 10 + 4;
-		Com_sprintf (line, sizeof(line), "%i servers, by players", m_num_servers);
+		Com_sprintf (line, sizeof(line), "%i servers, most players first", m_num_servers);
 		Menu_DrawString( s_joinserver_menu.x - 16, y, line );
 	}
 }
@@ -3065,17 +2959,25 @@ void StartServer_LoadMapList( void )
 	nummaps = 0;
 
 	Com_sprintf( mapsname, sizeof( mapsname ), "%s/%s.lst", FS_Gamedir(), listnames[s_rules_box.curvalue] );
-	if ( ( fp = fopen( mapsname, "rb" ) ) == 0 )
+	/* the list is read into a block with a zero byte after it: COM_Parse stops only at a zero byte */
+	if ( ( fp = FS_fopen( mapsname, "rb" ) ) == 0 )
 	{
-		if ( ( length = FS_LoadFile( va( "%s.lst", listnames[s_rules_box.curvalue] ), ( void ** ) &buffer ) ) == -1 )
-			Com_Error( ERR_DROP, va( "couldn't find %s.lst\n", listnames[s_rules_box.curvalue] ) );
+		char *loaded;
+
+		if ( ( length = FS_LoadFile( va( "%s.lst", listnames[s_rules_box.curvalue] ), ( void ** ) &loaded ) ) == -1 )
+			Com_Error( ERR_DROP, "couldn't find %s.lst\n", listnames[s_rules_box.curvalue] );
+		buffer = malloc( length + 1 );
+		memcpy( buffer, loaded, length );
+		FS_FreeFile( loaded );
 	}
 	else
 	{
-		length = filelength( fileno( fp  ) );
-		buffer = malloc( length );
-		fread( buffer, length, 1, fp );
+		length = FS_filelength( fp );
+		buffer = malloc( length + 1 );
+		length = (int)fread( buffer, 1, length, fp );
+		fclose( fp );
 	}
+	buffer[length] = 0;
 
 	s = buffer;
 
@@ -3096,7 +2998,10 @@ void StartServer_LoadMapList( void )
 	}
 
 	if ( nummaps == 0 )
-		Com_Error( ERR_DROP, va( "no maps in %s.lst\n", listnames[s_rules_box.curvalue] ) );
+	{
+		free( buffer );
+		Com_Error( ERR_DROP, "no maps in %s.lst\n", listnames[s_rules_box.curvalue] );
+	}
 
 	mapnames = malloc( sizeof( char * ) * ( nummaps + 1 ) );
 	memset( mapnames, 0, sizeof( char * ) * ( nummaps + 1 ) );
@@ -3122,15 +3027,7 @@ void StartServer_LoadMapList( void )
 	}
 	mapnames[nummaps] = 0;
 
-	if ( fp != 0 )
-	{
-		fp = 0;
-		free( buffer );
-	}
-	else
-	{
-		FS_FreeFile( buffer );
-	}
+	free( buffer );
 }
 
 /* RulesChangeFunc: Kingpin's rules box only reloads the map list (maps.lst / teammaps.lst) and restarts the map spinner,
@@ -3140,8 +3037,8 @@ void RulesChangeFunc ( void *self )
 		s_maxclients_field.generic.statusbar = NULL;
 		s_startserver_dmoptions_action.generic.statusbar = NULL;
 	StartServer_LoadMapList();
-	s_startmap_list.curvalue = NULL;
-	s_startmap_list.itemnames = mapnames;
+	s_startmap_list.curvalue = 0;
+	s_startmap_list.itemnames = ( const char ** ) mapnames;
 }
 
 /* Quake II 3.19 code, kept as it is. */
@@ -3205,7 +3102,7 @@ void StartServer_MenuInit( void )
 	s_startmap_list.generic.x	= 0;
 	s_startmap_list.generic.y	= 0;
 	s_startmap_list.generic.name	= "initial map";
-	s_startmap_list.itemnames = mapnames;
+	s_startmap_list.itemnames = ( const char ** ) mapnames;
 
 	s_rules_box.generic.type = MTYPE_SPINCONTROL;
 	s_rules_box.generic.x	= 0;
@@ -3438,7 +3335,7 @@ void DMOptions_MenuInit( void )
 	s_force_respawn_box.generic.name	= "force respawn";
 	s_force_respawn_box.generic.callback = DMFlagCallback;
 	s_force_respawn_box.itemnames = yes_no_names;
-	s_force_respawn_box.curvalue = ( dmflags & 128 ) != 0;
+	s_force_respawn_box.curvalue = ( dmflags & DF_FORCE_RESPAWN ) != 0;
 
 	s_teamplay_box.generic.type = MTYPE_SPINCONTROL;
 	s_teamplay_box.generic.x	= 0;
@@ -3446,6 +3343,7 @@ void DMOptions_MenuInit( void )
 	s_teamplay_box.generic.name	= "teamplay by model & skin";
 	s_teamplay_box.generic.callback = DMFlagCallback;
 	s_teamplay_box.itemnames = yes_no_names;
+	s_teamplay_box.curvalue = ( dmflags & DF_MODELTEAMS ) != 0;
 
 	s_allow_exit_box.generic.type = MTYPE_SPINCONTROL;
 	s_allow_exit_box.generic.x	= 0;
@@ -3469,7 +3367,7 @@ void DMOptions_MenuInit( void )
 	s_fixed_fov_box.generic.name	= "fixed FOV";
 	s_fixed_fov_box.generic.callback = DMFlagCallback;
 	s_fixed_fov_box.itemnames = yes_no_names;
-	s_fixed_fov_box.curvalue = ( dmflags & 32768 ) != 0;
+	s_fixed_fov_box.curvalue = ( dmflags & DF_FIXED_FOV ) != 0;
 
 	s_friendlyfire_box.generic.type = MTYPE_SPINCONTROL;
 	s_friendlyfire_box.generic.x	= 0;
@@ -3485,7 +3383,7 @@ void DMOptions_MenuInit( void )
 	s_autoteams_box.generic.name	= "Auto Assign Teams";
 	s_autoteams_box.generic.callback = DMFlagCallback;
 	s_autoteams_box.itemnames = yes_no_names;
-	s_autoteams_box.curvalue = ( dmflags & 2 ) != 0;
+	s_autoteams_box.curvalue = ( dmflags & DF_AUTO_JOIN_TEAM ) != 0;
 //ROGUE
 //============
 
@@ -3514,7 +3412,7 @@ void DMOptions_MenuInit( void )
 
 /* DMFlagCallback: Kingpin's box set; the bit values are the Quake II DF_ ones (friendly fire 256, falling 8, weapons stay 4,
    exit 4096, health 1, spawn farthest 512, model teams 128, same level 32, force respawn 1024, armor 2048, infinite ammo 8192, fixed FOV 32768)
-   plus the auto assign teams box, which toggles bit 2 */
+   plus the auto assign teams box (DF_AUTO_JOIN_TEAM, 2) */
 static void DMFlagCallback( void *self )
 {
 	menulist_s *f = ( menulist_s * ) self;
@@ -3556,7 +3454,7 @@ static void DMFlagCallback( void *self )
 	else if ( f == &s_teamplay_box )
 	{
 		if ( f->curvalue )
-			flags |= 128;
+			flags |= DF_MODELTEAMS;
 		else
 			flags &= ~DF_MODELTEAMS;
 		goto setvalue;
@@ -3578,7 +3476,7 @@ static void DMFlagCallback( void *self )
 	else if ( f == &s_fixed_fov_box )
 		bit = DF_FIXED_FOV;
 	else if ( f == &s_autoteams_box )
-		bit = 2;
+		bit = DF_AUTO_JOIN_TEAM;
 //ROGUE
 //=======
 
@@ -3647,7 +3545,6 @@ void AddressBook_MenuInit( void )
 		s_addressbook_fields[i].generic.x		= 0;
 		s_addressbook_fields[i].generic.y		= i * 18 + 0;
 		s_addressbook_fields[i].generic.localdata[0] = i;
-		s_addressbook_fields[i].cursor			= 0;
 		s_addressbook_fields[i].length			= 60;
 		s_addressbook_fields[i].visible_length	= 30;
 
@@ -3705,12 +3602,7 @@ PLAYER CONFIG MENU
 static menuframework_s	s_player_config_menu;
 static menufield_s		s_player_name_field;
 static menulist_s		s_player_model_box;
-static menulist_s		s_player_rate_box;
-static menulist_s		s_player_handedness_box;	// unreferenced, as in Quake II 3.19
-static menuseparator_s	s_player_hand_title;	/* unused */
-static int menu_cursor_prev;	/* unused */
 static menuseparator_s	s_player_model_title;
-static menuseparator_s	s_player_rate_title;
 
 // Kingpin: head / body / legs skin pickers, four extras pickers and the download-skins picker
 static menulist_s		s_player_head_skin_list;
@@ -3733,8 +3625,8 @@ int kp_extras_sel[4];
 #define MAX_DISPLAYNAME 32
 #define MAX_PLAYERMODELS 128
 
-// Kingpin's model info (0x368 bytes each): body / legs / head skin counts and name lists, then a 16 byte
-// display name and the directory (0x28, pmicmpfnc); the rest (0x68..0x368) is skin / attachment data
+// Kingpin's model info: body / legs / head skin counts and name lists, the display name and the directory
+// (pmicmpfnc sorts by it), then kp_rest: the skin directories and the extras (PMI_* below)
 typedef struct
 {
 	int		nskins;
@@ -3757,16 +3649,12 @@ static int s_numplayermodels;
 // stores it back) and PlayerConfig_ClearSkinSelection (called from CL_InitLocal) clears it
 static int s_skin_selected_table[0x180];
 
-static int rate_tbl[] = { 2500, 3200, 4000, 5000, 10000, 25000, 0 };
-/* seven names and a NULL (rate_tbl above is the rate of the first six), as the original game */
-static const char *rate_names[] = { "28.8 Modem", "33.6 Modem", "56 Modem", "64k ISDN",
-	"128k ISDN/Cable", "T1/LAN", "User defined", 0 };
 static int s_head_skin = -1;
 static int s_body_skin = -1;
 static int s_legs_skin = -1;
 
 
-void PlayerConfig_ClearSkinSelection( void *unused )
+void PlayerConfig_ClearSkinSelection( void )
 {
 	int i;
 
@@ -3774,11 +3662,33 @@ void PlayerConfig_ClearSkinSelection( void *unused )
 		s_skin_selected_table[i] = 0;
 }
 
+/* PlayerConfig_FreeSkinNames: frees the body, head and legs skin name lists of one model entry and clears them. */
+static void PlayerConfig_FreeSkinNames( playermodelinfo_s *pmi )
+{
+	FreeFileList( pmi->skindisplaynames_head, pmi->nskins_head );
+	pmi->skindisplaynames_head = 0;
+	pmi->nskins_head = 0;
+
+	FreeFileList( pmi->skindisplaynames, pmi->nskins );
+	pmi->skindisplaynames = 0;
+	pmi->nskins = 0;
+
+	FreeFileList( pmi->skindisplaynames_legs, pmi->nskins_legs );
+	pmi->skindisplaynames_legs = 0;
+	pmi->nskins_legs = 0;
+}
+
+/* PlayerConfig_FreeAllSkinNames: every entry, including the one a skipped model part-filled past the last model */
+static void PlayerConfig_FreeAllSkinNames( void )
+{
+	int i;
+
+	for ( i = 0; i < MAX_PLAYERMODELS; i++ )
+		PlayerConfig_FreeSkinNames( &s_pmi[i] );
+}
+
 int PlayerConfig_ScanAndSelect( void )
 {
-	extern cvar_t *skin;
-	extern cvar_t *extras;
-	char *p;
 	int k;
 
 	PlayerConfig_ScanDirectories();
@@ -3807,7 +3717,7 @@ int PlayerConfig_ScanAndSelect( void )
 
 	qsort( s_pmi, s_numplayermodels, sizeof( s_pmi[0] ), pmicmpfnc );
 
-	memset( s_pmnames, 0, 0x200 );
+	memset( s_pmnames, 0, sizeof( s_pmnames ) );
 	for ( s_rate_i = 0; s_rate_i < s_numplayermodels; s_rate_i++ )
 	{
 		s_pmnames[s_rate_i] = s_pmi[s_rate_i].displayname;
@@ -3858,12 +3768,63 @@ int PlayerConfig_ScanAndSelect( void )
 }
 
 
+/* PlayerConfig_ScanSkins: the sorted names of the skins matching PREFIX ("body_", "head_", "legs_") + ".tga"
+   in SKINDIR across both loose directories and PAK archives. p1.tga and p2.tga are skipped, folder and extension
+   are stripped. Returns NULL when no file matches; otherwise *COUNT names. The caller owns the list. */
+static char **PlayerConfig_ScanSkins( const char *skindir, const char *prefix, int *count )
+{
+	char scratch[1024];
+	char **filenames;
+	char **skinnames;
+	char *name, *slash, *bslash, *c;
+	int nfiles, nskins = 0, k, j, pos;
+
+	*count = 0;
+	filenames = FS_ListFilesAll( skindir, prefix, ".tga", &nfiles );
+	if ( !filenames || nfiles <= 1 )
+	{
+		if ( filenames )
+			FreeFileList( filenames, nfiles );
+		return NULL;
+	}
+
+	skinnames = calloc( (size_t)nfiles + 1, sizeof( char * ) );
+	for ( k = 0; k < nfiles - 1; k++ )
+	{
+		if ( strstr( filenames[k], "p1.tga" ) || strstr( filenames[k], "p2.tga" ) )
+			continue;
+		slash = strrchr( filenames[k], '/' );
+		bslash = strrchr( filenames[k], '\\' );
+		c = slash > bslash ? slash : bslash;
+		strcpy( scratch, c ? ( c + 1 ) : filenames[k] );
+		if ( strrchr( scratch, '.' ) )
+			*strrchr( scratch, '.' ) = 0;
+		name = strdup( scratch );
+		// sorted insert
+		for ( pos = 0; pos < nskins; pos++ )
+			if ( strcmp( skinnames[pos], name ) > 0 )
+				break;
+		for ( j = nskins; j > pos; j-- )
+			skinnames[j] = skinnames[j - 1];
+		skinnames[pos] = name;
+		nskins++;
+	}
+	FreeFileList( filenames, nfiles );
+	if ( !nskins )
+	{
+		free( skinnames );
+		return NULL;
+	}
+	*count = nskins;
+	return skinnames;
+}
+
 /* PlayerConfig_ScanDirectories: Kingpin's player model scan. Per players/<model> directory:
    skinfolder.txt names the directories of the body / head / legs skins ("body:dir" lines, else one directory for all),
-   extras.txt lists up to four extras groups ("1".."9" selects a group and its title, "+" adds an entry), then body.mdx has to exist
+   extras.txt lists up to four extras groups ("1".."4" selects a group and its title, "+" adds an entry), then body.mdx has to exist
    and the sorted lists of body_*.tga / head_*.tga / legs_*.tga skins (p1.tga and p2.tga skipped) are collected.
-   Struct member offsets inside playermodelinfo_s.kp_rest: body skin directory 0, head 0x40, legs 0x80, extras 0xC0 (4 x 8 x 16 chars,
-   the first entry "N/A", then "none" for a selected group), extras titles 0x2C0 (4 x 16 chars, "(unused)"). */
+   playermodelinfo_s.kp_rest holds the body, head and legs skin directories, the extras (4 groups of 8 names: the first
+   entry "N/A", then "none" for a selected group) and the 4 extras group titles ("(unused)"). */
 #define PMI_BODYDIR( p )	( ( p )->kp_rest )
 #define PMI_HEADDIR( p )	( ( p )->kp_rest + 0x40 )
 #define PMI_LEGSDIR( p )	( ( p )->kp_rest + 0x80 )
@@ -3872,23 +3833,18 @@ int PlayerConfig_ScanAndSelect( void )
 
 static qboolean PlayerConfig_ScanDirectories( void )
 {
-	char findname[1024];
 	char scratch[1024];
 	char rel_model[256];
 	char skinfolder[3][64];
 	int ndirs = 0, npms;
-	int nfiles;
-	int nbody, nhead, nlegs;
 	char **dirnames;
-	char **filenames;
 	char **skinnames;
 	char *body_dir, *head_dir, *legs_dir;
-	char *a, *b, *c;
-	int i, k, j, m, nskins, pos;	// k is also the extras group
-	char *name;
+	int i, k, m, nskins;	// k is also the skinfolder loop counter and the extras group
 	void *filebuf;
 	int filelen;
 
+	PlayerConfig_FreeAllSkinNames();
 	s_numplayermodels = 0;
 
 	/*
@@ -3907,11 +3863,6 @@ static qboolean PlayerConfig_ScanDirectories( void )
 
 	for ( i = 0; i < npms; i++ )
 	{
-		char **bodynames = NULL;
-		char **headnames = NULL;
-		char **legsnames = NULL;
-		int nb = 0, nh = 0, nl = 0;
-
 		if ( dirnames[i] == 0 || !dirnames[i][0] )
 			continue;
 
@@ -4017,149 +3968,25 @@ static qboolean PlayerConfig_ScanDirectories( void )
 			FS_FreeFile( filebuf );
 		}
 
-		// body skins (loose and inside PAK files)
-		filenames = FS_ListFilesAll( body_dir, "body_", ".tga", &nfiles );
-		if ( !filenames || nfiles <= 1 )
-		{
-			if ( filenames )
-				FreeFileList( filenames, nfiles );
+		// a model needs at least one body, head and legs skin (a model skipped part-way leaves its lists in this entry)
+		PlayerConfig_FreeSkinNames( &s_pmi[s_numplayermodels] );
+		skinnames = PlayerConfig_ScanSkins( body_dir, "body_", &nskins );
+		if ( !skinnames )
 			continue;
-		}
-		nskins = 0;
-		skinnames = calloc( (size_t)nfiles + 1, sizeof( char * ) );
-		for ( k = 0; k < nfiles - 1; k++ )
-		{
-			if ( !strstr( filenames[k], "p1.tga" ) && !strstr( filenames[k], "p2.tga" ) )
-			{
-				a = strrchr( filenames[k], '/' );
-				b = strrchr( filenames[k], '\\' );
-				c = ( a > b ) ? a : b;
-				strcpy( scratch, c ? ( c + 1 ) : filenames[k] );
-				if ( strrchr( scratch, '.' ) )
-					*strrchr( scratch, '.' ) = 0;
-				name = strdup( scratch );
-				if ( nskins > 0 )
-				{
-					for ( pos = 0; pos < nskins; pos++ )
-						if ( strcmp( skinnames[pos], name ) > 0 )
-							break;
-					for ( j = nskins; j > pos; j-- )
-						skinnames[j] = skinnames[j - 1];
-				}
-				else
-					pos = 0;
-				skinnames[pos] = name;
-				nskins++;
-			}
-		}
-		FreeFileList( filenames, nfiles );
-		nb = nbody = nskins;
-		bodynames = skinnames;
-		if ( !nbody )
-		{
-			FreeFileList( bodynames, 1 );
-			continue;
-		}
+		s_pmi[s_numplayermodels].nskins = nskins;
+		s_pmi[s_numplayermodels].skindisplaynames = skinnames;
 
-		// head skins
-		filenames = FS_ListFilesAll( head_dir, "head_", ".tga", &nfiles );
-		if ( !filenames || nfiles <= 1 )
-		{
-			if ( filenames )
-				FreeFileList( filenames, nfiles );
-			FreeFileList( bodynames, nb + 1 );
+		skinnames = PlayerConfig_ScanSkins( head_dir, "head_", &nskins );
+		if ( !skinnames )
 			continue;
-		}
-		nskins = 0;
-		skinnames = calloc( (size_t)nfiles + 1, sizeof( char * ) );
-		for ( k = 0; k < nfiles - 1; k++ )
-		{
-			if ( !strstr( filenames[k], "p1.tga" ) && !strstr( filenames[k], "p2.tga" ) )
-			{
-				a = strrchr( filenames[k], '/' );
-				b = strrchr( filenames[k], '\\' );
-				c = ( a > b ) ? a : b;
-				strcpy( scratch, c ? ( c + 1 ) : filenames[k] );
-				if ( strrchr( scratch, '.' ) )
-					*strrchr( scratch, '.' ) = 0;
-				name = strdup( scratch );
-				if ( nskins > 0 )
-				{
-					for ( pos = 0; pos < nskins; pos++ )
-						if ( strcmp( skinnames[pos], name ) > 0 )
-							break;
-					for ( j = nskins; j > pos; j-- )
-						skinnames[j] = skinnames[j - 1];
-				}
-				else
-					pos = 0;
-				skinnames[pos] = name;
-				nskins++;
-			}
-		}
-		FreeFileList( filenames, nfiles );
-		nh = nhead = nskins;
-		headnames = skinnames;
-		if ( !nhead )
-		{
-			FreeFileList( headnames, 1 );
-			FreeFileList( bodynames, nb + 1 );
-			continue;
-		}
+		s_pmi[s_numplayermodels].nskins_head = nskins;
+		s_pmi[s_numplayermodels].skindisplaynames_head = skinnames;
 
-		// legs skins
-		filenames = FS_ListFilesAll( legs_dir, "legs_", ".tga", &nfiles );
-		if ( !filenames || nfiles <= 1 )
-		{
-			if ( filenames )
-				FreeFileList( filenames, nfiles );
-			FreeFileList( headnames, nh + 1 );
-			FreeFileList( bodynames, nb + 1 );
+		skinnames = PlayerConfig_ScanSkins( legs_dir, "legs_", &nskins );
+		if ( !skinnames )
 			continue;
-		}
-		nskins = 0;
-		skinnames = calloc( (size_t)nfiles + 1, sizeof( char * ) );
-		for ( k = 0; k < nfiles - 1; k++ )
-		{
-			if ( !strstr( filenames[k], "p1.tga" ) && !strstr( filenames[k], "p2.tga" ) )
-			{
-				a = strrchr( filenames[k], '/' );
-				b = strrchr( filenames[k], '\\' );
-				c = ( a > b ) ? a : b;
-				strcpy( scratch, c ? ( c + 1 ) : filenames[k] );
-				if ( strrchr( scratch, '.' ) )
-					*strrchr( scratch, '.' ) = 0;
-				name = strdup( scratch );
-				pos = 0;
-				if ( nskins > 0 )
-				{
-					for ( pos = 0; pos < nskins; pos++ )
-						if ( strcmp( skinnames[pos], name ) > 0 )
-							break;
-					for ( j = nskins; j > pos; j-- )
-						skinnames[j] = skinnames[j - 1];
-				}
-				skinnames[pos] = name;
-				nskins++;
-			}
-		}
-		FreeFileList( filenames, nfiles );
-		nl = nlegs = nskins;
-		legsnames = skinnames;
-		if ( !nlegs )
-		{
-			FreeFileList( legsnames, 1 );
-			FreeFileList( headnames, nh + 1 );
-			FreeFileList( bodynames, nb + 1 );
-			continue;
-		}
-
-		s_pmi[s_numplayermodels].nskins = nbody;
-		s_pmi[s_numplayermodels].skindisplaynames = bodynames;
-		s_pmi[s_numplayermodels].nskins_head = nhead;
-		s_pmi[s_numplayermodels].skindisplaynames_head = headnames;
-		s_pmi[s_numplayermodels].nskins_legs = nlegs;
-		s_pmi[s_numplayermodels].skindisplaynames_legs = legsnames;
+		s_pmi[s_numplayermodels].nskins_legs = nskins;
+		s_pmi[s_numplayermodels].skindisplaynames_legs = skinnames;
 
 		strncpy( s_pmi[s_numplayermodels].displayname, dirnames[i], 15 );
 		s_pmi[s_numplayermodels].displayname[15] = 0;
@@ -4170,7 +3997,6 @@ static qboolean PlayerConfig_ScanDirectories( void )
 		strcpy( PMI_LEGSDIR( &s_pmi[s_numplayermodels] ), legs_dir );
 
 		s_numplayermodels++;
-		(void)findname;
 	}
 	if ( dirnames )
 		FreeFileList( dirnames, ndirs );
@@ -4225,7 +4051,6 @@ void PlayerConfig_FillExtrasLists( void );
 
 qboolean PlayerConfig_MenuInit( void )
 {
-	extern cvar_t *name;
 	int j;
 
 	static const char *yesno_names[] = {
@@ -4249,7 +4074,6 @@ qboolean PlayerConfig_MenuInit( void )
 	s_player_name_field.length	= 20;
 	s_player_name_field.visible_length = 20;
 	strcpy( s_player_name_field.buffer, name->string );
-	s_player_name_field.cursor = strlen( name->string );
 
 	s_player_model_title.generic.type = MTYPE_SEPARATOR;
 	s_player_model_title.generic.name = "model";
@@ -4262,7 +4086,7 @@ qboolean PlayerConfig_MenuInit( void )
 	s_player_model_box.generic.callback = ModelCallback;
 	s_player_model_box.generic.cursor_offset = -8;
 	s_player_model_box.curvalue = s_player_model_sel;
-	s_player_model_box.itemnames = s_pmnames;
+	s_player_model_box.itemnames = ( const char ** ) s_pmnames;
 
 	s_player_head_title.generic.type = MTYPE_SEPARATOR;
 	s_player_head_title.generic.name = "head skin";
@@ -4320,8 +4144,8 @@ qboolean PlayerConfig_MenuInit( void )
 		s_extra_box_control[j].generic.callback = 0;
 		s_extra_box_control[j].generic.cursor_offset = -8;
 		s_extra_box_control[j].curvalue = kp_extras_sel[j];
-		s_extra_box_control[j].itemnames = rate_names;
 	}
+	PlayerConfig_FillExtrasLists();
 
 	// J2: "connect speed" (rate) is not in the menu any more, as the community patch (the cvar stays, console only)
 	s_download_skins_title.generic.type = MTYPE_SEPARATOR;
@@ -4364,7 +4188,6 @@ qboolean PlayerConfig_MenuInit( void )
 	Menu_AddItem( &s_player_config_menu, &s_player_download_box );
 
 	Menu_Center( &s_player_config_menu );
-	PlayerConfig_FillExtrasLists();
 
 	return true;
 }
@@ -4401,7 +4224,7 @@ void PlayerConfig_FillExtrasLists( void )
 				break;
 			s_accessory_items[g * 8 + n] = PMI_EXTRAS( (&s_pmi[s_player_model_box.curvalue]), g, n );
 		}
-		s_extra_box_control[g].itemnames = &s_accessory_items[g * 8];
+		s_extra_box_control[g].itemnames = ( const char ** ) &s_accessory_items[g * 8];
 		if ( !*PMI_EXTRAS( (&s_pmi[s_player_model_box.curvalue]), 0, s_extra_box_control[g].curvalue + g * 8 ) )
 			s_extra_box_control[g].curvalue = 0;
 		s_player_extras_titles[g].generic.name = PMI_EXTRATITLE( (&s_pmi[s_player_model_box.curvalue]), g );
@@ -4426,7 +4249,6 @@ void ModelCallback( void *unused )
    with three directional lights each. Name from the Quake II counterpart; the body is Kingpin's own. */
 void PlayerConfig_MenuDraw( void )
 {
-	extern char *s_accessory_items[];	// the extras names, 4 groups x 8
 	refdef_t refdef;
 	entity_t	ents[8];
 	char		buf[64];
@@ -4469,9 +4291,9 @@ void PlayerConfig_MenuDraw( void )
 		frame++;
 		if ( frame > s_anim_end )
 		{
-			if ( !s_anim_start && rand() % 100 < 20 )
+			if ( !s_anim_start && Q_rand() % 100 < 20 )
 			{
-				i = rand() % 3;
+				i = Q_rand() % 3;
 				s_anim_start = s_anim_table[++i][0];
 				s_anim_end = s_anim_table[i][1];
 			}
@@ -4654,10 +4476,9 @@ void CL_DrawInventoryPlayerModel( void )
 	refdef_t	refdef;
 	entity_t	ents[3];
 	char		buf[64];
-	float		sx, sy;
+	float		sy;
 	int			i;
 
-	sx = viddef.width * 0.0015625f;
 	sy = viddef.height * 0.0020833334f;
 
 	if ( !Com_ServerState() || deathmatch->value != 0 )
@@ -4837,40 +4658,7 @@ const char *PlayerConfig_MenuKey (int key)
 		Cvar_Set( "extras", scratch );
 		CL_WriteConfiguration();
 
-		for ( i = 0; i < s_numplayermodels; i++ )
-		{
-			int j;
-
-			for ( j = 0; j < s_pmi[i].nskins_head; j++ )
-			{
-				if ( s_pmi[i].skindisplaynames_head[j] )
-					free( s_pmi[i].skindisplaynames_head[j] );
-				s_pmi[i].skindisplaynames_head[j] = 0;
-			}
-			free( s_pmi[i].skindisplaynames_head );
-			s_pmi[i].skindisplaynames_head = 0;
-			s_pmi[i].nskins_head = 0;
-
-			for ( j = 0; j < s_pmi[i].nskins; j++ )
-			{
-				if ( s_pmi[i].skindisplaynames[j] )
-					free( s_pmi[i].skindisplaynames[j] );
-				s_pmi[i].skindisplaynames[j] = 0;
-			}
-			free( s_pmi[i].skindisplaynames );
-			s_pmi[i].skindisplaynames = 0;
-			s_pmi[i].nskins = 0;
-
-			for ( j = 0; j < s_pmi[i].nskins_legs; j++ )
-			{
-				if ( s_pmi[i].skindisplaynames_legs[j] )
-					free( s_pmi[i].skindisplaynames_legs[j] );
-				s_pmi[i].skindisplaynames_legs[j] = 0;
-			}
-			free( s_pmi[i].skindisplaynames_legs );
-			s_pmi[i].skindisplaynames_legs = 0;
-			s_pmi[i].nskins_legs = 0;
-		}
+		PlayerConfig_FreeAllSkinNames();
 	}
 	return Default_MenuKey( &s_player_config_menu, key );
 }
@@ -4887,23 +4675,6 @@ void M_Menu_PlayerConfig_f (void)
 	M_PushMenu( PlayerConfig_MenuDraw, PlayerConfig_MenuKey );
 }
 
-
-/*
-=======================================================================
-
-GALLERY MENU
-
-=======================================================================
-*/
-#if 0
-void M_Menu_Gallery_f( void )
-{
-	extern void Gallery_MenuDraw( void );
-	extern const char *Gallery_MenuKey( int key );
-
-	M_PushMenu( Gallery_MenuDraw, Gallery_MenuKey );
-}
-#endif
 
 /*
 =======================================================================
@@ -4985,6 +4756,15 @@ void M_Init (void)
 	Cmd_AddCommand ("menu_quit", M_Menu_Quit_f);
 }
 
+
+// text in the console font, 8 pixels a character
+static void M_DrawText (int x, int y, const char *text)
+{
+	int		i;
+
+	for (i = 0; text[i]; i++)
+		re.DrawChar (x + i * 8, y, text[i]);
+}
 
 /*
 =================
@@ -5758,12 +5538,36 @@ screen, in the console font: "v" and KP_RELEASE (qcommon.h), e.g. "v1.22.0-rc.1"
 static void M_DrawVersion (void)
 {
 	char	text[32];
-	int		i;
 
 	Com_sprintf (text, sizeof(text), "v%s", KP_RELEASE);
+	M_DrawText (2, M_VH () - 10, text);
+}
 
-	for (i = 0; text[i]; i++)
-		re.DrawChar (2 + i * 8, M_VH () - 10, text[i]);
+/*
+=================
+M_DrawGamedirNote
+
+Once the game directory has changed, the menus whose settings are saved in config.cfg (options, controls, video and
+player setup) say above the version that their changes are not saved.
+=================
+*/
+static void M_DrawGamedirNote (void)
+{
+	static const char	*const note[] = {
+		"Note: Changes made now will be lost the next",
+		"      time Kingpin is run. Changes should be",
+		"      made without playing a mod to keep them."
+	};
+	int		i;
+
+	if (!fs_gamedir_changed)
+		return;
+	if (m_drawfunc != Options_MenuDraw && m_drawfunc != Keys_MenuDraw && m_drawfunc != VID_MenuDraw
+		&& m_drawfunc != PlayerConfig_MenuDraw)
+		return;
+
+	for (i = 0; i < (int)(sizeof(note) / sizeof(note[0])); i++)
+		M_DrawText (2, M_VH () - 50 + i * 11, note[i]);
 }
 
 /*
@@ -5794,6 +5598,7 @@ void M_Draw (void)
 	if (menu_scale_drawn > 1.0f)
 		re.Set2DScale (menu_scale_drawn);	// a menu that draws a model (player setup) ran re.RenderFrame, which sets the 2D scale back to 1
 	M_DrawVersion ();
+	M_DrawGamedirNote ();
 	if (menu_scale_drawn > 1.0f)
 		re.Set2DScale (1);
 

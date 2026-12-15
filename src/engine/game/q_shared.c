@@ -23,6 +23,25 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 vec3_t vec3_origin = {0,0,0};
 
+// the Windows C runtime's rand and srand: its generator, results 0 to Q_RAND_MAX, seed 1
+static unsigned int	q_holdrand = 1;
+
+int Q_rand_r (unsigned int *seed)
+{
+	*seed = *seed * 214013u + 2531011u;
+	return (int)((*seed >> 16) & Q_RAND_MAX);
+}
+
+int Q_rand (void)
+{
+	return Q_rand_r (&q_holdrand);
+}
+
+void Q_srand (unsigned int seed)
+{
+	q_holdrand = seed;
+}
+
 /*
 =================
 vectoangles
@@ -59,7 +78,7 @@ void vectoangles (vec3_t value1, vec3_t angles)
 
 //============================================================================
 
-#ifdef _WIN32
+#ifdef _MSC_VER
 #pragma optimize( "", off )
 #endif
 
@@ -118,7 +137,7 @@ void RotatePointAroundVector( vec3_t dst, const vec3_t dir, const vec3_t point, 
 	}
 }
 
-#ifdef _WIN32
+#ifdef _MSC_VER
 #pragma optimize( "", on )
 #endif
 
@@ -295,7 +314,7 @@ float Q_fabs (float f)
 #endif
 }
 
-#if defined _M_IX86 && !defined C_ONLY
+#if id386
 #pragma warning (disable:4035)
 __declspec( naked ) long Q_ftol( float f )
 {
@@ -352,7 +371,7 @@ float	anglemod(float a)
 	else
 		a += 360*( 1 + (int)(-a/360) );
 #endif
-	a = (360.0/65536) * ((int)(a*(65536/360.0)) & 65535);
+	a = (360.0/65536) * (AngleToInt(a*(65536/360.0)) & 65535);
 	return a;
 }
 
@@ -396,7 +415,7 @@ BoxOnPlaneSide
 Returns 1, 2, or 1 + 2
 ==================
 */
-#if !id386 || defined __linux__ 
+#if !id386
 int BoxOnPlaneSide (vec3_t emins, vec3_t emaxs, struct cplane_s *p)
 {
 	float	dist1, dist2;
@@ -956,6 +975,12 @@ void COM_FilePath (char *in, char *out)
 {
 	char *s;
 	
+	if (!*in)
+	{
+		out[0] = 0;
+		return;
+	}
+
 	s = in + strlen(in) - 1;
 	
 	while (s != in && *s != '/')
@@ -1111,7 +1136,6 @@ va
 
 does a varargs printf into a temp buffer, so I don't need to have
 varargs versions of all text functions.
-FIXME: make this buffer size safe someday
 ============
 */
 char	*va(char *format, ...)
@@ -1120,7 +1144,7 @@ char	*va(char *format, ...)
 	static char		string[1024];
 	
 	va_start (argptr, format);
-	vsprintf (string, format,argptr);
+	vsnprintf (string, sizeof(string), format, argptr);
 	va_end (argptr);
 
 	return string;	
@@ -1178,17 +1202,16 @@ skipwhite:
 		data++;
 		while (1)
 		{
-			c = *data;
+			c = *data++;
 			if (c=='\"' || !c)
 			{
-				if (c == '\"')
-					data++;
 				com_token[len] = 0;
+				if (!c)
+					data--;		// no closing quote: stay on the terminator
 				*data_p = data;
 				return com_token;
 			}
-			data++;
-			if (len < MAX_TOKEN_CHARS - 1)
+			if (len < MAX_TOKEN_CHARS - 1)	// room for the terminator; a longer quoted token is cut
 			{
 				com_token[len] = c;
 				len++;
@@ -1459,18 +1482,14 @@ void Com_sprintf (char *dest, int size, char *fmt, ...)
 {
 	int		len;
 	va_list		argptr;
-	char	bigbuffer[0x10000];
 
 	if (size <= 0)
 		return;
-
 	va_start (argptr,fmt);
-	len = _vsnprintf (bigbuffer, sizeof(bigbuffer) - 1, fmt, argptr);
-	bigbuffer[sizeof(bigbuffer) - 1] = 0;
+	len = vsnprintf (dest, size, fmt, argptr);
 	va_end (argptr);
 	if (len < 0 || len >= size)
 		Com_Printf ("Com_sprintf: overflow of %i in %i\n", len, size);
-	strncpy (dest, bigbuffer, size-1);
 	dest[size - 1] = 0;
 }
 
@@ -1571,7 +1590,7 @@ void Info_RemoveKey (char *s, char *key)
 
 		if (!strcmp (key, pkey) )
 		{
-			strcpy (start, s);	// remove this part
+			memmove (start, s, strlen (s) + 1);	// remove this part (the strings overlap)
 			return;
 		}
 
@@ -1644,7 +1663,7 @@ void Info_SetValueForKey (char *s, char *key, char *value)
 
 	Com_sprintf (newi, sizeof(newi), "\\%s\\%s", key, value);
 
-	if (strlen(newi) + strlen(s) > maxsize)
+	if (strlen(newi) + strlen(s) >= maxsize)
 	{
 		Com_Printf ("Info string length exceeded\n");
 		return;

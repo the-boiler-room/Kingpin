@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026 The kp-engine contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -20,8 +20,12 @@ same code. A function that can fail returns NULL on success and otherwise a reas
 #ifndef SND_CODEC_H
 #define SND_CODEC_H
 
+// called when the resampler cannot go on: out of memory, or a channel count outside 1..SND_MAX_CHANNELS (the engine stops with Com_Error); when NULL, the message goes to stderr and abort()
+extern void (*snd_fatal) (const char *msg);
+
 #define SND_MIN_RATE	1000
 #define SND_MAX_RATE	192000
+#define SND_MAX_CHANNELS	2					// mono or stereo
 #define SND_MAX_FRAMES	(64 * 1024 * 1024)	// 64 M sample frames (25 minutes at 44.1 kHz): larger is refused, not truncated
 #define SND_RETAIL_MAX_RATE	44100			// a mono 8 / 16 bit PCM WAV up to this rate takes the 1999 path (every stock sound does: 8 to 44.1 kHz)
 
@@ -87,7 +91,7 @@ void	SND_RsFlush (snd_resampler_t *r);								// appends the zeros that let the 
 int		SND_RsPull (snd_resampler_t *r, float *out, int maxframes);		// produces what the input so far allows
 int		SND_RsAvail (snd_resampler_t *r);								// how many outputs SND_RsPull could make now
 
-// a whole sound: *out malloc'ed, returns its frames (floor(frames * outrate / inrate), at least 1 for a non-empty input)
+// a whole sound: *out malloc'ed, returns its frames (floor(frames * outrate / inrate), at least 1 for a non-empty input); 0 and NULL when that is more than SND_MAX_FRAMES
 int		SND_Resample (const float *in, int frames, int channels, int inrate, int outrate, float **out);
 
 #endif

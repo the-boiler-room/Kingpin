@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026 The kp-refgl contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -16,9 +16,8 @@ See the GNU General Public License for more details.
 /*
 gl_cgltf.c: the glTF 2.0 parser of the glTF replacement models (gl_rmgltf.c).
 
-Parser: cgltf v1.15 (Johannes Kuhlmann et al.), vendored unmodified as cgltf.h.
+Parser: cgltf v1.15 (Johannes Kuhlmann et al.), vendored as cgltf.h with the upstream fixes CREDITS.md lists.
   version : 1.15 (CGLTF_VERSION 1.15, single header)
-  SHA-256 : efb169dee911696b5d35fc8e3f7ea0c56d679debc529eba9ca6aa6443ba9d5e9
   licence : MIT, see the end of cgltf.h
 Only this file defines CGLTF_IMPLEMENTATION; gl_rmgltf.c includes cgltf.h for the declarations. The renderer parses from
 memory (the buffer ri.FS_LoadFile returns, so files inside .pak work): cgltf_parse, then cgltf_load_buffers for the GLB's own
@@ -34,6 +33,15 @@ always fails (gl_rmgltf.c, Gltf_NoRead).
 #define CGLTF_IMPLEMENTATION
 
 // cgltf is third-party code: silence its warnings here only
+#if defined _MSC_VER
 #pragma warning (push, 0)
+#elif defined __GNUC__
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#endif
 #include "cgltf.h"
+#if defined _MSC_VER
 #pragma warning (pop)
+#elif defined __GNUC__
+#pragma GCC diagnostic pop
+#endif

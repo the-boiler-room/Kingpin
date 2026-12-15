@@ -25,6 +25,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "../qcommon/kpx_version.h"
 
 edict_t	*sv_player;
+char	sv_demopath[MAX_OSPATH];
 
 /*
 ============================================================
@@ -44,28 +45,36 @@ void SV_BeginDemoserver (void)
 {
 	char		name[MAX_OSPATH];
 	extern void	SV_DemoResetIndex (void);
+	int			length = 0;
 
 	if (sv.demofile)
 		return;		// multi-map demo: keep streaming from the open demo file
 
-	if (!Q_strncasecmp (sv.name, "kpx_demos/", 10) || !Q_strncasecmp (sv.name, "demos/", 6))
+	if (sv_demopath[0])
+	{
+		Com_sprintf (name, sizeof(name), "%s", sv_demopath);
+		sv.demofile = FS_fopen (name, "rb");
+		length = sv.demofile ? FS_filelength (sv.demofile) : 0;
+	}
+	else if (!Q_strncasecmp (sv.name, "kpx_demos/", 10) || !Q_strncasecmp (sv.name, "demos/", 6))
 	{
 		Com_sprintf (name, sizeof(name), "%s", sv.name);
-		FS_FOpenFile (name, &sv.demofile, 1);
+		length = FS_FOpenFile (name, &sv.demofile, 1);
 	}
 	else
 	{
 		Com_sprintf (name, sizeof(name), "kpx_demos/%s", sv.name);
-		FS_FOpenFile (name, &sv.demofile, 0);
+		length = FS_FOpenFile (name, &sv.demofile, 0);
 		if (!sv.demofile)
 		{
 			Com_sprintf (name, sizeof(name), "demos/%s", sv.name);
-			FS_FOpenFile (name, &sv.demofile, 1);
+			length = FS_FOpenFile (name, &sv.demofile, 1);
 		}
 	}
 	if (!sv.demofile)
 		Com_Error (ERR_DROP, "Couldn't open %s\n", name);
 	SV_DemoResetIndex ();
+	SV_DemoBegin (length);
 }
 
 /*
@@ -208,8 +217,11 @@ void SV_Configstrings_f (void)
 		return;
 	}
 
-	// Kingpin: single player hands the client the configstring table by pointer (only in Protocol 32 fixed layout)
-	if (!deathmatch->value && !dedicated->value && sv_client->protocol != PROTOCOL_KPX)
+	// Kingpin: single player hands the client in this process the configstring table by pointer (only in Protocol 32
+	// fixed layout). The message carries 32 bits, so where a pointer is wider the configstrings are sent one by one.
+#if UINTPTR_MAX == 0xffffffffu
+	if (!deathmatch->value && !dedicated->value && sv_client->protocol != PROTOCOL_KPX
+		&& NET_IsLocalAddress (sv_client->netchan.remote_address))
 	{
 		MSG_WriteByte (&sv_client->netchan.message, svc_configstring_pointer);
 		MSG_WriteLong (&sv_client->netchan.message, (int)sv.configstrings);
@@ -217,8 +229,14 @@ void SV_Configstrings_f (void)
 		MSG_WriteString (&sv_client->netchan.message, va("cmd baselines %i 0\n",svs.spawncount) );
 		return;
 	}
-	
+#endif
+
 	start = atoi(Cmd_Argv(2));
+	if (start < 0 || start > max_cs)
+	{
+		Com_Printf ("SV_Configstrings_f: bad start %i from %s\n", start, sv_client->name);
+		return;
+	}
 
 	// write a packet full of data
 
@@ -292,6 +310,11 @@ void SV_Baselines_f (void)
 	}
 	
 	start = atoi(Cmd_Argv(2));
+	if (start < 0 || start > max_edicts)
+	{
+		Com_Printf ("SV_Baselines_f: bad start %i from %s\n", start, sv_client->name);
+		return;
+	}
 
 	memset (&nullstate, 0, sizeof(nullstate));
 
@@ -340,6 +363,8 @@ void SV_Begin_f (void)
 	// handle the case of a level changing while a client was connecting
 	if ( atoi(Cmd_Argv(1)) != svs.spawncount )
 	{
+		if (sv.demofile)
+			return;
 		Com_Printf ("SV_Begin_f from different level\n");
 		SV_New_f ();
 		return;
@@ -375,7 +400,6 @@ void SV_Begin_f (void)
 			return;
 		}
 	}
-
 	sv_client->state = cs_spawned;
 
 	// call the game begin function
@@ -421,6 +445,8 @@ void SV_NextDownloadChunk_f (void)
 		if (!s || !*s)
 			return;
 		chunk = atoi (s);
+		if (chunk < 0 || chunk > sv_client->downloadsize / 1024)
+			return;		// not a position in the file
 		unreliable = 0;
 		msgm = &sv_client->netchan.message2;
 	}
@@ -464,6 +490,18 @@ void SV_NextDownloadChunk_f (void)
 
 /*
 ==================
+SV_NameInDir
+
+True when the file name starts with the directory name (the whole of dir, "maps/" for instance).
+==================
+*/
+static qboolean SV_NameInDir (const char *name, const char *dir)
+{
+	return strncmp (name, dir, strlen (dir)) == 0;
+}
+
+/*
+==================
 SV_BeginDownload5_f
 
 Kingpin "download" variant with a third (resume offset in KB) argument; the
@@ -473,12 +511,6 @@ second argument is stored in the Kingpin client_t member.
 void SV_BeginDownload5_f (void)
 {
 	char	*name;
-	extern	cvar_t *allow_download;
-	extern	cvar_t *allow_download_players;
-	extern	cvar_t *allow_download_models;
-	extern	cvar_t *allow_download_sounds;
-	extern	cvar_t *allow_download_maps;
-	extern	int		file_from_pak;
 	int		offset = 0;
 	int		kpval;
 
@@ -486,17 +518,17 @@ void SV_BeginDownload5_f (void)
 	kpval = atoi(Cmd_Argv(2));
 
 	if (Cmd_Argc() > 3)
-		offset = atoi(Cmd_Argv(3)) << 10;
+		offset = atoi(Cmd_Argv(3));		// in KB
 
-	if (strstr (name, "..") || !allow_download->value
+	if (!FS_DownloadAllowed (name) || !allow_download->value
 		|| *name == '.'
 		|| *name == '/'
 		|| name[strlen(name)-1] == '/'
-		|| (strncmp(name, "players/", 6) == 0 && !allow_download_players->value)
-		|| (strncmp(name, "models/", 6) == 0 && !allow_download_models->value)
-		|| (strncmp(name, "sound/", 6) == 0 && !allow_download_sounds->value)
-		|| (strncmp(name, "music/", 6) == 0 && !allow_download_sounds->value)
-		|| (strncmp(name, "maps/", 6) == 0 && !allow_download_maps->value)
+		|| (SV_NameInDir (name, "players/") && !allow_download_players->value)
+		|| (SV_NameInDir (name, "models/") && !allow_download_models->value)
+		|| (SV_NameInDir (name, "sound/") && !allow_download_sounds->value)
+		|| (SV_NameInDir (name, "music/") && !allow_download_sounds->value)
+		|| (SV_NameInDir (name, "maps/") && !allow_download_maps->value)
 		|| !strstr (name, "/") )
 	{
 		MSG_WriteByte (&sv_client->netchan.message, 24 /* Kingpin svc_download */);
@@ -509,12 +541,12 @@ void SV_BeginDownload5_f (void)
 		FS_FreeFile (sv_client->download);
 
 	sv_client->downloadsize = FS_LoadFile (name, (void **)&sv_client->download);
-	sv_client->downloadcount = offset;
 	sv_client->downloadid = kpval;
 
 	if (!sv_client->download
 		|| !sv_client->downloadsize
-		|| (strncmp(name, "maps/", 5) == 0 && file_from_pak))
+		|| offset < 0 || offset > sv_client->downloadsize / 1024
+		|| (SV_NameInDir (name, "maps/") && file_from_pak))
 	{
 		Com_DPrintf ("Couldn't download %s to %s\n", name, sv_client->name);
 		if (sv_client->download) {
@@ -528,6 +560,7 @@ void SV_BeginDownload5_f (void)
 		return;
 	}
 
+	sv_client->downloadcount = offset << 10;
 	SV_NextDownloadChunk_f ();
 	Com_DPrintf ("Downloading %s to %s\n", name, sv_client->name);
 }
@@ -579,12 +612,6 @@ SV_BeginDownload_f
 void SV_BeginDownload_f(void)
 {
 	char	*name;
-	extern	cvar_t *allow_download;
-	extern	cvar_t *allow_download_players;
-	extern	cvar_t *allow_download_models;
-	extern	cvar_t *allow_download_sounds;
-	extern	cvar_t *allow_download_maps;
-	extern	int		file_from_pak; // ZOID did file come from pak?
 	int offset = 0;
 
 	name = Cmd_Argv(1);
@@ -593,22 +620,22 @@ void SV_BeginDownload_f(void)
 		offset = atoi(Cmd_Argv(2)); // downloaded offset
 
 	// hacked by zoid to allow more conrol over download
-	// first off, no .. or global allow check
-	if (strstr (name, "..") || !allow_download->value
+	// first off, a name and type of file the game downloads (FS_DownloadAllowed), or global allow check
+	if (!FS_DownloadAllowed (name) || !allow_download->value
 		// leading dot is no good
 		|| *name == '.' 
 		// leading slash bad as well, must be in subdir
 		|| *name == '/'
 		|| name[strlen(name)-1] == '/'
 		// next up, skin check
-		|| (strncmp(name, "players/", 6) == 0 && !allow_download_players->value)
+		|| (SV_NameInDir (name, "players/") && !allow_download_players->value)
 		// now models
-		|| (strncmp(name, "models/", 6) == 0 && !allow_download_models->value)
+		|| (SV_NameInDir (name, "models/") && !allow_download_models->value)
 		// now sounds & level music (.wav / .ogg / .mp3)
-		|| (strncmp(name, "sound/", 6) == 0 && !allow_download_sounds->value)
-		|| (strncmp(name, "music/", 6) == 0 && !allow_download_sounds->value)
+		|| (SV_NameInDir (name, "sound/") && !allow_download_sounds->value)
+		|| (SV_NameInDir (name, "music/") && !allow_download_sounds->value)
 		// now maps (note special case for maps, must not be in pak)
-		|| (strncmp(name, "maps/", 6) == 0 && !allow_download_maps->value)
+		|| (SV_NameInDir (name, "maps/") && !allow_download_maps->value)
 		// MUST be in a subdirectory	
 		|| !strstr (name, "/") )	
 	{	// don't allow anything with .. path
@@ -628,7 +655,9 @@ void SV_BeginDownload_f(void)
 	if (!sv_client->download
 		// special check for maps, if it came from a pak file, don't allow
 		// download  ZOID
-		|| (strncmp(name, "maps/", 5) == 0 && file_from_pak))
+		|| (SV_NameInDir (name, "maps/") && file_from_pak)
+		// the resume offset must be inside the file
+		|| offset < 0 || offset > sv_client->downloadsize)
 	{
 		Com_DPrintf ("Couldn't download %s to %s\n", name, sv_client->name);
 		if (sv_client->download) {
@@ -739,7 +768,6 @@ static void SV_PatchCmd_f (void)
 {
 	SV_Vote_HandlePatchCmd (sv_client);
 }
-
 ucmd_t ucmds[] =
 {
 	// auto issued
@@ -769,7 +797,6 @@ ucmd_t ucmds[] =
 	{"\x7fp", SV_PatchCmd_f},
 	{"\x7f" "c", SV_Null_f},
 	{"\x7fn", SV_Null_f},
-
 	{NULL, NULL}
 };
 
@@ -782,7 +809,7 @@ void SV_ExecuteUserCommand (char *s)
 {
 	ucmd_t	*u;
 	
-	Cmd_TokenizeString (s, true);
+	Cmd_TokenizeString (s, false);
 	sv_player = sv_client->edict;
 
 //	SV_BeginRedirect (RD_CLIENT);
@@ -794,6 +821,8 @@ void SV_ExecuteUserCommand (char *s)
 			break;
 		}
 
+	// Client handles +activate / -activate locally via IN_ActivateDown/Up (cl_input.c).
+	// Drop -activate before ge->ClientCommand except for the "crash" mod which uses it server-side.
 	if (!strcmp (Cmd_Argv(0), "-activate")
 		&& Q_stricmp (Cvar_VariableString ("game"), "crash") != 0
 		&& Q_stricmp (Cvar_VariableString ("gamedir"), "crash") != 0)
@@ -913,6 +942,14 @@ void SV_ExecuteClientMessage (client_t *cl)
 			MSG_ReadDeltaUsercmd (&net_message, &nullcmd, &oldest);
 			MSG_ReadDeltaUsercmd (&net_message, &oldest, &oldcmd);
 			MSG_ReadDeltaUsercmd (&net_message, &oldcmd, &newcmd);
+
+			// a move that ends before its last field has no checksummed bytes to read
+			if (net_message.readcount > net_message.cursize)
+			{
+				Com_Printf ("SV_ReadClientMessage: badread\n");
+				SV_DropClient (cl);
+				return;
+			}
 
 			if ( cl->state != cs_spawned )
 			{

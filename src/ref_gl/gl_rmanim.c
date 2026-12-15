@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026 The kp-refgl contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -374,7 +374,6 @@ static int Anim_ParseLayer (anim_parse_t *P, char **tok, int ntok, const char *l
 	ranim_layer_t	*L;
 	int				i, k;
 	char			bad[64];
-	int				got_while = 0;
 
 	if (ntok < 4)
 		return Anim_Fail (P, label, lineno, "layer: expected 'layer NAME rigid ... hold|shot ...'");
@@ -510,13 +509,11 @@ static int Anim_ParseLayer (anim_parse_t *P, char **tok, int ntok, const char *l
 		{
 			if (k + 1 >= ntok || !Anim_StateList (P, tok[k + 1], L->statemask, bad, sizeof(bad)))
 				return Anim_Fail (P, label, lineno, "layer '%s': while needs known states%s%s", tok[1], k + 1 < ntok ? ", not " : "", k + 1 < ntok ? bad : "");
-			got_while = 1;
 			k += 2;
 		}
 		else
 			return Anim_Fail (P, label, lineno, "layer '%s': unexpected '%s'", tok[1], tok[k]);
 	}
-	(void)got_while;
 	if (L->control == RANIM_SHOT && L->in + L->out <= 0)
 		return Anim_Fail (P, label, lineno, "layer '%s': in + out must be above 0", tok[1]);
 	P->nl++;
@@ -718,7 +715,7 @@ static int Anim_ParseText (anim_parse_t *P, const char *text, const char *label,
 				return Anim_Fail (P, label, lineno, "state '%s' is declared twice", tok[1]);
 			if (!Anim_Int (tok[2], &first) || !Anim_Int (tok[3], &count))
 				return Anim_Fail (P, label, lineno, "state '%s': FIRST and COUNT must be numbers", tok[1]);
-			if (first < 0 || count < 1 || first + count > P->num_frames)
+			if (first < 0 || count < 1 || first > P->num_frames || count > P->num_frames - first)
 				return Anim_Fail (P, label, lineno, "state '%s': frames %ld + %ld do not fit the model's %i frames", tok[1], first, count, P->num_frames);
 			for (i = 0; i < P->ns; i++)
 				if (first < P->states[i].first + P->states[i].count && P->states[i].first < first + count)
@@ -1149,6 +1146,8 @@ static void Anim_Collect (const ranim_req_t *rq, int nf, anim_frame_t *e, int *n
 			continue;
 		if (!(pos >= 0))
 			pos = 0;
+		else if (pos > nf)
+			pos = (float)nf;
 		f0 = (int)floor ((double)pos);
 		fr = pos - f0;
 		if (fr < 1e-6f)
@@ -1163,7 +1162,7 @@ static void Anim_Collect (const ranim_req_t *rq, int nf, anim_frame_t *e, int *n
 
 static int	rm_anim_framedrops;
 
-// frames dropped because a request touched more of them than the model's streams carry (the snap of 13.6.2), since start-up
+// frames dropped because a request touched more of them than the model's streams carry (the snap), since start-up
 int RM_AnimFrameDrops (void)
 {
 	return rm_anim_framedrops;
@@ -1229,7 +1228,7 @@ int RM_AnimFrames (const rmodel_t *rm, const ranim_req_t *rq, int maxf, int *fra
 	return 3;
 }
 
-// every distinct frame the samples of a request touch (the cull box is the union of their boxes, 13.5); returns the count
+// every distinct frame the samples of a request touch (the cull box is the union of their boxes); returns the count
 int RM_AnimTouched (const rmodel_t *rm, const ranim_req_t *rq, int *frames, int max)
 {
 	anim_frame_t	e[2 * RANIM_MAX_SAMPLES + 2];

@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026 The kp-engine contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -17,7 +17,7 @@ See the GNU General Public License for more details.
  *
  * A weapon model X may have a text file X.eject beside its X.frames: where the ejection port is, the normal distributions of the launch speed,
  * direction and spin, the physics constants and the impact sounds. This file is the parser of X.eject, the generator (a private xorshift32, never
- * the C library's rand (), which drives the particles and the 1999 sound picks), the mapping from the weapon's own projection to the world, the
+ * Q_rand (), which drives the particles and the 1999 sound picks), the mapping from the weapon's own projection to the world, the
  * fixed-step integrator (the world trace is a callback), the surface class and the impact gain. It has NO engine dependency (as snd_set.c and
  * cl_animcore.c): the engine (cl_casings.c) and the validator (kpvalidate, in kp-tools) link it,
  * so a rule exists once.
@@ -131,7 +131,7 @@ const char	*CAS_KeyName (unsigned cask);
 void		CAS_Defaults (cas_def_t *def);
 
 //=============================================================================
-// the generator: a private xorshift32 (never rand ())
+// the generator: a private xorshift32 (never Q_rand ())
 
 typedef struct { unsigned s; } cas_rng_t;
 

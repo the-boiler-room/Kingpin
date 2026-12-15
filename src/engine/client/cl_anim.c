@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026 The kp-engine contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -95,7 +95,7 @@ static void CL_AnimPrint (const char *fmt, ...)
 				fclose (cl_anim_file);
 			strncpy (cl_anim_filename, cl_animlog->string, sizeof(cl_anim_filename) - 1);
 			cl_anim_filename[sizeof(cl_anim_filename) - 1] = 0;
-			cl_anim_file = fopen (cl_anim_filename, "a");
+			cl_anim_file = FS_fopen (cl_anim_filename, "a");
 		}
 		if (cl_anim_file)
 		{
@@ -246,7 +246,7 @@ static struct sfx_s			*cl_ev_sfx[RANIM_MAX_EVENTS];
 static int					cl_ev_nsound;		// sound events of cl_ev_def (the rest are eject events)
 static cla_evq_t			cl_evq;
 
-void CL_AnimEventsDrop (void);
+static void CL_AnimEventsDrop (void);
 
 static void CL_AnimEventSounds (const ranim_def_t *def)
 {
@@ -269,7 +269,6 @@ static void CL_AnimEventSounds (const ranim_def_t *def)
 // leaves the port now rather than mid-flight); returns how many sound events the observation fires
 static int CL_AnimFireEjects (const cla_t *a, const ranim_def_t *def)
 {
-	extern void CL_CasingEvent (const char *eject_name, int t_ms);	/* cl_casings.c */
 	int			k, nsound = 0;
 
 	for (k = 0; k < a->nfire; k++)
@@ -350,7 +349,7 @@ static void CL_AnimFireEvents (const cla_t *a, const ranim_def_t *def)
 	}
 	CL_AnimEventSounds (def);
 	if (CL_AnimFireEjects (a, def))
-		S_EventDrift ();		// the start clock of the server's sounds moves as it did with 21.5's events (sound events only, as on the casings branch)
+		S_EventDrift ();		// the start clock of the server's sounds moves as it does with the sound events (sound events only, as on the casings branch)
 	if (!cl_ev_nsound)
 	{
 		CL_AnimEventsDrop ();	// eject events only: no sound queue
@@ -366,7 +365,7 @@ static void CL_AnimFireEvents (const cla_t *a, const ranim_def_t *def)
 }
 
 // the view weapon has no declaration with events any more: what is queued and unconfirmed will not happen
-void CL_AnimEventsDrop (void)
+static void CL_AnimEventsDrop (void)
 {
 	int		k;
 
@@ -530,7 +529,7 @@ void CL_AnimObserveFrame (void)
 
 	if (cl_animdebug->value >= 2)
 		CL_AnimPrint ("anim vw sf=%i t=%i gi=%i model=%s frame=%i rf8=%i prev=%i", cl.frame.serverframe, cl.frame.servertime, ps->gunindex,
-			mi ? cl.configstrings[CL_CS_MODELS() + mi] : "-", ps->gunframe, (ps->rdflags & 8) != 0, CL_ANIM_VW.init ? CL_ANIM_VW.frame : -1);
+			mi ? cl.configstrings[CL_CS_MODELS() + mi] : "-", ps->gunframe, (ps->rdflags & RDF_NOLERP) != 0, CL_ANIM_VW.init ? CL_ANIM_VW.frame : -1);
 
 	if (!def)
 	{
@@ -543,7 +542,7 @@ void CL_AnimObserveFrame (void)
 		o.serverframe = cl.frame.serverframe;
 		o.servertime = cl.frame.servertime;
 		o.frame = ps->gunframe;
-		o.snap = (ps->rdflags & 8) != 0;
+		o.snap = (ps->rdflags & RDF_NOLERP) != 0;
 		o.identity = mi * 256 + ps->gunindex;
 		o.force_reset = ps->gunframe == 0;
 		drops0 = cla_stats.drops;
@@ -596,7 +595,7 @@ void CL_AnimObserveFrame (void)
 		o.serverframe = cl.frame.serverframe;
 		o.servertime = cl.frame.servertime;
 		o.frame = s1->frame;
-		o.snap = (s1->renderfx2 & 8) != 0;							// "same frame": the entity draws without a lerp (renderfx2 bit 8)
+		o.snap = (s1->renderfx2 & RF2_8) != 0;						// "same frame": the entity draws without a lerp
 		o.identity = s1->modelindex + 256 * s1->model_parts[0].modelindex + (s1->modelindex == 255 ? 65536 * ((s1->skinnum & 0xff) + 1) : 0);
 		o.force_reset = s1->event == EV_PLAYER_TELEPORT || s1->event == EV_OTHER_TELEPORT;
 		drops0 = cla_stats.drops;

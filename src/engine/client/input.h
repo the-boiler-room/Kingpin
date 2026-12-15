@@ -23,9 +23,6 @@ void IN_Init (void);
 
 void IN_Shutdown (void);
 
-void IN_Commands (void);
-// oportunity for devices to stick commands on the script buffer
-
 void IN_Frame (void);
 
 void IN_Move (usercmd_t *cmd);
@@ -37,3 +34,29 @@ qboolean IN_IsMouseCaptured (void);
 qboolean IN_IsUICursorActive (void);
 qboolean IN_ShouldDrawCustomUICursor (void);
 void IN_ClearStates (void);
+
+/*
+====================================================================
+
+  SYSTEM SPECIFIC FUNCTIONS
+
+====================================================================
+*/
+
+void IN_GrabMouse (qboolean grab);
+// takes the mouse for the game, or lets it go
+
+qboolean IN_ReadMouse (int *mx, int *my);
+// the mouse movement since the last call, in counts; false when it could not be read
+
+void IN_Stats_f (void);
+
+void IN_StartupJoystick (void);
+
+void IN_Commands (void);
+// oportunity for devices to stick commands on the script buffer
+
+void IN_JoyMove (usercmd_t *cmd);
+
+extern	qboolean	mlooking, mouseactive, mouseinitialized;
+extern	cvar_t		*in_joystick, *m_interpolate;

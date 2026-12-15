@@ -1588,6 +1588,13 @@ static cgltf_size cgltf_calc_index_bound(cgltf_buffer_view* buffer_view, cgltf_s
 	return bound;
 }
 
+static cgltf_size cgltf_calc_required_size(cgltf_size offset, cgltf_size stride, cgltf_size count)
+{
+	if (stride && (SIZE_MAX - offset) / stride < count)
+		return SIZE_MAX;
+	return offset + stride * count;
+}
+
 #if CGLTF_VALIDATE_ENABLE_ASSERTS
 #define CGLTF_ASSERT_IF(cond, result) assert(!(cond)); if (cond) return result;
 #else
@@ -1600,14 +1607,16 @@ cgltf_result cgltf_validate(cgltf_data* data)
 	{
 		cgltf_accessor* accessor = &data->accessors[i];
 
-		CGLTF_ASSERT_IF(data->accessors[i].component_type == cgltf_component_type_invalid, cgltf_result_invalid_gltf);
-		CGLTF_ASSERT_IF(data->accessors[i].type == cgltf_type_invalid, cgltf_result_invalid_gltf);
+		CGLTF_ASSERT_IF(accessor->component_type == cgltf_component_type_invalid, cgltf_result_invalid_gltf);
+		CGLTF_ASSERT_IF(accessor->type == cgltf_type_invalid, cgltf_result_invalid_gltf);
+		CGLTF_ASSERT_IF(accessor->count == 0, cgltf_result_invalid_gltf);
 
 		cgltf_size element_size = cgltf_calc_size(accessor->type, accessor->component_type);
 
 		if (accessor->buffer_view)
 		{
-			cgltf_size req_size = accessor->offset + accessor->stride * (accessor->count - 1) + element_size;
+			cgltf_size req_size = cgltf_calc_required_size(accessor->offset, accessor->stride, accessor->count - 1);
+			req_size = (req_size < SIZE_MAX - element_size) ? req_size + element_size : SIZE_MAX;
 
 			CGLTF_ASSERT_IF(accessor->buffer_view->size < req_size, cgltf_result_data_too_short);
 		}
@@ -1616,9 +1625,11 @@ cgltf_result cgltf_validate(cgltf_data* data)
 		{
 			cgltf_accessor_sparse* sparse = &accessor->sparse;
 
+			CGLTF_ASSERT_IF(sparse->count == 0, cgltf_result_invalid_gltf);
+
 			cgltf_size indices_component_size = cgltf_component_size(sparse->indices_component_type);
-			cgltf_size indices_req_size = sparse->indices_byte_offset + indices_component_size * sparse->count;
-			cgltf_size values_req_size = sparse->values_byte_offset + element_size * sparse->count;
+			cgltf_size indices_req_size = cgltf_calc_required_size(sparse->indices_byte_offset, indices_component_size, sparse->count);
+			cgltf_size values_req_size = cgltf_calc_required_size(sparse->values_byte_offset, element_size, sparse->count);
 
 			CGLTF_ASSERT_IF(sparse->indices_buffer_view->size < indices_req_size ||
 							sparse->values_buffer_view->size < values_req_size, cgltf_result_data_too_short);
@@ -1629,6 +1640,10 @@ cgltf_result cgltf_validate(cgltf_data* data)
 
 			if (sparse->indices_buffer_view->buffer->data)
 			{
+				cgltf_size indices_view_req_size = cgltf_calc_required_size(sparse->indices_buffer_view->offset, 1, sparse->indices_buffer_view->size);
+
+				CGLTF_ASSERT_IF(sparse->indices_buffer_view->buffer->size < indices_view_req_size, cgltf_result_data_too_short);
+
 				cgltf_size index_bound = cgltf_calc_index_bound(sparse->indices_buffer_view, sparse->indices_byte_offset, sparse->indices_component_type, sparse->count);
 
 				CGLTF_ASSERT_IF(index_bound >= accessor->count, cgltf_result_data_too_short);
@@ -1638,7 +1653,7 @@ cgltf_result cgltf_validate(cgltf_data* data)
 
 	for (cgltf_size i = 0; i < data->buffer_views_count; ++i)
 	{
-		cgltf_size req_size = data->buffer_views[i].offset + data->buffer_views[i].size;
+		cgltf_size req_size = cgltf_calc_required_size(data->buffer_views[i].offset, 1, data->buffer_views[i].size);
 
 		CGLTF_ASSERT_IF(data->buffer_views[i].buffer && data->buffer_views[i].buffer->size < req_size, cgltf_result_data_too_short);
 
@@ -1793,7 +1808,10 @@ cgltf_result cgltf_validate(cgltf_data* data)
 
 			cgltf_size values = channel->sampler->interpolation == cgltf_interpolation_type_cubic_spline ? 3 : 1;
 
-			CGLTF_ASSERT_IF(channel->sampler->input->count * components * values != channel->sampler->output->count, cgltf_result_invalid_gltf);
+			cgltf_size output_per_input = components * values;
+
+			CGLTF_ASSERT_IF(output_per_input == 0 || channel->sampler->output->count % output_per_input != 0 ||
+							channel->sampler->input->count != channel->sampler->output->count / output_per_input, cgltf_result_invalid_gltf);
 		}
 	}
 
@@ -2387,7 +2405,8 @@ static const uint8_t* cgltf_find_sparse_index(const cgltf_accessor* accessor, cg
 		return NULL;
 
 	cgltf_size index = cgltf_component_read_index(index_data + offset * index_stride, sparse->indices_component_type);
-	return index == needle ? value_data + offset * accessor->stride : NULL;
+	cgltf_size sparse_value_size = cgltf_calc_size(accessor->type, accessor->component_type);
+	return index == needle ? value_data + offset * sparse_value_size : NULL;
 }
 
 cgltf_bool cgltf_accessor_read_float(const cgltf_accessor* accessor, cgltf_size index, cgltf_float* out, cgltf_size element_size)
@@ -2473,9 +2492,21 @@ cgltf_size cgltf_accessor_unpack_floats(const cgltf_accessor* accessor, cgltf_fl
 		reader_head += sparse->values_byte_offset;
 
 		cgltf_size index_stride = cgltf_component_size(sparse->indices_component_type);
-		for (cgltf_size reader_index = 0; reader_index < sparse->count; reader_index++, index_data += index_stride, reader_head += accessor->stride)
+		cgltf_size sparse_value_size = cgltf_calc_size(accessor->type, accessor->component_type);
+		for (cgltf_size reader_index = 0; reader_index < sparse->count; reader_index++, index_data += index_stride, reader_head += sparse_value_size)
 		{
 			size_t writer_index = cgltf_component_read_index(index_data, sparse->indices_component_type);
+
+			if (writer_index >= accessor->count)
+			{
+				return 0;
+			}
+
+			if (writer_index >= element_count)
+			{
+				continue;
+			}
+
 			float* writer_head = out + writer_index * floats_per_element;
 
 			if (!cgltf_element_read_float(reader_head, accessor->type, accessor->component_type, accessor->normalized, writer_head, floats_per_element))

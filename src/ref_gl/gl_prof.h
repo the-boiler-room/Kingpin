@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026 The kp-refgl contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -145,7 +145,7 @@ extern int prof_count[PROFC_NUM];
 /*
  * Model feature coverage (r_profile report): one count per draw call of R_DrawAliasModel that got past the cull, per
  * feature. A reflective model is drawn twice (pass 1 then pass 0), so it counts twice. Counters only: the hooks make
- * no GL calls, no rand() calls and change no state.
+ * no GL calls, no Q_rand() calls and change no state.
  */
 typedef enum
 {
@@ -180,6 +180,9 @@ void		Prof_Shutdown (void);
 // gl_mdigest.c (r_modeldigest)
 void		Mdl_DigestInit (void);			// registers r_modeldigest
 void		Mdl_DigestShutdown (void);
+// gl_rmtest.c (r_modeltest, r_pbrtest)
+void		Mdl_TestInit (void);
+void		Mdl_TestShutdown (void);
 
 double		Prof_NowMs (void);					// performance counter, milliseconds
 int			Lag_Active (void);					// r_frametrace is recording

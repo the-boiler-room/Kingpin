@@ -1,6 +1,6 @@
 /*
 Copyright (C) 1997-2001 Id Software, Inc.
-Copyright (C) 2026 The kp-refgl contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -36,32 +36,14 @@ static qboolean	draw_chars_high;
 extern cvar_t	*r_hires;
 static cvar_t	*r_hires_font;
 
-// picture scrap (gl_image.c)
-extern	qboolean	scrap_dirty;
-void Scrap_Upload (void);
-
 // blended drawing state, defined below
-void Draw_BeginFade (float opacity);
-void Draw_EndFade (void);
+static void Draw_BeginFade (float opacity);
+static void Draw_EndFade (void);
 
 
 /*
 ** Small drawing helpers
 */
-
-// true on drivers (MCD, Rendition) that get the alpha test wrong
-static qboolean Draw_BrokenAlphaTest (void)
-{
-	return ( gl_config.renderer == GL_RENDERER_MCD ) || ( gl_config.renderer & GL_RENDERER_RENDITION );
-}
-
-// whether drawing this picture needs the alpha test switched off first
-static qboolean Draw_NoAlphaTest (image_t *image)
-{
-	if (image->has_alpha)
-		return false;
-	return Draw_BrokenAlphaTest ();
-}
 
 // binds a font texture; sharp fonts are switched to nearest sampling
 static void Draw_LoadFont (image_t *font, qboolean sharp)
@@ -72,6 +54,13 @@ static void Draw_LoadFont (image_t *font, qboolean sharp)
 		qglTexParameterf (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 		qglTexParameterf (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 	}
+}
+
+// 2D drawing is blended, never alpha-tested: edges of scaled pictures and text stay smooth
+static void Draw_BeginBlend (void)
+{
+	qglEnable (GL_BLEND);
+	qglBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 }
 
 // draws glyph (0..255) of a 16x16-cell font as an 8x8 square at (left, top)
@@ -124,24 +113,6 @@ static void Draw_SolidQuad (int left, int top, int width, int height)
 	qglEnd ();
 }
 
-// draws an opaque-blended picture, working around drivers with a broken alpha test
-static void Draw_PlainPic (image_t *image, int left, int top, int width, int height)
-{
-	qboolean	skipAlphaTest;
-
-	if (scrap_dirty)
-		Scrap_Upload ();
-
-	skipAlphaTest = Draw_NoAlphaTest (image);
-	if (skipAlphaTest)
-		qglDisable (GL_ALPHA_TEST);
-
-	Draw_PicQuad (image, left, top, width, height);
-
-	if (skipAlphaTest)
-		qglEnable (GL_ALPHA_TEST);
-}
-
 // draws a picture blended at the given opacity
 static void Draw_FadedPic (image_t *image, int left, int top, int width, int height, float opacity)
 {
@@ -151,6 +122,24 @@ static void Draw_FadedPic (image_t *image, int left, int top, int width, int hei
 	Draw_BeginFade (opacity);
 	Draw_PicQuad (image, left, top, width, height);
 	Draw_EndFade ();
+}
+
+// draws a picture without a fade: blended, or with r_picblend 0 its see-through edges cut by the alpha test, as the
+// original game did
+static void Draw_PlainPic (image_t *image, int left, int top, int width, int height)
+{
+	if (r_picblend->value)
+	{
+		Draw_FadedPic (image, left, top, width, height, 1.0f);
+		return;
+	}
+
+	if (scrap_dirty)
+		Scrap_Upload ();
+
+	qglEnable (GL_ALPHA_TEST);
+	Draw_PicQuad (image, left, top, width, height);
+	qglDisable (GL_ALPHA_TEST);
 }
 
 
@@ -250,7 +239,7 @@ static void Draw_Char_Internal (int x, int y, int ch, const float *tint)
 	int			base, row, col;
 	float		u0, u1, v0, v1;
 	float		x0, y0, x1, y1;
-	qboolean	use_high, modulate, blend;
+	qboolean	use_high, modulate;
 
 	ch &= 255;
 	base = ch & 127;
@@ -274,7 +263,9 @@ static void Draw_Char_Internal (int x, int y, int ch, const float *tint)
 
 	if (!use_high && !draw_chars_smooth && !tint)
 	{
+		Draw_BeginBlend ();
 		Draw_FontCell (draw_chars, x, y, ch);
+		qglDisable (GL_BLEND);
 		return;
 	}
 
@@ -296,8 +287,6 @@ static void Draw_Char_Internal (int x, int y, int ch, const float *tint)
 		x1 = x0 + 7.2f;
 		y0 = (float)y;
 		y1 = y0 + 8.8f;
-
-		blend = true;
 	}
 	else
 	{
@@ -324,15 +313,9 @@ static void Draw_Char_Internal (int x, int y, int ch, const float *tint)
 		y1 = y0 + 8.0f;
 
 		GL_Bind (draw_chars->texnum);
-		blend = draw_chars_smooth;
 	}
 
-	if (blend)
-	{
-		qglDisable (GL_ALPHA_TEST);
-		qglEnable (GL_BLEND);
-		qglBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-	}
+	Draw_BeginBlend ();
 
 	qglBegin (GL_QUADS);
 	qglTexCoord2f (u0, v0);
@@ -345,11 +328,7 @@ static void Draw_Char_Internal (int x, int y, int ch, const float *tint)
 	qglVertex2f (x0, y1);
 	qglEnd ();
 
-	if (blend)
-	{
-		qglEnable (GL_ALPHA_TEST);
-		qglDisable (GL_BLEND);
-	}
+	qglDisable (GL_BLEND);
 
 	if (modulate)
 	{
@@ -474,19 +453,16 @@ void Draw_GetPicSize (int *w, int *h, char *pic)
 }
 
 // switches to blended, colour-modulated drawing at the given opacity
-void Draw_BeginFade (float opacity)
+static void Draw_BeginFade (float opacity)
 {
-	qglDisable (GL_ALPHA_TEST);
-	qglEnable (GL_BLEND);
+	Draw_BeginBlend ();
 	GL_TexEnv (GL_MODULATE);
-	qglBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 	qglColor4f (1, 1, 1, opacity);
 }
 
-// back to alpha-tested, unblended drawing with a full-intensity colour
-void Draw_EndFade (void)
+// back to unblended drawing with a full-intensity colour
+static void Draw_EndFade (void)
 {
-	qglEnable (GL_ALPHA_TEST);
 	qglDisable (GL_BLEND);
 	qglColor4f (1, 1, 1, 1);
 }
@@ -524,9 +500,7 @@ void Draw_AltChar (int x, int y, int ch)
 				qglColor3f (0.58f, 0.58f, 0.58f);
 			else
 				qglColor3f (0.96f, 0.96f, 0.96f);
-			qglDisable (GL_ALPHA_TEST);
-			qglEnable (GL_BLEND);
-			qglBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+			Draw_BeginBlend ();
 
 			qglBegin (GL_QUADS);
 			qglTexCoord2f (u0, v0);
@@ -539,7 +513,6 @@ void Draw_AltChar (int x, int y, int ch)
 			qglVertex2f (x0, y0 + 8.8f);
 			qglEnd ();
 
-			qglEnable (GL_ALPHA_TEST);
 			qglDisable (GL_BLEND);
 			GL_TexEnv (GL_REPLACE);
 			qglColor3f (1, 1, 1);
@@ -574,10 +547,12 @@ void Draw_NoteChar (int x, int y, int ch)
 	if (y <= -8)
 		return;
 
+	Draw_BeginBlend ();
 	Draw_FontCell (font_note, x, y, ch);
+	qglDisable (GL_BLEND);
 }
 
-void Draw_ScoreChar (int x, int y, int ch, float *color, float scale, float opacity)
+void Draw_ScoreChar (int x, int y, int ch, const float *color, float scale, float opacity)
 {
 	int		cell, cellRow, cellColumn;
 	float	texTop, texLeft, texSize, quadSize;
@@ -598,14 +573,8 @@ void Draw_ScoreChar (int x, int y, int ch, float *color, float scale, float opac
 
 	quadSize = scale * 22;
 
-	GL_TexEnv (GL_MODULATE);
-	if (opacity != 1.0f)
-	{
-		Draw_BeginFade (opacity);
-		qglColor4f (color[0], color[1], color[2], opacity);
-	}
-	else
-		qglColor3f (color[0], color[1], color[2]);
+	Draw_BeginFade (opacity);
+	qglColor4f (color[0], color[1], color[2], opacity);
 
 	GL_Bind (font_score->texnum);
 
@@ -624,7 +593,7 @@ void Draw_ScoreChar (int x, int y, int ch, float *color, float scale, float opac
 		Draw_EndFade ();
 
 	GL_TexEnv (GL_REPLACE);
-	qglColor3f (1, 1, 1);
+	Draw_EndFade ();
 }
 
 void Draw_PicFaded (int x, int y, char *name, float opacity)
@@ -698,10 +667,7 @@ void Draw_Pic (int x, int y, char *name)
 		return;
 	}
 
-	if (r_picblend->value)
-		Draw_FadedPic (image, x, y, image->width, image->height, 1.0f);
-	else
-		Draw_PlainPic (image, x, y, image->width, image->height);
+	Draw_PlainPic (image, x, y, image->width, image->height);
 }
 
 /*
@@ -723,9 +689,6 @@ void Draw_TileClear (int x, int y, int w, int h, char *pic)
 		return;
 	}
 
-	if ( ( ( gl_config.renderer == GL_RENDERER_MCD ) || ( gl_config.renderer & GL_RENDERER_RENDITION ) )  && !image->has_alpha)
-		qglDisable (GL_ALPHA_TEST);
-
 	GL_Bind (image->texnum);
 	qglBegin (GL_QUADS);
 	qglTexCoord2f (x/64.0, y/64.0);
@@ -737,9 +700,6 @@ void Draw_TileClear (int x, int y, int w, int h, char *pic)
 	qglTexCoord2f ( x/64.0, (y+h)/64.0 );
 	qglVertex2f (x, y+h);
 	qglEnd ();
-
-	if ( ( ( gl_config.renderer == GL_RENDERER_MCD ) || ( gl_config.renderer & GL_RENDERER_RENDITION ) )  && !image->has_alpha)
-		qglEnable (GL_ALPHA_TEST);
 }
 
 
@@ -755,7 +715,10 @@ void Draw_Fill (int x, int y, int width, int height, int paletteIndex)
 	byte	*color;
 
 	if ( (unsigned)paletteIndex > 255)
+	{
 		ri.Sys_Error (ERR_FATAL, "Draw_Fill: bad color");
+		return;
+	}
 
 	qglDisable (GL_TEXTURE_2D);
 
@@ -772,17 +735,13 @@ void Draw_Fill (int x, int y, int width, int height, int paletteIndex)
 void Draw_FillColor (int x, int y, int width, int height, float red, float green, float blue, float opacity)
 {
 	qglDisable (GL_TEXTURE_2D);
-	qglDisable (GL_ALPHA_TEST);
-	qglEnable (GL_BLEND);
-	qglBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	Draw_BeginBlend ();
 	GL_TexEnv (GL_MODULATE);
 	qglColor4f (red, green, blue, opacity);
 
 	Draw_SolidQuad (x, y, width, height);
 
-	qglEnable (GL_ALPHA_TEST);
-	qglDisable (GL_BLEND);
-	qglColor4f (1, 1, 1, 1);
+	Draw_EndFade ();
 	qglEnable (GL_TEXTURE_2D);
 }
 
@@ -794,9 +753,7 @@ void Draw_QuadRGBA (const float *xy, const float *rgba)
 		return;
 
 	qglDisable (GL_TEXTURE_2D);
-	qglDisable (GL_ALPHA_TEST);
-	qglEnable (GL_BLEND);
-	qglBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	Draw_BeginBlend ();
 	GL_TexEnv (GL_MODULATE);
 	qglShadeModel (GL_SMOOTH);
 
@@ -809,7 +766,6 @@ void Draw_QuadRGBA (const float *xy, const float *rgba)
 	qglEnd ();
 
 	qglShadeModel (GL_FLAT);
-	qglEnable (GL_ALPHA_TEST);
 	qglDisable (GL_BLEND);
 	qglColor4f (1, 1, 1, 1);
 	qglEnable (GL_TEXTURE_2D);
@@ -837,17 +793,13 @@ void Draw_FadeScreen (void)
 Draw_StretchRaw
 =============
 */
-extern unsigned	r_rawpalette[256];
-
 void Draw_StretchRaw (int x, int y, int width, int height, int cols, int rows, byte *data)
 {
 	static unsigned			rgbaFrame[256*256];
-	static unsigned char	indexedFrame[256*256];
 	int			texRow, texColumn, texRows, sourceRow;
 	int			sourceColumn, columnStep;
 	float		rowScale, texBottom;
 	byte		*sourceLine;
-	qboolean	skipAlphaTest;
 
 	GL_Bind (0);
 
@@ -865,46 +817,23 @@ void Draw_StretchRaw (int x, int y, int width, int height, int cols, int rows, b
 	texBottom = rows * rowScale / 256;
 	columnStep = cols * 0x10000 / 256;		// 16.16 fixed point
 
-	if (!qglColorTableEXT)
+	for (texRow = 0; texRow < texRows; texRow++)
 	{
-		for (texRow = 0; texRow < texRows; texRow++)
-		{
-			unsigned	*texLine = &rgbaFrame[texRow*256];
+		unsigned	*texLine = &rgbaFrame[texRow*256];
 
-			sourceRow = (int)(texRow * rowScale);
-			if (sourceRow > rows)
-				break;
-			sourceLine = data + cols * sourceRow;
-			sourceColumn = columnStep >> 1;
-			for (texColumn = 0; texColumn < 256; texColumn++, sourceColumn += columnStep)
-				texLine[texColumn] = r_rawpalette[sourceLine[sourceColumn >> 16]];
-		}
-		qglTexImage2D (GL_TEXTURE_2D, 0, 3, 256, 256, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgbaFrame);
+		sourceRow = (int)(texRow * rowScale);
+		if (sourceRow > rows)
+			break;
+		sourceLine = data + cols * sourceRow;
+		sourceColumn = columnStep >> 1;
+		for (texColumn = 0; texColumn < 256; texColumn++, sourceColumn += columnStep)
+			texLine[texColumn] = r_rawpalette[sourceLine[sourceColumn >> 16]];
 	}
-	else
-	{
-		for (texRow = 0; texRow < texRows; texRow++)
-		{
-			unsigned char	*texLine = &indexedFrame[texRow*256];
-
-			sourceRow = (int)(texRow * rowScale);
-			if (sourceRow > rows)
-				break;
-			sourceLine = data + cols * sourceRow;
-			sourceColumn = columnStep >> 1;
-			for (texColumn = 0; texColumn < 256; texColumn++, sourceColumn += columnStep)
-				texLine[texColumn] = sourceLine[sourceColumn >> 16];
-		}
-		qglTexImage2D (GL_TEXTURE_2D, 0, GL_COLOR_INDEX8_EXT, 256, 256, 0, GL_COLOR_INDEX, GL_UNSIGNED_BYTE, indexedFrame);
-	}
+	qglTexImage2D (GL_TEXTURE_2D, 0, 3, 256, 256, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgbaFrame);
 
 	// unfiltered, so video frames stay crisp
 	qglTexParameterf (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 	qglTexParameterf (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-
-	skipAlphaTest = Draw_BrokenAlphaTest ();
-	if (skipAlphaTest)
-		qglDisable (GL_ALPHA_TEST);
 
 	qglBegin (GL_QUADS);
 	qglTexCoord2f (0, 0);
@@ -916,9 +845,6 @@ void Draw_StretchRaw (int x, int y, int width, int height, int cols, int rows, b
 	qglTexCoord2f (0, texBottom);
 	qglVertex2f (x, y+height);
 	qglEnd ();
-
-	if (skipAlphaTest)
-		qglEnable (GL_ALPHA_TEST);
 }
 
 

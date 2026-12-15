@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026 The kp-refgl contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -14,16 +14,16 @@ See the GNU General Public License for more details.
 */
 
 // ref_version.h -- the renderer's version: the one place to change it (the version resource, the start-up console
-// line, GetRefVersion and tools/package.py all read it)
+// line and GetRefVersion read it)
 
 #ifndef REF_VERSION_H
 #define REF_VERSION_H
 
 #define REF_PRODUCT_NAME		"kp-refgl"
 #define REF_VERSION_MAJOR		1
-#define REF_VERSION_MINOR		2
-#define REF_VERSION_PATCH		1
-#define REF_VERSION_STRING		"1.2.1"
+#define REF_VERSION_MINOR		3
+#define REF_VERSION_PATCH		0
+#define REF_VERSION_STRING		"1.3.0"
 
 // (major << 16) | (minor << 8) | patch, as returned by GetRefVersion
 #define REF_VERSION_NUMBER		((REF_VERSION_MAJOR << 16) | (REF_VERSION_MINOR << 8) | REF_VERSION_PATCH)

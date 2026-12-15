@@ -1,0 +1,9 @@
+/* The symbols ref_gl.so exports outside Windows: the three of ref_gl.def. Everything else stays inside the library. */
+{
+	global:
+		GetRefAPI;
+		GetRefAPIEx;
+		GetRefVersion;
+	local:
+		*;
+};

@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026 The kp-refgl contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -21,7 +21,7 @@ See the GNU General Public License for more details.
  * A synthetic, fixed scene drawn through the real effect paths (SPR_DrawAll, R_DrawParticles, R_DrawBeam, R_DrawSpriteModel,
  * R_DrawViewFlash) into tiles of the back buffer, read back and written as mosaics PREFIX_NNN.tga with PREFIX_index.txt. Sprites are
  * linked into the type lists directly with fixed fields (the game's own sprites are set aside and put back), reftime is fixed, the
- * view is fixed, the world is not drawn (a slanted untextured wall gives the depth test something to cut). Nothing calls rand ().
+ * view is fixed, the world is not drawn (a slanted untextured wall gives the depth test something to cut). Nothing calls Q_rand ().
  * Without "mix" every tile holds one case; "mix" interleaves types and flags in one list (the head-decides rule, the colour
  * modulation latch) and runs the paths in frame order in one tile, so the inherited blend functions of the particles and beams are
  * exercised. Two builds are compared as pictures.
@@ -35,10 +35,6 @@ See the GNU General Public License for more details.
 #define FT_H	96
 #define FT_COLS	10
 #define FT_MAXTILES	240
-
-extern void		R_SetupGL (void);
-extern void		R_SetFrustum (void);
-extern void		R_SetGL2D (void);
 
 static byte		*ft_mosaic;
 static int		ft_ntiles;
@@ -91,6 +87,7 @@ static void FT_Begin (int inheritfunc)
 	while (qglGetError () != GL_NO_ERROR)
 		;
 	memset (&r_newrefdef, 0, sizeof (r_newrefdef));
+	r_newrefdef.lightstyles = GL_NeutralStyles ();
 	VectorCopy (ft_vieworg, r_newrefdef.vieworg);
 	VectorCopy (ft_viewangles, r_newrefdef.viewangles);
 	r_newrefdef.x = 0;
@@ -312,8 +309,6 @@ static void FT_TypeCases (int type)
  * edge-on (a thin line at most). Each spawned sprite is drawn alone, its axes are checked against AngleVectors, and it goes
  * back to the pool. Returns the number of sprites with wrong axes.
  */
-extern void		(*rm_sprite_hook) (int type, int flags, vec3_t origin, vec3_t dir, int a5, float life, float size0, float size1, float a9, float size, float a11, float a12, float a13);
-extern void		SPR_Free (spr_t *sprite);
 
 static int FT_SpawnedSurface (int type)
 {

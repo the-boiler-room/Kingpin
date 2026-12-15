@@ -1,6 +1,6 @@
 /*
 Copyright (C) 1997-2001 Id Software, Inc.
-Copyright (C) 2026 The kp-refgl contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -32,8 +32,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 =============================================================
 */
 
-#define NUMVERTEXNORMALS	162
-
 int		ml_shadows_ok = 1;		// model shadows allowed by the frame rate gate (R_DrawMeshModel)
 
 float	r_avertexnormals[NUMVERTEXNORMALS][3] = {
@@ -44,7 +42,6 @@ vec3_t	shadevector;
 float	shadelight[3];
 
 // precalculated dot products for quantized angles
-#define SHADEDOT_QUANT 16
 float	r_avertexnormal_dots[SHADEDOT_QUANT][256] =
 #include "anormtab.h"
 ;
@@ -95,6 +92,7 @@ void R_DrawViewFlash (void)
 	FX_Disable (GL_ALPHA_TEST);
 	FX_Disable (GL_CULL_FACE);
 	FX_DepthMask (GL_FALSE);
+	FX_DepthRange (gldepthmin, gldepthmin + 0.3 * (gldepthmax - gldepthmin));		// in front of the world, as the weapon is
 	FX_Enable (GL_BLEND);
 	FX_BlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 	FX_TexEnv (GL_MODULATE);
@@ -129,6 +127,7 @@ void R_DrawViewFlash (void)
 	FX_TexCoord2f (0, 0);
 	FX_Vertex3f (center[0] - right[0] * half_w + up[0] * half_h, center[1] - right[1] * half_w + up[1] * half_h, center[2] - right[2] * half_w + up[2] * half_h);
 	FX_EndPrim ();
+	FX_DepthRange (gldepthmin, gldepthmax);
 	FX_End ();					// drawn with the weapon matrix still in place
 
 	qglPopMatrix ();

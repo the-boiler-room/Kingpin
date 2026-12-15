@@ -70,7 +70,8 @@ char *Sys_ConsoleInput (void) { return NULL; }
 void Sys_Init (void) {}
 void Sys_Mkdir (char *path) { (void)path; }
 void Sys_ConsoleOutput (char *string) { (void)string; }
-void Sys_CrashReport (const char *fmt, ...) { (void)fmt; }
+void Sys_CrashReport (const char *why, void *exception_pointers) { (void)why; (void)exception_pointers; }
+cvar_t *win_allowalttab = &s_zero_cvar;
 void WIN_EnableAltTab (void) {}
 
 void Con_Print (char *text) { (void)text; }
@@ -100,8 +101,8 @@ void Perf_FrameParts (double sv, double cl) { (void)sv; (void)cl; }
 void CL_LagFrameBegin (int msec) { (void)msec; }
 void CL_LagMarkSv (void) {}
 void CL_LagFrameEnd (void) {}
-void CL_LagDump (void) {}
-void CL_LogFields (void) {}
+void CL_LagDump (const char *why) { (void)why; }
+int CL_LogFields (char *buf, int size) { (void)buf; (void)size; return 0; }
 
 void TS_Reset (void *ts) { (void)ts; }
 int TS_Scale (void *ts, int msec, float scale) { (void)ts; (void)scale; return msec; }
@@ -125,6 +126,7 @@ void Cvar_Init (void) {}
 int KPX_HealPollutedMainKpxConfig (const char *gamedir) { (void)gamedir; return 0; }
 
 void Cbuf_Init (void) {}
+void Cbuf_Abort (void) {}
 qboolean cmd_from_server_stufftext = false;
 void Cbuf_AddText (char *text) { (void)text; }
 void Cbuf_Execute (void) {}
@@ -145,10 +147,14 @@ char *FS_Gamedir (void) { return "main"; }
 const char *FS_Basedir (void) { return "."; }
 const char *FS_WriteBasedir (void) { return "."; }
 const char *FS_ReadGamedir (void) { return "main"; }
+FILE *FS_fopen (const char *path, const char *mode) { return fopen (path, mode); }
+void FS_CreatePath (char *path) { (void)path; }
 
 void SV_Init (void) {}
 void SV_Shutdown (char *finalmsg, qboolean reconnect) { (void)finalmsg; (void)reconnect; }
 void SV_Frame (int msec) { (void)msec; }
+float SV_DemoTimeScale (void) { return 1.0f; }
+qboolean SV_DemoRewinding (void) { return false; }
 
 void CL_Init (void) {}
 void CL_Shutdown (void) {}

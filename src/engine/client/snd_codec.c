@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026 The kp-engine contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -33,26 +33,58 @@ Memory decoding only (no stdio, no push-data API): the engine hands over the buf
 #include <string.h>
 #include <stdio.h>
 #include <math.h>
+#include "../qcommon/q_platform.h"
 #include "snd_codec.h"
 
 #define STB_VORBIS_NO_STDIO
 #define STB_VORBIS_NO_PUSHDATA_API
 #define STB_VORBIS_MAX_CHANNELS	8		// so a 3..8 channel file opens and is refused by name, not by a decoder error
 // stb_vorbis is third-party code: silence its warnings here only
+#ifdef _MSC_VER
 #pragma warning (push, 0)
+#endif
 #include "stb_vorbis.c"
+#ifdef _MSC_VER
 #pragma warning (pop)
+#endif
 
 #define DR_MP3_NO_STDIO
 #define DR_MP3_FLOAT_OUTPUT
 #define DR_MP3_IMPLEMENTATION
 #define DRMP3_API static
 // dr_mp3 is third-party code: silence its warnings here only
+#ifdef _MSC_VER
 #pragma warning (push, 0)
+#endif
 #include "dr_mp3.h"
+#ifdef _MSC_VER
 #pragma warning (pop)
+#endif
 
-static char	snd_reason[256];
+static _Thread_local char	snd_reason[256];
+
+void (*snd_fatal) (const char *msg);
+
+// stops the program (snd_fatal, else abort)
+static _Noreturn void RsFatal (const char *msg)
+{
+	if (snd_fatal)
+		snd_fatal (msg);
+	fprintf (stderr, "%s\n", msg);
+	abort ();
+}
+
+// the resampler's buffers: a new one is zeroed, an old one grows; out of memory stops the program
+static float *RsAlloc (float *old, size_t count, const char *who)
+{
+	float	*p = old ? (float *)realloc (old, sizeof(float) * count) : (float *)calloc (count, sizeof(float));
+	char	msg[128];
+
+	if (p)
+		return p;
+	snprintf (msg, sizeof(msg), "%s: out of memory (%zu bytes)", who, sizeof(float) * count);
+	RsFatal (msg);
+}
 
 static const char *Reason (const char *fmt, ...)
 {
@@ -162,7 +194,7 @@ const char *SND_WavInfo (const unsigned char *d, int len, snd_wavinfo_t *w)
 	else if (tag != 1 && tag != 3)
 		return Reason ("unsupported codec: format tag 0x%04x (%s); use PCM, IEEE float or Ogg Vorbis", tag, FormatName (tag));
 	w->format = tag;
-	if (w->channels < 1 || w->channels > 2)
+	if (w->channels < 1 || w->channels > SND_MAX_CHANNELS)
 		return Reason ("%i channels: only mono and stereo are supported", w->channels);
 	if (tag == 1 && w->bits != 8 && w->bits != 16 && w->bits != 24 && w->bits != 32)
 		return Reason ("unsupported sample size: %i-bit PCM (8, 16, 24 or 32 bit)", w->bits);
@@ -302,23 +334,21 @@ The whole page structure, before decoding: every page complete, its CRC right, o
 on the first page only), end-of-stream on the last page, nothing after it. stb_vorbis would play a cut or damaged file up to the damage and
 stop; this refuses it at load, as the rules ask.
 */
-static unsigned	ogg_crc_table[256];
-
 static const char *OggPages (const unsigned char *d, int len)
 {
 	int			p = 0, page = 0, segs, size, i, eos = 0;
 	unsigned	serial = 0, crc, want;
+	unsigned	crc_table[256];
 
-	if (!ogg_crc_table[1])
-		for (i = 0; i < 256; i++)
-		{
-			unsigned	r = (unsigned)i << 24;
-			int			k;
+	for (i = 0; i < 256; i++)
+	{
+		unsigned	r = (unsigned)i << 24;
+		int			k;
 
-			for (k = 0; k < 8; k++)
-				r = r & 0x80000000u ? (r << 1) ^ 0x04c11db7u : r << 1;
-			ogg_crc_table[i] = r;
-		}
+		for (k = 0; k < 8; k++)
+			r = r & 0x80000000u ? (r << 1) ^ 0x04c11db7u : r << 1;
+		crc_table[i] = r;
+	}
 	while (p < len)
 	{
 		if (eos)
@@ -340,7 +370,7 @@ static const char *OggPages (const unsigned char *d, int len)
 			return Reason ("page %i: wrong beginning-of-stream flag (chained or multiplexed Ogg is not supported)", page);
 		want = Le32 (d + p + 22);
 		for (crc = 0, i = 0; i < size; i++)
-			crc = (crc << 8) ^ ogg_crc_table[((crc >> 24) ^ (i >= 22 && i < 26 ? 0 : d[p + i])) & 255];
+			crc = (crc << 8) ^ crc_table[((crc >> 24) ^ (i >= 22 && i < 26 ? 0 : d[p + i])) & 255];
 		if (crc != want)
 			return Reason ("corrupt: page %i fails its checksum (byte %i of the file)", page, p);
 		eos = d[p + 5] & 4;
@@ -367,7 +397,7 @@ const char *SND_OggOpen (const unsigned char *d, int len, snd_ogg_t **ogg, int *
 	if (!v)
 		return Reason ("not a valid Ogg Vorbis file: %s", VorbisError (err));
 	info = stb_vorbis_get_info (v);
-	if (info.channels < 1 || info.channels > 2)
+	if (info.channels < 1 || info.channels > SND_MAX_CHANNELS)
 	{
 		stb_vorbis_close (v);
 		return Reason ("%i channels: only mono and stereo are supported", info.channels);
@@ -390,6 +420,11 @@ const char *SND_OggOpen (const unsigned char *d, int len, snd_ogg_t **ogg, int *
 		return Reason ("%u sample frames: more than %i", n, SND_MAX_FRAMES);
 	}
 	*ogg = (snd_ogg_t *)calloc (1, sizeof(snd_ogg_t));
+	if (!*ogg)
+	{
+		stb_vorbis_close (v);
+		return "out of memory";
+	}
 	(*ogg)->v = v;
 	(*ogg)->channels = info.channels;
 	*channels = info.channels;
@@ -662,6 +697,8 @@ void SND_RsInit (snd_resampler_t *r, int channels, int inrate, int outrate)
 	double	s, fc, t, x, win, v;
 	int		i, n;
 
+	if (channels < 1 || channels > SND_MAX_CHANNELS)
+		RsFatal ("SND_RsInit: the resampler takes mono or stereo");
 	memset (r, 0, sizeof(*r));
 	r->channels = channels;
 	r->inrate = inrate;
@@ -676,7 +713,7 @@ void SND_RsInit (snd_resampler_t *r, int channels, int inrate, int outrate)
 	fc = 0.45 * s;
 	r->half = (int)ceil (SND_RS_ZEROS / s);
 	n = r->half * SND_RS_RES + 2;
-	r->table = (float *)malloc (sizeof(float) * n);
+	r->table = RsAlloc (NULL, n, "SND_RsInit");
 	for (i = 0; i < n; i++)
 	{
 		t = (double)i / SND_RS_RES;
@@ -692,7 +729,7 @@ void SND_RsInit (snd_resampler_t *r, int channels, int inrate, int outrate)
 	}
 	// silence before the first sample
 	r->hcap = 4096;
-	r->hist = (float *)calloc ((size_t)r->hcap * channels, sizeof(float));
+	r->hist = RsAlloc (NULL, (size_t)r->hcap * channels, "SND_RsInit");
 	r->hlen = r->half;
 	r->base = -r->half;
 	r->pos = 0;
@@ -717,7 +754,7 @@ void SND_RsPush (snd_resampler_t *r, const float *in, int frames)
 		if (need > r->hcap)
 		{
 			r->hcap = need * 2;
-			r->hist = (float *)realloc (r->hist, sizeof(float) * (size_t)r->hcap * r->channels);
+			r->hist = RsAlloc (r->hist, (size_t)r->hcap * r->channels, "SND_RsPush");
 		}
 		memcpy (r->hist + (size_t)r->hlen * r->channels, in, sizeof(float) * (size_t)frames * r->channels);
 		r->hlen += frames;
@@ -737,7 +774,7 @@ void SND_RsPush (snd_resampler_t *r, const float *in, int frames)
 	if (need > r->hcap)
 	{
 		r->hcap = need * 2;
-		r->hist = (float *)realloc (r->hist, sizeof(float) * (size_t)r->hcap * r->channels);
+		r->hist = RsAlloc (r->hist, (size_t)r->hcap * r->channels, "SND_RsPush");
 	}
 	memcpy (r->hist + (size_t)r->hlen * r->channels, in, sizeof(float) * (size_t)frames * r->channels);
 	r->hlen += frames;
@@ -749,7 +786,7 @@ void SND_RsFlush (snd_resampler_t *r)
 
 	if (r->passthrough)
 		return;
-	z = (float *)calloc ((size_t)(r->half + 1) * r->channels, sizeof(float));
+	z = RsAlloc (NULL, (size_t)(r->half + 1) * r->channels, "SND_RsFlush");
 	SND_RsPush (r, z, r->half + 1);
 	free (z);
 }
@@ -771,7 +808,7 @@ int SND_RsPull (snd_resampler_t *r, float *out, int maxframes)
 {
 	int		n, j, i, c, i0, ch = r->channels;
 	double	t, fpos;
-	float	acc[2];
+	float	acc[SND_MAX_CHANNELS];
 
 	if (r->passthrough)
 	{
@@ -787,7 +824,8 @@ int SND_RsPull (snd_resampler_t *r, float *out, int maxframes)
 	for (j = 0; j < n; j++, r->pos += r->step)
 	{
 		i0 = (int)floor (r->pos);
-		acc[0] = acc[1] = 0;
+		for (c = 0; c < ch; c++)
+			acc[c] = 0;
 		for (i = i0 - r->half + 1; i <= i0 + r->half; i++)
 		{
 			const float	*x = r->hist + (size_t)(i - r->base) * ch;
@@ -802,7 +840,7 @@ int SND_RsPull (snd_resampler_t *r, float *out, int maxframes)
 				acc[c] += x[c] * k;
 		}
 		for (c = 0; c < ch; c++)
-			out[j * ch + c] = acc[c];
+			out[(size_t)j * ch + c] = acc[c];
 	}
 	return n;
 }
@@ -810,9 +848,14 @@ int SND_RsPull (snd_resampler_t *r, float *out, int maxframes)
 int SND_Resample (const float *in, int frames, int channels, int inrate, int outrate, float **out)
 {
 	snd_resampler_t	r;
-	int				n, got;
+	double			len;
+	int				n;
 
-	n = (int)((double)frames * outrate / inrate);
+	*out = NULL;
+	len = (double)frames * outrate / inrate;
+	if (len > SND_MAX_FRAMES)
+		return 0;
+	n = (int)len;
 	if (n < 1)
 		n = 1;
 	*out = (float *)calloc ((size_t)n * channels, sizeof(float));
@@ -821,8 +864,7 @@ int SND_Resample (const float *in, int frames, int channels, int inrate, int out
 	SND_RsInit (&r, channels, inrate, outrate);
 	SND_RsPush (&r, in, frames);
 	SND_RsFlush (&r);
-	got = SND_RsPull (&r, *out, n);
-	(void)got;			// a short tail (got < n) stays silent
+	SND_RsPull (&r, *out, n);			// a short tail stays silent
 	SND_RsFree (&r);
 	return n;
 }

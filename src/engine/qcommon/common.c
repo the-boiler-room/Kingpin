@@ -22,7 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "kptimescale.h"
 #include "kp_features.h"		// joyeuse-kpx
 #include "kpx_version.h"		// joyeuse-kpx
-#include "kp_build.h"	// build\gen (opt.mak): the commit this build comes from
+#include "kp_build.h"	// build\gen: the commit this build comes from
 #include <setjmp.h>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -95,8 +95,13 @@ void Com_BeginRedirect (int target, char *buffer, int buffersize, void (*flush))
 	*rd_buffer = 0;
 }
 
+// sends what was printed since Com_BeginRedirect and turns the redirect off; does nothing when none is active, so Com_Error
+// and Com_Quit (which do not return to the command that began it) can call it
 void Com_EndRedirect (void)
 {
+	if (!rd_flush)
+		return;
+
 	rd_flush(rd_target, rd_buffer);
 
 	rd_target = 0;
@@ -156,6 +161,9 @@ Every print ends here. The console and the log file are sinks of the log (kplog.
 */
 void Com_PrintText (int area, int level, int flags, char *msg)
 {
+	if (level >= LL_INFO && SV_DemoRewinding ())
+		return;		// a demo being wound back prints only warnings and errors (cl_demoplay.c)
+
 	if (rd_target)
 	{
 		if ((strlen (msg) + strlen(rd_buffer)) > (rd_buffersize - 1))
@@ -163,7 +171,7 @@ void Com_PrintText (int area, int level, int flags, char *msg)
 			rd_flush(rd_target, rd_buffer);
 			*rd_buffer = 0;
 		}
-		strcat (rd_buffer, msg);
+		strncat (rd_buffer, msg, rd_buffersize - 1 - strlen (rd_buffer));
 		return;
 	}
 
@@ -182,7 +190,7 @@ void Com_PrintText (int area, int level, int flags, char *msg)
 		{
 			Com_sprintf (name, sizeof(name), "%s/qconsole.log", FS_Gamedir ());
 			Com_CreatePath (name);
-			logfile = fopen (name, "w");
+			logfile = FS_fopen (name, "w");
 		}
 		if (logfile)
 			fprintf (logfile, "%s", msg);
@@ -305,7 +313,6 @@ do the apropriate things.
 */
 void Com_Error (int code, char *fmt, ...)
 {
-	cvar_t	*win_allowalttab;
 	va_list		argptr1;
 	static char		msg[MAXPRINTMSG];
 	static	qboolean	recursive;
@@ -314,12 +321,16 @@ void Com_Error (int code, char *fmt, ...)
 		Sys_Error ("recursive error after: %s", msg);
 	recursive = true;
 
-	win_allowalttab = Cvar_Get ("win_allowalttab", "1", 0);
-	if (!win_allowalttab->value)
+	Com_EndRedirect ();		// the error leaves the command that began a redirect; later output is not its reply
+
+#ifdef _WIN32
+	// give Alt+Tab back while the error is shown (win32/win_focus.c)
+	if (win_allowalttab && !win_allowalttab->value)
 		WIN_EnableAltTab ();
+#endif
 
 	va_start (argptr1,fmt);
-	_vsnprintf (msg, sizeof(msg) - 1, fmt, argptr1);
+	vsnprintf (msg, sizeof(msg), fmt, argptr1);
 	msg[sizeof(msg) - 1] = 0;
 	va_end (argptr1);
 	
@@ -372,7 +383,6 @@ void Com_Error (int code, char *fmt, ...)
 	}
 
 	Sys_CrashReport (msg, NULL);	// the log ring to crash/ (sys_crash.c)
-	KPLog_Shutdown ();
 
 	Sys_Error ("%s", msg);
 }
@@ -386,9 +396,9 @@ Both client and server can use this, and it will
 do the apropriate things.
 =============
 */
-extern void CL_LagFrameBegin (int msec), CL_LagMarkSv (void), CL_LagFrameEnd (void), CL_LagDump (const char *why);
 void Com_Quit (void)
 {
+	Com_EndRedirect ();		// quit by rcon: the reply goes out and the shutdown output reaches the console and logs
 	CL_LagDump ("quit");
 	SV_Shutdown ("Server quit\n", false);
 	CL_Shutdown ();
@@ -414,6 +424,29 @@ Com_ServerState
 int Com_ServerState (void)
 {
 	return server_state;
+}
+
+/*
+==================
+Com_VersionNumber
+
+This release's major * 100 + minor, from KP_RELEASE: 122 for "1.22.x". The userinfo "ver" is this
+number; the version cvar, the GameSpy gamever and the server's wrong-protocol reply are Com_VersionString, "1.22".
+==================
+*/
+int Com_VersionNumber (void)
+{
+	const char	*dot = strchr (KP_RELEASE, '.');
+
+	return atoi (KP_RELEASE) * 100 + (dot ? atoi (dot + 1) : 0);
+}
+
+const char *Com_VersionString (void)
+{
+	static char	s[16];
+
+	Com_sprintf (s, sizeof(s), "%i.%02i", Com_VersionNumber () / 100, Com_VersionNumber () % 100);
+	return s;
 }
 
 /*
@@ -603,7 +636,7 @@ void MSG_WritePos (sizebuf_t *sb, vec3_t pos)
 
 void MSG_WriteAngle (sizebuf_t *sb, float f)
 {
-	MSG_WriteByte (sb, (int)(f*256/360) & 255);
+	MSG_WriteByte (sb, AngleToInt(f*256/360) & 255);
 }
 
 void MSG_WriteAngle16 (sizebuf_t *sb, float f)
@@ -694,9 +727,55 @@ void MSG_ReadDir (sizebuf_t *sb, vec3_t dir)
 	int		b;
 
 	b = MSG_ReadByte (sb);
-	if (b >= NUMVERTEXNORMALS)
+	if (b < 0 || b >= NUMVERTEXNORMALS)
 		Com_Error (ERR_DROP, "MSF_ReadDir: out of range");
 	VectorCopy (bytedirs[b], dir);
+}
+
+
+/*
+==================
+MSG_ModelPartChanges
+
+What a delta of one model part carries: 1 modelindex, 2 invisible_objects,
+4 skinnum. Only these fields are sent, so only they count as a change; the
+rest of a model_part_t and its padding never reach the wire. Zero means
+there is nothing to send for the part.
+==================
+*/
+int MSG_ModelPartChanges (const model_part_t *from, const model_part_t *to)
+{
+	int		b;
+
+	b = 0;
+	if (to->modelindex != from->modelindex)
+		b |= 1;
+	if (to->invisible_objects != from->invisible_objects)
+		b |= 2;
+	if (memcmp (to->skinnum, from->skinnum, MAX_MODELPART_OBJECTS))
+		b |= 4;
+	return b;
+}
+
+
+/*
+==================
+MSG_ModelLightingBits
+
+What an entity's lighting is on the wire: up to three light indexes (+1) in
+10 bit fields. Only these are sent, so only they count as a change; the other
+fields of a model_lighting_t (the client fills them from its own light table)
+and its padding never reach the wire.
+==================
+*/
+static int MSG_ModelLightingBits (const model_lighting_t *lighting)
+{
+	int		n, bits;
+
+	bits = 0;
+	for (n=0 ; n<lighting->num_dir_lights ; n++)
+		bits += (lighting->light_indexes[n] + 1) << (n*10);
+	return bits;
 }
 
 
@@ -710,10 +789,10 @@ Can delta from either a baseline or a previous packet_entity
 */
 void MSG_WriteDeltaEntity (entity_state_t *from, entity_state_t *to, sizebuf_t *msg, qboolean force, qboolean newentity, int closeorigin, int version)
 {
-	int				partmasko1, im, j, skinmask5o, n, lightbitsj;
-	int				b, partstart1;
-			/* partstart1: msg->cursize before the model parts; the original game stores it and never reads it back */
+	int				partmasko1, im, j, skinmask5o, lightbitsj;
+	int				b;
 	int	bits1;
+	int				partbits[MAX_MODEL_PARTS];
 
 	if (!to->number)
 		Com_Error (ERR_FATAL, "Unset entity number");
@@ -792,11 +871,18 @@ void MSG_WriteDeltaEntity (entity_state_t *from, entity_state_t *to, sizebuf_t *
 	
 	if ( to->modelindex != from->modelindex )
 		bits1 |= U_MODEL;
+	partmasko1 = 0;
 	if (!(to->modelindex == 255 && version >= 0x72))
 	{
 		if ( to->num_parts != from->num_parts)
 			bits1 |= U_NUMPARTS;
-		if (memcmp (to->model_parts, from->model_parts, sizeof(to->model_parts)))
+		for (im=0 ; im<MAX_MODEL_PARTS ; im++)
+		{
+			partbits[im] = MSG_ModelPartChanges (&from->model_parts[im], &to->model_parts[im]);
+			if (partbits[im])
+				partmasko1 |= 1<<im;
+		}
+		if (partmasko1)
 			bits1 |= U_MODELPARTS;
 	}
 	else
@@ -808,13 +894,12 @@ void MSG_WriteDeltaEntity (entity_state_t *from, entity_state_t *to, sizebuf_t *
 			bits1 |= U_MODEL3;
 		for (im=0 ; im<3 ; im++)
 		{
-			if (to->model_parts[im].invisible_objects != from->model_parts[im].invisible_objects ||
-				memcmp (to->model_parts[im].skinnum, from->model_parts[im].skinnum, MAX_MODELPART_OBJECTS))
-			{
-				bits1 |= U_MODELPARTS;
-				break;
-			}
+			partbits[im] = MSG_ModelPartChanges (&from->model_parts[im], &to->model_parts[im]) & ~1;
+			if (partbits[im])
+				partmasko1 |= 1<<im;
 		}
+		if (partmasko1)
+			bits1 |= U_MODELPARTS;
 	}
 
 	if ( to->sound != from->sound )
@@ -831,8 +916,40 @@ void MSG_WriteDeltaEntity (entity_state_t *from, entity_state_t *to, sizebuf_t *
 	//
 	// write the message
 	//
-	if (memcmp (&to->model_lighting, &from->model_lighting, sizeof(to->model_lighting)))
-		bits1 |= U_MODELLIGHTING;
+	lightbitsj = 0;
+	if (kpx_msg_write_protocol == PROTOCOL_KPX)
+	{
+		int cnt = to->model_lighting.num_dir_lights;
+		int fcnt = from->model_lighting.num_dir_lights;
+		if (cnt < 0)
+			cnt = 0;
+		else if (cnt > MAX_MODEL_DIR_LIGHTS)
+			cnt = MAX_MODEL_DIR_LIGHTS;
+		if (fcnt < 0)
+			fcnt = 0;
+		else if (fcnt > MAX_MODEL_DIR_LIGHTS)
+			fcnt = MAX_MODEL_DIR_LIGHTS;
+		if (cnt != fcnt)
+			bits1 |= U_MODELLIGHTING;
+		else
+		{
+			int n;
+			for (n = 0; n < cnt; n++)
+			{
+				if (to->model_lighting.light_indexes[n] != from->model_lighting.light_indexes[n])
+				{
+					bits1 |= U_MODELLIGHTING;
+					break;
+				}
+			}
+		}
+	}
+	else
+	{
+		lightbitsj = MSG_ModelLightingBits (&to->model_lighting);
+		if (lightbitsj != MSG_ModelLightingBits (&from->model_lighting))
+			bits1 |= U_MODELLIGHTING;
+	}
 
 	if (to->scale != from->scale)
 		bits1 |= U_SCALE;
@@ -889,31 +1006,12 @@ void MSG_WriteDeltaEntity (entity_state_t *from, entity_state_t *to, sizebuf_t *
 			qboolean custom_player_parts = (to->modelindex == 255 && version >= 0x72);
 			int max_part = custom_player_parts ? 3 : MAX_MODEL_PARTS;
 			// one mask byte of the parts that changed, then per part a mask of what changed
-			partstart1 = msg->cursize;
-			partmasko1 = 0;
-			for (im=0 ; im<max_part ; im++)
-			{
-				if (custom_player_parts)
-				{
-					if (to->model_parts[im].invisible_objects != from->model_parts[im].invisible_objects ||
-						memcmp (to->model_parts[im].skinnum, from->model_parts[im].skinnum, MAX_MODELPART_OBJECTS))
-						partmasko1 |= 1<<im;
-				}
-				else if (memcmp (&to->model_parts[im], &from->model_parts[im], sizeof(model_part_t)))
-					partmasko1 |= 1<<im;
-			}
 			MSG_WriteByte (msg, partmasko1);
 	
 			for (im=0 ; im<max_part ; im++)
 			{
 				if (!(partmasko1 & (1<<im))) continue;
-				b = 0;
-					if (!custom_player_parts && to->model_parts[im].modelindex != from->model_parts[im].modelindex)
-						b |= 1;
-					if (to->model_parts[im].invisible_objects != from->model_parts[im].invisible_objects)
-						b |= 2;
-					if (memcmp (to->model_parts[im].skinnum, from->model_parts[im].skinnum, MAX_MODELPART_OBJECTS))
-						b |= 4;
+				b = partbits[im];
 					MSG_WriteByte (msg, b);
 	
 					if (b & 1)
@@ -1021,52 +1119,48 @@ void MSG_WriteDeltaEntity (entity_state_t *from, entity_state_t *to, sizebuf_t *
 	if (bits1 & U_SOUND)
 		MSG_WriteByte (msg, to->sound);
 	if (bits1 & U_SOUND16)
-			MSG_WriteShort (msg, to->sound);
-	
-		if (bits1 & U_EVENT)
+		MSG_WriteShort (msg, to->sound);
+
+	if (bits1 & U_EVENT)
 		MSG_WriteByte (msg, to->event);
 	if (bits1 & U_SOLID)
 		MSG_WriteShort (msg, to->solid);
-	
-		if (bits1 & U_SCALE)
+	if (bits1 & U_SCALE)
+	{
+		if (kpx_msg_write_protocol == PROTOCOL_KPX)
 		{
-			if (kpx_msg_write_protocol == PROTOCOL_KPX)
-			{
-				MSG_WriteFloat (msg, to->scale);
-			}
-			else
-			{
-				int sb = (int)((to->scale + 1.0f) * 127.0f);
-				if (sb < 0)
-					sb = 0;
-				else if (sb > 255)
-					sb = 255;
-				MSG_WriteByte (msg, sb);
-			}
+			MSG_WriteFloat (msg, to->scale);
 		}
-	
-		if (bits1 & U_MODELLIGHTING)
+		else
 		{
-			if (kpx_msg_write_protocol == PROTOCOL_KPX)
-			{
-				int cnt = to->model_lighting.num_dir_lights;
-				if (cnt < 0)
-					cnt = 0;
-				else if (cnt > MAX_MODEL_DIR_LIGHTS)
-					cnt = MAX_MODEL_DIR_LIGHTS;
-				MSG_WriteByte (msg, cnt);
-				for (n = 0; n < cnt; n++)
-					MSG_WriteShort (msg, to->model_lighting.light_indexes[n]);
-			}
-			else
-			{
-				// up to three light indexes (+1) in 10 bit fields
-				lightbitsj = 0;
-				for (n=0 ; n<to->model_lighting.num_dir_lights ; n++)
-					lightbitsj += (to->model_lighting.light_indexes[n] + 1) << (n*10);
-				MSG_WriteLong (msg, lightbitsj);
-			}
+			int sb = (int)((to->scale + 1.0f) * 127.0f);
+			if (sb < 0)
+				sb = 0;
+			else if (sb > 255)
+				sb = 255;
+			MSG_WriteByte (msg, sb);
 		}
+	}
+
+	if (bits1 & U_MODELLIGHTING)
+	{
+		if (kpx_msg_write_protocol == PROTOCOL_KPX)
+		{
+			int n;
+			int cnt = to->model_lighting.num_dir_lights;
+			if (cnt < 0)
+				cnt = 0;
+			else if (cnt > MAX_MODEL_DIR_LIGHTS)
+				cnt = MAX_MODEL_DIR_LIGHTS;
+			MSG_WriteByte (msg, cnt);
+			for (n = 0; n < cnt; n++)
+				MSG_WriteShort (msg, to->model_lighting.light_indexes[n]);
+		}
+		else
+		{
+			MSG_WriteLong (msg, lightbitsj);
+		}
+	}
 	}
 }
 
@@ -1327,6 +1421,8 @@ void *SZ_GetSpace (sizebuf_t *buf, int length)
 
 void SZ_Write (sizebuf_t *buf, void *data, int length)
 {
+	if (length == 0)		// memcpy needs valid pointers even for no bytes; callers may pass no data
+		return;
 	memcpy (SZ_GetSpace(buf,length),data,length);		
 }
 
@@ -1641,8 +1737,10 @@ byte	COM_BlockSequenceCRCByte (byte *base, int length, int sequence, int challen
 	byte	buf[68];
 	byte	*p;
 	float temp;
+	unsigned	dir;
 
-	temp = bytedirs[(sequence/3) % NUMVERTEXNORMALS][sequence % 3];
+	dir = sequence;
+	temp = bytedirs[(dir/3) % NUMVERTEXNORMALS][dir % 3];
 	temp = LittleFloat(temp);
 	p = ((byte *)&temp);
 
@@ -1655,7 +1753,8 @@ byte	COM_BlockSequenceCRCByte (byte *base, int length, int sequence, int challen
 	buf[length+2] = ((sequence>>8) & 0xff) ^ p[2];
 	buf[length+3] = p[3];
 
-	temp = bytedirs[((sequence+challenge)/3) % NUMVERTEXNORMALS][(sequence+challenge) % 3];
+	dir = (unsigned)sequence + (unsigned)challenge;
+	temp = bytedirs[(dir/3) % NUMVERTEXNORMALS][dir % 3];
 	temp = LittleFloat(temp);
 	p = ((byte *)&temp);
 
@@ -1677,16 +1776,13 @@ byte	COM_BlockSequenceCRCByte (byte *base, int length, int sequence, int challen
 
 float	frand(void)
 {
-	return (rand()&32767)* (1.0/32767);
+	return Q_rand() * (1.0 / Q_RAND_MAX);
 }
 
 float	crand(void)
 {
-	return (rand()&32767)* (2.0/32767) - 1;
+	return Q_rand() * (2.0 / Q_RAND_MAX) - 1;
 }
-
-void Key_Init (void);
-void SCR_EndLoadingPlaque (void);
 
 /*
 =============
@@ -2478,7 +2574,7 @@ void Qcommon_Init (int argc, char **argv)
 #endif
 	deathmatch = Cvar_Get ("deathmatch", "0", CVAR_LATCH);
 
-	s = va("%4.2f %s %s %s", VERSION, CPUSTRING, "Sep  5 1999", BUILDSTRING);
+	s = va("%s %s %s %s", Com_VersionString (), CPUSTRING, "Sep  5 1999", BUILDSTRING);
 	Cvar_Get ("version", s, CVAR_SERVERINFO|CVAR_NOSET);
 	Cvar_Get ("kpx_version", KPX_VERSION_STR, CVAR_SERVERINFO|CVAR_NOSET);
 	Com_Printf ("Kingpin release %s+%s (version %s)\n", KP_RELEASE, KP_BUILD_REVISION, s);
@@ -2518,7 +2614,6 @@ void Qcommon_Init (int argc, char **argv)
 	Com_DPrintf ("====== Kingpin Initialized ======\n\n");
 	if (KPLOG_ON (LA_CORE, LL_INFO))
 	{
-		extern int	CL_LogFields (char *buf, int size);
 		char		fields[2048];
 
 		CL_LogFields (fields, sizeof(fields));
@@ -2533,16 +2628,27 @@ void Qcommon_Init (int argc, char **argv)
 Qcommon_Frame
 =================
 */
-void Qcommon_Frame (int msec)
+// After a longjmp to abortframe, Qcommon_Frame returns without reading a local. GCC cannot see that and warns that
+// the ones set after the setjmp may be clobbered; for other compilers they are volatile, as C asks for such locals.
+#ifdef _MSC_VER
+#define FRAME_LOCAL
+#else
+#define FRAME_LOCAL	volatile
+#endif
+
+void Qcommon_Frame (FRAME_LOCAL int msec)
 {
 	char	*s;
-	int		time_before, time_between, time_after;
+	FRAME_LOCAL int	time_before, time_between;
+	int		time_after;
 	static double	perf_t0, perf_t1;	// (kpperf.c); static: set after the setjmp
 	static ts_clock_t	ts_clock;			// the timescale clock (kptimescale.c)
-	int		ts_skip = 0;
+	FRAME_LOCAL int	ts_skip = 0;
+	float	ts_scale;						// timescale (0: none) and a demo's playback speed (sv_demo.c)
 
 	if (setjmp (abortframe) )
 	{
+		Cbuf_Abort ();
 		cmd_from_server_stufftext = false;
 		return;			// an ERR_DROP was thrown
 	}
@@ -2564,7 +2670,7 @@ void Qcommon_Frame (int msec)
 				char stats_path[MAX_OSPATH + 16];
 				Com_sprintf (stats_path, sizeof(stats_path), "%s/stats.log", FS_Gamedir ());
 				Com_CreatePath (stats_path);
-				log_stats_file = fopen (stats_path, "w");
+				log_stats_file = FS_fopen (stats_path, "w");
 			}
 			if ( log_stats_file )
 				fprintf( log_stats_file, "entities,dlights,parts,frame time\n" );
@@ -2579,16 +2685,17 @@ void Qcommon_Frame (int msec)
 		}
 	}
 
+	ts_scale = (timescale->value ? timescale->value : 1) * SV_DemoTimeScale ();
 	if (fixedtime->value)
 	{
 		msec = fixedtime->value;
 		TS_Reset (&ts_clock);
 	}
-	else if (timescale->value && timescale->value != 1)
+	else if (ts_scale != 1)
 	{
 		// the fraction is carried (kptimescale.c), so slow motion runs at exactly timescale whatever the frame rate;
 		// Quake II's msec *= timescale (at least 1) ran any timescale below 0.12 at 0.12 at 120 fps. 0: this frame is held back.
-		msec = TS_Scale (&ts_clock, msec, timescale->value);
+		msec = TS_Scale (&ts_clock, msec, ts_scale);
 		ts_skip = !msec;
 	}
 	else
@@ -2602,9 +2709,6 @@ void Qcommon_Frame (int msec)
 
 	if (showtrace->value)
 	{
-		extern	int c_traces, c_brush_traces;
-		extern	int	c_pointcontents;
-
 		Com_Printf ("%4i traces  %4i points\n", c_traces, c_pointcontents);
 		c_traces = 0;
 		c_brush_traces = 0;
@@ -2655,9 +2759,8 @@ void Qcommon_Frame (int msec)
 		rf = time_after_ref - time_before_ref;
 		sv -= gm;
 		cl -= rf;
-		Com_Printf ("FPS=%3.f, all:%3i sv:%3i gm:%3i cl:%3i rf:%3i\n",
-			(float)(1000.0 / (all ? all : -1)),
-			all, sv, gm, cl, rf);
+		if (all > 0)
+			Com_Printf ("all:%3i sv:%3i gm:%3i cl:%3i rf:%3i\n", all, sv, gm, cl, rf);
 	}
 
 	KPLog_Frame ();		// log cvar changes, the log file buffer to disk

@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026 The kp-engine contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -95,7 +95,7 @@ static void CasPrint (const char *fmt, ...)
 				fclose (log_file);
 			strncpy (log_name, cl_casinglog->string, sizeof(log_name) - 1);
 			log_name[sizeof(log_name) - 1] = 0;
-			log_file = fopen (log_name, "a");
+			log_file = FS_fopen (log_name, "a");
 		}
 		if (log_file)
 		{
@@ -217,6 +217,17 @@ void CL_CasingsClear (void)
 	memset (&st, 0, sizeof(st));
 }
 
+// removes the casings in the air and the ejections still to come; the map's ejectors stay loaded
+void CL_CasingsRemove (void)
+{
+	int		i;
+
+	for (i = 0; i < ej_n; i++)
+		ej[i].nlive = 0;
+	npend = 0;
+	gun.valid = 0;
+}
+
 // CL_PrepRefresh, after the map's models are registered: every model declaration with eject events names its X.eject
 void CL_CasingsLoad (void)
 {
@@ -257,7 +268,6 @@ void CL_CasingEvent (const char *eject_name, int t_ms)
 // CL_AddViewWeapon: the weapon as submitted this frame
 void CL_CasingsGun (const float *origin, const float *angles, int anim_handle, const player_state_t *ps, const player_state_t *ops)
 {
-	extern const ranim_req_t	*CL_AnimReqOf (int handle);
 	const ranim_req_t			*rq;
 	int							i;
 
@@ -285,7 +295,6 @@ void CL_CasingsGun (const float *origin, const float *angles, int anim_handle, c
 // the model index the packet entities skip while the view weapon has an ejector with `hide model`
 void CL_CasingsHideBegin (void)
 {
-	extern const ranim_def_t	*CL_AnimViewWeaponDef (void);
 	const ranim_def_t			*d;
 	ejector_t					*e;
 
@@ -379,7 +388,7 @@ static void CasSpawn (ejector_t *e, int t_ms, const cas_view_t *view)
 	vec3_t		vm, pos, vel, ang0, mins, maxs;
 	trace_t		tr;
 	cas_t		c;
-	int			n, limit, i;
+	int			n, limit;
 
 	CAS_Draw (&e->rng, &e->def, &dr);			// the draws are made for every ejection, dropped or not: the n-th casing of a map is the same
 	n = ++e->nej;
@@ -439,7 +448,6 @@ static void CasSpawn (ejector_t *e, int t_ms, const cas_view_t *view)
 	st.ejected++;
 	if (CasLogging ())
 		CasPrint ("S %i t=%i pos=%.3f,%.3f,%.3f vel=%.3f,%.3f,%.3f k=%.5f hand=%i", n, t_ms, c.pos[0], c.pos[1], c.pos[2], c.vel[0], c.vel[1], c.vel[2], view->k, view->lefthand);
-	(void)i;
 }
 
 /*
@@ -646,7 +654,6 @@ static void CL_CasingList_f (void)
 
 static void CL_CasingEject_f (void)
 {
-	extern const ranim_def_t	*CL_AnimViewWeaponDef (void);
 	const ranim_def_t			*d = CL_AnimViewWeaponDef ();
 	int							n = Cmd_Argc () > 1 ? atoi (Cmd_Argv (1)) : 1, i;
 	ejector_t					*e;

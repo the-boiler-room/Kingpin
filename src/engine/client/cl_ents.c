@@ -21,6 +21,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #define KPLOG_AREA	LA_CLIENT		// this file's prints are in this log area (qcommon.h, kplog.h)
 #include "client.h"
+#include <ctype.h>
 #include "cl_hudcore.h"
 #include "cl_hudfx.h"
 #include "cl_kpx_fx.h"
@@ -36,8 +37,8 @@ extern int r_numentities;
 /* Data of this file */
 vec3_t	flame2_muzzle_mins = {-2, -2, -4};
 vec3_t	flame2_muzzle_maxs = {2, 2, 4};
-vec3_t	flame2_junc_mins = {-16, -16, -16};
-vec3_t	flame2_junc_maxs = {16, 16, 16};
+vec3_t	flame2_junc_mins = {-2, -2, 0};
+vec3_t	flame2_junc_maxs = {2, 2, 4};
 vec3_t	flame_muzzle_mins = {-2, -2, -4};
 vec3_t	flame_muzzle_maxs = {2, 2, 4};
 vec3_t	flame_junc_mins = {-16, -16, -16};
@@ -64,13 +65,13 @@ float	wobble_velocity[3] = {0, 0, 0};
 float	wobble_target[3] = {0, 0, 0};
 
 
-extern	struct model_s	*cl_mod_powerscreen;
-
 //PGM
 int	vidref_val;
 entity_t	*cl_player_entity_ptr;
 flamejunc_t	**flame_heads = NULL;		/* allocated in CL_AllocStatePools */
 flamejunc_t	**flame_juncs2 = NULL;		/* allocated in CL_AllocStatePools */
+static int	*flame_call_time = NULL;	// cl.time of the last flame call (either flame) per entity number
+static int	flame_call_cap = 0;
 char	cl_decals[4096];	/* unused */
 byte	view_flame_was_broken_flag;
 int	view_flame_last_time;
@@ -82,6 +83,69 @@ static int			view_rf2 = RF2_DIR_LIGHTS;
 float	view_weapon_angles[3];
 
 //PGM
+
+/* Releases a chain of flame junctions and empties its head. */
+static void CL_FlameChainFree (flamejunc_t **head)
+{
+	flamejunc_t	*junc, *next;
+
+	for (junc = *head ; junc ; junc = next)
+	{
+		next = junc->next;
+		free (junc);
+	}
+	*head = NULL;
+}
+
+/* Releases the flame chains of one entity number, so a later entity with that number does not inherit them. */
+static void CL_FlameFree (int num)
+{
+	if (num < 0 || num >= cl_max_entities)
+		return;
+	if (flame_heads)
+		CL_FlameChainFree (&flame_heads[num]);
+	if (flame_juncs2)
+		CL_FlameChainFree (&flame_juncs2[num]);
+}
+
+#define FLAME_STALE_MSEC	500		// a weapon flame chain not advanced for this long is released
+
+static int CL_FlameGetCallTime (int num)
+{
+	if (!flame_call_time || num < 0 || num >= flame_call_cap)
+		return 0;
+	return flame_call_time[num];
+}
+
+/* Records a flame call for the entity: its last_time becomes the time of the previous call for this entity number, so
+   the flame advances by the time since then. */
+static void CL_FlameStampCall (entity_state_t *s1)
+{
+	if (s1->number < 0 || s1->number >= cl_max_entities)
+		return;
+	if (cl_max_entities > flame_call_cap)
+	{
+		int *grown = (int *)realloc (flame_call_time, (size_t)cl_max_entities * sizeof(int));
+		if (!grown)
+			return;
+		memset (grown + flame_call_cap, 0, (size_t)(cl_max_entities - flame_call_cap) * sizeof(int));
+		flame_call_time = grown;
+		flame_call_cap = cl_max_entities;
+	}
+	s1->last_time = flame_call_time[s1->number];
+	flame_call_time[s1->number] = cl.time;
+}
+
+/* Releases every flame chain (a new level, a disconnect). */
+void CL_FlamesClear (void)
+{
+	int		i;
+
+	for (i = 0 ; i < cl_max_entities ; i++)
+		CL_FlameFree (i);
+	if (flame_call_time && flame_call_cap > 0)
+		memset (flame_call_time, 0, (size_t)flame_call_cap * sizeof(int));
+}
 
 /*
 =========================================================================
@@ -287,6 +351,9 @@ int CL_ParseEntityBits (unsigned *bits)
 	else
 		number = MSG_ReadByte (&net_message);
 
+	if (number < 0 || number >= CL_MAX_EDICTS())
+		Com_Error (ERR_DROP,"CL_ParseEntityBits: bad number:%i", number);
+
 	*bits = total;
 
 	return number;
@@ -301,16 +368,6 @@ Can go from either a baseline or a previous packet_entity
 */
 void CL_ParseDelta (entity_state_t *from, entity_state_t *to, int number, int bits)
 {
-	/* the client's static light table (cl_fx.c, 32 byte entries) */
-	typedef struct
-	{
-		vec3_t	org;
-		vec3_t	color;
-		float	intensity;
-		byte	style;
-	} kp_cl_light_t;
-	extern kp_cl_light_t	*cl_junior_pool;
-
 	int			i, j, shift, idx;
 	unsigned	partmask, submask, skinmask, lightbits;
 	qboolean	is_kpx = (cls.serverProtocol == PROTOCOL_KPX) ? true : false;
@@ -420,6 +477,8 @@ void CL_ParseDelta (entity_state_t *from, entity_state_t *to, int number, int bi
 
 	if (bits & U_SOUND16)
 		to->sound = (unsigned short)MSG_ReadShort (&net_message);
+	if (to->sound < 0 || to->sound >= CL_MAX_SOUNDS ())
+		to->sound = 0;		// no such sound: the entity plays none
 
 	if (bits & U_EVENT)
 		to->event = MSG_ReadByte (&net_message);
@@ -439,10 +498,11 @@ void CL_ParseDelta (entity_state_t *from, entity_state_t *to, int number, int bi
 
 	if (bits & U_MODELLIGHTING)
 	{
+		int max_juniors = CL_MAX_JUNIORS ();
+
 		if (is_kpx)
 		{
 			int cnt = MSG_ReadByte (&net_message);
-			int max_juniors = CL_MAX_JUNIORS ();
 			if (cnt < 0)
 				cnt = 0;
 			else if (cnt > MAX_MODEL_DIR_LIGHTS)
@@ -463,7 +523,6 @@ void CL_ParseDelta (entity_state_t *from, entity_state_t *to, int number, int bi
 		}
 		else
 		{
-			int max_juniors = CL_MAX_JUNIORS ();
 			lightbits = MSG_ReadLong (&net_message);
 			to->model_lighting.num_dir_lights = 0;
 			for (i=0, shift=0 ; shift<30 ; i++, shift+=10)
@@ -473,7 +532,7 @@ void CL_ParseDelta (entity_state_t *from, entity_state_t *to, int number, int bi
 					return;
 				idx--;
 				if (idx < 0 || idx >= max_juniors || !cl_junior_pool)
-					continue;
+					return;		// no such light: the list ends here
 
 				to->model_lighting.light_indexes[i] = idx;
 				VectorCopy (cl_junior_pool[idx].org, to->model_lighting.light_orgs[i]);
@@ -484,6 +543,41 @@ void CL_ParseDelta (entity_state_t *from, entity_state_t *to, int number, int bi
 			}
 		}
 	}
+}
+
+/*
+==================
+CL_LiftGrenadeFromSolid
+
+A grenade that moved and is now inside solid is raised half a unit
+so that it is drawn above the floor
+==================
+*/
+void CL_LiftGrenadeFromSolid (entity_state_t *from, entity_state_t *to)
+{
+	if ((to->effects & EF_GRENADE)
+		&& !VectorCompare (to->origin, from->origin)
+		&& (CM_PointContents (to->origin, 0) & CONTENTS_SOLID))
+		to->origin[2] += 0.5f;
+}
+
+/*
+==================
+CL_ModelPartsDiffer
+
+Compares the fields of the model parts that the server sends
+==================
+*/
+static qboolean CL_ModelPartsDiffer (const model_part_t *a, const model_part_t *b)
+{
+	int		i;
+
+	for (i=0 ; i<MAX_MODEL_PARTS ; i++)
+	{
+		if (MSG_ModelPartChanges (&a[i], &b[i]))
+			return true;
+	}
+	return false;
 }
 
 /*
@@ -506,13 +600,18 @@ void CL_DeltaEntity (frame_t *frame, int newnum, entity_state_t *old, int bits)
 	frame->num_entities++;
 
 	CL_ParseDelta (old, state, newnum, bits);
+	CL_LiftGrenadeFromSolid (old, state);
+
+	// not delta'd from the baseline: lerp from the current state, even across dropped frames
+	if (old != &ent->baseline)
+		ent->serverframe = cl.frame.serverframe - 1;
 
 	// some data changes will force no lerping
 	if (state->modelindex != ent->current.modelindex
-		|| (state->num_parts > 0 && memcmp (state->model_parts, ent->current.model_parts, sizeof(state->model_parts)))
-		|| abs(state->origin[0] - ent->current.origin[0]) > 512
-		|| abs(state->origin[1] - ent->current.origin[1]) > 512
-		|| abs(state->origin[2] - ent->current.origin[2]) > 512
+		|| (state->num_parts > 0 && CL_ModelPartsDiffer (state->model_parts, ent->current.model_parts))
+		|| abs((int)(state->origin[0] - ent->current.origin[0])) > 512
+		|| abs((int)(state->origin[1] - ent->current.origin[1])) > 512
+		|| abs((int)(state->origin[2] - ent->current.origin[2])) > 512
 		|| state->event == EV_PLAYER_TELEPORT
 		|| state->event == EV_OTHER_TELEPORT
 		)
@@ -588,9 +687,7 @@ void CL_ParsePacketEntities (frame_t *oldframe, frame_t *newframe)
 
 	while (1)
 	{
-		newnum = CL_ParseEntityBits (&bits);
-		if (newnum >= CL_MAX_EDICTS())
-			Com_Error (ERR_DROP,"CL_ParsePacketEntities: bad number:%i", newnum);
+		newnum = CL_ParseEntityBits ((unsigned *)&bits);
 
 		if (net_message.readcount > net_message.cursize)
 			Com_Error (ERR_DROP,"CL_ParsePacketEntities: end of message");
@@ -621,10 +718,11 @@ void CL_ParsePacketEntities (frame_t *oldframe, frame_t *newframe)
 				Com_Printf ("   remove: %i\n", newnum);
 			if (oldnum != newnum)
 				Com_Printf ("U_REMOVE: oldnum != newnum\n");
+			CL_FlameFree (newnum);
 
 			oldindex++;
 
-			if (oldindex >= oldframe->num_entities)
+			if (!oldframe || oldindex >= oldframe->num_entities)
 				oldnum = 0x7FFFFFFF;
 			else
 			{
@@ -777,7 +875,7 @@ void CL_ParsePlayerstate (frame_t *oldframe, frame_t *newframe)
 	}
 
 	if (cl.attractloop)
-		state->pmove.pm_type = PM_FREEZE;		// demo playback
+		state->pmove.pm_flags |= PMF_NO_PREDICTION;		// demo playback
 
 	//
 	// parse the rest of the player_state_t
@@ -895,9 +993,6 @@ CL_ParseFrame
 */
 void CL_ParseFrame (void)
 {
-	extern float	cl_time_frac;	/* cl_main.c */
-	extern int		cl_clock_smooth, cl_clock_new, cl_lag_clamp;	/* cl_main.c: the clock follows the snapshots */
-	extern float	cl_clock_err;
 	int			cmd;
 	int			len;
 	frame_t		*old;
@@ -986,16 +1081,16 @@ void CL_ParseFrame (void)
 
 	// read playerinfo
 	cmd = MSG_ReadByte (&net_message);
-	SHOWNET(svc_strings[cmd]);
 	if (cmd != svc_playerinfo)
 		Com_Error (ERR_DROP, "CL_ParseFrame: not playerinfo");
+	SHOWNET(svc_strings[cmd]);
 	CL_ParsePlayerstate (old, &cl.frame);
 
 	// read packet entities
 	cmd = MSG_ReadByte (&net_message);
-	SHOWNET(svc_strings[cmd]);
 	if (cmd != svc_packetentities)
 		Com_Error (ERR_DROP, "CL_ParseFrame: not packetentities");
+	SHOWNET(svc_strings[cmd]);
 	CL_ParsePacketEntities (old, &cl.frame);
 
 #if 0
@@ -1031,11 +1126,7 @@ void CL_ParseFrame (void)
 	
 		// fire entity events
 		CL_FireEntityEvents (&cl.frame);
-		{
-			extern void CL_AnimObserveFrame (void);	/* cl_anim.c: the animation tracker watches the frame stream (design section 13) */
-
-			CL_AnimObserveFrame ();
-		}
+		CL_AnimObserveFrame ();
 		CL_CheckPredictionError ();
 		CL_Hurt_QueueFrame (old, &cl.frame);
 		CL_NetStats_ServerFrame (cl.frame.serverframe);	// net.window ack delay (cl_netstats.c)
@@ -1054,26 +1145,7 @@ INTERPOLATE BETWEEN FRAMES TO GET RENDERING PARMS
    rather than in entity_state_t.flamejunc_head), grown at the muzzle while the shooter flag is set, advanced and clipped
    against the world each frame, then drawn as SFX sprites along the chain.  Arguments: entity_t *, entity_state_t *,
    muzzle origin. */
-extern cvar_t			*r_sfx_pause;			/* cl_main.c */
-extern int				pm_trace_mask_extra;	/* cl_pred.c */
 extern int				pm_trace_clip_ents;		/* cl_pred.c */
-extern flamejunc_t		**flame_heads;	/* flame list head per entity number */
-extern vec3_t			flame_muzzle_mins;			/* { -2, -2, -4 } */
-extern vec3_t			flame_muzzle_maxs;			/* {  2,  2,  4 } */
-extern vec3_t			flame_junc_mins;			/* { -16, -16, -16 } */
-extern vec3_t			flame_junc_maxs;			/* {  16,  16,  16 } */
-
-extern cvar_t			*hand;					/* cl_main.c */
-extern flamejunc_t		**flame_juncs2;	/* second flame list head per entity number */
-extern int				view_flame_last_time;			/* last_time of the local (view) flame */
-extern int				view_flame_prev_last_time;			/* prev_last_time of the local (view) flame */
-extern byte				view_flame_was_broken_flag;			/* broken_flag of the local (view) flame */
-extern int				last_burnmark_time;			/* cl.time of the last burn mark (V_AddLightPaint) */
-void V_AddLightPaint (vec3_t org, float radius, float p3, float p4, float p5, float p6);	/* cl_view.c; declared here, as in cl_tent.c, so the arguments go as floats */
-extern vec3_t			flame2_muzzle_mins;			/* { -2, -2, -4 } */
-extern vec3_t			flame2_muzzle_maxs;			/* {  2,  2,  4 } */
-extern vec3_t			flame2_junc_mins;			/* { -16, -16, -16 } */
-extern vec3_t			flame2_junc_maxs;			/* {  16,  16,  16 } */
 
 /*
 ===============
@@ -1123,35 +1195,10 @@ struct model_s *S_RegisterSexedModel (entity_state_t *ent, char *base)
 
 void CL_FreeFlameChains (void)
 {
-	int i;
-
-	for (i = 0; i < cl_max_entities; i++)
-	{
-		flamejunc_t *junc, *next;
-
-		if (flame_heads && flame_heads[i])
-		{
-			junc = flame_heads[i];
-			while (junc)
-			{
-				next = junc->next;
-				free (junc);
-				junc = next;
-			}
-			flame_heads[i] = NULL;
-		}
-		if (flame_juncs2 && flame_juncs2[i])
-		{
-			junc = flame_juncs2[i];
-			while (junc)
-			{
-				next = junc->next;
-				free (junc);
-				junc = next;
-			}
-			flame_juncs2[i] = NULL;
-		}
-	}
+	CL_FlamesClear ();
+	free (flame_call_time);
+	flame_call_time = NULL;
+	flame_call_cap = 0;
 	view_flame_active = 0;
 	view_flame_ent = NULL;
 	view_flame_last_time = 0;
@@ -1159,27 +1206,93 @@ void CL_FreeFlameChains (void)
 	view_flame_was_broken_flag = 0;
 }
 
-/* The second flamethrower (flamejunc_head2 table): the same chain of flame junctions as CL_FlameThrowerEffects below, but for the
+#define FLAME_TRACE_MASK	(MASK_SOLID | MASK_WATER)	// the flame stops at solid, window and liquid; player clip and monsters do not stop it
+
+/* The second flamethrower (flame_juncs2 table): the same chain of flame junctions as CL_FlameThrowerEffects below, but for the
    weapon itself: viewmodel == 0 is the third person model (muzzle from ent->origin, ent->angles), viewmodel != 0 the
    first person gun (muzzle from the refdef, local flame state in view_flame_last_time / view_flame_prev_last_time /
-   view_flame_was_broken_flag, burn marks on the wall, a ring of fire sprites at the muzzle). */
+   view_flame_was_broken_flag, burn marks on the wall, a ring of fire sprites at the muzzle). Its traces leave the
+   player out and stop at solid and liquid only (CL_TraceThroughAlpha). */
+
+/* How far above its origin the third person flame's gun is: 15 units for a player who ducks, 25 otherwise. A ducked player's
+   box is 24 units above its origin, which entity_state_t.solid holds as (24 + 32) / 8 from bit 10 up. */
+static int CL_FlameGunHeight (int solid)
+{
+	if ((solid & ~0x3ff) == (((24 + 32) / 8) << 10))
+		return 15;
+	return 25;
+}
+
+/* A flame junction that hit a wall slides along it (bounce is the overbounce, less on a ceiling). The first hit slows it to
+   half speed and caps its end size; in a liquid it ends half as big and nearly stops. */
+static void CL_FlameJuncHitWall (flamejunc_t *junc, trace_t *trace, float bounce)
+{
+	float	backoff, change;
+	int		i;
+
+	if (trace->plane.normal[2] < -0.25)
+		bounce = 1.0 - (trace->plane.normal[2] + 0.25);
+	backoff = DotProduct (junc->vel, trace->plane.normal) * bounce;
+	for (i=0 ; i<3 ; i++)
+	{
+		change = trace->plane.normal[i] * backoff;
+		junc->vel[i] = junc->vel[i] - change;
+		if (junc->vel[i] > -0.1 && junc->vel[i] < 0.1)
+			junc->vel[i] = 0;
+	}
+	VectorCopy (trace->endpos, junc->org);
+	VectorMA (junc->org, 4, trace->plane.normal, junc->org);
+	VectorNormalize2 (junc->vel, junc->unitvel);
+
+	if (!junc->hit_wall)
+	{
+		if (junc->width < junc->end_width)
+			junc->end_width = junc->end_width * 0.75;
+		else
+			junc->end_width = junc->width;
+		if (junc->height < junc->end_height)
+			junc->end_height = junc->end_height * 0.75;
+		else
+			junc->end_height = junc->height;
+		if (trace->contents & (CONTENTS_LAVA|CONTENTS_SLIME|CONTENTS_WATER))
+		{
+			junc->end_width = junc->end_width * 0.5;
+			junc->end_height = junc->end_height * 0.5;
+			VectorScale (junc->vel, 0.05, junc->vel);
+		}
+		else
+			VectorScale (junc->vel, 0.5, junc->vel);
+	}
+	junc->hit_wall = 1;
+}
 
 void CL_FlameThrowerEffects2 (entity_t *ent, entity_state_t *s1, int viewmodel)
 {
 	flamejunc_t	**head;
-	flamejunc_t	*junc, *next, *p;
+	flamejunc_t	*junc, *next;
 	trace_t		tr;
 	vec3_t		forward, right, vup;
-	vec3_t		org, angles, start, end, dir, vec;
+	vec3_t		org, angles, start, end, dir, vec, tmp;
 	int			*last_time, *prev_last_time;
 	byte		*broken_flag;
-	float		scale, fscale, h, dt, f, dot, fx, dist, size, t, a, half, backoff, change;
+	float		scale, fscale, h, dt, f, dot, dist, size, t, a, half;
 	double		gw;
-	float		bounce, frac;
+	float		frac, gun_height;
 	double		range;
-	int			i;
+	int			i, first_person;
 
+	if (!flame_juncs2 || s1->number < 0 || s1->number >= cl_max_entities)
+		return;
 	head = &flame_juncs2[s1->number];
+
+	// a chain not advanced for more than half a second is a stale one (its entity was out of the frame)
+	if ((unsigned)(cl.time - CL_FlameGetCallTime (s1->number)) > FLAME_STALE_MSEC && *head)
+		CL_FlameChainFree (head);
+	CL_FlameStampCall (s1);
+
+	// the view is the player's own eyes, not the chase camera
+	first_person = viewmodel && !(cl.frame.playerstate.pmove.pm_flags & PMF_CHASECAM);
+
 	if (viewmodel)
 	{
 		AngleVectors (cl.refdef.viewangles, forward, right, vup);
@@ -1187,341 +1300,288 @@ void CL_FlameThrowerEffects2 (entity_t *ent, entity_state_t *s1, int viewmodel)
 			VectorInverse (right);
 	}
 	else
-	{
 		AngleVectors (ent->angles, forward, right, vup);
-	}
 
-	if (!r_sfx_pause->value)
+	if (viewmodel)
 	{
-		vec3_t	tmp;
-		if (viewmodel)
-		{
-			VectorCopy (cl.refdef.vieworg, org);
-			org[2] -= 32;
-			VectorCopy (cl.predicted_angles, angles);
-			last_time = &view_flame_last_time;
-			prev_last_time = &view_flame_prev_last_time;
-			broken_flag = &view_flame_was_broken_flag;
-		}
-		else
-		{
-			VectorCopy (ent->origin, org);
-			VectorCopy (ent->angles, angles);
-			last_time = &s1->last_time;
-			prev_last_time = &s1->prev_last_time;
-			broken_flag = &s1->broken_flag;
-		}
-
-		VectorMA (org, 24, forward, org);
-		VectorMA (org, 7, right, org);
-		org[2] += 30.5;
-		VectorMA (org, -5.5, vup, org);
-		VectorCopy (org, start);
-		VectorMA (start, 8, vup, start);
-		VectorMA (start, 720, forward, end);
-		pm_trace_clip_ents = 0;
-		pm_trace_mask_extra = 1;
-		tr = CL_PMTrace (start, flame2_muzzle_mins, flame2_muzzle_maxs, end);
-		pm_trace_mask_extra = 0;
-		pm_trace_clip_ents = 1;
-
-		if (viewmodel)
-		{
-			VectorMA (org, -8, forward, org);
-			if (tr.fraction > 0.2)
-			{
-				tr.fraction += 0.12;
-				if (tr.fraction > 1.0)
-					tr.fraction = 1;
-			}
-		}
-		frac = tr.fraction;
-		tr.fraction = 1;
-
-		if (*last_time > cl.time)
-		{
-			*last_time = cl.time;
-			*prev_last_time = cl.time - 100;
-		}
-		else if (*last_time != cl.time)
-		{
-			*prev_last_time = *last_time;
-			*last_time = cl.time;
-			if (*last_time - *prev_last_time > 200 || *last_time < *prev_last_time)
-				*prev_last_time = *last_time - 100;
-		}
-
-		range = frac * 720.0;
-		if (!(CM_PointContents (start, 0) & MASK_WATER) && (range > 48.0 || !(tr.contents & (CONTENTS_LAVA|CONTENTS_SLIME|CONTENTS_WATER))))
-		{
-			if (s1->renderfx2 & RF2_FLAMETHROWER)
-			{
-				vec3_t	ang, ang2;
-				float	w;
-
-				if (*broken_flag)
-				{
-					// release the whole chain
-					junc = *head;
-					if (junc)
-					{
-						next = junc->next;
-						while (junc)
-						{
-							free (junc);
-							junc = next;
-							if (next)
-								next = next->next;
-						}
-					}
-					*head = NULL;
-					*broken_flag = 0;
-				}
-
-				fscale = tr.fraction;
-				next = *head;
-				*head = malloc (sizeof(flamejunc_t));
-				(*head)->next = next;
-
-				VectorMA (org, 0, forward, tmp);
-				VectorMA (tmp, 0, vup, tmp);
-				if (viewmodel)
-					VectorMA (tmp, 4, right, tmp);
-				VectorCopy (tmp, (*head)->org);
-				VectorScale (forward, 900, (*head)->vel);
-				VectorCopy (forward, (*head)->unitvel);
-
-				scale = 1.3 - (rand() * (1.0/32767)) * 0.6;
-				gw = (fscale + 1.0) * 0.5;
-				w = gw * 16.0;
-				(*head)->start_width = w;
-				(*head)->start_width = (*head)->start_width * (scale + 1.0) * 0.5;
-				(*head)->end_width = (fscale * 0.7 + 0.3) * 300;
-				(*head)->end_width = scale * (*head)->end_width;
-				(*head)->start_height = w;
-				(*head)->start_height = (*head)->start_height * (scale + 1.0) * 0.5;
-				(*head)->end_height = (fscale * 0.7 + 0.3) * 223;
-				(*head)->end_height = scale * (*head)->end_height;
-				(*head)->lifetime = gw * 0.8;
-				(*head)->hit_wall = 0;
-				(*head)->fadein_time = 0.11666667f;
-				(*head)->start_alpha = 1.5f;
-				(*head)->end_alpha = 0;
-				(*head)->aged = 0;
-				(*head)->alpha = 0;
-				(*head)->width = (*head)->start_width;
-				(*head)->height = (*head)->start_height;
-
-				// a ring of fire sprites around the muzzle
-				if ((*head)->next && (*head)->next->next && range > 96.0)
-				{
-					int	flags;
-
-					flags = 0;
-					if (viewmodel)
-						flags = SFX_FLAG_DEPTHHACK;
-					VectorCopy (angles, ang);
-					ang[2] += 23 - rand() % 6;
-					fscale = fscale * 0.7 + 0.3;
-					VectorMA (org, (*head)->fadein_time * 900 * 0.4, forward, tmp);
-					tmp[2] -= -0.5;
-					VectorMA (tmp, -0.5 - fscale * 3.0, vup, tmp);
-					VectorMA (tmp, -1, right, tmp);
-					w = (*head)->fadein_time * 900 * 0.75;
-					h = (fscale * 14 + 4) * 1.25;
-					for (a = -90 ; a < 90.0 ; a += 22.5)
-					{
-						VectorCopy (ang, ang2);
-						ang2[2] += a;
-						re.SFXSpritesNew (122, flags | SFX_FLAG_ADDITIVE_BLEND | SFX_FLAG_VEL_IS_ANGLES | SFX_FLAG_NO_FLIP | SFX_FLAG_SURFACE_EFFECT, tmp, ang2, 0, 0.01f, 0.25f, 0.25f, 0, w, w, h, h);
-					}
-				}
-			}
-			else
-			{
-				if (*head)
-					*broken_flag = 1;
-			}
-		}
-		else
-			*broken_flag = 1;
-
-		// advance every junction
-		junc = *head;
-		if (junc)
-		{
-			trace_t	trace;
-			vec3_t	oldorg;
-			for (next = junc->next ; junc ; junc = next, next = junc->next)
-			{
-				dt = (*last_time - *prev_last_time) * 0.001;
-				VectorCopy (junc->org, oldorg);
-
-				if (junc->aged < junc->fadein_time)
-				{
-					junc->aged = junc->fadein_time;
-					if (!viewmodel)
-						VectorMA (junc->org, junc->fadein_time * 0.5, junc->vel, junc->org);
-					else
-						VectorMA (junc->org, junc->fadein_time, junc->vel, junc->org);
-					pm_trace_clip_ents = 0;
-					pm_trace_mask_extra = 1;
-					trace = CL_PMTrace (oldorg, flame2_junc_mins, flame2_junc_maxs, junc->org);
-					pm_trace_mask_extra = 0;
-					pm_trace_clip_ents = 1;
-					VectorCopy (trace.endpos, junc->org);
-					junc->alpha = 0;
-				}
-				else if (junc->alpha)
-				{
-					VectorMA (junc->org, dt, junc->vel, junc->org);
-					junc->aged += dt;
-					pm_trace_clip_ents = 0;
-					pm_trace_mask_extra = 1;
-					trace = CL_PMTrace (oldorg, flame2_junc_mins, flame2_junc_maxs, junc->org);
-					pm_trace_mask_extra = 0;
-					pm_trace_clip_ents = 1;
-
-					if (trace.fraction < 1)
-					{
-						if (trace.contents & CONTENTS_ALPHA)
-						{
-							vec3_t	trailpos;
-							// passed through an alpha surface: step through it in 4 unit pieces
-							if (trace.startsolid)
-								fx = VectorLength (junc->vel) * dt;
-							else
-								fx = VectorLength (junc->vel) * (1 - trace.fraction) * dt;
-							VectorCopy (trace.endpos, trailpos);
-							f = 4;
-							VectorMA (trailpos, 4, junc->unitvel, trailpos);
-							trace.startsolid = 1;
-							while (f < fx)
-							{
-								if (!trace.startsolid || !(trace.contents & CONTENTS_ALPHA))
-									break;
-								pm_trace_clip_ents = 0;
-								trace = CL_PMTrace (trailpos, flame2_junc_mins, flame2_junc_maxs, junc->org);
-								f += 4;
-								pm_trace_clip_ents = 1;
-								VectorMA (trailpos, 4, junc->unitvel, trailpos);
-							}
-							if (!(f < fx) || trace.fraction == 1)
-							{
-								trace.fraction = 1;
-								goto aged;
-							}
-						}
-
-						// slide along the plane
-						bounce = 1;
-						if (trace.plane.normal[2] < -0.25)
-							bounce = 1.0 - (trace.plane.normal[2] + 0.25);
-						backoff = DotProduct (junc->vel, trace.plane.normal) * bounce;
-						for (i=0 ; i<3 ; i++)
-						{
-							change = trace.plane.normal[i] * backoff;
-							junc->vel[i] = junc->vel[i] - change;
-							if (junc->vel[i] > -0.1 && junc->vel[i] < 0.1)
-								junc->vel[i] = 0;
-						}
-						VectorCopy (trace.endpos, junc->org);
-						VectorMA (junc->org, 4, trace.plane.normal, junc->org);
-						VectorNormalize2 (junc->vel, junc->unitvel);
-						if (!junc->hit_wall)
-						{
-							if (junc->width < junc->end_width)
-								junc->end_width = junc->end_width * 0.75;
-							else
-								junc->end_width = junc->width;
-							if (junc->height < junc->end_height)
-								junc->end_height = junc->end_height * 0.75;
-							else
-								junc->end_height = junc->height;
-							VectorScale (junc->vel, 0.5, junc->vel);
-						}
-						junc->hit_wall = 1;
-					}
-				}
-aged:
-				// leave a burn mark where the first person flame hits the wall
-				if (viewmodel && (last_burnmark_time < cl.time - 100 || last_burnmark_time > cl.time))
-				{
-					vec3_t	lp;
-
-					VectorMA (tr.endpos, 8, tr.plane.normal, lp);
-					if (strstr (tr.surface->name, "wood"))
-						V_AddLightPaint (lp, 48, -0.2f, 1, 1, 1);
-					else
-						V_AddLightPaint (lp, 48, -0.05f, 1, 1, 1);
-					last_burnmark_time = cl.time;
-				}
-
-				if (junc->aged < junc->lifetime)
-					junc->alpha = (junc->end_alpha - junc->start_alpha) * (junc->aged / junc->lifetime) + junc->start_alpha;
-				else
-					junc->alpha = 0;
-
-				if (junc->aged < junc->lifetime * 0.15)
-				{
-					junc->width = junc->start_width;
-					junc->height = junc->start_height;
-				}
-				else if (junc->aged > junc->lifetime - junc->lifetime * 0.3)
-				{
-					half = junc->lifetime * 0.5f;
-					// (aged - half) is multiplied as a double
-					junc->height = junc->height - (junc->end_height - junc->start_height) * (double)(junc->aged - half) * (dt * 0.7) / half;
-					junc->width = junc->width - (junc->end_width - junc->start_width) * (double)(junc->aged - half) * (dt * 0.7) / half;
-					if (junc->width < 1.0)
-						junc->width = 1;
-				}
-				else
-				{
-					f = (junc->aged - junc->lifetime * 0.15) / (junc->lifetime - junc->lifetime * 0.3);
-					junc->width = (junc->end_width - junc->start_width) * f + junc->start_width;
-					junc->height = (junc->end_height - junc->start_height) * f + junc->start_height;
-				}
-
-				if (next)
-				{
-					if (junc->aged < junc->lifetime || next->aged < next->lifetime)
-						continue;
-
-					// everything behind the first two dead junctions is released
-					p = next->next;
-					while (p)
-					{
-						flamejunc_t	*n2 = p->next;
-						free (p);
-						p = n2;
-					}
-					next->next = NULL;
-					free (next);
-					junc->next = NULL;
-					break;
-				}
-				else
-				{
-					// the last junction has burnt out: drop the whole (single) chain
-					if (junc == *head && junc->aged > junc->lifetime)
-					{
-						free (junc);
-						*head = NULL;
-						return;
-					}
-					break;
-				}
-			}
-		}
+		VectorCopy (cl.refdef.vieworg, org);
+		org[2] -= 32;
+		VectorCopy (cl.refdef.viewangles, angles);
+		last_time = &view_flame_last_time;
+		prev_last_time = &view_flame_prev_last_time;
+		broken_flag = &view_flame_was_broken_flag;
 	}
 	else
 	{
-		vec3_t	paused_angles;
+		VectorCopy (ent->origin, org);
+		VectorCopy (ent->angles, angles);
+		last_time = &s1->last_time;
+		prev_last_time = &s1->prev_last_time;
+		broken_flag = &s1->broken_flag;
+	}
 
-		VectorCopy (ent->angles, paused_angles);
-		paused_angles[0] += 10;
-		AngleVectors (paused_angles, forward, right, vup);
+	VectorMA (org, 24, forward, org);
+	VectorMA (org, 7, right, org);
+	org[2] += 30.5;
+	if (viewmodel)
+		VectorMA (org, -5.5, vup, org);
+	else
+	{	// the third person gun rides lower when the player ducks, moving between the two frames' heights
+		gun_height = CL_FlameGunHeight (cl_entities[s1->number].prev.solid);
+		gun_height += (CL_FlameGunHeight (s1->solid) - gun_height) * cl.lerpfrac;
+		org[2] -= 32.5;
+		VectorMA (org, gun_height, vup, org);
+	}
+	VectorCopy (org, start);
+	VectorMA (start, 8, vup, start);
+	VectorMA (start, 500, forward, end);
+
+	// the muzzle trace starts at the eye (first person) or over the player's origin, 7 units to the right, and leaves
+	// the player out
+	if (viewmodel)
+	{
+		VectorCopy (cl.refdef.vieworg, start);
+		start[2] -= 2;
+		end[2] -= 2;
+	}
+	else
+	{
+		start[0] = ent->origin[0];
+		start[1] = ent->origin[1];
+	}
+	VectorMA (start, 7, right, start);
+	tr = CL_TraceThroughAlpha (start, flame2_muzzle_mins, flame2_muzzle_maxs, end, FLAME_TRACE_MASK, s1->number);
+
+	// the reach (range below: the ring of fire, and a muzzle at a liquid's surface) is full in the player's own view, a
+	// little shorter in the other views
+	if (first_person)
+		tr.fraction = 1;
+	else if (tr.fraction > 0.025f)
+		tr.fraction -= 0.025f;
+	else
+		tr.fraction = 0;
+
+	if (viewmodel)
+	{
+		VectorMA (org, -8, forward, org);
+		if (tr.fraction > 0.2)
+		{
+			tr.fraction += 0.12;
+			if (tr.fraction > 1.0)
+				tr.fraction = 1;
+		}
+	}
+	frac = tr.fraction;
+	tr.fraction = 1;
+
+	if (*last_time > cl.time)
+	{
+		*last_time = cl.time;
+		*prev_last_time = cl.time - 100;
+	}
+	else if (*last_time != cl.time)
+	{
+		*prev_last_time = *last_time;
+		*last_time = cl.time;
+		if (*last_time - *prev_last_time > 200 || *last_time < *prev_last_time)
+			*prev_last_time = *last_time - 100;
+	}
+
+	range = frac * 720.0;
+	if (!(CM_PointContents (start, 0) & MASK_WATER) && (range > 48.0 || !(tr.contents & (CONTENTS_LAVA|CONTENTS_SLIME|CONTENTS_WATER))))
+	{
+		if (s1->renderfx2 & RF2_FLAMETHROWER)
+		{
+			vec3_t	ang, ang2;
+			float	w;
+
+			if (*broken_flag)
+			{
+				CL_FlameChainFree (head);
+				*broken_flag = 0;
+			}
+
+			fscale = tr.fraction;
+			next = *head;
+			*head = malloc (sizeof(flamejunc_t));
+			(*head)->next = next;
+
+			VectorMA (org, 0, forward, tmp);
+			VectorMA (tmp, 0, vup, tmp);
+			VectorCopy (tmp, (*head)->org);
+			VectorScale (forward, 900, (*head)->vel);
+			VectorCopy (forward, (*head)->unitvel);
+
+			scale = 1.3 - (Q_rand() * (1.0 / Q_RAND_MAX)) * 0.6;
+			gw = (fscale + 1.0) * 0.5;
+			w = gw * 8.0;
+			(*head)->start_width = w;
+			(*head)->start_width = (*head)->start_width * (scale + 1.0) * 0.5;
+			(*head)->end_width = (fscale * 0.7 + 0.3) * 300;
+			(*head)->end_width = scale * (*head)->end_width;
+			(*head)->start_height = w;
+			(*head)->start_height = (*head)->start_height * (scale + 1.0) * 0.5;
+			(*head)->end_height = (fscale * 0.7 + 0.3) * 223;
+			(*head)->end_height = scale * (*head)->end_height;
+			(*head)->lifetime = gw * 0.8;
+			(*head)->hit_wall = 0;
+			(*head)->fadein_time = 0.11666667f;
+			(*head)->start_alpha = 1.5f;
+			(*head)->end_alpha = 0;
+			(*head)->aged = 0;
+			(*head)->alpha = 0;
+			(*head)->width = (*head)->start_width;
+			(*head)->height = (*head)->start_height;
+
+			// a ring of fire sprites around the muzzle
+			if ((*head)->next && (*head)->next->next && range > 96.0)
+			{
+				int	flags;
+
+				flags = 0;
+				if (first_person)
+					flags = SFX_FLAG_DEPTHHACK;
+				VectorCopy (angles, ang);
+				ang[2] += 23 - Q_rand() % 6;
+				fscale = fscale * 0.7 + 0.3;
+				VectorMA (org, (*head)->fadein_time * 900 * 0.4, forward, tmp);
+				tmp[2] -= -0.5;
+				VectorMA (tmp, -0.5 - fscale * 3.0, vup, tmp);
+				VectorMA (tmp, -1, right, tmp);
+				w = (*head)->fadein_time * 900 * 0.75;
+				h = (fscale * 14 + 4) * 1.25;
+				for (i=0 ; i<8 ; i++)
+				{
+					a = -90 + i * 22.5f;
+					VectorCopy (ang, ang2);
+					ang2[2] += a;
+					re.SFXSpritesNew (122, flags | SFX_FLAG_ADDITIVE_BLEND | SFX_FLAG_VEL_IS_ANGLES | SFX_FLAG_NO_FLIP | SFX_FLAG_SURFACE_EFFECT, tmp, ang2, 0, 0.01f, 0.25f, 0.25f, 0, w, w, h, h);
+				}
+			}
+		}
+		else
+		{
+			if (*head)
+				*broken_flag = 1;
+		}
+	}
+	else
+		*broken_flag = 1;
+
+	// advance every junction
+	junc = *head;
+	if (junc)
+	{
+		trace_t	trace;
+		vec3_t	oldorg;
+		for (next = junc->next ; junc ; junc = next, next = junc->next)
+		{
+			dt = (*last_time - *prev_last_time) * 0.001;
+			VectorCopy (junc->org, oldorg);
+
+			if (junc->aged < junc->fadein_time)
+			{
+				junc->aged = junc->fadein_time;
+				if (!viewmodel)
+					VectorMA (junc->org, junc->fadein_time * 0.5, junc->vel, junc->org);
+				else
+					VectorMA (junc->org, junc->fadein_time, junc->vel, junc->org);
+
+				// the first stretch is traced from the eye (first person) or from over the player's origin, 7 units to the right
+				if (viewmodel)
+				{	// to a point on the way to where the muzzle trace ended, at most 70 units on and short of it, 8 units down
+					VectorCopy (cl.refdef.vieworg, oldorg);
+					VectorMA (oldorg, 7, right, oldorg);
+					VectorSubtract (tr.endpos, oldorg, dir);
+					dist = VectorNormalize (dir) - 1;
+					if (dist > 70)
+						dist = 70;
+					VectorMA (oldorg, dist, dir, oldorg);
+					VectorCopy (oldorg, tmp);
+					tmp[2] -= 8;
+				}
+				else
+				{	// to the junction, 2 units higher
+					oldorg[0] = ent->origin[0];
+					oldorg[1] = ent->origin[1];
+					VectorMA (oldorg, 7, right, oldorg);
+					junc->org[2] += 2;
+					VectorCopy (junc->org, tmp);
+				}
+				trace = CL_TraceThroughAlpha (oldorg, flame2_junc_mins, flame2_junc_maxs, tmp, FLAME_TRACE_MASK, s1->number);
+				VectorCopy (trace.endpos, junc->org);
+				junc->alpha = 0;
+			}
+			else if (junc->alpha)
+			{
+				VectorMA (junc->org, dt, junc->vel, junc->org);
+				junc->aged += dt;
+				trace = CL_TraceThroughAlpha (oldorg, flame2_junc_mins, flame2_junc_maxs, junc->org, FLAME_TRACE_MASK, s1->number);
+
+				if (trace.fraction < 1)
+					CL_FlameJuncHitWall (junc, &trace, 1.2f);
+			}
+			// leave a burn mark where the first person flame hits the wall (only while the player's flame is on, or when
+			// the clock has gone back)
+			if (viewmodel && (((s1->renderfx2 & RF2_FLAMETHROWER) && last_burnmark_time < cl.time - 100) || last_burnmark_time > cl.time))
+			{
+				vec3_t	lp;
+
+				VectorMA (tr.endpos, 8, tr.plane.normal, lp);
+				if (strstr (tr.surface->name, "wood"))
+					V_AddLightPaint (lp, 48, -0.2f, 1, 1, 1);
+				else
+					V_AddLightPaint (lp, 48, -0.05f, 1, 1, 1);
+				last_burnmark_time = cl.time;
+			}
+
+			if (junc->aged < junc->lifetime)
+				junc->alpha = (junc->end_alpha - junc->start_alpha) * (junc->aged / junc->lifetime) + junc->start_alpha;
+			else
+				junc->alpha = 0;
+
+			if (junc->aged < junc->lifetime * 0.15)
+			{
+				junc->width = junc->start_width;
+				junc->height = junc->start_height;
+			}
+			else if (junc->aged > junc->lifetime - junc->lifetime * 0.3)
+			{
+				half = junc->lifetime * 0.5f;
+				// (aged - half) is multiplied as a double
+				junc->height = junc->height - (junc->end_height - junc->start_height) * (double)(junc->aged - half) * (dt * 0.7) / half;
+				junc->width = junc->width - (junc->end_width - junc->start_width) * (double)(junc->aged - half) * (dt * 0.7) / half;
+				if (junc->width < 1.0)
+					junc->width = 1;
+			}
+			else
+			{
+				f = (junc->aged - junc->lifetime * 0.15) / (junc->lifetime - junc->lifetime * 0.3);
+				junc->width = (junc->end_width - junc->start_width) * f + junc->start_width;
+				junc->height = (junc->end_height - junc->start_height) * f + junc->start_height;
+			}
+
+			if (next)
+			{
+				if (junc->aged < junc->lifetime || next->aged < next->lifetime)
+					continue;
+
+				// everything behind the first of two dead junctions is released
+				CL_FlameChainFree (&junc->next);
+				break;
+			}
+			else
+			{
+				// the last junction has burnt out: drop the whole (single) chain
+				if (junc == *head && junc->aged >= junc->lifetime)
+				{
+					free (junc);
+					*head = NULL;
+					return;
+				}
+				break;
+			}
+		}
 	}
 
 	// draw the chain
@@ -1580,262 +1640,203 @@ aged:
 void CL_FlameThrowerEffects (entity_t *ent, entity_state_t *s1, vec3_t origin)
 {
 	flamejunc_t	**head;
-	flamejunc_t	*junc, *next, *p;
+	flamejunc_t	*junc, *next;
 	trace_t		trace;
 	vec3_t		forward, right, vup;
 	vec3_t		start, start2, end, oldorg, dir, vec, trailpos, pos;
 	float		scale, dt, f, dot, fx, len, dist, size, t, a, w, h, half;
-	float		bounce;
-	float		backoff, change;
-	int			i;
 
+	if (!flame_heads || s1->number < 0 || s1->number >= cl_max_entities)
+		return;
 	head = &flame_heads[s1->number];
-	if (!r_sfx_pause->value)
-	{
+	CL_FlameStampCall (s1);
+	if ((s1->renderfx2 & RF2_FLAMESHOOTER) && !(s1->renderfx2 & RF2_PASSLIGHT))
 		ent->angles[0] += 10;
-		AngleVectors (ent->angles, forward, right, vup);
+	AngleVectors (ent->angles, forward, right, vup);
 
-		VectorCopy (origin, start2);
-		VectorCopy (start2, start);
+	VectorCopy (origin, start2);
+	VectorCopy (start2, start);
 
-		VectorMA (start, 30, forward, end);
-		pm_trace_clip_ents = 0;
-		pm_trace_mask_extra = 1;
-		trace = CL_PMTrace (start, flame_muzzle_mins, flame_muzzle_maxs, end);
-		pm_trace_mask_extra = 0;
-		pm_trace_clip_ents = 1;
+	VectorMA (start, 30, forward, end);
+	pm_trace_clip_ents = 0;
+	pm_trace_mask_extra = 1;
+	trace = CL_PMTrace (start, flame_muzzle_mins, flame_muzzle_maxs, end);
+	pm_trace_mask_extra = 0;
+	pm_trace_clip_ents = 1;
 
-		if (s1->last_time > cl.time)
+	if (s1->last_time > cl.time)
+	{
+		s1->last_time = cl.time;
+		s1->prev_last_time = cl.time - 100;
+	}
+	else if (s1->last_time != cl.time)
+	{
+		s1->prev_last_time = s1->last_time;
+		s1->last_time = cl.time;
+		if (s1->last_time - s1->prev_last_time > 200 || s1->last_time < s1->prev_last_time)
+			s1->prev_last_time = s1->last_time - 100;
+	}
+
+	if (!(CM_PointContents (start, 0) & MASK_WATER) && (trace.fraction * 30.0 > 48.0 || !(trace.contents & (CONTENTS_LAVA|CONTENTS_SLIME|CONTENTS_WATER))))
+	{
+		if (!(s1->renderfx2 & RF2_FLAMESHOOTER) || (s1->renderfx2 & RF2_PASSLIGHT))
 		{
-			s1->last_time = cl.time;
-			s1->prev_last_time = cl.time - 100;
-		}
-		else if (s1->last_time != cl.time)
-		{
-			s1->prev_last_time = s1->last_time;
-			s1->last_time = cl.time;
-			if (s1->last_time - s1->prev_last_time > 200 || s1->last_time < s1->prev_last_time)
-				s1->prev_last_time = s1->last_time - 100;
-		}
-
-		if (!(CM_PointContents (start, 0) & MASK_WATER) && (trace.fraction * 30.0 > 48.0 || !(trace.contents & (CONTENTS_LAVA|CONTENTS_SLIME|CONTENTS_WATER))))
-		{
-			if (!(s1->renderfx2 & RF2_FLAMESHOOTER) || (s1->renderfx2 & RF2_PASSLIGHT))
-			{
-				if (*head)
-					s1->broken_flag = 1;
-			}
-			else
-			{
-				vec3_t	tmp;
-
-				if (s1->broken_flag)
-				{
-					// release the whole chain
-					junc = *head;
-					if (junc)
-					{
-						next = junc->next;
-						while (junc)
-						{
-							free (junc);
-							junc = next;
-							if (next)
-								next = next->next;
-						}
-					}
-					*head = NULL;
-					s1->broken_flag = 0;
-				}
-
-				next = *head;
-				*head = malloc (sizeof(flamejunc_t));
-				(*head)->next = next;
-
-				VectorMA (start2, 0, forward, tmp);
-				VectorCopy (tmp, (*head)->org);
-				VectorScale (forward, 900, (*head)->vel);
-				VectorCopy (forward, (*head)->unitvel);
-
-				scale = 1.3 - (rand() * (1.0/32767)) * 0.6;
-				(*head)->start_width = 32;
-				(*head)->start_width = (*head)->start_width * (scale + 1.0) * 0.5;
-				(*head)->end_width = 150;
-				(*head)->end_width = scale * (*head)->end_width;
-				(*head)->start_height = 32;
-				(*head)->start_height = (*head)->start_height * (scale + 1.0) * 0.5;
-				(*head)->end_height = 111.5;
-				(*head)->end_height = scale * (*head)->end_height;
-				(*head)->lifetime = 0.3f;
-				(*head)->hit_wall = 0;
-				(*head)->fadein_time = 0;
-				(*head)->start_alpha = 1.5f;
-				(*head)->end_alpha = 0;
-				(*head)->aged = 0;
-				(*head)->alpha = 0;
-				(*head)->width = (*head)->start_width;
-				(*head)->height = (*head)->start_height;
-			}
+			if (*head)
+				s1->broken_flag = 1;
 		}
 		else
-			s1->broken_flag = 1;
-
-		// advance every junction
-		junc = *head;
-		if (junc)
 		{
-			for (next = junc->next ; junc ; junc = next, next = junc->next)
+			vec3_t	tmp;
+
+			if (s1->broken_flag)
 			{
-				dt = (s1->last_time - s1->prev_last_time) * 0.001;
-				VectorCopy (junc->org, oldorg);
-
-				if (junc->aged < junc->fadein_time)
-				{
-					junc->aged = junc->fadein_time;
-					VectorMA (junc->org, junc->fadein_time, junc->vel, junc->org);
-					pm_trace_clip_ents = 0;
-					pm_trace_mask_extra = 1;
-					trace = CL_PMTrace (oldorg, flame_junc_mins, flame_junc_maxs, junc->org);
-					pm_trace_mask_extra = 0;
-					pm_trace_clip_ents = 1;
-					VectorCopy (trace.endpos, junc->org);
-					junc->alpha = 0;
-				}
-				else if (junc->alpha)
-				{
-					VectorMA (junc->org, dt, junc->vel, junc->org);
-					junc->aged += dt;
-					pm_trace_clip_ents = 0;
-					pm_trace_mask_extra = 1;
-					trace = CL_PMTrace (oldorg, flame_junc_mins, flame_junc_maxs, junc->org);
-					pm_trace_mask_extra = 0;
-					pm_trace_clip_ents = 1;
-
-					if (trace.fraction < 1)
-					{
-						if (trace.contents & CONTENTS_ALPHA)
-						{
-							// passed through an alpha surface: step through it in 4 unit pieces
-							if (trace.startsolid)
-								fx = VectorLength (junc->vel) * dt;
-							else
-								fx = VectorLength (junc->vel) * (1 - trace.fraction) * dt;
-							VectorCopy (trace.endpos, trailpos);
-							f = 4;
-							VectorMA (trailpos, 4, junc->unitvel, trailpos);
-							trace.startsolid = 1;
-							while (f < fx)
-							{
-								if (!trace.startsolid || !(trace.contents & CONTENTS_ALPHA))
-									break;
-								pm_trace_clip_ents = 0;
-								trace = CL_PMTrace (trailpos, flame_junc_mins, flame_junc_maxs, junc->org);
-								f += 4;
-								pm_trace_clip_ents = 1;
-								VectorMA (trailpos, 4, junc->unitvel, trailpos);
-							}
-							if (!(f < fx) || trace.fraction == 1)
-							{
-								trace.fraction = 1;
-								goto aged;
-							}
-						}
-
-						// slide along the plane
-						bounce = 1;
-						if (trace.plane.normal[2] < -0.25)
-							bounce = 1.0 - (trace.plane.normal[2] + 0.25);
-						backoff = DotProduct (junc->vel, trace.plane.normal) * bounce;	//slide
-						for (i=0 ; i<3 ; i++)
-						{
-							change = trace.plane.normal[i]*backoff;
-							junc->vel[i] = junc->vel[i] - change;
-							if (junc->vel[i] > -0.1 && junc->vel[i] < 0.1)
-								junc->vel[i] = 0;
-						}
-						VectorCopy (trace.endpos, junc->org);
-						VectorMA (junc->org, 4, trace.plane.normal, junc->org);
-						VectorNormalize2 (junc->vel, junc->unitvel);
-						if (!junc->hit_wall)
-						{
-							if (junc->width < junc->end_width)
-								junc->end_width = junc->end_width * 0.75;
-							else
-								junc->end_width = junc->width;
-							if (junc->height < junc->end_height)
-								junc->end_height = junc->end_height * 0.75;
-							else
-								junc->end_height = junc->height;
-							VectorScale (junc->vel, 0.5, junc->vel);
-						}
-						junc->hit_wall = 1;
-					}
-				}
-aged:
-				if (junc->aged < junc->lifetime)
-					junc->alpha = (junc->end_alpha - junc->start_alpha) * (junc->aged / junc->lifetime) + junc->start_alpha;
-				else
-					junc->alpha = 0;
-
-				if (junc->aged < junc->lifetime * 0.15)
-				{
-					junc->width = junc->start_width;
-					junc->height = junc->start_height;
-				}
-				else if (junc->aged > junc->lifetime - junc->lifetime * 0.3)
-				{
-					half = junc->lifetime * 0.5f;
-					junc->height = junc->height - (junc->end_height - junc->start_height) * (junc->aged - half) * (dt * 0.7) / half;
-					junc->width = junc->width - (junc->end_width - junc->start_width) * (junc->aged - half) * (dt * 0.7) / half;
-					if (junc->width < 1.0)
-						junc->width = 1;
-				}
-				else
-				{
-					f = (junc->aged - junc->lifetime * 0.15) / (junc->lifetime - junc->lifetime * 0.3);
-					junc->width = (junc->end_width - junc->start_width) * f + junc->start_width;
-					junc->height = (junc->end_height - junc->start_height) * f + junc->start_height;
-				}
-
-				if (next)
-				{
-					if (junc->aged < junc->lifetime || next->aged < next->lifetime)
-						continue;
-
-					// everything behind the first two dead junctions is released
-					p = next->next;
-					while (p)
-					{
-						flamejunc_t	*n2 = p->next;
-						free (p);
-						p = n2;
-					}
-					next->next = NULL;
-					free (next);
-					junc->next = NULL;
-					break;
-				}
-				else
-				{
-					// the last junction has burnt out: drop the whole (single) chain
-					if (junc == *head && junc->aged > junc->lifetime)
-					{
-						free (junc);
-						*head = NULL;
-						return;
-					}
-					break;
-				}
+				CL_FlameChainFree (head);
+				s1->broken_flag = 0;
 			}
+
+			next = *head;
+			*head = malloc (sizeof(flamejunc_t));
+			(*head)->next = next;
+
+			VectorMA (start2, 0, forward, tmp);
+			VectorCopy (tmp, (*head)->org);
+			VectorScale (forward, 900, (*head)->vel);
+			VectorCopy (forward, (*head)->unitvel);
+
+			scale = 1.3 - (Q_rand() * (1.0 / Q_RAND_MAX)) * 0.6;
+			(*head)->start_width = 32;
+			(*head)->start_width = (*head)->start_width * (scale + 1.0) * 0.5;
+			(*head)->end_width = 150;
+			(*head)->end_width = scale * (*head)->end_width;
+			(*head)->start_height = 32;
+			(*head)->start_height = (*head)->start_height * (scale + 1.0) * 0.5;
+			(*head)->end_height = 111.5;
+			(*head)->end_height = scale * (*head)->end_height;
+			(*head)->lifetime = 0.3f;
+			(*head)->hit_wall = 0;
+			(*head)->fadein_time = 0;
+			(*head)->start_alpha = 1.5f;
+			(*head)->end_alpha = 0;
+			(*head)->aged = 0;
+			(*head)->alpha = 0;
+			(*head)->width = (*head)->start_width;
+			(*head)->height = (*head)->start_height;
 		}
 	}
 	else
-	{
-		vec3_t	paused_angles;
+		s1->broken_flag = 1;
 
-		VectorCopy (ent->angles, paused_angles);
-		paused_angles[0] += 10;
-		AngleVectors (paused_angles, forward, right, vup);
+	// advance every junction
+	junc = *head;
+	if (junc)
+	{
+		for (next = junc->next ; junc ; junc = next, next = junc->next)
+		{
+			dt = (s1->last_time - s1->prev_last_time) * 0.001;
+			VectorCopy (junc->org, oldorg);
+
+			if (junc->aged < junc->fadein_time)
+			{
+				junc->aged = junc->fadein_time;
+				VectorMA (junc->org, junc->fadein_time, junc->vel, junc->org);
+				pm_trace_clip_ents = 0;
+				pm_trace_mask_extra = 1;
+				trace = CL_PMTrace (oldorg, flame_junc_mins, flame_junc_maxs, junc->org);
+				pm_trace_mask_extra = 0;
+				pm_trace_clip_ents = 1;
+				VectorCopy (trace.endpos, junc->org);
+				junc->alpha = 0;
+			}
+			else if (junc->alpha)
+			{
+				VectorMA (junc->org, dt, junc->vel, junc->org);
+				junc->aged += dt;
+				pm_trace_clip_ents = 0;
+				pm_trace_mask_extra = 1;
+				trace = CL_PMTrace (oldorg, flame_junc_mins, flame_junc_maxs, junc->org);
+				pm_trace_mask_extra = 0;
+				pm_trace_clip_ents = 1;
+
+				if (trace.fraction < 1)
+				{
+					if (trace.contents & CONTENTS_ALPHA)
+					{
+						// passed through an alpha surface: step through it in 4 unit pieces
+						if (trace.startsolid)
+							fx = VectorLength (junc->vel) * dt;
+						else
+							fx = VectorLength (junc->vel) * (1 - trace.fraction) * dt;
+						VectorCopy (trace.endpos, trailpos);
+						f = 4;
+						VectorMA (trailpos, 4, junc->unitvel, trailpos);
+						trace.startsolid = 1;
+						while (f < fx)
+						{
+							if (!trace.startsolid || !(trace.contents & CONTENTS_ALPHA))
+								break;
+							pm_trace_clip_ents = 0;
+							trace = CL_PMTrace (trailpos, flame_junc_mins, flame_junc_maxs, junc->org);
+							f += 4;
+							pm_trace_clip_ents = 1;
+							VectorMA (trailpos, 4, junc->unitvel, trailpos);
+						}
+						if (!(f < fx) || trace.fraction == 1)
+						{
+							trace.fraction = 1;
+							goto aged;
+						}
+					}
+
+					CL_FlameJuncHitWall (junc, &trace, 1);
+				}
+			}
+aged:
+			if (junc->aged < junc->lifetime)
+				junc->alpha = (junc->end_alpha - junc->start_alpha) * (junc->aged / junc->lifetime) + junc->start_alpha;
+			else
+				junc->alpha = 0;
+
+			if (junc->aged < junc->lifetime * 0.15)
+			{
+				junc->width = junc->start_width;
+				junc->height = junc->start_height;
+			}
+			else if (junc->aged > junc->lifetime - junc->lifetime * 0.3)
+			{
+				half = junc->lifetime * 0.5f;
+				junc->height = junc->height - (junc->end_height - junc->start_height) * (junc->aged - half) * (dt * 0.7) / half;
+				junc->width = junc->width - (junc->end_width - junc->start_width) * (junc->aged - half) * (dt * 0.7) / half;
+				if (junc->width < 1.0)
+					junc->width = 1;
+			}
+			else
+			{
+				f = (junc->aged - junc->lifetime * 0.15) / (junc->lifetime - junc->lifetime * 0.3);
+				junc->width = (junc->end_width - junc->start_width) * f + junc->start_width;
+				junc->height = (junc->end_height - junc->start_height) * f + junc->start_height;
+			}
+
+			if (next)
+			{
+				if (junc->aged < junc->lifetime || next->aged < next->lifetime)
+					continue;
+
+				// everything behind the first of two dead junctions is released
+				CL_FlameChainFree (&junc->next);
+				break;
+			}
+			else
+			{
+				// the last junction has burnt out: drop the whole (single) chain
+				if (junc == *head && junc->aged >= junc->lifetime)
+				{
+					free (junc);
+					*head = NULL;
+					return;
+				}
+				break;
+			}
+		}
 	}
 
 	// draw the chain
@@ -1891,9 +1892,10 @@ void CL_SetEntityModel (entity_t *ent, int modelindex)
 	int		cs_models = CL_CS_MODELS ();
 	int		cs_modelskins = CL_CS_MODELSKINS ();
 
-	if (!cl.model_draw[modelindex] && cl.configstrings[cs_models+modelindex][0])
+	if (!cl.model_draw[modelindex] && !cl.model_missing[modelindex] && cl.configstrings[cs_models+modelindex][0])
 	{
 		cl.model_draw[modelindex] = re.RegisterModel (cl.configstrings[cs_models+modelindex]);
+		cl.model_missing[modelindex] = (cl.model_draw[modelindex] == NULL);
 		if (cl.model_draw[modelindex] && cl.configstrings[cs_modelskins+modelindex][0])
 		{
 			s = cl.configstrings[cs_modelskins+modelindex];
@@ -1914,21 +1916,46 @@ void CL_SetEntityModel (entity_t *ent, int modelindex)
 	}
 	ent->model = cl.model_draw[modelindex];
 }
-extern cvar_t		*cl_parental_lock;
-extern cvar_t		*cl_parental_override;
-extern int			in_moveleft_down, in_moveright_down;	/* cl_input.c: 0/1 copies of the move left / right buttons */
-extern int			view_flame_active;			/* 1 while the local player has a flame to draw in first person (read by CL_AddViewWeapon) */
-extern entity_state_t	*view_flame_ent;		/* the local player's entity_state_t for CL_FlameThrowerEffects2 (viewmodel) */
-extern float		view_dir[3];		/* forward vector of cl.refdef.viewangles, set once per frame */
-extern float		view_weapon_angles[3];		/* the local player's ent.angles after the vehicle wobble, for the view weapon */
-extern float		wobble_old_viewangles[3];		/* previous cl.viewangles (vehicle wobble) */
-extern float		wobble_angles[3];		/* vehicle wobble: current angle offsets */
-extern float		wobble_velocity[3];		/* vehicle wobble: angular velocity */
-extern float		wobble_target[3];		/* vehicle wobble: target (random) offsets */
-extern int			wobble_kick_time;			/* vehicle wobble: time of the last random kick (initialised to -999) */
-extern int			bfg_lightramp[6];		/* bfg_lightramp */
 
-/* a model of an animated entity (design section 13): the entity's request, if the model's own table agrees (CL_AnimPartHandle), else the plain frames */
+#define WOBBLE_TURN_RATE	35.0	/* degrees a second: a slower turn does not tilt a vehicle */
+
+/*
+===============
+CL_OldPlayerState
+
+The player state the view is interpolated from: the previous frame's, or the current one when the previous frame was
+dropped or the player was teleported. *teleported (if not NULL) tells the teleport (or camera switch) apart
+===============
+*/
+static frame_t *CL_OldFrame (qboolean *teleported)
+{
+	player_state_t	*ps = &cl.frame.playerstate;
+	frame_t			*oldframe;
+	qboolean		jumped;
+
+	oldframe = &cl.frames[(cl.frame.serverframe - 1) & UPDATE_MASK];
+	if (oldframe->serverframe != cl.frame.serverframe-1 || !oldframe->valid)
+		oldframe = &cl.frame;		// previous frame was dropped or invalid
+
+	// see if the player entity was teleported this frame
+	jumped = abs(oldframe->kpx_pm_origin[0] - cl.frame.kpx_pm_origin[0]) > 256*8
+		|| abs(oldframe->kpx_pm_origin[1] - cl.frame.kpx_pm_origin[1]) > 256*8
+		|| abs(oldframe->kpx_pm_origin[2] - cl.frame.kpx_pm_origin[2]) > 256*8
+		|| ps->stats[STAT_SWITCH_CAMERA];
+	if (jumped)
+		oldframe = &cl.frame;		// don't interpolate
+	if (teleported)
+		*teleported = jumped;
+
+	return oldframe;
+}
+
+static player_state_t *CL_OldPlayerState (qboolean *teleported)
+{
+	return &CL_OldFrame (teleported)->playerstate;
+}
+
+/* a model of an animated entity: the entity's request, if the model's own table agrees (CL_AnimPartHandle), else the plain frames */
 #define CL_ADD_ANIM_ENT()	do { ent.anim = anim_handle ? (unsigned short)CL_AnimPartHandle (anim_handle, ent.model) : 0; V_AddEntity (&ent); } while (0)
 
 /*
@@ -1939,9 +1966,6 @@ Kingpin: custom player models are lists of MDX model parts, the weapon is a mode
 flame junctions, hovercar / bike wobble of the local player, parental lock and the alpha-in-effects trick.
 ===============
 */
-extern int	ej_hide_active;			/* cl_casings.c: a model index to skip (0: none) */
-extern int	CL_CasingHidden (int modelindex);
-extern void	CL_ClipMoveToEntities (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, trace_t *tr);
 
 #define FL_MAX_SPOTS	16
 #define FL_HIST_MAX		32
@@ -2680,7 +2704,7 @@ static void CL_TraceFlashlight (const vec3_t start_in, const vec3_t forward, vec
 	tr = CM_BoxTrace (start, end, mins, maxs, 0, MASK_SHOT);
 	if (tr.fraction < 1.0f)
 		tr.ent = (struct edict_s *)1;
-	CL_ClipMoveToEntities (start, mins, maxs, end, &tr);
+	CL_ClipMoveToEntities (start, mins, maxs, end, &tr, MASK_SHOT, cl.playernum + 1);
 
 	hit_alpha = false;
 	if (tr.fraction < 1.0f)
@@ -2696,7 +2720,7 @@ static void CL_TraceFlashlight (const vec3_t start_in, const vec3_t forward, vec
 		tr = CM_BoxTrace (start, end, mins, maxs, 0, MASK_SHOT);
 		if (tr.fraction < 1.0f)
 			tr.ent = (struct edict_s *)1;
-		CL_ClipMoveToEntities (start, mins, maxs, end, &tr);
+		CL_ClipMoveToEntities (start, mins, maxs, end, &tr, MASK_SHOT, cl.playernum + 1);
 	}
 
 	VectorCopy (tr.endpos, out_end);
@@ -3181,7 +3205,7 @@ static void CL_AddSmoothFlashlights (const frame_t *frame)
 				atr = CM_BoxTrace (eye, aim_end, mins, maxs, 0, MASK_SHOT);
 				if (atr.fraction < 1.0f)
 					atr.ent = (struct edict_s *)1;
-				CL_ClipMoveToEntities (eye, mins, maxs, aim_end, &atr);
+				CL_ClipMoveToEntities (eye, mins, maxs, aim_end, &atr, MASK_SHOT, cl.playernum + 1);
 				aim_dist = atr.fraction * 600.0f;
 				if (aim_dist < 96.0f)
 					aim_dist = 96.0f;
@@ -3308,6 +3332,7 @@ void CL_AddPacketEntities (frame_t *frame)
 	entity_t			ent;
 	entity_state_t		*s1;
 	float				autorotate;
+	int					spin;
 	int					i;
 	int					pnum;
 	centity_t			*cent;
@@ -3319,8 +3344,6 @@ void CL_AddPacketEntities (frame_t *frame)
 	vec3_t				vel, tmp, f, u, rt, v;
 	int pt1;
 	int					anim_handle;
-	extern int CL_AnimEntityHandle (const entity_state_t *s1);	/* cl_anim.c */
-	extern int CL_AnimPartHandle (int handle, struct model_s *model);	/* cl_anim.c */
 
 	if (!cl_flashlight_smooth)
 		cl_flashlight_smooth = Cvar_Get ("cl_flashlight_smooth", "1", CVAR_ARCHIVE);
@@ -3330,14 +3353,11 @@ void CL_AddPacketEntities (frame_t *frame)
 		fl_snap_count = 0;
 	}
 
-	{
-		extern void CL_CasingsHideBegin (void);			/* cl_casings.c */
-
-		CL_CasingsHideBegin ();
-	}
+	CL_CasingsHideBegin ();
 
 	// bonus items rotate at a fixed rate
-	autorotate = anglemod(cl.time/10);
+	spin = cl.time/10;
+	autorotate = anglemod(spin);
 
 	// brush models can auto animate their frames
 	autoanim = 2*cl.time/1000;
@@ -3349,6 +3369,8 @@ void CL_AddPacketEntities (frame_t *frame)
 #ifdef KP_OPTIONAL_RAGDOLL
 	rd_joy_begin_snapshot ((uint32_t)frame->serverframe, cl.time * 0.001);
 #endif
+
+	view_flame_active = 0;		// set below when the local player's entity is in the frame, so view_flame_ent is not stale
 
 	for (pnum = 0 ; pnum<frame->num_entities ; pnum++)
 	{
@@ -3449,8 +3471,9 @@ void CL_AddPacketEntities (frame_t *frame)
 			ent.flags = renderfx;
 		/* KPX: wire bits 28..30 carry RF2_CASH_TIER (which alias client-only RF2_KPX_OUTLINE_RED/BLUE);
 		 * strip them from the render entity so cash carriers never leak glowing outlines.
+		 * Also strip RF2_TRAIL_BEAM/RF2_TRAIL_FLARE (client-only rail trail flags, CL_AddRails).
 		 * s1->renderfx2 remains untouched for CL_KPX_ObserveCashCarrier and teammate outline checks below. */
-		ent.renderfx2 = (int)(renderfx2 & ~(RF2_CASH_TIER_MASK | RF2_KPX_OUTLINE_RED | RF2_KPX_OUTLINE_BLUE));
+		ent.renderfx2 = (int)(renderfx2 & ~(RF2_CASH_TIER_MASK | RF2_KPX_OUTLINE_RED | RF2_KPX_OUTLINE_BLUE | RF2_TRAIL_BEAM | RF2_TRAIL_FLARE));
 
 		// calculate angles
 		if (effects & EF_ROTATE)
@@ -3463,7 +3486,8 @@ void CL_AddPacketEntities (frame_t *frame)
 		else if (effects & EF_SPINNINGLIGHTS)
 		{
 			ent.angles[0] = 0;
-			ent.angles[1] = anglemod(cl.time/2) + s1->angles[1];
+			spin = cl.time/2;
+			ent.angles[1] = anglemod(spin) + s1->angles[1];
 			ent.angles[2] = 180;
 			{
 				vec3_t forward;
@@ -3525,8 +3549,11 @@ void CL_AddPacketEntities (frame_t *frame)
 				view_flame_active = 0;
 			else
 			{
+				static entity_t	player_ent;		// ent is this function's local: CL_CalcViewValues reads the pointer later
+
 				view_flame_ent = s1;
-				cl_player_entity_ptr = &ent;
+				player_ent = ent;
+				cl_player_entity_ptr = &player_ent;
 				view_flame_active = 1;
 			}
 			view_lighting = s1->model_lighting;
@@ -3535,8 +3562,25 @@ void CL_AddPacketEntities (frame_t *frame)
 			pm_type = cl.frame.playerstate.pmove.pm_type;
 			if (pm_type == PM_HOVERCAR || pm_type == PM_HOVERCAR_GROUND || pm_type == PM_BIKE)
 			{
-				// the vehicle wobbles the player model
-				ent.angles[0] = cl.viewangles[0];
+				// the vehicle wobbles the player model. The view angles and the bike's lean come from the
+				// player's own input (the bike turns with the move left / right keys); in a demo they come from
+				// the recorded view angles as the view shows them, and the bike leans while they turn
+				float		*va = cl.viewangles;
+				vec3_t		demo_angles;
+				int			lean_left = in_moveleft_down, lean_right = in_moveright_down;
+
+				if (cl.attractloop)
+				{
+					player_state_t	*ops = CL_OldPlayerState (NULL);
+
+					for (i=0 ; i<3 ; i++)
+						demo_angles[i] = LerpAngle (ops->viewangles[i], cl.frame.playerstate.viewangles[i], cl_lerp_move);
+					va = demo_angles;
+					diff = AngleDiff (va[1], wobble_old_viewangles[1]);
+					lean_left = diff > cls.frametime * WOBBLE_TURN_RATE;
+					lean_right = diff < -cls.frametime * WOBBLE_TURN_RATE;
+				}
+				ent.angles[0] = va[0];
 				if (pm_type == PM_HOVERCAR_GROUND)
 					amp = 3.5;
 				else if (pm_type == PM_BIKE)
@@ -3556,14 +3600,14 @@ void CL_AddPacketEntities (frame_t *frame)
 				{
 					if (cl.frame.playerstate.pmove.pm_type == PM_BIKE)
 					{
-						if (!in_moveleft_down && !in_moveright_down)
+						if (!lean_left && !lean_right)
 						{
 							wobble_target[2] = 0;
 							wobble_kick_time = 0;
 						}
-						else if (in_moveleft_down)
+						else if (lean_left)
 						{
-							if (!in_moveright_down)
+							if (!lean_right)
 							{
 								wobble_kick_time = 0;
 								wobble_target[2] = amp;
@@ -3585,8 +3629,8 @@ void CL_AddPacketEntities (frame_t *frame)
 						// the turning rate: the turn since the last frame by the frame's time. A frame in which no
 						// millisecond went by (over 1000 frames a second) has no rate; its turn is left for the next
 						// one (wobble_old_viewangles below)
-						diff = AngleDiff (cl.viewangles[1], wobble_old_viewangles[1]);
-						if (cls.frametime > 0 && fabs (diff) > cls.frametime * 35.0)
+						diff = AngleDiff (va[1], wobble_old_viewangles[1]);
+						if (cls.frametime > 0 && fabs (diff) > cls.frametime * WOBBLE_TURN_RATE)
 						{
 							if (diff > 0)
 							{
@@ -3609,8 +3653,8 @@ void CL_AddPacketEntities (frame_t *frame)
 							{
 								for (i=0 ; i<3 ; i++)
 								{
-									j = rand();
-									wobble_target[i] = ((float)j * (1.0f/32767) * 2.0 - 1.0f) * 1.5;
+									j = Q_rand();
+									wobble_target[i] = ((float)j * (1.0f / Q_RAND_MAX) * 2.0 - 1.0f) * 1.5;
 								}
 							}
 							wobble_kick_time = cl.time;
@@ -3691,24 +3735,24 @@ void CL_AddPacketEntities (frame_t *frame)
 					wobble_target[i] = nv - cl.kp_vehicle_vec[i];
 				}
 				if (cls.frametime > 0)
-					VectorCopy (cl.viewangles, wobble_old_viewangles);
+					VectorCopy (va, wobble_old_viewangles);
 				VectorCopy (ent.angles, view_weapon_angles);
 			}
 
 			if (!(cl.frame.playerstate.pmove.pm_flags & PMF_CHASECAM))
 			{
 				ent.flags |= RF_VIEWERMODEL;	// only draw from mirrors
-			// FIXME: still pass to refresh
+				// FIXME: still pass to refresh
 
-			if (effects & EF_FLAG1)
-				V_AddLight (ent.origin, 225, 1.0, 0.1, 0.1);
-			else if (effects & EF_FLAG2)
-				V_AddLight (ent.origin, 225, 0.1, 0.1, 1.0);
+				if (effects & EF_FLAG1)
+					V_AddLight (ent.origin, 225, 1.0, 0.1, 0.1);
+				else if (effects & EF_FLAG2)
+					V_AddLight (ent.origin, 225, 0.1, 0.1, 1.0);
 #ifdef KP_OPTIONAL_RAGDOLL
-			if (s1->modelindex == 255) {
-				rd_joy_observe_alive_info ((uint32_t)s1->number, s1->skinnum, s1->origin, s1->angles, ent.scale);
-				rd_joy_observe_lighting ((uint32_t)s1->number, &s1->model_lighting, sizeof(s1->model_lighting), ent.renderfx2, renderfx);
-			}
+				if (s1->modelindex == 255) {
+					rd_joy_observe_alive_info ((uint32_t)s1->number, s1->skinnum, s1->origin, s1->angles, ent.scale);
+					rd_joy_observe_lighting ((uint32_t)s1->number, &s1->model_lighting, sizeof(s1->model_lighting), ent.renderfx2, renderfx);
+				}
 #endif
 				continue;
 			}
@@ -3732,9 +3776,9 @@ void CL_AddPacketEntities (frame_t *frame)
 		}
 		else
 		{
-			if ((s1->renderfx2 & RF2_FLAMETHROWER) || (flame_juncs2 && flame_juncs2[s1->number]))
+			if ((s1->renderfx2 & RF2_FLAMETHROWER) || (flame_juncs2 && s1->number >= 0 && s1->number < cl_max_entities && flame_juncs2[s1->number]))
 				CL_FlameThrowerEffects2 (&ent, s1, 0);
-			if (((s1->renderfx2 & RF2_FLAMESHOOTER) && !(s1->renderfx2 & RF2_PASSLIGHT)) || (flame_heads && flame_heads[s1->number]))
+			if (((s1->renderfx2 & RF2_FLAMESHOOTER) && !(s1->renderfx2 & RF2_PASSLIGHT)) || (flame_heads && s1->number >= 0 && s1->number < cl_max_entities && flame_heads[s1->number]))
 			{
 				if (!(s1->renderfx2 & RF2_FLAMESHOOTER_MOD))
 				{
@@ -3775,7 +3819,7 @@ void CL_AddPacketEntities (frame_t *frame)
 			}
 		}
 
-		// the animation layer (design section 13): this entity's request, if its first model declares a table; every model it submits below shares it
+		// the animation layer: this entity's request, if its first model declares a table; every model it submits below shares it
 		ent.anim = 0;
 		anim_handle = (!(renderfx & RF_BEAM) && re.SetEntityAnims) ? CL_AnimEntityHandle (s1) : 0;
 
@@ -3785,7 +3829,7 @@ void CL_AddPacketEntities (frame_t *frame)
 		if ( RF_BEAM & renderfx )
 		{	// the four beam colors are encoded in 32 bits of skinnum (hack)
 			ent.alpha = 0.30;
-			ent.skinnum = (s1->skinnum >> ((rand() % 4)*8)) & 0xff;
+			ent.skinnum = (s1->skinnum >> ((Q_rand() % 4)*8)) & 0xff;
 			ent.model = NULL;
 		}
 		else
@@ -4085,7 +4129,7 @@ void CL_AddPacketEntities (frame_t *frame)
 				if (s1->renderfx2 & RF2_MONEYBAG)
 				{
 					entity_t bag = ent;
-					bag.model = re.RegisterModel ("models/pu_icon/money/money_lg.md2");
+					bag.model = cl_mod_money ? cl_mod_money : re.RegisterModel ("models/pu_icon/money/money_lg.md2");
 					bag.skin = NULL;
 					bag.skinnum = 0;
 					bag.frame = 0;
@@ -4289,23 +4333,20 @@ void CL_AddPacketEntities (frame_t *frame)
 			}
 			else if (effects & EF_BFG)
 			{
-					if (effects & EF_ANIM_ALLFAST)
+				if (effects & EF_ANIM_ALLFAST)
 				{
 					CL_BfgParticles (&ent);
-					i = 200;
+					V_AddLight (ent.origin, 200, 0, 1, 0);
 				}
-				else
-				{
-					i = bfg_lightramp[s1->frame];
-				}
-				V_AddLight (ent.origin, i, 0, 1, 0);
+				else if (s1->frame >= 0 && s1->frame < 6)
+					V_AddLight (ent.origin, bfg_lightramp[s1->frame], 0, 1, 0);
 			}
 			// RAFAEL
 			else if (effects & EF_TRAP)
 			{
 				ent.origin[2] += 32;
 				CL_TrapParticles (&ent);
-				i = (rand()%100) + 100;
+				i = (Q_rand()%100) + 100;
 				V_AddLight (ent.origin, i, 1, 0.8, 0.1);
 			}
 			else if (effects & EF_FLAG1)
@@ -4357,12 +4398,9 @@ void CL_AddPacketEntities (frame_t *frame)
 CL_AddViewWeapon
 ==============
 */
-extern cvar_t *cl_gunanyfov;
-
 void CL_AddViewWeapon (player_state_t *ps, player_state_t *ops)
 {
 	extern int		scr_shot_flags;
-	static cvar_t	*cl_gunalpha = NULL;
 	entity_t		gun;		// view model
 	int				i, anim_handle;
 
@@ -4373,7 +4411,7 @@ void CL_AddViewWeapon (player_state_t *ps, player_state_t *ops)
 		cl_gunalpha = Cvar_Get ("cl_gunalpha", "1", CVAR_ARCHIVE);
 
 	// allow the gun to be completely removed
-	if (!cl_gun->value || cl_gunalpha->value <= 0.0f)
+	if (!cl_gun->value)
 		return;
 
 	// don't draw gun if in wide angle view (the gun has its own projection, cl_gunanyfov)
@@ -4422,23 +4460,15 @@ void CL_AddViewWeapon (player_state_t *ps, player_state_t *ops)
 	}
 	if (view_rf2 & RF2_DIR_LIGHTS)
 		gun.renderfx2 |= RF2_DIR_LIGHTS;
-	if (ps->rdflags & 8)
+	if (ps->rdflags & RDF_NOLERP)
 		gun.renderfx2 |= RF2_8;
 	gun.backlerp = 1.0 - cl.lerpfrac;
 	VectorCopy (gun.origin, gun.oldorigin);	// don't lerp at all
 	CL_KPX_ApplyBombLowerView (&gun, ps);
 
-	{
-		extern int CL_AnimViewWeaponHandle (void);	/* cl_anim.c: the animation layer's request of the view weapon (design section 13) */
+	anim_handle = gun_frame ? 0 : CL_AnimViewWeaponHandle ();
 
-		anim_handle = gun_frame ? 0 : CL_AnimViewWeaponHandle ();
-	}
-
-	{
-		extern void CL_CasingsGun (const float *origin, const float *angles, int anim_handle, const player_state_t *ps, const player_state_t *ops);	/* cl_casings.c */
-
-		CL_CasingsGun (gun.origin, gun.angles, anim_handle, ps, ops);
-	}
+	CL_CasingsGun (gun.origin, gun.angles, anim_handle, ps, ops);
 
 	{
 		static cvar_t		*cl_mp_hands = NULL;
@@ -4499,19 +4529,125 @@ void CL_AddViewWeapon (player_state_t *ps, player_state_t *ops)
 				gun.invisible_objects = ps->model_parts[i].invisible_objects;
 				gun.skin = (is_hand_part && mp_hand_skin) ? mp_hand_skin : NULL;
 				CL_SetEntityModel (&gun, ps->model_parts[i].modelindex);
-				{
-					extern int CL_AnimPartHandle (int handle, struct model_s *model);	/* cl_anim.c */
-
-					gun.anim = (unsigned short)CL_AnimPartHandle (anim_handle, gun.model);
-				}
+				gun.anim = (unsigned short)CL_AnimPartHandle (anim_handle, gun.model);
 				memcpy (gun.skinnum_parts, ps->model_parts[i].skinnum, MAX_MODELPART_OBJECTS);
 				gun.has_parts = 1;
-				V_AddEntity (&gun);
+				if (cl_gunalpha->value > 0)		// 0 and below: the weapon is not drawn
+					V_AddEntity (&gun);
 			}
 		}
 	}
 }
 
+
+/*
+===============
+CL_ViewEase
+
+As the community patch, the view's kick angles and field of view do not follow the snapshots in straight lines:
+when a snapshot brings a new value, the view eases from the old one to it in VIEW_EASE_MS, by the client's clock.
+Render frames in the same server frame see the same curve, so a frame rate above the server's shows no steps. A
+snapshot within VIEW_EASE_HOLD ms of the last change is not taken (servers that send faster than the easing runs),
+unless retarget is above 0 and the value has grown past the target by that much (a new kick on top of one that is
+still running). snap (the player was teleported or the camera switched) and the first value are taken at once
+===============
+*/
+#define VIEW_EASE_MS	100		/* the easing of a change takes this long */
+#define VIEW_EASE_HOLD	96		/* a snapshot this soon after a change is not taken as a new one */
+#define VIEW_EASE_KICK	1.0f	/* degrees a kick angle must grow past its target to start again at once */
+
+typedef struct
+{
+	int		time;		// cl.frame.servertime of the last change, 0 = none yet
+	float	from, to;
+} view_ease_t;
+
+static view_ease_t	view_ease_kick[3];
+static view_ease_t	view_ease_fov;
+
+void CL_ViewEaseClear (void)
+{
+	memset (view_ease_kick, 0, sizeof(view_ease_kick));
+	memset (&view_ease_fov, 0, sizeof(view_ease_fov));
+}
+
+static float CL_ViewEase (view_ease_t *e, float value, qboolean snap, float retarget)
+{
+	int		delta;
+	float	age;
+
+	delta = (e->time && !snap) ? cl.frame.servertime - e->time : -1;
+	if (delta < 0)
+	{
+		e->from = e->to = value;
+		e->time = cl.frame.servertime;
+	}
+	else if (delta > 0 && value != e->to)
+	{
+		qboolean	take = true;
+
+		if (delta >= VIEW_EASE_HOLD)
+			e->from = e->to;
+		else if (retarget > 0 && fabs (value) >= fabs (e->to) + retarget)
+			e->from += (e->to - e->from) * delta / VIEW_EASE_MS;		// from where the view is now
+		else
+			take = false;
+		if (take)
+		{
+			e->to = value;
+			e->time = cl.frame.servertime;
+		}
+	}
+
+	age = cl.time - e->time + cls.frame_msec + cl_time_frac;
+	if (age >= VIEW_EASE_MS)
+		return e->to;
+	if (age < 0)
+		age = 0;
+	return e->from + (e->to - e->from) * age / VIEW_EASE_MS;
+}
+
+/*
+===============
+CL_ViewDrag
+
+As the community patch, while a demo plays the view can be turned by hand: pressing the left mouse button starts
+it from the view that is on screen, and until the button is let go the view shows the angles the mouse turns
+(cl.viewangles, pitch held to +-89) instead of the recorded ones, and the view weapon and the view's flame are not
+drawn. Demos only, and only while the demo is stopped (cl_demoplay.c): Key_Event tells of the left button (K_MOUSE1) on every platform
+===============
+*/
+static qboolean	view_drag;
+
+void CL_ViewDrag (qboolean down)
+{
+	if (!down)
+	{
+		view_drag = false;
+		return;
+	}
+	if (!cl.attractloop || cls.state != ca_active || SV_DemoSpeed () != 0)
+		return;
+	view_drag = true;
+	cl.viewangles[PITCH] = cl.refdef.viewangles[PITCH];
+	cl.viewangles[YAW] = cl.refdef.viewangles[YAW];
+	cl.viewangles[ROLL] = 0;
+}
+
+qboolean CL_ViewDragging (void)
+{
+	return view_drag && cl.attractloop && SV_DemoSpeed () == 0;
+}
+
+// the view looks where the hand-turned angles say
+static void CL_ViewDragAngles (void)
+{
+	if (cl.viewangles[PITCH] > 89)
+		cl.viewangles[PITCH] = 89;
+	if (cl.viewangles[PITCH] < -89)
+		cl.viewangles[PITCH] = -89;
+	VectorCopy (cl.viewangles, cl.refdef.viewangles);
+}
 
 /*
 ===============
@@ -4522,37 +4658,18 @@ Sets cl.refdef view values
 */
 void CL_CalcViewValues (void)
 {
-	extern cvar_t	*cam_zofs, *cam_speed, *cam_dist;	/* cl_main.c */
-	extern vec3_t	cam_hull_mins, cam_hull_maxs;			/* chase camera trace hull (mins, maxs) */
-	extern float	cam_last_dist;						/* chase camera: last trace distance */
-	extern int		cam_last_time;						/* chase camera: cl.time of the last update, -1 = none */
-	extern float	cam_offset[3];					/* chase camera: smoothed offset */
-
 	int			i;
 	float		lerp, backlerp;
 	frame_t		*oldframe;
 	player_state_t	*ps, *ops;
+	qboolean	teleported;
 	int			dt;
 	vec3_t		fwd, up, angs, dir, diff, tmp, endpt, target;
 	trace_t		trace;
 
-	// find the previous frame to interpolate from
 	ps = &cl.frame.playerstate;
-	i = (cl.frame.serverframe - 1) & UPDATE_MASK;
-	oldframe = &cl.frames[i];
-	if (oldframe->serverframe != cl.frame.serverframe-1 || !oldframe->valid)
-		oldframe = &cl.frame;		// previous frame was dropped or involid
+	oldframe = CL_OldFrame (&teleported);
 	ops = &oldframe->playerstate;
-
-	// see if the player entity was teleported this frame
-	if ( abs(oldframe->kpx_pm_origin[0] - cl.frame.kpx_pm_origin[0]) > 256*8
-		|| abs(oldframe->kpx_pm_origin[1] - cl.frame.kpx_pm_origin[1]) > 256*8
-		|| abs(oldframe->kpx_pm_origin[2] - cl.frame.kpx_pm_origin[2]) > 256*8
-		|| ps->stats[STAT_SWITCH_CAMERA])
-	{
-		ops = ps;		// don't interpolate
-		oldframe = &cl.frame;
-	}
 
 	lerp = cl_lerp_move;		// the view's movement between the snapshots (and a little past them, see CL_AddEntities)
 
@@ -4583,7 +4700,7 @@ void CL_CalcViewValues (void)
 	}
 
 	// if not running a demo or on a locked frame, add the local angle movement
-	if ( ps->pmove.pm_type < PM_DEAD )
+	if ( ps->pmove.pm_type < PM_DEAD && !cl.attractloop )
 	{	// use predicted values
 		for (i=0 ; i<3 ; i++)
 			cl.refdef.viewangles[i] = cl.predicted_angles[i];
@@ -4594,10 +4711,20 @@ void CL_CalcViewValues (void)
 			cl.refdef.viewangles[i] = LerpAngle (ops->viewangles[i], ps->viewangles[i], lerp);
 	}
 
+	// cl_async: the kick angles ease from one snapshot's to the next (CL_ViewEase)
+	if (!cl_clock_smooth)
+		CL_ViewEaseClear ();
 	for (i=0 ; i<3 ; i++)
-		cl.refdef.viewangles[i] += LerpAngle (ops->kick_angles[i], ps->kick_angles[i], lerp);
+	{
+		if (cl_clock_smooth)
+			cl.refdef.viewangles[i] += CL_ViewEase (&view_ease_kick[i], ps->kick_angles[i], teleported, VIEW_EASE_KICK);
+		else
+			cl.refdef.viewangles[i] += LerpAngle (ops->kick_angles[i], ps->kick_angles[i], lerp);
+	}
 
-	if (cl.attractloop)
+	if (CL_ViewDragging ())
+		CL_ViewDragAngles ();
+	else if (cl.attractloop)
 	{
 		extern float cl_demo_look_angles[2];
 		cl.refdef.viewangles[0] += cl_demo_look_angles[0];
@@ -4608,10 +4735,22 @@ void CL_CalcViewValues (void)
 
 	AngleVectors (cl.refdef.viewangles, cl.v_forward, cl.v_right, cl.v_up);
 
-	// Kingpin: first person flamethrower effects for the local player
-	if (view_flame_active && cl_player_entity_ptr && view_flame_ent &&
-		ps->pmove.pm_type < PM_DEAD && !(ps->pmove.pm_flags & PMF_CHASECAM))
-		CL_FlameThrowerEffects2 (cl_player_entity_ptr, view_flame_ent, 1);
+	// Kingpin: first person flamethrower effects for the local player (a dying player's flame goes on)
+	if (view_flame_active && cl_player_entity_ptr && view_flame_ent)
+	{
+		if (CL_ViewDragging ())
+		{	// the view is turned by hand: no new flame comes from it, and the chain is not marked broken for that, so
+			// it carries on (is not started again) when the button is let go
+			int		renderfx2 = view_flame_ent->renderfx2;
+
+			view_flame_ent->renderfx2 &= ~RF2_FLAMETHROWER;
+			CL_FlameThrowerEffects2 (cl_player_entity_ptr, view_flame_ent, 1);
+			view_flame_ent->renderfx2 = renderfx2;
+			view_flame_was_broken_flag = 0;
+		}
+		else
+			CL_FlameThrowerEffects2 (cl_player_entity_ptr, view_flame_ent, 1);
+	}
 
 	if (ps->pmove.pm_flags & PMF_CHASECAM)
 	{	// Kingpin: third person chase camera
@@ -4700,6 +4839,11 @@ void CL_CalcViewValues (void)
 				VectorSubtract (rd_body, trace.endpos, diff);
 				if (VectorNormalize (diff) > 1e-4f)
 					vectoangles (diff, cl.refdef.viewangles);
+				if (cl.refdef.viewangles[PITCH] < -180)
+					cl.refdef.viewangles[PITCH] += 360;
+				if (CL_ViewDragging ())
+					CL_ViewDragAngles ();
+				AngleVectors (cl.refdef.viewangles, cl.v_forward, cl.v_right, cl.v_up);
 
 				cam_last_dist = trace.fraction * rd_dist;
 				VectorCopy (trace.endpos, cl.refdef.vieworg);
@@ -4719,6 +4863,11 @@ void CL_CalcViewValues (void)
 				VectorSubtract (target, trace.endpos, diff);
 				VectorNormalize (diff);
 				vectoangles (diff, cl.refdef.viewangles);
+				if (cl.refdef.viewangles[PITCH] < -180)
+					cl.refdef.viewangles[PITCH] += 360;
+				if (CL_ViewDragging ())
+					CL_ViewDragAngles ();
+				AngleVectors (cl.refdef.viewangles, cl.v_forward, cl.v_right, cl.v_up);
 
 				cam_last_dist = trace.fraction * dist;
 				VectorCopy (trace.endpos, cl.refdef.vieworg);
@@ -4738,6 +4887,11 @@ void CL_CalcViewValues (void)
 		VectorSubtract (target, trace.endpos, diff);
 		VectorNormalize (diff);
 		vectoangles (diff, cl.refdef.viewangles);
+		if (cl.refdef.viewangles[PITCH] < -180)
+			cl.refdef.viewangles[PITCH] += 360;
+		if (CL_ViewDragging ())
+			CL_ViewDragAngles ();
+		AngleVectors (cl.refdef.viewangles, cl.v_forward, cl.v_right, cl.v_up);
 
 		cam_last_dist = trace.fraction * dist;
 		VectorCopy (trace.endpos, cl.refdef.vieworg);
@@ -4761,7 +4915,10 @@ void CL_CalcViewValues (void)
 	}
 
 	// interpolate field of view
-	cl.refdef.fov_x = ops->fov + cl.lerpfrac * (ps->fov - ops->fov);
+	if (cl_clock_smooth)
+		cl.refdef.fov_x = CL_ViewEase (&view_ease_fov, ps->fov, teleported, 0);
+	else
+		cl.refdef.fov_x = ops->fov + cl.lerpfrac * (ps->fov - ops->fov);
 	cl.refdef.fov_x = V_DemoFov (cl.refdef.fov_x);	// cl_demofov (demo playback only)
 
 	// don't interpolate blend color
@@ -4769,7 +4926,7 @@ void CL_CalcViewValues (void)
 		cl.refdef.blend[i] = ps->blend[i];
 
 	// add the weapon
-	if (!(ps->pmove.pm_flags & PMF_CHASECAM))
+	if (!(ps->pmove.pm_flags & PMF_CHASECAM) && !CL_ViewDragging ())
 	{
 		CL_AddViewWeapon (ps, ops);
 		CL_KPX_AddViewBag (ps, ops);
@@ -4785,10 +4942,6 @@ Emits all entities, particles, and lights to the refresh
 */
 void CL_AddEntities (void)
 {
-	extern int	cl_lag_clamp;		/* cl_main.c: the frame trace */
-	extern float	cl_time_frac;	/* cl_main.c */
-	extern int	cl_clock_smooth;	/* cl_main.c: the clock follows the snapshots */
-
 	if (cls.state != ca_active)
 		return;
 
@@ -4883,20 +5036,34 @@ Called to get the sound spatialization origin
 void CL_GetEntitySoundOrigin (int ent, vec3_t org)
 {
 	centity_t	*old;
+	cmodel_t	*cmodel;
+	int			i;
 
 	if (ent < 0 || ent >= CL_MAX_EDICTS())
 		Com_Error (ERR_DROP, "CL_GetEntitySoundOrigin: bad ent");
 	old = &cl_entities[ent];
-	VectorCopy (old->current.origin, org);
+
+	if (old->current.number == cl.playernum+1)
+	{	// the listener's own sounds are heard at the listener
+		VectorCopy (listener_origin, org);
+		return;
+	}
+
+	VectorCopy (old->lerp_origin, org);
 
 	if (old->current.solid == 31 && old->current.modelindex > 0 && old->current.modelindex < CL_MAX_MODELS())
-	{
-		cmodel_t *cm = cl.model_clip[old->current.modelindex];
-		if (cm)
+	{	// bmodel: the point of its box nearest the listener
+		cmodel = cl.model_clip[old->current.modelindex];
+		if (!cmodel)
+			return;
+		for (i=0 ; i<3 ; i++)
 		{
-			org[0] += 0.5f * (cm->mins[0] + cm->maxs[0]);
-			org[1] += 0.5f * (cm->mins[1] + cm->maxs[1]);
-			org[2] += 0.5f * (cm->mins[2] + cm->maxs[2]);
+			if (listener_origin[i] < org[i] + cmodel->mins[i])
+				org[i] += cmodel->mins[i];
+			else if (listener_origin[i] > org[i] + cmodel->maxs[i])
+				org[i] += cmodel->maxs[i];
+			else
+				org[i] = listener_origin[i];
 		}
 	}
 }

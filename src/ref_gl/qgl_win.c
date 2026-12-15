@@ -1,6 +1,6 @@
 /*
 Copyright (C) 1997-2001 Id Software, Inc.
-Copyright (C) 2026 The kp-refgl contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -67,15 +67,11 @@ BOOL ( WINAPI * qwglSwapLayerBuffers)(HDC, UINT);
 #define QGL_PROC( ret, name, params, args, logline )	ret ( APIENTRY * qgl##name ) params;
 #include "qgl_funcs.h"
 
-void ( APIENTRY * qglLockArraysEXT)( int, int);
-void ( APIENTRY * qglUnlockArraysEXT) ( void );
-
 BOOL ( WINAPI * qwglSwapIntervalEXT)( int interval );
 BOOL ( WINAPI * qwglGetDeviceGammaRampEXT)( unsigned char *, unsigned char *, unsigned char * );
 BOOL ( WINAPI * qwglSetDeviceGammaRampEXT)( const unsigned char *, const unsigned char *, const unsigned char * );
 void ( APIENTRY * qglPointParameterfEXT)( GLenum param, GLfloat value );
 void ( APIENTRY * qglPointParameterfvEXT)( GLenum param, const GLfloat *value );
-void ( APIENTRY * qglColorTableEXT)( int, int, int, int, int, const void * );
 void ( APIENTRY * qglSelectTextureSGIS)( GLenum );
 void ( APIENTRY * qglClientActiveTextureARB)( GLenum );		// the world vertex buffer sets two texcoord arrays
 void ( APIENTRY * qglMTexCoord2fSGIS)( GLenum, GLfloat, GLfloat );
@@ -158,28 +154,20 @@ void QGL_Shutdown( void )
 */
 qboolean QGL_Init( const char *dllname )
 {
-	// update 3Dfx gamma irrespective of underlying DLL
-	{
-		char envbuffer[1024];
-		float g;
-
-		g = 2.00 * ( 0.8 - ( vid_gamma->value - 0.5 ) ) + 1.0F;
-		Com_sprintf( envbuffer, sizeof(envbuffer), "SSTV2_GAMMA=%f", g );
-		putenv( envbuffer );
-		Com_sprintf( envbuffer, sizeof(envbuffer), "SST_GAMMA=%f", g );
-		putenv( envbuffer );
-	}
-
 	if ( ( glw_state.hinstOpenGL = LoadLibrary( dllname ) ) == 0 )
 	{
 		char *buf = NULL;
+		DWORD err = GetLastError();
 
-		FormatMessage(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM, NULL, GetLastError(), MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT), (LPTSTR) &buf, 0, NULL);
-		R_Printf ( PRINT_ALL, "%s\n", buf );
+		if ( FormatMessage(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM, NULL, err, MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT), (LPTSTR) &buf, 0, NULL) )
+		{
+			R_Printf ( PRINT_ALL, "%s\n", buf );
+			LocalFree( buf );
+		}
+		else
+			R_Printf ( PRINT_ALL, "error %lu\n", err );
 		return false;
 	}
-
-	gl_config.allow_cds = true;
 
 #define QGL_PROC( ret, name, params, args, logline )	qgl##name = dll##name = GPA( "gl" #name );
 #include "qgl_funcs.h"
@@ -210,12 +198,35 @@ qboolean QGL_Init( const char *dllname )
 	qwglSwapIntervalEXT = 0;
 	qglPointParameterfEXT = 0;
 	qglPointParameterfvEXT = 0;
-	qglColorTableEXT = 0;
 	qglSelectTextureSGIS = 0;
 	qglClientActiveTextureARB = 0;
 	qglMTexCoord2fSGIS = 0;
 
 	return true;
+}
+
+/*
+** QGL_GetProcAddress (qgl.h): wglGetProcAddress of the opengl32.dll that QGL_Init loaded. Some drivers return
+** small integers (1, 2, 3, -1) instead of NULL for a name they do not have: those are NULL here.
+*/
+void *QGL_GetProcAddress( const char *name )
+{
+	size_t p;
+
+	if ( !qwglGetProcAddress )
+		return NULL;
+	p = ( size_t ) qwglGetProcAddress( name );
+	if ( p <= 3 || p == ( size_t ) -1 )
+		return NULL;
+	return ( void * ) p;
+}
+
+/*
+** QGL_SetSwapInterval (qgl.h): nothing without WGL_EXT_swap_control, whose function R_Init fetches.
+*/
+qboolean QGL_SetSwapInterval( int interval )
+{
+	return !qwglSwapIntervalEXT || qwglSwapIntervalEXT( interval );
 }
 
 void GLimp_EnableLogging( qboolean enable )

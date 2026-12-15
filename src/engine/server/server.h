@@ -70,11 +70,14 @@ typedef struct
 	char		(*objectbounds_names)[MAX_QPATH];
 	int			(*objectbounds_index)[8];
 	int			num_objectbounds_cached;			// PF_ClearObjectBoundsCached zeroes it
+	qboolean	*objectbounds_refused;			// the file is missing or damaged; the part is left as it is (dynamically sized for extended limits)
 
 	// kpded2's download list (SV_ImageIndex, only for a game that set g_features): files the game named with imageindex, sent to a
 	// connecting client in place of the image names so that it downloads them; the image names follow at "begin" (SV_Begin_f)
 	char		(*dlnames)[MAX_QPATH];
 	int			num_dlnames;
+
+	qboolean	*skins_full;					// SV_SkinIndex refused a skin of this model (dynamically sized for extended limits)
 
 	qboolean	kpx_active;
 	kpx_caps_t	kpx_caps;
@@ -154,7 +157,6 @@ typedef struct client_s
 	int				challenge;			// challenge of this user, randomly generated
 
 	netchan_t		netchan;
-
 	qboolean		snapfix;			// connect word "snp" (kpded2): positions are rounded to the nearest eighth, as this client predicts
 	qboolean		vote_proto;			// connect word "vote=1": client supports KPX "\x7fp" vote messages
 	qboolean		kpx_opts_proto;		// connect word "kpxopts=1": client supports KPX "\x7fp" option sync & visual commands
@@ -208,7 +210,6 @@ typedef struct
 	FILE		*demofile;
 	sizebuf_t	demo_multicast;
 	byte		demo_multicast_buf[MAX_MSGLEN];
-
 	// KPX Layer B (GetGameAPIEx v4)
 	qboolean	kpx_game_ex;
 	int			kpx_client_pmove_ex_offset;
@@ -250,6 +251,7 @@ extern	server_static_t	svs;				// persistant server info
 extern	server_t		sv;					// local server
 
 extern	cvar_t		*sv_paused;
+extern	cvar_t		*sv_timedemo;
 extern	cvar_t		*maxclients;
 extern	cvar_t		*sv_noreload;			// don't reload level state when reentering
 extern	cvar_t		*sv_airaccelerate;		// don't reload level state when reentering
@@ -271,6 +273,7 @@ extern	cvar_t		*sv_kpx_advertise;		// 1: send one-time KPX upgrade notice to leg
 
 extern	client_t	*sv_client;
 extern	edict_t		*sv_player;
+extern	char		sv_demopath[MAX_OSPATH];
 
 //===========================================================
 
@@ -279,6 +282,8 @@ extern	edict_t		*sv_player;
 //
 void SV_FinalMessage (char *message, qboolean reconnect);
 void SV_DropClient (client_t *drop);
+int SV_Rand (void);
+void SV_StepClientRand (void);
 
 // sv_gamespy.c: GameSpy reporting (public dedicated servers)
 qboolean SV_GameSpyInit (int queryport, char *ip);
@@ -313,7 +318,7 @@ void Master_Packet (void);
 //
 // sv_init.c
 //
-void SV_InitGame (void);
+void SV_InitGame (qboolean nogame);
 void SV_Map (qboolean attractloop, char *levelstring, qboolean loadgame);
 void SV_FreeLevelBuffers (void);
 void SV_AllocLevelBuffers (qboolean kpx_active);
@@ -337,15 +342,22 @@ extern	char	sv_outputbuf[SV_OUTPUTBUF_LENGTH];
 void SV_FlushRedirect (int sv_redirected, char *outputbuf);
 
 void SV_DemoCompleted (void);
-void SV_SendClientMessages (void);
+
+// sv_demo.c
+void SV_DemoInit (void);
+void SV_DemoBegin (int length);
+qboolean SV_DemoHold (void);
+void SV_DemoCount (void);
+int SV_DemoFramesDue (void);
+qboolean SV_DemoWait (void);
 
 void SV_Multicast (vec3_t origin, multicast_t to);
 void SV_StartSound (vec3_t origin, edict_t *entity, int channel,
 					int soundindex, float volume,
 					float attenuation, float timeofs);
-void SV_ClientPrintf (client_t *cl, int level, char *fmt, ...);
-void SV_BroadcastPrintf (int level, char *fmt, ...);
-void SV_BroadcastCommand (char *fmt, ...);
+void SV_ClientPrintf (client_t *cl, int level, char *fmt, ...) KP_PRINTF (3, 4);
+void SV_BroadcastPrintf (int level, char *fmt, ...) KP_PRINTF (2, 3);
+void SV_BroadcastCommand (char *fmt, ...) KP_PRINTF (1, 2);
 qboolean SV_IsKPXPatchMsg (const byte *data, int len);
 qboolean SV_ClientAcceptsKPXPatch (const client_t *cl);
 void SV_SendKPXOptionsToClient (client_t *cl);
@@ -375,14 +387,15 @@ void SV_RecordDemoMessage (void);
 void SV_BuildClientFrame (client_t *client);
 
 
-void SV_Error (char *error, ...);
+void SV_Error (char *error, ...) KP_PRINTF (1, 2);
 
 //
 // sv_game.c
 //
 extern	game_export_t	*ge;
 
-void SV_InitGameProgs (void);
+void SV_InitGameProgs (qboolean nogame);
+qboolean SV_GameLoaded (void);
 void SV_ShutdownGameProgs (void);
 // game_import_t slots Kingpin added (filled in SV_InitGameProgs)
 void PF_GetObjectBounds (char *mdx_filename, model_part_t *model_part);

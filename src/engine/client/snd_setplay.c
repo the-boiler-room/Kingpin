@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026 The kp-engine contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -80,7 +80,7 @@ typedef struct
 	int				gq;						// gain, Q16 (65536 = unity: the 1999 arithmetic)
 	int				cutfade;				// samples a release lasts (0: the 1999 hard cut)
 	int				rel_len, rel_left;		// a release in progress: a linear ramp from the gain to 0 over rel_len samples, rel_left to go
-	// 21.4: pitch at mix time and distance fades
+	// pitch at mix time and distance fades
 	int				pitched;				// 1: the position runs in 32.32 fixed point at `step` per output sample, read with a 4-point interpolation
 	unsigned long long	fpos, step;
 	float			pitch;
@@ -94,8 +94,8 @@ typedef struct
 #define SET_GAIN_RAMP	256		// samples over which a changed distance gain is reached (11.6 ms at 22050 Hz)
 
 cvar_t			*s_sets;
-static int sound_started_ (void) { extern int sound_started; return sound_started; }
-cvar_t			*s_setenv;		// development (21.6): -1 = classify, 0 = force indoor, 1 = force outdoor
+static int sound_started_ (void) { return sound_started; }
+cvar_t			*s_setenv;		// development: -1 = classify, 0 = force indoor, 1 = force outdoor
 
 /*
 =============================================================================
@@ -174,16 +174,6 @@ static setplay_t	s_setplays[MAX_SETPLAYS];
 static setplay_t	s_setfree, s_setpending;
 static unsigned		s_setserial, s_settrigger;
 static int			s_setdropped;
-
-extern qboolean		s_capturing;
-extern cvar_t		*s_reverb_test;		// the 1999 echo switch: in the capture log beside the environment (21.6)
-extern int			s_beginofs;
-extern int			snd_vol;
-extern int			snd_scaletable[32][256];
-extern portable_samplepair_t	paintbuffer[];
-void	S_CaptureLogLine (const char *line);
-playsound_t	*S_AllocPlaysound (void);
-sfx_t	*S_FindNameTry (char *name);
 
 //=============================================================================
 // attach: the set of a sound, once per registration
@@ -363,8 +353,6 @@ void S_SetAttach (sfx_t *s)
 void S_SetRegistration (void)
 {
 	int		i;
-	extern sfx_t	known_sfx[];
-	extern int		num_sfx;
 
 	S_SetStopAll ();
 	for (i = 0; i < num_sfx; i++)
@@ -692,7 +680,7 @@ void S_SetTrigger (vec3_t origin, int entnum, int entchannel, sfx_t *sfx, float 
 
 	vol = fvol*255;
 	if (timeofs < 0)
-		scale = -timeofs;		// Kingpin's pitch request (a negative timeofs) multiplies the set's pitch (21.4: at mix time, no private copy)
+		scale = -timeofs;		// Kingpin's pitch request (a negative timeofs) multiplies the set's pitch (at mix time, no private copy)
 	if (timeofs < 0)
 		timeofs = 0;
 	start = S_SetDrift ();
@@ -707,18 +695,16 @@ void S_SetTrigger (vec3_t origin, int entnum, int entchannel, sfx_t *sfx, float 
 animation events of the view weapon, on time. The client maps each event's client time T to a sample through the event clock
 (S_EventClockSample: the pair soundtime / cl.time after every S_Update, kept as an anchor while it agrees within 10 ms) and starts it with
 S_StartEventAt; one that will not happen is taken back with S_CancelEvent while its first sample is not painted. S_EventDrift runs S_StartSound's
-drift of the start clock once per observation that fires events, as 21.5's S_StartEvent did, so the server's own sounds start where they did.
+drift of the start clock once per observation that fires events, so the server's own sounds start where they did.
 Played as S_StartSound (NULL, cl.playernum + 1, CHAN_AUTO, sfx, fvol, ATTN_NORM, ...) would, a set included, never muted.
 */
 static int		s_evc_valid, s_evc_st, s_evc_pt, s_evc_cl;
 static double	s_eva_off;				// the anchor: sample - cl.time * rate / 1000
 static int		s_eva_valid, s_eva_count;
 static int		s_evtag;
-qboolean		CL_AnimEventsActive (void);
 
 void S_EventClockSample (void)
 {
-	extern int	sound_started, soundtime;
 	double		off;
 
 	if (!sound_started || !dma.speed)
@@ -772,8 +758,6 @@ int S_EventPainted (void)
 
 void S_EventDrift (void)
 {
-	extern int	sound_started;
-
 	if (sound_started)
 		S_SetDrift ();
 }
@@ -781,7 +765,6 @@ void S_EventDrift (void)
 // starts an event's sound on `begin`; returns its tag (0: not started)
 int S_StartEventAt (sfx_t *sfx, float fvol, int begin, double T, int obs, const char *kind, int shift)
 {
-	extern int	sound_started, soundtime;
 	sfxcache_t	*sc;
 	playsound_t	*ps, *sort;
 	int			tag;
@@ -876,7 +859,6 @@ impact has no offset and leaves the clock alone, so every other sound of the gam
 */
 void S_StartWorldSound (vec3_t origin, sfx_t *sfx, float fvol)
 {
-	extern int	sound_started;
 	sfxcache_t	*sc;
 	playsound_t	*ps, *sort;
 
@@ -950,7 +932,7 @@ static void S_SetExpand (vec3_t origin, int entnum, int entchannel, sfx_t *sfx, 
 		if ((L->listener == SS_OWN && !own) || (L->listener == SS_OTHER && own))
 			continue;
 		if (L->env != SS_ENV_ANY && L->env != env)
-			continue;			// 21.6: the layer is for the other environment
+			continue;			// the layer is for the other environment
 		play = set->sfx[i][file];
 		if (!play)
 			continue;
@@ -1017,13 +999,22 @@ int S_SetBlockStart (int end)
 	return end;
 }
 
-// one interpolated sample of channel c (of `stride` interleaved) at position i + t (0 <= t < 1): Catmull-Rom over 4 samples, 0 outside the file
-static float S_SetInterp (const short *d, int stride, int c, int len, long long i, float t)
+// sample i of channel c (of `stride` interleaved) of a sound, as a 16-bit value (8-bit samples are stored signed, see ResampleSfx)
+static int S_SetSampleAt (const sfxcache_t *sc, int stride, int c, long long i)
 {
-	float	xm1 = (i - 1 >= 0 && i - 1 < len) ? d[(i - 1) * stride + c] : 0;
-	float	x0 = (i >= 0 && i < len) ? d[i * stride + c] : 0;
-	float	x1 = (i + 1 < len) ? d[(i + 1) * stride + c] : 0;
-	float	x2 = (i + 2 < len) ? d[(i + 2) * stride + c] : 0;
+	if (sc->width == 1)
+		return ((const signed char *)sc->data)[i * stride + c] * 256;
+	return ((const short *)sc->data)[i * stride + c];
+}
+
+// one interpolated sample of channel c (of `stride` interleaved) at position i + t (0 <= t < 1): Catmull-Rom over 4 samples, 0 outside the file
+static float S_SetInterp (const sfxcache_t *sc, int stride, int c, long long i, float t)
+{
+	int		len = sc->length;
+	float	xm1 = (i - 1 >= 0 && i - 1 < len) ? S_SetSampleAt (sc, stride, c, i - 1) : 0;
+	float	x0 = (i >= 0 && i < len) ? S_SetSampleAt (sc, stride, c, i) : 0;
+	float	x1 = (i + 1 < len) ? S_SetSampleAt (sc, stride, c, i + 1) : 0;
+	float	x2 = (i + 2 < len) ? S_SetSampleAt (sc, stride, c, i + 2) : 0;
 
 	return x0 + 0.5f * t * (x1 - xm1 + t * (2.0f * xm1 - 5.0f * x0 + 4.0f * x1 - x2 + t * (3.0f * (x0 - x1) + x2 - xm1)));
 }
@@ -1069,15 +1060,13 @@ static void S_SetPaintGeneral (setvoice_t *v, sfxcache_t *sc, int count, int off
 
 			if (sc->stereo)
 			{
-				l = S_SetRound (S_SetInterp ((short *)sc->data, 2, 0, sc->length, k, t));
-				r = S_SetRound (S_SetInterp ((short *)sc->data, 2, 1, sc->length, k, t));
+				l = S_SetRound (S_SetInterp (sc, 2, 0, k, t));
+				r = S_SetRound (S_SetInterp (sc, 2, 1, k, t));
 				if (!own)
 					l = r = (l + r) >> 1;
 			}
-			else if (sc->width == 1)
-				l = r = 0;		// 8-bit: S_PaintChannelFrom8 as built paints row 0 of the scale table (21.2), i.e. silence
 			else
-				l = r = S_SetRound (S_SetInterp ((short *)sc->data, 1, 0, sc->length, k, t));
+				l = r = S_SetRound (S_SetInterp (sc, 1, 0, k, t));
 			v->fpos += v->step;
 		}
 		else
@@ -1086,15 +1075,13 @@ static void S_SetPaintGeneral (setvoice_t *v, sfxcache_t *sc, int count, int off
 
 			if (sc->stereo)
 			{
-				l = ((short *)sc->data)[k * 2];
-				r = ((short *)sc->data)[k * 2 + 1];
+				l = S_SetSampleAt (sc, 2, 0, k);
+				r = S_SetSampleAt (sc, 2, 1, k);
 				if (!own)
 					l = r = (l + r) >> 1;
 			}
-			else if (sc->width == 1)
-				l = r = 0;		// as above
 			else
-				l = r = ((short *)sc->data)[k];
+				l = r = S_SetSampleAt (sc, 1, 0, k);
 		}
 		samp->left += (int)(((long long)l * lv * g) >> 24);
 		samp->right += (int)(((long long)r * rv * g) >> 24);
@@ -1300,8 +1287,6 @@ void S_SetRegisterClientSounds (void)
 // s_setlist: the loaded sets, their layers and the memory of their files
 static void S_SetList_f (void)
 {
-	extern sfx_t	known_sfx[];
-	extern int		num_sfx;
 	int				i, l, f, n = 0, total = 0;
 
 	for (i = 0; i < num_sfx; i++)
@@ -1364,6 +1349,8 @@ static void S_SetPlay_f (void)
 		Com_Printf ("usage: s_setplay NAME [own|other] [DISTANCE] [indoor|outdoor]   (NAME below sound/, e.g. weapons/machinegun/machgf1b.wav)\n");
 		return;
 	}
+	if (!FS_NameInGame (Cmd_Argv (1)))
+		return;
 	Com_sprintf (name, sizeof(name), "%s", Cmd_Argv (1));
 	for (i = 2; i < Cmd_Argc (); i++)
 	{

@@ -37,15 +37,15 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "cl_hudfx.h"
 #include "cl_vote.h"
 #include "cl_kpx_fx.h"
+#include "cl_sys.h"
 void SCR_HudBegin (void);
 void SCR_HudEnd (void);
-float SCR_Active2DScale (void);
 
-static int	leader_anim_oldframe;
+static int	leader_anim_oldframe;		// the old frame
 static int	leader_anim_frame;
-int	leader_anim_time = 0;
+int	leader_anim_time = 0;		// realtime of the last SCR_DrawClientModel call
 int	scr_stoprender = 0;
-int	leader_anim_first = 0;
+int	leader_anim_first = 0;		// first frame of the running sequence
 cvar_t	*scr_hud;
 
 float		scr_con_current;	// aproaches scr_conlines at scr_conspeed
@@ -71,6 +71,8 @@ cvar_t		*scr_debuggraph;
 cvar_t		*scr_graphheight;
 cvar_t		*scr_graphscale;
 cvar_t		*scr_graphshift;
+cvar_t		*scr_graphalpha;
+cvar_t		*net_noidle;
 cvar_t		*scr_drawall;
 
 typedef struct
@@ -96,25 +98,34 @@ BAR GRAPHS
 ===============================================================================
 */
 
+#define	GRAPH_SAMPLES	4096		// a power of 2: the index wraps with a mask
+
 /*
 ==============
 CL_AddNetgraph
 
-A new packet was just parsed
+A new packet was just parsed.  The ping is plotted in 15 ms steps.  While a demo plays nothing is timed, so it plots zero;
+when the packet acknowledged a command with no movement (an idle command, as cl_async sends) it plots zero too, unless
+net_noidle is set or this machine runs the server, so an idle client does not look laggy.
 ==============
 */
 void CL_AddNetgraph (void)
 {
 	int		i;
 	int		in;
-	int		ping;
+	int		dropped;
+	float	ping;
 
 	// if using the debuggraph for something else, don't
 	// add the net lines
 	if (scr_debuggraph->value || scr_timegraph->value)
 		return;
 
-	for (i=0 ; i<cls.netchan.dropped ; i++)
+	// the graph keeps GRAPH_SAMPLES values: more marks than that are never seen, and the gap can be up to 2^31
+	dropped = cls.netchan.dropped;
+	if (dropped > GRAPH_SAMPLES)
+		dropped = GRAPH_SAMPLES;
+	for (i=0 ; i<dropped ; i++)
 		SCR_DebugGraph (30, 0x40);
 
 	for (i=0 ; i<cl.surpressCount ; i++)
@@ -122,10 +133,12 @@ void CL_AddNetgraph (void)
 
 	// see what the latency was on this packet
 	in = cls.netchan.incoming_acknowledged & (CMD_BACKUP-1);
-	ping = cls.realtime - cl.cmd_time[in];
-	ping /= 15;
-	if (ping > 30)
-		ping = 30;
+	ping = (cls.realtime - cl.cmd_time[in]) * (1.0f/15);
+	if (SV_DemoPlaying ())
+		ping = 0;
+	else if (!Com_ServerState () && !net_noidle->value
+		&& !cl.cmds[in].forwardmove && !cl.cmds[in].sidemove && !cl.cmds[in].upmove)
+		ping = 0;
 	SCR_DebugGraph (ping, 0xd0);
 }
 
@@ -136,15 +149,8 @@ typedef struct
 	int		color;
 } graphsamp_t;
 
-static int scr_lastframe;	/* unused */
-static int scr_plaque;	/* unused */
-static int scr_pause_alpha;	/* unused */
-static int scr_cursor_cur;	/* unused */
-static int scr_oldframe;	/* unused */
-static int scr_lastframe_alpha;	/* unused */
-static cvar_t		*scr_graphalpha;
 static	int			current;
-static	graphsamp_t	values[4096];
+static	graphsamp_t	values[GRAPH_SAMPLES];
 
 /*
 ==============
@@ -153,8 +159,8 @@ SCR_DebugGraph
 */
 void SCR_DebugGraph (float value, int color)
 {
-	values[current&4095].value = value;
-	values[current&4095].color = color;
+	values[current&(GRAPH_SAMPLES-1)].value = value;
+	values[current&(GRAPH_SAMPLES-1)].color = color;
 	current++;
 }
 
@@ -165,42 +171,41 @@ SCR_DrawDebugGraph
 */
 void SCR_DrawDebugGraph (void)
 {
-	int		a, x, y, w, i, h, gh;
+	int		a, x, y, w, i, h, height;
 	float	v, alpha;
 	int		color;
 
 	//
-	// draw the graph
+	// draw the graph, as wide as the screen, from its bottom edge
 	//
-	gh = (int)scr_graphheight->value;
-	if (gh < 1)
-		gh = 1;
-	if (gh > scr_vrect.height)
-		gh = scr_vrect.height;
-
-	w = scr_vrect.width;
-	x = scr_vrect.x;
-	y = scr_vrect.y+scr_vrect.height;
+	w = viddef.width;
+	if (w > GRAPH_SAMPLES)
+		w = GRAPH_SAMPLES;
+	x = viddef.width - w;
+	y = viddef.height;
+	height = (int)scr_graphheight->value;
+	if (height < 1)
+		height = 1;
+	if (height > viddef.height)
+		height = viddef.height;
 	alpha = scr_graphalpha ? scr_graphalpha->value : 0.5f;
 	if (alpha < 0.0f) alpha = 0.0f;
 	if (alpha > 1.0f) alpha = 1.0f;
 	if (alpha > 0.0f)
-		re.DrawFillRGBAlpha (x, y - gh, w, gh, 0.25f, 0.25f, 0.25f, alpha);
+		re.DrawFillRGBAlpha (0, y-height, viddef.width, height, 0, 0, 0, alpha);
 
-	for (a=0 ; a<w && a<4096 ; a++)
+	for (a=0 ; a<w ; a++)
 	{
-		i = (current-1-a+4096) & 4095;
+		i = (current-1-a) & (GRAPH_SAMPLES-1);
 		v = values[i].value;
 		color = values[i].color;
-		v = v*scr_graphscale->value + scr_graphshift->value;
-		
-		if (v < 0)
-			v = 0;
-		h = (int)v;
-		if (h > gh)
-			h = gh;
-		if (h > 0)
-			re.DrawFill (x+w-1-a, y - h, 1, h, color);
+		h = (int)(v*scr_graphscale->value + scr_graphshift->value);
+		if (h < 0)
+			h = 0;
+		else if (h > height)
+			h = height;
+		if (h)
+			re.DrawFill (x+w-1-a, y - h, 1,	h, color);
 	}
 }
 
@@ -247,7 +252,13 @@ void SCR_CenterPrint (char *str)
 	}
 }
 
+void SCR_ClearCenterString (void)
+{
+	scr_centertime_off = 0;
+}
 
+
+// as the community patch: the scoreboard font in grey, 10 pixels a character on lines of 18, ending a third of the way down
 void SCR_DrawCenterString (void)
 {
 	static const float	col_cp_default[3] = { 0.95f, 0.95f, 0.95f };
@@ -383,10 +394,7 @@ static void SCR_CalcVrect (void)
 	size = scr_viewsize->value;
 
 	scr_vrect.width = viddef.width*size/100;
-	scr_vrect.width &= ~7;
-
 	scr_vrect.height = viddef.height*size/100;
-	scr_vrect.height &= ~1;
 
 	scr_vrect.x = (viddef.width - scr_vrect.width)/2;
 	scr_vrect.y = (viddef.height - scr_vrect.height)/2;
@@ -458,6 +466,7 @@ void SCR_Init (void)
 	scr_graphscale = Cvar_Get ("graphscale", "1", 0);
 	scr_graphshift = Cvar_Get ("graphshift", "0", 0);
 	scr_graphalpha = Cvar_Get ("graphalpha", "0.5", CVAR_ARCHIVE);
+	net_noidle = Cvar_Get ("net_noidle", "0", 0);
 	scr_drawall = Cvar_Get ("scr_drawall", "0", 0);
 	scr_hud = Cvar_Get ("scr_hud", "2", 0);
 	Cvar_Get ("crosshairnames", "2", CVAR_ARCHIVE);
@@ -661,17 +670,10 @@ void SCR_DrawConsole (void)
 		return;
 	}
 
+	Con_DrawNotify ();		// the notify and chat lines show under a partly open console too
+
 	if (scr_con_current)
-	{
 		Con_DrawConsole (scr_con_current);
-		if (cls.state == ca_active)
-			Con_DrawNotify ();
-	}
-	else
-	{
-		if (cls.key_dest == key_game || cls.key_dest == key_message)
-			Con_DrawNotify ();	// only draw notify in game
-	}
 }
 
 //=============================================================================
@@ -712,7 +714,7 @@ void SCR_EndLoadingPlaque (void)
 {
 	cls.disable_screen = 0;
 	scr_stoprender = 0;
-	Con_ClearNotify ();
+	Con_ClearNotifyKeepChat ();
 }
 
 /*
@@ -732,17 +734,16 @@ SCR_TimeRefresh_f
 */
 int entitycmpfnc( const entity_t *a, const entity_t *b )
 {
+	ptrdiff_t	d;
+
 	/*
 	** all other models are sorted by model then skin
 	*/
 	if ( a->model == b->model )
-	{
-		return ( ( int ) a->skin - ( int ) b->skin );
-	}
+		d = ( char * ) a->skin - ( char * ) b->skin;
 	else
-	{
-		return ( ( int ) a->model - ( int ) b->model );
-	}
+		d = ( char * ) a->model - ( char * ) b->model;
+	return d < 0 ? -1 : d > 0;
 }
 
 void SCR_TimeRefresh_f (void)
@@ -909,8 +910,8 @@ char		*sb_nums[5][11] =
 	{"/pics/rhud_0.tga", "/pics/rhud_1.tga", "/pics/rhud_2.tga", "/pics/rhud_3.tga", "/pics/rhud_4.tga", "/pics/rhud_5.tga", "/pics/rhud_6.tga", "/pics/rhud_7.tga", "/pics/rhud_8.tga", "/pics/rhud_9.tga", "/pics/rhud_-.tga"},
 	{"/pics/rrhud_0.tga", "/pics/rrhud_1.tga", "/pics/rrhud_2.tga", "/pics/rrhud_3.tga", "/pics/rrhud_4.tga", "/pics/rrhud_5.tga", "/pics/rrhud_6.tga", "/pics/rrhud_7.tga", "/pics/rrhud_8.tga", "/pics/rrhud_9.tga", "/pics/rrhud_-.tga"}
 };
-int		leader_anim_last = 31;
-int		leader_anim_seqs[8] = {0, 31, 37, 46, 47, 62, 63, 77};
+int		leader_anim_last = 31;		// last frame of the running sequence
+int		leader_anim_seqs[8] = {0, 31, 37, 46, 47, 62, 63, 77};	// the sequences as {first, last} frames: the idle one, then three others
 
 #define	ICON_WIDTH	24
 #define	ICON_HEIGHT	24
@@ -985,10 +986,12 @@ void SCR_DrawStringLines (char *s, int x, int y, int width, int color)
 
 /*
 ==============
-SCR_DrawField
+SCR_DrawFieldAlpha
+
+SCR_DrawField with the digits drawn at the given alpha
 ==============
 */
-void SCR_DrawFieldAlpha (int x, int y, int color, int width, int value, int *offsets, float alpha)
+static void SCR_DrawFieldAlpha (int x, int y, int color, int width, int value, int *offsets, float alpha)
 {
 	char	num[16], *ptr;
 	int		i;
@@ -1084,6 +1087,44 @@ void SCR_DrawFieldScaled (int x, int y, int color, int width, int value, float s
 
 /*
 ===============
+SCR_CrosshairPicName
+
+The crosshair picture: pics/ch<n>.pcx, or pics/ch<n>.tga with a Targa file
+===============
+*/
+static void SCR_CrosshairPicName (char *name, int size, int n, qboolean tga)
+{
+	Com_sprintf (name, size, "/pics/ch%i.%s", n, tga ? "tga" : "pcx");
+}
+
+/*
+===============
+SCR_CrosshairCount
+
+How many crosshairs there are (as in MonkeyHarris's community patch): the pictures pics/ch1, ch2, ... (.pcx or .tga),
+counted up to the first one missing, at most MAX_CROSSHAIRS. The crosshair cvar picks one of them (0 = none).
+===============
+*/
+int SCR_CrosshairCount (void)
+{
+	char	name[MAX_QPATH];
+	int		n;
+
+	for (n = 0 ; n < MAX_CROSSHAIRS ; n++)
+	{
+		SCR_CrosshairPicName (name, sizeof(name), n + 1, false);
+		if (FS_LoadFile (name + 1, NULL) <= 0)
+		{
+			SCR_CrosshairPicName (name, sizeof(name), n + 1, true);
+			if (FS_LoadFile (name + 1, NULL) <= 0)
+				break;
+		}
+	}
+	return n;
+}
+
+/*
+===============
 SCR_TouchPics
 
 Allows rendering code to cache all needed sbar graphics
@@ -1099,24 +1140,26 @@ void SCR_TouchPics (void)
 
 	if (crosshair->value)
 	{
-		if (crosshair->value > 30 || crosshair->value < 0)
-			crosshair->value = 3;
-
-		Com_sprintf (crosshair_pic, sizeof(crosshair_pic), "ch%i", (int)(crosshair->value));
+		// the .pcx picture, else the .tga one; the crosshair is off when there is neither
+		SCR_CrosshairPicName (crosshair_pic, sizeof(crosshair_pic), (int)crosshair->value, false);
 		re.DrawGetPicSize (&crosshair_width, &crosshair_height, crosshair_pic);
-		if (!crosshair_width)
-			crosshair_pic[0] = 0;
+		if (crosshair_width <= 0)
+		{
+			SCR_CrosshairPicName (crosshair_pic, sizeof(crosshair_pic), (int)crosshair->value, true);
+			re.DrawGetPicSize (&crosshair_width, &crosshair_height, crosshair_pic);
+			if (crosshair_width <= 0)
+				crosshair_pic[0] = 0;
+		}
 	}
 }
 
-/* local declaration: SCR_DrawClientModel (below) draws the model of a client into a rectangle;
-   called by the "leader" layout command with (0, 0, clientinfo, width*2/3, height) */
-qboolean SCR_HudClassic (void);
-void SCR_DrawClientModel (int x, int y, clientinfo_t *ci, int w, int h);
+/* local declaration: SCR_DrawClientModel (below) draws the model of a client, sized to the screen;
+   called by the "leader" layout command with (0, 0, clientinfo) */
+void SCR_DrawClientModel (int x, int y, clientinfo_t *ci);
 
 /* one of the three armor bars of "hnum": a base overlay (0x400 flag = heavy, else light), then a colour by amount
    (blinks when low); returns the amount with the heavy flag removed */
-static __inline int SCR_DrawArmorBar (int x, int y, int value, char *lt, char *hv, char *green, char *yellow, char *red, char *red2, float flagalpha)
+static inline int SCR_DrawArmorBar (int x, int y, int value, char *lt, char *hv, char *green, char *yellow, char *red, char *red2, float flagalpha)
 {
 	if (value > 0x400)
 	{
@@ -1152,24 +1195,34 @@ SCR_DrawLayout
 
 //=======================================================
 
-qboolean SCR_HudClassic (void);
+/* renders a model into a rectangle given in HUD pixels: RenderFrame takes real pixels, and leaves the 2D scale at 1 */
+static void SCR_RenderHudModel (refdef_t *refdef)
+{
+	float	s = SCR_Active2DScale ();
 
-/* draws a rotating model into a rectangle (layout "model"-style element, called by SCR_ExecuteLayoutString) */
-void SCR_DrawLayoutModel (int x, int y, char *name, int width, int height)
+	refdef->x = (int)(refdef->x * s);
+	refdef->y = (int)(refdef->y * s);
+	refdef->width = (int)(refdef->width * s);
+	refdef->height = (int)(refdef->height * s);
+	re.RenderFrame (refdef);
+	if (s > 1.0f)
+		re.Set2DScale (s);
+}
+
+/* draws a rotating model, half translucent (solid in the classic HUD), into a rectangle (layout "model"-style element, called by SCR_ExecuteLayoutString) */
+void SCR_DrawLayoutModel (int x, int y, struct model_s *model, int width, int height)
 {
 	refdef_t	refdef;
 	entity_t	ent;
 	vec3_t		forward;
-	float		s;
 	float		y_off;
 
-	s = SCR_Active2DScale ();
 	y_off = SCR_HudClassic () ? 10.0f : 0.0f;
 	memset (&refdef, 0, sizeof(refdef));
-	refdef.x = (s > 1.0f) ? (int)(x * s) : x;
-	refdef.y = (s > 1.0f) ? (int)(y * s) : y;
-	refdef.width = (s > 1.0f) ? (int)(width * s) : width;
-	refdef.height = (s > 1.0f) ? (int)(height * s) : height;
+	refdef.x = x;
+	refdef.y = y;
+	refdef.width = width;
+	refdef.height = height;
 	refdef.fov_x = 40;
 	refdef.fov_y = CalcFov (refdef.fov_x, (float)width, (float)height);
 
@@ -1177,15 +1230,21 @@ void SCR_DrawLayoutModel (int x, int y, char *name, int width, int height)
 	refdef.time = cls.realtime*0.001;
 	AngleVectors (cl.viewangles, forward, NULL, NULL);
 
-	ent.model = re.RegisterModel (name);
-	ent.flags = 0x10010;
+	ent.model = model;
+	ent.flags = RF_DIMLIGHT | RF_DEPTHHACK;
 	ent.origin[0] = 61;
 	ent.origin[1] = y_off;
 	ent.origin[2] = 5;
 	ent.oldorigin[0] = 61;
 	ent.oldorigin[1] = y_off;
 	ent.oldorigin[2] = 5;
-	ent.renderfx2 |= (RF2_PASSLIGHT | RF2_NOSHADOW | 0x1f);
+	ent.renderfx2 |= RF2_PASSLIGHT | RF2_NOSHADOW | RF2_DIR_LIGHTS | RF2_FLAMESHOOTER | RF2_FLAMESHOOTER_MOD | RF2_MODULUS_FRAME | RF2_8 | RF2_16;
+	if (!SCR_HudClassic ())
+	{
+		ent.flags |= RF_TRANSLUCENT;
+		ent.alpha = 0.5f;
+		ent.renderfx2 &= ~RF2_DIR_LIGHTS;
+	}
 	ent.angles[1] = (cls.realtime*0.001) * 22.5;
 	ent.model_lighting.num_dir_lights = 2;
 	ent.model_lighting.light_colors[0][0] = 1;
@@ -1207,10 +1266,8 @@ void SCR_DrawLayoutModel (int x, int y, char *name, int width, int height)
 	refdef.num_entities = 1;
 	refdef.entities = &ent;
 	refdef.lightstyles = 0;
-	refdef.rdflags = 0x40;
-	re.RenderFrame (&refdef);
-	if (s > 1.0f)
-		re.Set2DScale (s);
+	refdef.rdflags = RDF_NOWORLDMODELALPHA;
+	SCR_RenderHudModel (&refdef);
 }
 
 /*
@@ -1222,14 +1279,8 @@ weapon model) rotated into a rectangle, with a small idle animation sequencer (a
 switches to one of three alternative sequences).  Called by the "leader" layout command.
 ==================
 */
-void SCR_DrawClientModel (int x, int y, clientinfo_t *ci, int w, int h)
+void SCR_DrawClientModel (int x, int y, clientinfo_t *ci)
 {
-	extern int	leader_anim_time;		/* realtime of the last call */
-	extern int	leader_anim_first;		/* first frame of the running sequence */
-	extern int	leader_anim_last;		/* last frame of the running sequence (initially 31) */
-	extern int	leader_anim_seqs[8];	/* sequences {first, last}: 0..31 idle, then 37..46, 47..62, 63..77 */
-	extern int	leader_anim_oldframe;		/* old frame */
-	extern int	leader_anim_frame;		/* frame */
 	refdef_t	refdef;
 	entity_t	ents[9];
 	vec3_t		forward;
@@ -1237,28 +1288,23 @@ void SCR_DrawClientModel (int x, int y, clientinfo_t *ci, int w, int h)
 	int			i, n;
 	int pt0;
 	int			idx;
-	float		s;
 
-	s = SCR_Active2DScale ();
 	memset (&refdef, 0, sizeof(refdef));
-	if (!SCR_HudClassic ())
+	refdef.x = x;
+	refdef.y = y;
+	refdef.fov_x = 40;
+	if (SCR_HudClassic ())
 	{
-		double vw = (double)viddef.width * 0.5 + 40.0 + (double)viddef.height * 0.16;
-		refdef.x = (s > 1.0f) ? (int)(x * s) : x;
-		refdef.y = (s > 1.0f) ? (int)(y * s) : y;
-		refdef.width = (s > 1.0f) ? (int)(vw * s) : (int)vw;
-		refdef.height = (s > 1.0f) ? (int)(h * s) : h;
-		refdef.fov_y = 45.0f;
-		refdef.fov_x = CalcFov (refdef.fov_y, (float)refdef.height, (float)refdef.width);
+		refdef.width = (viddef.width * 2) / 3;
+		refdef.fov_y = CalcFov (refdef.fov_x, (float)refdef.width, (float)viddef.height);
+		refdef.height = viddef.height + 4;
 	}
 	else
 	{
-		refdef.x = (s > 1.0f) ? (int)(x * s) : x;
-		refdef.y = (s > 1.0f) ? (int)(y * s) : y;
-		refdef.width = (s > 1.0f) ? (int)(w * s) : w;
-		refdef.height = (s > 1.0f) ? (int)(h * s) : h;
-		refdef.fov_x = 40.0f;
-		refdef.fov_y = CalcFov (refdef.fov_x, (float)w, (float)h);
+		refdef.width = (int)(viddef.width * 0.5f + 40 + viddef.height * 0.16f);
+		refdef.fov_y = 45;
+		refdef.height = viddef.height;
+		refdef.fov_x = CalcFov (refdef.fov_y, (float)refdef.height, (float)refdef.width);
 	}
 	n = 0;
 	refdef.time = cls.realtime*0.001;
@@ -1275,9 +1321,9 @@ void SCR_DrawClientModel (int x, int y, clientinfo_t *ci, int w, int h)
 		leader_anim_frame++;
 		if (leader_anim_frame > leader_anim_last)
 		{
-			if (leader_anim_first == 0 && 20 > rand() % 100)
+			if (leader_anim_first == 0 && 20 > Q_rand() % 100)
 			{
-				idx = rand() % 3;
+				idx = Q_rand() % 3;
 				pt0 = 1 + idx;
 				leader_anim_first = leader_anim_seqs[(pt0) * 2];
 				leader_anim_last = leader_anim_seqs[(pt0) * 2 + 1];
@@ -1301,7 +1347,7 @@ void SCR_DrawClientModel (int x, int y, clientinfo_t *ci, int w, int h)
 			ents[n].model = ci->model[n];
 			ents[n].skinnum = 0;
 			ents[n].skin = ci->skin[n];
-			ents[n].flags = 0x10010;
+			ents[n].flags = RF_DIMLIGHT | RF_DEPTHHACK;
 			ents[n].origin[0] = 61;
 			ents[n].origin[1] = 10;
 			ents[n].origin[2] = -26;
@@ -1310,7 +1356,7 @@ void SCR_DrawClientModel (int x, int y, clientinfo_t *ci, int w, int h)
 			ents[n].oldframe = 0;
 			ents[n].backlerp = 0;
 			ents[n].angles[1] = 200;
-			ents[n].renderfx2 |= 0x2400;
+			ents[n].renderfx2 |= RF2_NOSHADOW | RF2_DIR_LIGHTS;
 			ents[n].origin[0] = 120;
 			ents[n].origin[1] = 8;
 			ents[n].origin[2] = -10;
@@ -1325,7 +1371,7 @@ void SCR_DrawClientModel (int x, int y, clientinfo_t *ci, int w, int h)
 	/* the weapon */
 	ents[n].model = ci->weaponmodel[0];
 	ents[n].skinnum = 0;
-	ents[n].flags = 0x10010;
+	ents[n].flags = RF_DIMLIGHT | RF_DEPTHHACK;
 	ents[n].origin[0] = 61;
 	ents[n].origin[1] = 10;
 	ents[n].origin[2] = -26;
@@ -1334,7 +1380,7 @@ void SCR_DrawClientModel (int x, int y, clientinfo_t *ci, int w, int h)
 	ents[n].oldframe = 0;
 	ents[n].backlerp = 0;
 	ents[n].angles[1] = 200;
-	ents[n].renderfx2 |= 0x2400;
+	ents[n].renderfx2 |= RF2_NOSHADOW | RF2_DIR_LIGHTS;
 	ents[n].origin[0] = 120;
 	ents[n].origin[1] = 8;
 	ents[n].origin[2] = -10;
@@ -1345,7 +1391,7 @@ void SCR_DrawClientModel (int x, int y, clientinfo_t *ci, int w, int h)
 	n++;
 
 	for (i=0 ; i<n ; i++) {
-		ents[i].renderfx2 |= 0x400;
+		ents[i].renderfx2 |= RF2_DIR_LIGHTS;
 		ents[i].model_lighting.num_dir_lights = 2;
 		ents[i].model_lighting.light_colors[0][0] = 1;
 		ents[i].model_lighting.light_colors[0][1] = 1;
@@ -1361,16 +1407,12 @@ void SCR_DrawClientModel (int x, int y, clientinfo_t *ci, int w, int h)
 		ents[i].model_lighting.light_intensities[1] = 1024;
 	}
 
-	if (SCR_HudClassic ())
-		refdef.height += (s > 1.0f) ? (int)(4 * s) : 4;
 	refdef.areabits = 0;
 	refdef.num_entities = n;
 	refdef.entities = ents;
 	refdef.lightstyles = 0;
-	refdef.rdflags = 0x40;
-	re.RenderFrame (&refdef);
-	if (s > 1.0f)
-		re.Set2DScale (s);
+	refdef.rdflags = RDF_NOWORLDMODELALPHA;
+	SCR_RenderHudModel (&refdef);
 }
 
 /*
@@ -1394,25 +1436,15 @@ cvar_t	*hudsize;
 static viddef_t	hud_savedvid;
 static int		hud_active;
 
-/* scale of the menus and the console (menusize, con_scale): 0 = automatic (height/480 in quarter steps), else that
-   factor; capped so the virtual screen stays >= 640x480; 1 up to 600 pixels high. c may still be NULL: Con_Init sizes
-   the console before con_scale exists (viddef is empty then, so the scale is 1) */
-static float SCR_Scale2D (cvar_t *c)
+/* The cap that keeps the 2D layers' virtual screen at least 640x480 (the smaller of width / 640 and height / 480),
+   and never below 1. */
+static float SCR_Clamp2DScale (float s)
 {
-	float	cap, s, v;
-
-	if (viddef.height <= 600 || !re.Set2DScale)		// ref-ex: the original renderer cannot scale 2D
-		return 1;
+	float	cap;
 
 	cap = viddef.width * (1.0f/640);
 	if (viddef.height * (1.0f/480) < cap)
 		cap = viddef.height * (1.0f/480);
-
-	v = c ? c->value : 0;
-	if (v < 1)
-		s = floor (viddef.height * (1.0f/480) * 4) * 0.25f;		// 0 = automatic
-	else
-		s = v;
 	if (s > cap)
 		s = cap;
 	if (s < 1)
@@ -1429,7 +1461,7 @@ Default 5, the patch's default, so a player coming from the patch sees the same 
 */
 float SCR_HudScale (void)
 {
-	float	n, vh, s, cap;
+	float	n, vh, s;
 
 	if (!hudsize)
 		hudsize = Cvar_Get ("hudsize", "5", CVAR_ARCHIVE);
@@ -1442,64 +1474,59 @@ float SCR_HudScale (void)
 	vh = viddef.height - (viddef.height - 600) * n * 0.1f;
 	s = viddef.height / vh;
 
-	cap = viddef.width * (1.0f/640);
-	if (viddef.height * (1.0f/480) < cap)
-		cap = viddef.height * (1.0f/480);
-	if (s > cap)
-		s = cap;
-	if (s < 1)
-		s = 1;
-	return s;
+	return SCR_Clamp2DScale (s);
 }
 
-/* menusize: the same for the menus. 0 = automatic as the community patch (p12): screen height / 600, so the menu lines are
-   20 pixels apart at 1600x1200 (measured on the patch's screenshots; the rule is fitted to that one size), never below 1 and
-   capped like the other 2D layers. A value of 1 or more (console only) is that factor. Uses the real screen size, so call
-   it outside SCR_HudBegin. */
+/* menusize: 0 = automatic as the community patch (p12): screen height / 600, so the menu lines are 20 pixels apart at
+   1600x1200 (measured on the patch's screenshots; the rule is fitted to that one size). A value of 1 or more (console
+   only) is that factor. Either way never below 1, and capped like the other 2D layers so the virtual screen stays
+   >= 640x480; 1 up to 600 pixels high. Uses the real screen size, so call it outside SCR_HudBegin. */
 cvar_t	*menusize;
 float SCR_MenuScale (void)
 {
-	float	cap, s;
+	float	s;
 
 	if (!menusize)
 		menusize = Cvar_Get ("menusize", "0", CVAR_ARCHIVE);
-	if (menusize->value >= 1)
-		return SCR_Scale2D (menusize);
-
 	if (viddef.height <= 600 || !re.Set2DScale)		// ref-ex: the original renderer cannot scale 2D
 		return 1;
-	s = viddef.height * (1.0f/600);
-	cap = viddef.width * (1.0f/640);
-	if (viddef.height * (1.0f/480) < cap)
-		cap = viddef.height * (1.0f/480);
-	if (s > cap)
-		s = cap;
-	if (s < 1)
-		s = 1;
-	return s;
+	s = menusize->value >= 1 ? menusize->value : viddef.height * (1.0f/600);
+	return SCR_Clamp2DScale (s);
 }
 
-/* con_scale: the same for the console (0 = automatic, 1 = original) */
+/*
+The console's character advance in pixels, as the community patch (p12): con_scale 0 is automatic, screen height / 111
+(whole pixels, so 9 at 1080 and 12 at 1421), else 8 * con_scale; never below 8. Not capped by the 640x480 rule of the
+menus and the HUD, but the advance shrinks until 78 columns fit across the screen (so con_scale 3 at 1280x720 draws at 16
+pixels). con_scale may still be NULL: Con_Init sizes the console before it exists (viddef is empty then, so the advance
+is 8).
+*/
+int SCR_ConAdvance (void)
+{
+	int		adv, avail;
+
+	if (!re.Set2DScale)		// ref-ex: the original renderer cannot scale 2D
+		return 8;
+	if (con_scale && con_scale->value != 0)
+		adv = (int)(con_scale->value * 8);
+	else
+		adv = viddef.height / 111;
+	if (adv < 8)
+		adv = 8;
+	avail = viddef.width - 16;
+	if (adv > 8 && avail / adv < 78)
+	{
+		adv = avail / 78;
+		if (adv < 8)
+			adv = 8;
+	}
+	return adv;
+}
+
+/* the console's scale: its advance over the original's 8 pixels (text is drawn in a virtual screen of that scale) */
 float SCR_ConScale (void)
 {
-	extern cvar_t	*con_scale;
-	float			cap, s;
-
-	if (con_scale && con_scale->value >= 1.0f)
-		return SCR_Scale2D (con_scale);
-	if (viddef.height <= 600)
-		return 1.0f;
-
-	cap = viddef.width * (1.0f/640);
-	if (viddef.height * (1.0f/480) < cap)
-		cap = viddef.height * (1.0f/480);
-
-	s = floor (viddef.height * (1.0f/540.0f) * 4.0f) * 0.25f;
-	if (s > cap)
-		s = cap;
-	if (s < 1.0f)
-		s = 1.0f;
-	return s;
+	return SCR_ConAdvance () * (1.0f/8);
 }
 
 /* the scale of the HUD layer being drawn (1 outside SCR_HudBegin/End) */
@@ -1600,7 +1627,6 @@ static int	scr_layout_yv_shift = 0;
 
 void SCR_ExecuteLayoutString (char *s, int hud)
 {
-	extern cvar_t	*hudguys, *hudtalk;
 	static int		hud_skip = 0;
 	static cvar_t	*maxclients = 0;
 	static int		zero_offsets[6] = {0};
@@ -1612,13 +1638,13 @@ void SCR_ExecuteLayoutString (char *s, int hud)
 	float	sx, sy;
 	char	*p;
 	int		a, b, c, n, i;
-	int		w, h, ix, iy, step;
+	int		ix, iy, step;
 	int		pw, ph, gx, gy;
 	float	alpha, fy;
 	int		idx;
 	int		bits;
-	int		y_inc = 0;
-	float	pic_alpha = -1.0f;
+	int		yi;				// "yi": how far y moves down after each line of text
+	float	picalpha;		// "pica": the alpha of "pic" and "picn" pictures
 
 	sx = (float)viddef.width * 0.0015625f;
 	sy = (float)viddef.height * 0.0020833334f;
@@ -1645,6 +1671,8 @@ void SCR_ExecuteLayoutString (char *s, int hud)
 
 	x = 0;
 	y = 0;
+	yi = 0;
+	picalpha = 0.75f;
 
 	if (cl.frame.playerstate.stats[STAT_FORCE_HUD])
 		hud = 2;
@@ -1702,36 +1730,91 @@ void SCR_ExecuteLayoutString (char *s, int hud)
 			x = atoi (token) + viddef.height / 2;
 			continue;
 		}
+		// Community patch tokens: "yi N" moves y down by N after every "ds", "dmstr" and "dt" line; "pica N" sets the alpha
+		// of pictures to N percent; "pic N" draws the picture the stat N (8 to 31) holds; "dt" is "ds" with the text given
 		if (!strcmp (token, "yi"))
 		{
 			token = COM_Parse (&s);
-			y_inc = atoi (token);
+			yi = atoi (token);
 			continue;
 		}
+
 		if (!strcmp (token, "pica"))
 		{
 			token = COM_Parse (&s);
-			pic_alpha = (float)atoi (token) * 0.01f;
-			if (pic_alpha < 0.0f)
-				pic_alpha = 0.0f;
-			else if (pic_alpha > 1.0f)
-				pic_alpha = 1.0f;
+			picalpha = atoi (token) * 0.01f;
+			if (picalpha < 0.0f)
+				picalpha = 0.0f;
+			else if (picalpha > 1.0f)
+				picalpha = 1.0f;
 			continue;
 		}
 
-		if (!strcmp(token, "alpha"))
+		if (!strcmp (token, "alpha"))
 		{
 			token = COM_Parse (&s);
-			pic_alpha = (float)atof (token);
-			if (pic_alpha < 0.0f)
-				pic_alpha = 0.0f;
-			else if (pic_alpha > 1.0f)
-				pic_alpha = 1.0f;
+			picalpha = (float)atof (token);
+			if (picalpha < 0.0f)
+				picalpha = 0.0f;
+			else if (picalpha > 1.0f)
+				picalpha = 1.0f;
 			continue;
 		}
 
-		if (!strcmp(token, "pic"))
-		{	// retail: recognised and ignored (no argument consumed; prevents duplicate icons in DM/Crash statusbars)
+		if (!strcmp (token, "pic"))
+		{
+			token = COM_Parse (&s);
+			index = atoi (token);
+			if (index >= 8 && index < MAX_STATS)
+			{
+				index = cl.frame.playerstate.stats[index];
+				if (index >= 0 && index < CL_MAX_IMAGES () && cl.configstrings[CL_CS_IMAGES () + index][0])
+				{
+					SCR_AddDirtyPoint (x, y);
+					SCR_AddDirtyPoint (x+23, y+23);
+					re.DrawPicAlpha (x, y, cl.configstrings[CL_CS_IMAGES () + index], picalpha);
+				}
+			}
+			continue;
+		}
+
+		if (!strcmp (token, "dt"))
+		{	// text line: colour digits, client index (the name fills 13 columns), then the text
+			float		col[3];
+			char		name[MAX_QPATH];
+			qboolean	is_bot = false;
+
+			token = COM_Parse (&s);
+			col[0] = col[1] = col[2] = 0;
+			for (i=0 ; i<3 && token[i] ; i++)
+				col[i] = (token[i] - '0') * 0.1f;
+			token = COM_Parse (&s);
+			index = atoi (token);
+			strcpy (name, "(unknown)");
+			if (index >= 0 && index < CL_MAX_CLIENTS ())
+			{
+				const char	*skinstr = cl.configstrings[CL_CS_PLAYERSKINS () + index];
+				const char	*slash = strchr (skinstr, '\\');
+				if (slash)
+				{
+					n = (int)(slash - skinstr);
+					if (n >= (int)sizeof (name))
+						n = (int)sizeof (name) - 1;
+					memcpy (name, skinstr, (size_t)n);
+					name[n] = 0;
+				}
+			}
+			is_bot = CL_KPX_IsBotPlayerName (name);
+			{
+				int max_chars = (is_bot && CL_KPX_BotIconEnabled ()) ? 12 : 13;
+				n = (int)strlen (name);
+				if (n > max_chars)
+					name[max_chars] = 0;
+			}
+			token = COM_Parse (&s);
+			CL_KPX_DrawScoreText (x, y, name, col, 1.0f, 1.0f, is_bot, false, false);
+			CL_KPX_DrawScoreText (x + 130, y, token, col, 1.0f, 1.0f, false, false, false);
+			y += yi;
 			continue;
 		}
 
@@ -1739,7 +1822,6 @@ void SCR_ExecuteLayoutString (char *s, int hud)
 		{
 			float	col[3];
 			char	buf[256];
-			char	name[128];
 
 			token = COM_Parse (&s);
 			index = atoi (token);
@@ -1748,12 +1830,12 @@ void SCR_ExecuteLayoutString (char *s, int hud)
 			ci = &cl.clientinfo[index];
 			if (!ci->model[0])
 				ci = &cl.baseclientinfo;
-			SCR_DrawClientModel (0, 0, ci, (viddef.width * 2) / 3, viddef.height);
+			SCR_DrawClientModel (0, 0, ci);
 			sprintf (buf, "Current Kingpin");
 			col[0] = 0.4f;
 			col[1] = 0.4f;
 			col[2] = 0.2f;
-			DrawStringScoreboard (viddef.width / 4 - (int)(strlen (buf) / 2) * 10, 30, buf, (int)col);
+			DrawStringScoreboard (viddef.width / 4 - (int)(strlen (buf) / 2) * 10, 30, buf, col);
 			sprintf (buf, "%s", ci->name);
 			col[0] = 1.0f;
 			col[1] = 1.0f;
@@ -1826,58 +1908,7 @@ void SCR_ExecuteLayoutString (char *s, int hud)
 			{
 				CL_KPX_DrawScoreText (x, y, tmp, col, 1.0f, 1.0f, false, false, false);
 			}
-			y += y_inc;
-			continue;
-		}
-
-		if (!strcmp (token, "dt"))
-		{
-			float		col[3];
-			char		name[64];
-			qboolean	is_bot = false;
-
-			token = COM_Parse (&s);
-			p = token;
-			if (p[0] && p[1] && p[2])
-			{
-				col[0] = (p[0] - '0') * 0.1f;
-				col[1] = (p[1] - '0') * 0.1f;
-				col[2] = (p[2] - '0') * 0.1f;
-			}
-			else
-			{
-				col[0] = col[1] = col[2] = 1.0f;
-			}
-			token = COM_Parse (&s);
-			index = atoi (token);
-			if (index >= 0 && index < CL_MAX_CLIENTS ())
-			{
-				const char	*skinstr = cl.configstrings[CL_CS_PLAYERSKINS () + index];
-				const char	*slash = strchr (skinstr, '\\');
-				if (slash)
-				{
-					n = (int)(slash - skinstr);
-					if (n >= (int)sizeof (name))
-						n = (int)sizeof (name) - 1;
-					memcpy (name, skinstr, (size_t)n);
-					name[n] = 0;
-				}
-				else
-					strcpy (name, "(unknown)");
-			}
-			else
-				strcpy (name, "(unknown)");
-			is_bot = CL_KPX_IsBotPlayerName (name);
-			{
-				int max_chars = (is_bot && CL_KPX_BotIconEnabled ()) ? 12 : 13;
-				n = (int)strlen (name);
-				if (n > max_chars)
-					name[max_chars] = 0;
-			}
-			token = COM_Parse (&s);
-			CL_KPX_DrawScoreText (x, y, name, col, 1.0f, 1.0f, is_bot, false, false);
-			CL_KPX_DrawScoreText (x + 130, y, token, col, 1.0f, 1.0f, false, false, false);
-			y += y_inc;
+			y += yi;
 			continue;
 		}
 
@@ -1892,8 +1923,8 @@ void SCR_ExecuteLayoutString (char *s, int hud)
 			col[2] = (p[2] - '1') * 0.1;
 			token = COM_Parse (&s);
 			p = token;
-			DrawStringScoreboard (x, y, p, (int)col);
-			y += y_inc;
+			DrawStringScoreboard (x, y, p, col);
+			y += yi;
 			continue;
 		}
 
@@ -1936,7 +1967,6 @@ void SCR_ExecuteLayoutString (char *s, int hud)
 				t1_x = t2_x = viddef.width - 0x25;
 				score_x = viddef.width - 0x75;
 			}
-
 			fy = (float)HudY(260);
 			fy = fy + (viddef.height - 480) * 0.25;
 			re.DrawPicAlpha (t1_x, (int)fy, "/pics/team1_icon.tga", 0.75f);
@@ -1999,7 +2029,7 @@ void SCR_ExecuteLayoutString (char *s, int hud)
 				x = 0x23a;
 			else if (align_val <= 999)
 				x = 0x22b;
-			SCR_DrawLayoutModel (HudPX(x, -15), iy, "models/pu_icon/money/money_lg.md2", 32, 32);
+			SCR_DrawLayoutModel (HudPX(x, -15), iy, cl_mod_money, 32, 32);
 			continue;
 		}
 
@@ -2011,8 +2041,7 @@ void SCR_ExecuteLayoutString (char *s, int hud)
 			y = atoi (token) - 120 + viddef.height/2;
 			SCR_AddDirtyPoint (x, y);
 			SCR_AddDirtyPoint (x+159, y+31);
-			token = COM_Parse (&s);
-			atoi (token);		// skin / unused
+			token = COM_Parse (&s);		// skin / unused
 			token = COM_Parse (&s);
 			index = atoi (token);
 			if (index >= CL_MAX_CLIENTS() || index < 0)
@@ -2070,7 +2099,7 @@ void SCR_ExecuteLayoutString (char *s, int hud)
 			token = COM_Parse (&s);
 			SCR_AddDirtyPoint (x, y);
 			SCR_AddDirtyPoint (x+23, y+23);
-			re.DrawPicAlpha (x, y, token, pic_alpha >= 0.0f ? pic_alpha : 0.75f);
+			re.DrawPicAlpha (x, y, token, picalpha);
 			continue;
 		}
 
@@ -2224,10 +2253,14 @@ void SCR_ExecuteLayoutString (char *s, int hud)
 				re.DrawPicAlpha (HudPX(540, -15), HudPY(3, 7), "/pics/h_money.tga", 1.0f);	// patch move derived from the cash pic
 				for (i = 0; i < 2; i++)
 				{
+					int		jx, jy;
+
+					jy = (Q_rand () & 15) - 64;
+					jx = (Q_rand () & 7) - 4;
 					if (SCR_HudClassic ())		// kingpin.exe scales the jitter, not the position
-						re.DrawPicAlpha ((int)(((rand () & 7) - 4) * sx + 625.0f), (int)(((rand () & 15) - 64) * sy), "/sprites/fire.tga", 0.5f);
+						re.DrawPicAlpha ((int)(jx * sx + 625.0f), (int)(jy * sy), "/sprites/fire.tga", 0.5f);
 					else
-						re.DrawPicAlpha ((((rand () & 7) - 4) + HudPX(625, -15)), (((rand () & 15) - 64)), "/sprites/fire.tga", 0.5f);
+						re.DrawPicAlpha (jx + HudPX(625, -15), jy, "/sprites/fire.tga", 0.5f);
 				}
 			}
 			bits = cl.frame.playerstate.stats[STAT_HUD_INV];
@@ -2585,7 +2618,7 @@ void SCR_ExecuteLayoutString (char *s, int hud)
 			index = cl.frame.playerstate.stats[atoi (token)];
 			if (index >= CL_MAX_IMAGES())
 				Com_Error (ERR_DROP, "Pic >= MAX_IMAGES");
-			if (cl.configstrings[CL_CS_IMAGES()+index])
+			if (cl.configstrings[CL_CS_IMAGES()+index][0])
 			{
 				re.DrawGetPicSize (&w, &h, cl.configstrings[CL_CS_IMAGES()+index]);		// patch: ammo icon 11 left, 8 up
 				re.DrawStretchPicAlpha (HudPX(606, -11), HudPY(438, -8), (int)(w * 0.75), (int)(h * 0.75), cl.configstrings[CL_CS_IMAGES()+index], 0.75f);
@@ -2631,16 +2664,27 @@ void SCR_ExecuteLayoutString (char *s, int hud)
 			index = cl.frame.playerstate.stats[atoi (token)];
 			if (index >= CL_MAX_IMAGES())
 				Com_Error (ERR_DROP, "Pic >= MAX_IMAGES");
-			if (cl.configstrings[CL_CS_IMAGES()+index])
-			{
-				re.DrawGetPicSize (&w, &h, cl.configstrings[CL_CS_IMAGES()+index]);
-				re.DrawStretchPicAlpha (HudX(302), HudY(438), (int)(w * 0.8), (int)(h * 0.8), cl.configstrings[CL_CS_IMAGES()+index],
-					cl.frame.playerstate.stats[0x11] * 0.00392156862745098);
-			}
+			re.DrawGetPicSize (&w, &h, cl.configstrings[CL_CS_IMAGES()+index]);
+			alpha = cl.frame.playerstate.stats[0x11] * 0.00392156862745098;
 			value = cl.frame.playerstate.stats[STAT_CASH_PICKUP];
+			if (SCR_HudClassic ())
+			{
+				re.DrawStretchPicAlpha (HudX(302), HudY(438), (int)(w * 0.8), (int)(h * 0.8), cl.configstrings[CL_CS_IMAGES()+index], alpha);
+				if (value)
+					SCR_DrawFieldAlpha (HudX(335), HudY(445), 1, 3, value, zero_offsets, 0.75f * alpha);
+				continue;
+			}
+
+			// at its own size, centred, 20 pixels to the right when the cash pickup number goes with it
+			ix = (viddef.width - w) / 2;
 			if (value)
-				SCR_DrawFieldAlpha (HudX(335), HudY(445), 1, 3, value, zero_offsets,
-					0.75f * (cl.frame.playerstate.stats[0x11] * 0.00392156862745098f));
+				ix += 20;
+			iy = HudY(438);
+			if (iy > viddef.height - h)
+				iy = viddef.height - h;
+			re.DrawPicAlpha (ix, iy, cl.configstrings[CL_CS_IMAGES()+index], alpha);
+			if (value)
+				SCR_DrawFieldAlpha (ix - 52, iy + (h - 20) / 2, 1, 3, value, zero_offsets, alpha);
 			continue;
 		}
 
@@ -2714,13 +2758,30 @@ void SCR_DrawStats (void)
 ==============
 SCR_DrawFPS
 
-showfps 1 (the community patch's name; was cl_showfps): frames per second over the last second and the longest frame in it, at the bottom of the screen.
+showfps 1 (the community patch's name; was cl_showfps): "FPS: n | m", the frames over the last second and the longest frame in it in ms, centred near
+the bottom of the screen in characters a 96th of its height tall (at least 8 pixels), the words alternating in two colours.
+A demo that does not play at its normal speed shows the speed, the time into the demo and how much of the file has played instead (also with showfps 0),
+in the same characters.
 ==============
 */
-extern double Sys_MicroSeconds (void);
-extern double CL_LagMs (void);			/* cl_main.c: the frame trace's clock */
-extern void CL_LagPresent (double t0);	/* cl_main.c */
-extern void DrawString (int x, int y, char *s);
+static void SCR_DrawFPSText (const char *text)
+{
+	static const float	colors[2][3] = {{0.7f, 0.7f, 0.55f}, {0.9f, 0.9f, 0.7f}};
+	int		size = viddef.height / 96;
+	int		x, y, c = 0;
+	const char	*s;
+
+	if (size < 8)
+		size = 8;
+	x = (viddef.width - (int)strlen (text) * size) / 2;
+	y = (int)(viddef.height - size * 1.7f);
+	for (s = text ; *s ; s++, x += size)
+	{
+		if (*s == ' ')
+			c ^= 1;
+		re.DrawCharScoreboard (x, y, (unsigned char)*s, colors[c], size / 11.0f, 1.0f);
+	}
+}
 
 static void SCR_DrawFPS (void)
 {
@@ -2729,10 +2790,20 @@ static void SCR_DrawFPS (void)
 	static int		frames;
 	static float	maxms;
 	static char		text[64];
+	char			speed[64];
 	double			now;
+	int				seconds;
 
 	if (!cl_showfps)
 		cl_showfps = Cvar_Get ("showfps", "0", CVAR_ARCHIVE);	// community-patch name (was cl_showfps)
+	if (SV_DemoSpeed () != 1)
+	{
+		seconds = SV_DemoFrames () * SV_DemoFrameMsec () / 1000;
+		Com_sprintf (speed, sizeof(speed), "SPEED: %gx | %d:%02d | %d%%", SV_DemoSpeed (), seconds / 60, seconds % 60, SV_DemoPercent ());
+		SCR_DrawFPSText (speed);
+		t0 = 0;
+		return;
+	}
 	if (!cl_showfps->value)
 	{
 		t0 = 0;
@@ -2753,17 +2824,13 @@ static void SCR_DrawFPS (void)
 	last = now;
 	if (now - t0 >= 1000000.0)
 	{
-		Com_sprintf (text, sizeof(text), "%d fps  max %.1f ms", (int)(frames * 1000000.0 / (now - t0) + 0.5), maxms);
+		Com_sprintf (text, sizeof(text), "FPS: %d | %d", (int)(frames * 1000000.0 / (now - t0) + 0.5), (int)maxms);
 		t0 = now;
 		frames = 0;
 		maxms = 0;
 	}
 	if (text[0])
-	{
-		SCR_HudBegin ();
-		DrawString ((viddef.width - (int)strlen (text) * 8) / 2, viddef.height - 12, text);
-		SCR_HudEnd ();
-	}
+		SCR_DrawFPSText (text);
 }
 
 /* Prescan an intermission layout string to find the topmost `yv` coordinate (in active
@@ -3184,13 +3251,13 @@ void SCR_UpdateScreen (void)
 			if (!(scr_shot_flags & 1))
 				SCR_CheckDrawCenterString ();
 
-			if (!(scr_shot_flags & 2) && (!Com_ServerState() || deathmatch->value))
+			if (!(scr_shot_flags & 2) && (!Com_ServerState() || deathmatch->value || (cl.attractloop && SV_DemoSpeed () == 0)))
 				SCR_DrawCrosshairName ();
 
 			if (!(scr_shot_flags & 2))
 			{
 				if (scr_timegraph->value)
-					SCR_DebugGraph (cls.frametime*300, 0);
+					SCR_DebugGraph (cls.frametime*300, 0xe7);
 
 				if (scr_debuggraph->value || scr_timegraph->value || scr_netgraph->value)
 					SCR_DrawDebugGraph ();

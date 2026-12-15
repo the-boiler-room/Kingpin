@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026 The kp-refgl contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -40,10 +40,6 @@ See the GNU General Public License for more details.
 #include "gl_rmodel.h"
 #include "gl_rmgpu.h"
 #include "gl_flashlight.h"
-
-#define NUMVERTEXNORMALS	162
-
-extern float	r_avertexnormals[NUMVERTEXNORMALS][3];
 
 typedef struct rm_gpu_s
 {
@@ -248,7 +244,7 @@ static const char rmg_vs_body[] =
 "	outpos.xy -= u_shadevec.xy * (pos.z + u_lheight);\n"
 "	outpos.z = u_height;\n"
 "#elif defined(SHADOW_MDX)\n"
-"	outpos.xy += (pos.z + u_lheight) * u_shadevec.xy;\n"
+"	outpos.xy -= u_shadevec.xy * (pos.z + u_lheight);\n"
 "	outpos.z = a_misc * 0.01 + u_height;\n"
 "#elif defined(SHADOW_MDX_DIR)\n"
 "	outpos = rotate (pos);\n"
@@ -383,6 +379,7 @@ static const char rmg_vs_body[] =
 static const char rmg_fs_body[] =
 "uniform sampler2D u_tex;\n"
 "uniform float u_usetex;\n"
+"uniform float u_alpha;\n"
 "varying vec4 v_color;\n"
 "varying vec2 v_st;\n"
 "#if !defined(SHADOW_MD2) && !defined(SHADOW_MDX) && !defined(SHADOW_MDX_DIR) && !defined(SHELL) && !defined(OUTLINE)\n"
@@ -432,7 +429,7 @@ static const char rmg_fs_body[] =
 "void main ()\n"
 "{\n"
 "#if defined(SHADOW_MD2) || defined(SHADOW_MDX) || defined(SHADOW_MDX_DIR)\n"
-"	gl_FragColor = fog_apply (v_color);\n"
+"	gl_FragColor = fog_apply (vec4 (0.0, 0.0, 0.0, u_alpha));\n"
 "#elif defined(OUTLINE)\n"
 "	float onl = length (v_onrm);\n"
 "	float ovl = length (v_opos);\n"
@@ -1394,7 +1391,7 @@ typedef struct rmg_pbrprog_s
 #define RMG_PBR_VARIANTS	16
 static rmg_pbrprog_t	rmg_pbr_progs[RMG_PBR_VARIANTS];
 static char				*rmg_pbr_vs, *rmg_pbr_fs;
-int						rmg_pbr_builds;			// pbr programs built (r_profile, the model buffers line: 22.7)
+int						rmg_pbr_builds;			// pbr programs built (r_profile, the model buffers line)
 
 static int RMG_PbrKey (const rmg_draw_t *d)
 {
@@ -1631,6 +1628,7 @@ int RMG_Begin (const rmg_draw_t *d)
 		GLP_Set3fv (&p->prog, p->shadevec, d->shadevec);
 		GLP_Set1f (&p->prog, p->lheight, d->lheight);
 		GLP_Set1f (&p->prog, p->height, d->height);
+		GLP_Set1f (&p->prog, p->alpha, d->alpha);
 		if (d->shadow == 3)
 		{
 			GLP_Set3fvN (&p->prog, p->rot, 3, d->rot);

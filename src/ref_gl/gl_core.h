@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026 The kp-refgl contributors
+Copyright (C) 2026 The Community Kingpin contributors
 
 This program is free software; you can redistribute it and/or
 modify it under the terms of the GNU General Public License
@@ -17,7 +17,7 @@ See the GNU General Public License for more details.
  * gl_core.h: model-independent shared OpenGL layer.
  * Include after gl_local.h.
  *
- *   gl_caps.c     capability detection, entry points (GL 2.1 core names via qwglGetProcAddress)
+ *   gl_caps.c     capability detection, entry points (GL 2.1 core names via QGL_GetProcAddress)
  *   gl_buffer.c   static and streamed buffer objects
  *   gl_program.c  GLSL 1.20 program build, cached uniforms, fixed attribute locations
  *   gl_vstate.c   vertex set-up and bound-object cache, reset to fixed function
@@ -62,6 +62,8 @@ typedef char		glc_char;			/* GLchar */
 #define GLC_MAP_WRITE_BIT				0x0002
 #define GLC_MAP_INVALIDATE_RANGE_BIT	0x0004
 #define GLC_MAP_UNSYNCHRONIZED_BIT		0x0020
+#define GLC_BGRA						0x80E1
+#define GLC_UNSIGNED_INT_8_8_8_8_REV	0x8367
 
 /* ---- capabilities --------------------------------------------------------------------------------------- */
 
@@ -82,7 +84,7 @@ typedef struct {
 	int      max_elements_vertices, max_elements_indices;
 	// optional, run-time detected, each with a defined behaviour when absent
 	qboolean map_buffer_range;					// GL 3.0 / ARB_map_buffer_range    -> else glBufferSubData
-	qboolean vertex_array_object;				// GL 3.0 / ARB_vertex_array_object -> else attribute cache (reported only, see 8.4 note in gl_vstate.c)
+	qboolean vertex_array_object;				// GL 3.0 / ARB_vertex_array_object -> else attribute cache (reported only, not used: see gl_vstate.c)
 	qboolean draw_elements_base_vertex;			// GL 3.2 / ARB_draw_elements_base_vertex -> else rebased indices
 	qboolean instanced_arrays;					// GL 3.3 / ARB_instanced_arrays    -> else one draw per instance
 	float    max_anisotropy;					// GL_EXT_texture_filter_anisotropic: GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, 0 = absent
@@ -106,6 +108,10 @@ qboolean GLC_OkForGpuPath (void);				// glcaps.gpu_ok. The only place the "GL 2.
 void     GLC_Print (void);						// capabilities to the console
 const char *GLC_RequirementText (void);			// "OpenGL 2.1 with GLSL 1.20 is required; driver reports OpenGL a.b, GLSL c.d" (static buffer)
 #define  glc_ok_for_gpu_path()	GLC_OkForGpuPath ()
+// what gates an optional feature (never "the entry point is not NULL": some drivers return a stub for any name; qgl.h)
+qboolean GLC_Version (int major, int minor);		// the context is OpenGL major.minor or later (false before GLC_Init)
+qboolean GLC_Extension (const char *name);			// the driver lists the extension (the string, or glGetStringi on GL 3.0+)
+qboolean GLC_NameInList (const char *list, const char *name);	// name is a whole word of the space-separated list (an extension string)
 void     GLC_SelfTest_Register (void);			// used by GLC_Init / GLC_Shutdown (gl_selftest.c)
 void     GLC_SelfTest_Unregister (void);
 
