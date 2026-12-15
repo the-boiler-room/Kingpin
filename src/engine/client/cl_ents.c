@@ -3307,11 +3307,11 @@ static void CL_AddSmoothFlashlights (const frame_t *frame)
 				eye[2] += fl_smooth_viewz;
 			}
 
-			/* Mount light origin at the ~7-o'clock bottom-left bezel (5-o'clock when hand 1),
-			 * moving smoothly up/forward with raise/lower animation */
-			VectorMA (eye, 5.2f * side_sign, view_right, L->origin);
-			VectorMA (L->origin, (in_chase ? -6.0f : -8.2f) + raise_drop, view_up, L->origin);
-			VectorMA (L->origin, (in_chase ? 12.0f : 10.0f) + raise_back, view_fwd, L->origin);
+			/* Mount light origin right behind the 7-o'clock bottom-left bezel (5-o'clock when hand 1),
+			 * aligned with the 1P volumetric cone apex and moving smoothly with raise/lower animation */
+			VectorMA (eye, (in_chase ? 5.2f : 4.0f) * side_sign, view_right, L->origin);
+			VectorMA (L->origin, (in_chase ? -6.0f : -8.0f) + raise_drop, view_up, L->origin);
+			VectorMA (L->origin, (in_chase ? 12.0f : 12.2f) + raise_back, view_fwd, L->origin);
 			/* Clamp offset against solid world geometry so pressing up against a wall never puts light behind it */
 			{
 				vec3_t mins = { -2.0f, -2.0f, -2.0f };

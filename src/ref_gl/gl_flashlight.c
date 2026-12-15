@@ -171,6 +171,9 @@ static const char fl_snip_fs[] =
 	"\t\t\tcontinue;\n"
 	"\t\tfloat att = 1.0 - nr;\n"
 	"\t\tatt = att * att * (3.0 - 2.0 * nr);\n"
+	"\t\t/* Soften close-range glare (especially indoors) while keeping full medium/long throw */\n"
+	"\t\tfloat near_soft = mix (0.48, 0.88, smoothstep (24.0, 260.0, dist));\n"
+	"\t\tatt *= near_soft;\n"
 	"\t\tfloat sh = 1.0;\n"
 	"\t\tif (u_fl_col[i].w > 0.5)\n"
 	"\t\t{\n"
@@ -198,9 +201,9 @@ static const char fl_snip_fs[] =
 	"vec3 fl_tonemap (vec3 c)\n"
 	"{\n"
 	"\tfloat cm = max (c.r, max (c.g, c.b));\n"
-	"\tif (cm <= 0.82)\n"
+	"\tif (cm <= 0.78)\n"
 	"\t\treturn c;\n"
-	"\tfloat mapped = 0.82 + 0.18 * (1.0 - exp (-(cm - 0.82) * 2.4));\n"
+	"\tfloat mapped = 0.78 + 0.22 * (1.0 - exp (-(cm - 0.78) * 2.1));\n"
 	"\treturn c * (mapped / cm);\n"
 	"}\n";
 
@@ -249,8 +252,10 @@ static const char fl_surf_fs[] =
 	"\t\tvec3 wn = fnl > 1e-6 ? fn / fnl : vec3 (0.0, 0.0, 1.0);\n"
 	"\t\tif (dot (wn, u_fl_eye - v_wpos) < 0.0)\n"
 	"\t\t\twn = -wn;\n"
-	"\t\tlm += fl_eval (v_wpos, wn, u_params.z);\n"
-	"\t\tfloat fl_cap = (u_params.x > 0.5) ? 1.75 : max (1.75, max (u_tint.r, max (u_tint.g, u_tint.b)) * 1.75);\n"
+	"\t\tfloat base_luma = max (lm.r, max (lm.g, lm.b));\n"
+	"\t\tfloat fl_headroom = clamp (1.18 - base_luma * 0.72, 0.28, 1.0);\n"
+	"\t\tlm += fl_eval (v_wpos, wn, u_params.z) * fl_headroom;\n"
+	"\t\tfloat fl_cap = (u_params.x > 0.5) ? 1.25 : max (1.25, max (u_tint.r, max (u_tint.g, u_tint.b)) * 1.25);\n"
 	"\t\tfloat fl_m = max (max (lm.r, lm.g), lm.b);\n"
 	"\t\tif (fl_m > fl_cap)\n"
 	"\t\t\tlm *= fl_cap / fl_m;\n"
@@ -315,16 +320,18 @@ static const char fl_cone_fs[] =
 	"\tvec3 N = (nl > 1e-4) ? (v_wnrm / nl) : V;\n"
 	"\tfloat edge = clamp (abs (dot (N, V)), 0.0, 1.0);\n"
 	"\tfloat is_fp = (u_params.x > 0.5) ? 1.0 : 0.0;\n"
-	"\t/* 1P cone is viewed nearly along its own axis (~8.5u off-axis), so dot(N,V) scales as ~1/vdist;\n"
-	"\t * compensate by vdist/11.5 (min 1.9 near bezel) while keeping dot(N,V)==0 feathered to zero at silhouette. */\n"
-	"\tfloat edge_fp = clamp (edge * max (1.9, vdist / 11.5), 0.0, 1.0);\n"
-	"\tfloat fres = (is_fp > 0.5) ? pow (edge_fp, 1.55) : pow (edge, 1.15);\n"
+	"\t/* 1P cone is viewed nearly along its own axis (~8u off-axis), so dot(N,V) scales as ~1/vdist;\n"
+	"\t * compensate by vdist/13.5 (min 2.0) and apply smoothstep so the cone fills out to the cookie\n"
+	"\t * edges while keeping zero derivative (zero hard silhouette line) at dot(N,V)==0. */\n"
+	"\tfloat edge_fp = clamp (edge * max (2.0, vdist / 13.5), 0.0, 1.0);\n"
+	"\tfloat fres_fp = edge_fp * edge_fp * (3.0 - 2.0 * edge_fp);\n"
+	"\tfloat fres = (is_fp > 0.5) ? (fres_fp * fres_fp * 0.35 + fres_fp * 0.65) : pow (edge, 1.15);\n"
 	"\tfloat t = clamp (v_st.x, 0.0, 1.0);\n"
-	"\tfloat fade_in = smoothstep (0.0, (is_fp > 0.5) ? 0.010 : 0.04, t);\n"
+	"\tfloat fade_in = smoothstep (0.0, (is_fp > 0.5) ? 0.008 : 0.04, t);\n"
 	"\t/* Physical inverse-square concentration near the 1P lens so the cone visibly emerges from the bezel\n"
 	"\t * and stays subtle/unobtrusive around the crosshair while widening out to meet the cookie edges. */\n"
 	"\tfloat fade_out = (is_fp > 0.5)\n"
-	"\t\t? (pow (1.0 - t, 1.20) / (1.0 + t * 5.2))\n"
+	"\t\t? (pow (1.0 - t, 1.25) / (1.0 + t * 4.8))\n"
 	"\t\t: pow (1.0 - t, 1.35);\n"
 	"\tfloat cam_fade = smoothstep (u_params.z, u_params.w, vdist);\n"
 	"\tfloat occ = 1.0;\n"
@@ -431,37 +438,37 @@ static void FL_BuildCookieTexture (void)
 			float cr = 0.0f, cg = 0.0f, cb = 0.0f;
 			int idx = (y * sz + x) * 4;
 
-			if (r < 0.96f)
+			if (r < 0.90f)
 			{
-				/* Classic incandescent Maglite beam: warm glowing hotspot with subtle filament center dimple,
-				 * soft twin concentric reflector caustic rings, and crisp-yet-feathered spill matching the volumetric cone */
+				/* Classic incandescent Maglite beam: warm focused hotspot with subtle filament dimple,
+				 * soft twin reflector caustic rings, and feathered spill matched 1:1 to the volumetric cone rim */
 				float ang = atan2f (ny, nx);
 				float rwob = 0.006f * sinf (ang * 3.0f + 0.5f) + 0.003f * cosf (ang * 5.0f - 1.3f);
 				float bwob = 1.0f + 0.06f * sinf (ang * 2.0f + 0.4f) + 0.04f * cosf (ang * 3.0f - 0.8f);
-				float edge = FL_SmoothStep (0.96f, 0.72f, r);
-				float spill = 0.48f * powf (1.0f - r / 0.96f, 0.92f) * edge;
+				float edge = FL_SmoothStep (0.90f, 0.58f, r);
+				float spill = 0.34f * powf (1.0f - r / 0.90f, 1.15f) * edge;
 				float r_core = r + rwob * 0.4f;
-				float core = FL_SmoothStep (0.62f, 0.16f, r_core) * 0.68f + expf (-r_core * r_core * 3.2f) * 0.14f;
-				float dimple_d = r / 0.165f;
+				float core = FL_SmoothStep (0.58f, 0.15f, r_core) * 0.66f + expf (-r_core * r_core * 3.4f) * 0.14f;
+				float dimple_d = r / 0.16f;
 				float dimple_k = expf (-dimple_d * dimple_d);
-				float moat_d = (r - 0.55f) / 0.085f;
+				float moat_d = (r - 0.50f) / 0.08f;
 				float moat = 1.0f - 0.06f * expf (-moat_d * moat_d);
 				float r1 = r + rwob;
-				float d1 = (r1 - 0.635f) / 0.082f;
-				float d2 = (r1 - 0.795f) / 0.076f;
-				float ring1 = expf (-d1 * d1) * 0.095f * bwob * edge;
-				float ring2 = expf (-d2 * d2) * 0.082f * (2.0f - bwob) * edge;
-				float outer_cool = FL_SmoothStep (0.36f, 0.70f, r) * edge;
-				float cw_d = (r - 0.34f) / 0.16f;
-				float ring_warm = (ring1 + ring2) * 1.12f + expf (-cw_d * cw_d) * 0.06f;
+				float d1 = (r1 - 0.575f) / 0.075f;
+				float d2 = (r1 - 0.720f) / 0.070f;
+				float ring1 = expf (-d1 * d1) * 0.082f * bwob * edge;
+				float ring2 = expf (-d2 * d2) * 0.065f * (2.0f - bwob) * edge;
+				float outer_cool = FL_SmoothStep (0.34f, 0.66f, r) * edge;
+				float cw_d = (r - 0.32f) / 0.15f;
+				float ring_warm = (ring1 + ring2) * 1.08f + expf (-cw_d * cw_d) * 0.05f;
 				float base;
 
 				core *= (1.0f - 0.21f * dimple_k);
 				base = spill * moat + core;
 
-				cr = base * (1.00f - 0.08f * dimple_k) * (1.0f - 0.22f * outer_cool) + ring_warm * 1.12f;
-				cg = base * (0.98f - 0.05f * dimple_k) * (1.0f - 0.04f * outer_cool) + ring_warm * 1.02f;
-				cb = base * (0.94f + 0.07f * dimple_k) * (1.0f + 0.24f * outer_cool) + ring_warm * 0.68f;
+				cr = base * (1.00f - 0.08f * dimple_k) * (1.0f - 0.20f * outer_cool) + ring_warm * 1.10f;
+				cg = base * (0.98f - 0.05f * dimple_k) * (1.0f - 0.04f * outer_cool) + ring_warm * 1.00f;
+				cb = base * (0.94f + 0.07f * dimple_k) * (1.0f + 0.22f * outer_cool) + ring_warm * 0.68f;
 
 				if (cr > 1.0f) cr = 1.0f; else if (cr < 0.0f) cr = 0.0f;
 				if (cg > 1.0f) cg = 1.0f; else if (cg < 0.0f) cg = 0.0f;
@@ -716,21 +723,22 @@ void FL_EvalPointN (const vec3_t pos, const vec3_t normal, vec3_t out_rgb)
 			continue;
 
 		r = sqrtf (nx * nx + ny * ny);
-		if (r >= 0.99f)
+		if (r >= 0.90f)
 			continue;
 
 		if (check_bsp && OVL_SolidFrac (r_worldmodel, lorg, wp) < 0.98f)
 			continue;
 
-		edge = FL_SmoothStep (0.99f, 0.66f, r);
-		spill = 0.50f * powf (1.0f - r / 0.99f, 0.95f) * edge;
-		core = FL_SmoothStep (0.62f, 0.16f, r) * 0.68f + expf (-r * r * 3.2f) * 0.14f;
+		edge = FL_SmoothStep (0.90f, 0.58f, r);
+		spill = 0.34f * powf (1.0f - r / 0.90f, 1.15f) * edge;
+		core = FL_SmoothStep (0.58f, 0.15f, r) * 0.66f + expf (-r * r * 3.4f) * 0.14f;
 		cookie = spill + core;
 		if (cookie > 1.0f)
 			cookie = 1.0f;
 
 		att = 1.0f - nr;
 		att = att * att * (3.0f - 2.0f * nr);
+		att *= (0.48f + 0.40f * FL_SmoothStep (24.0f, 260.0f, dist));
 		k = cookie * att * nterm;
 
 		out_rgb[0] += lc[0] * k;
@@ -1461,8 +1469,8 @@ void FL_DrawVolumetricCones (void)
 					/ tanf (gun_fovy * (float)(M_PI / 360.0));
 
 			VectorCopy (r_newrefdef.vieworg, cone_org);
-			VectorMA (cone_org, 14.8f - 3.4f * raise_down, vpn, cone_org);
-			VectorMA (cone_org, 3.5f * side * fov_ratio, vright, cone_org);
+			VectorMA (cone_org, 14.5f - 3.4f * raise_down, vpn, cone_org);
+			VectorMA (cone_org, 3.6f * side * fov_ratio, vright, cone_org);
 			VectorMA (cone_org, (-7.8f - 6.8f * raise_down) * fov_ratio, vup, cone_org);
 
 			max_len = (rng * 0.45f < 260.0f) ? (rng * 0.45f) : 260.0f;
@@ -1485,15 +1493,16 @@ void FL_DrawVolumetricCones (void)
 			params[3] = 15.0f;
 			GLP_Set4fv (&fl_cone_prog, fl_cone_u_params, params);
 
-			/* Tasteful atmospheric dust beam whose outer/inner shells match the exact cookie rim (0.95) & hotspot (0.56) */
+			/* Primary cone shell spans all the way out to the cookie rim (0.92) with subtle inner core (0.56)
+			 * so the visible cone touches the outer edges of the projected cookie instead of forming a narrow inner V. */
 			FL_EmitConeShell (cone_org, fwd, right, up, 0.0f, max_len,
-				1.45f, tan_full * 0.95f, spill_rgb, 0.068f * vol_scale);
-			FL_EmitConeShell (cone_org, fwd, right, up, 0.0f, max_len * 0.88f,
-				0.90f, tan_full * 0.56f, core_rgb, 0.130f * vol_scale);
+				1.45f, tan_full * 0.92f, spill_rgb, 0.072f * vol_scale);
+			FL_EmitConeShell (cone_org, fwd, right, up, 0.0f, max_len * 0.85f,
+				0.90f, tan_full * 0.56f, core_rgb, 0.036f * vol_scale);
 		}
 		else
 		{
-			/* 3rd-person player flashlight: dual-shell dust shaft matched to projected cookie outer edge (0.95) & hotspot (0.56) */
+			/* 3rd-person player flashlight: dual-shell dust shaft matched to projected cookie outer edge (0.90) & hotspot (0.54) */
 			vec3_t endpt, to_eye;
 			float eye_dist, facing;
 			float tan_full = tanf (fov * (float)(M_PI / 360.0));
@@ -1520,9 +1529,9 @@ void FL_DrawVolumetricCones (void)
 			GLP_Set4fv (&fl_cone_prog, fl_cone_u_params, params);
 
 			FL_EmitConeShell (cone_org, fwd, right, up, 1.0f, max_len,
-				1.6f, tan_full * 0.95f, spill_rgb, 0.036f * vol_scale);
+				1.5f, tan_full * 0.90f, spill_rgb, 0.038f * vol_scale);
 			FL_EmitConeShell (cone_org, fwd, right, up, 0.8f, max_len * 0.88f,
-				1.0f, tan_full * 0.56f, core_rgb, 0.052f * vol_scale);
+				0.95f, tan_full * 0.54f, core_rgb, 0.044f * vol_scale);
 
 			/* Restrained warm lens glint when other player aims roughly toward us */
 			VectorSubtract (r_newrefdef.vieworg, cone_org, to_eye);
