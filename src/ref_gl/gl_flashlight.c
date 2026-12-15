@@ -172,7 +172,7 @@ static const char fl_snip_fs[] =
 	"\t\tfloat att = 1.0 - nr;\n"
 	"\t\tatt = att * att * (3.0 - 2.0 * nr);\n"
 	"\t\t/* Soften close-range glare (especially indoors) while keeping full medium/long throw */\n"
-	"\t\tfloat near_soft = mix (0.48, 0.88, smoothstep (24.0, 260.0, dist));\n"
+	"\t\tfloat near_soft = mix (0.32, 0.78, smoothstep (20.0, 300.0, dist));\n"
 	"\t\tatt *= near_soft;\n"
 	"\t\tfloat sh = 1.0;\n"
 	"\t\tif (u_fl_col[i].w > 0.5)\n"
@@ -201,9 +201,9 @@ static const char fl_snip_fs[] =
 	"vec3 fl_tonemap (vec3 c)\n"
 	"{\n"
 	"\tfloat cm = max (c.r, max (c.g, c.b));\n"
-	"\tif (cm <= 0.78)\n"
+	"\tif (cm <= 0.72)\n"
 	"\t\treturn c;\n"
-	"\tfloat mapped = 0.78 + 0.22 * (1.0 - exp (-(cm - 0.78) * 2.1));\n"
+	"\tfloat mapped = 0.72 + 0.28 * (1.0 - exp (-(cm - 0.72) * 1.85));\n"
 	"\treturn c * (mapped / cm);\n"
 	"}\n";
 
@@ -253,9 +253,9 @@ static const char fl_surf_fs[] =
 	"\t\tif (dot (wn, u_fl_eye - v_wpos) < 0.0)\n"
 	"\t\t\twn = -wn;\n"
 	"\t\tfloat base_luma = max (lm.r, max (lm.g, lm.b));\n"
-	"\t\tfloat fl_headroom = clamp (1.18 - base_luma * 0.72, 0.28, 1.0);\n"
+	"\t\tfloat fl_headroom = clamp (1.05 - base_luma * 0.75, 0.22, 1.0);\n"
 	"\t\tlm += fl_eval (v_wpos, wn, u_params.z) * fl_headroom;\n"
-	"\t\tfloat fl_cap = (u_params.x > 0.5) ? 1.25 : max (1.25, max (u_tint.r, max (u_tint.g, u_tint.b)) * 1.25);\n"
+	"\t\tfloat fl_cap = (u_params.x > 0.5) ? 1.05 : max (1.05, max (u_tint.r, max (u_tint.g, u_tint.b)) * 1.05);\n"
 	"\t\tfloat fl_m = max (max (lm.r, lm.g), lm.b);\n"
 	"\t\tif (fl_m > fl_cap)\n"
 	"\t\t\tlm *= fl_cap / fl_m;\n"
@@ -446,9 +446,9 @@ static void FL_BuildCookieTexture (void)
 				float rwob = 0.006f * sinf (ang * 3.0f + 0.5f) + 0.003f * cosf (ang * 5.0f - 1.3f);
 				float bwob = 1.0f + 0.06f * sinf (ang * 2.0f + 0.4f) + 0.04f * cosf (ang * 3.0f - 0.8f);
 				float edge = FL_SmoothStep (0.90f, 0.58f, r);
-				float spill = 0.34f * powf (1.0f - r / 0.90f, 1.15f) * edge;
+				float spill = 0.32f * powf (1.0f - r / 0.90f, 1.05f) * edge;
 				float r_core = r + rwob * 0.4f;
-				float core = FL_SmoothStep (0.58f, 0.15f, r_core) * 0.66f + expf (-r_core * r_core * 3.4f) * 0.14f;
+				float core = FL_SmoothStep (0.62f, 0.14f, r_core) * 0.52f + expf (-r_core * r_core * 3.2f) * 0.08f;
 				float dimple_d = r / 0.16f;
 				float dimple_k = expf (-dimple_d * dimple_d);
 				float moat_d = (r - 0.50f) / 0.08f;
@@ -730,15 +730,15 @@ void FL_EvalPointN (const vec3_t pos, const vec3_t normal, vec3_t out_rgb)
 			continue;
 
 		edge = FL_SmoothStep (0.90f, 0.58f, r);
-		spill = 0.34f * powf (1.0f - r / 0.90f, 1.15f) * edge;
-		core = FL_SmoothStep (0.58f, 0.15f, r) * 0.66f + expf (-r * r * 3.4f) * 0.14f;
+		spill = 0.32f * powf (1.0f - r / 0.90f, 1.05f) * edge;
+		core = FL_SmoothStep (0.62f, 0.14f, r) * 0.52f + expf (-r * r * 3.2f) * 0.08f;
 		cookie = spill + core;
 		if (cookie > 1.0f)
 			cookie = 1.0f;
 
 		att = 1.0f - nr;
 		att = att * att * (3.0f - 2.0f * nr);
-		att *= (0.48f + 0.40f * FL_SmoothStep (24.0f, 260.0f, dist));
+		att *= (0.32f + 0.46f * FL_SmoothStep (20.0f, 300.0f, dist));
 		k = cookie * att * nterm;
 
 		out_rgb[0] += lc[0] * k;
@@ -1128,7 +1128,7 @@ void FL_RenderShadowMaps (void)
 		int row;
 
 		ranges[i] = rng;
-		FL_BuildLightMatrices (L, fov, 10.0f, rng, proj[i], view[i], vp[i]);
+		FL_BuildLightMatrices (L, fov, 3.0f, rng, proj[i], view[i], vp[i]);
 
 		fl_u_pos[i * 4 + 0] = L->origin[0];
 		fl_u_pos[i * 4 + 1] = L->origin[1];
@@ -1452,36 +1452,34 @@ void FL_DrawVolumetricCones (void)
 
 		if (is_fp)
 		{
-			/* Place the 1st-person cone origin at the exact screen-projected bezel tip of the 7-o'clock flashlight
-			 * (compensating if gun_fov_y differs from world fov_y so it aligns across all FOVs, and following raise/lower). */
-			float side = (L->flags & RFL_LEFTHAND) ? 1.0f : -1.0f;
+			/* Use the EXACT same 3D apex (L->origin) and axis (L->forward) as the projected cookie frustum!
+			 * Starting at z_start = d_apex with start_r = z_start * tan_half means ring_r(z) == z * tan_half
+			 * everywhere, so the cone surface and projected cookie rim coincide identically at every wall distance & FOV. */
 			float gun_fovy = (r_newrefdef.gun_fov_y > 10.0f) ? r_newrefdef.gun_fov_y : r_newrefdef.fov_y;
 			float fov_ratio = 1.0f;
 			float tan_full = tanf (fov * (float)(M_PI / 360.0));
-			unsigned int raise_q = (unsigned int)(L->flags & RFL_RAISE_MASK) >> RFL_RAISE_SHIFT;
-			float raise = raise_q ? ((float)raise_q / 255.0f) : 1.0f;
-			float raise_ease = raise * raise * (3.0f - 2.0f * raise);
-			float raise_down = 1.0f - raise_ease;
+			float tan_outer = tan_full * 0.84f;
+			float tan_inner = tan_full * 0.50f;
+			float tan_edge = tan_full * 0.84f;
+			float z_start;
 			vec3_t endpt;
 
 			if (gun_fovy > 10.0f && r_newrefdef.fov_y > 10.0f)
 				fov_ratio = tanf (r_newrefdef.fov_y * (float)(M_PI / 360.0))
 					/ tanf (gun_fovy * (float)(M_PI / 360.0));
 
-			VectorCopy (r_newrefdef.vieworg, cone_org);
-			VectorMA (cone_org, 14.5f - 3.4f * raise_down, vpn, cone_org);
-			VectorMA (cone_org, 3.6f * side * fov_ratio, vright, cone_org);
-			VectorMA (cone_org, (-7.8f - 6.8f * raise_down) * fov_ratio, vup, cone_org);
+			z_start = (tan_edge > 0.05f) ? ((1.25f * fov_ratio) / tan_edge) : 2.58f;
+			VectorCopy (L->origin, cone_org);
 
 			max_len = (rng * 0.45f < 260.0f) ? (rng * 0.45f) : 260.0f;
 			if (check_bsp && has_sh < 0.5f)
 			{
 				float frac;
-				VectorMA (cone_org, max_len, fwd, endpt);
+				VectorMA (cone_org, z_start + max_len, fwd, endpt);
 				frac = OVL_SolidFrac (r_worldmodel, cone_org, endpt);
 				if (frac < 1.0f)
 				{
-					float hit = frac * max_len;
+					float hit = frac * (z_start + max_len) - z_start;
 					if (hit < max_len)
 						max_len = hit;
 				}
@@ -1490,15 +1488,14 @@ void FL_DrawVolumetricCones (void)
 			params[0] = 1.0f;
 			params[1] = has_sh;
 			params[2] = 6.0f;
-			params[3] = 15.0f;
+			params[3] = 14.0f;
 			GLP_Set4fv (&fl_cone_prog, fl_cone_u_params, params);
 
-			/* Primary cone shell spans all the way out to the cookie rim (0.92) with subtle inner core (0.56)
-			 * so the visible cone touches the outer edges of the projected cookie instead of forming a narrow inner V. */
-			FL_EmitConeShell (cone_org, fwd, right, up, 0.0f, max_len,
-				1.45f, tan_full * 0.92f, spill_rgb, 0.072f * vol_scale);
-			FL_EmitConeShell (cone_org, fwd, right, up, 0.0f, max_len * 0.85f,
-				0.90f, tan_full * 0.56f, core_rgb, 0.036f * vol_scale);
+			/* Co-apical cone shells: outer rim (0.84) matches the visible cookie edge (~0.78-0.85) at every distance */
+			FL_EmitConeShell (cone_org, fwd, right, up, z_start, max_len,
+				z_start * tan_outer, tan_outer, spill_rgb, 0.095f * vol_scale);
+			FL_EmitConeShell (cone_org, fwd, right, up, z_start, max_len * 0.85f,
+				z_start * tan_inner, tan_inner, core_rgb, 0.044f * vol_scale);
 		}
 		else
 		{

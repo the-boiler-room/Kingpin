@@ -3021,7 +3021,7 @@ static void CL_AddViewFlashlight (const player_state_t *ps, float raise, float d
 	V_AddEntity (&fl_ent);
 }
 
-static void CL_AddSmoothFlashlights (const frame_t *frame)
+void CL_AddSmoothFlashlights (const frame_t *frame)
 {
 	const player_state_t *ps = &cl.frame.playerstate;
 	const player_state_t *ops;
@@ -3272,13 +3272,13 @@ static void CL_AddSmoothFlashlights (const frame_t *frame)
 			}
 		}
 
-		/* Slot 0: Local player's flashlight at full render FPS, aligned to the 7-o'clock flashlight
-		 * position with smooth raise/lower rotation, crouch interpolation, and natural aim convergence */
+		/* Slot 0: Local player's flashlight at full render FPS, sharing the exact same 3D frustum apex
+		 * between the 7-o'clock bezel model, the projected cookie, and the 1st-person volumetric cone */
 		local_lit = CL_FL_RaiseIntensity (fl_view_raise);
 		if (local_alive && fl_view_raise > 0.005f && local_lit > 0.005f)
 		{
 			rflashlight_t *L = &proj_lights[proj_count++];
-			vec3_t view_fwd, view_right, view_up, eye, aim_end, aim_pt, base_fwd;
+			vec3_t view_fwd, view_right, view_up, eye, bezel_tip, aim_end, aim_pt, base_fwd;
 			qboolean in_chase = (ps->pmove.pm_flags & PMF_CHASECAM) ? true : false;
 			qboolean left_handed = ((int)Cvar_VariableValue ("hand") == 1) ? true : false;
 			float side_sign = left_handed ? 1.0f : -1.0f;
@@ -3286,6 +3286,7 @@ static void CL_AddSmoothFlashlights (const frame_t *frame)
 			float down = 1.0f - ease;
 			float raise_drop = (in_chase ? -6.0f : -6.8f) * down;
 			float raise_back = (in_chase ? -2.5f : -3.4f) * down;
+			float fov_ratio = 1.0f;
 			float aim_dist;
 			unsigned int raise_q;
 
@@ -3297,6 +3298,9 @@ static void CL_AddSmoothFlashlights (const frame_t *frame)
 				VectorCopy (cl.v_up, view_up);
 				VectorCopy (cl.refdef.vieworg, eye);
 				eye[2] += crouch_delta_z;
+				if (cl.refdef.gun_fov_y > 10.0f && cl.refdef.fov_y > 10.0f)
+					fov_ratio = tanf (cl.refdef.fov_y * (float)(M_PI / 360.0))
+						/ tanf (cl.refdef.gun_fov_y * (float)(M_PI / 360.0));
 			}
 			else
 			{
@@ -3307,21 +3311,21 @@ static void CL_AddSmoothFlashlights (const frame_t *frame)
 				eye[2] += fl_smooth_viewz;
 			}
 
-			/* Mount light origin right behind the 7-o'clock bottom-left bezel (5-o'clock when hand 1),
-			 * aligned with the 1P volumetric cone apex and moving smoothly with raise/lower animation */
-			VectorMA (eye, (in_chase ? 5.2f : 4.0f) * side_sign, view_right, L->origin);
-			VectorMA (L->origin, (in_chase ? -6.0f : -8.0f) + raise_drop, view_up, L->origin);
-			VectorMA (L->origin, (in_chase ? 12.0f : 12.2f) + raise_back, view_fwd, L->origin);
-			/* Clamp offset against solid world geometry so pressing up against a wall never puts light behind it */
+			/* Exact world-space position matching the screen-projected 7-o'clock flashlight bezel lens */
+			if (!in_chase)
 			{
-				vec3_t mins = { -2.0f, -2.0f, -2.0f };
-				vec3_t maxs = {  2.0f,  2.0f,  2.0f };
-				trace_t tr = CM_BoxTrace (eye, L->origin, mins, maxs, 0, MASK_SOLID);
-				if (tr.fraction < 1.0f)
-					VectorCopy (tr.endpos, L->origin);
+				VectorMA (eye, 3.7f * side_sign * fov_ratio, view_right, bezel_tip);
+				VectorMA (bezel_tip, (-8.1f + raise_drop) * fov_ratio, view_up, bezel_tip);
+				VectorMA (bezel_tip, 14.5f + raise_back, view_fwd, bezel_tip);
+			}
+			else
+			{
+				VectorMA (eye, 5.2f * side_sign, view_right, bezel_tip);
+				VectorMA (bezel_tip, -6.0f + raise_drop, view_up, bezel_tip);
+				VectorMA (bezel_tip, 12.0f + raise_back, view_fwd, bezel_tip);
 			}
 
-			/* Aim from the 7-o'clock origin toward the crosshair surface, then apply raise/lower pitch sweep */
+			/* Aim from the bezel lens directly toward the crosshair hit surface, then apply raise/lower pitch sweep */
 			{
 				vec3_t mins = { 0.0f, 0.0f, 0.0f };
 				vec3_t maxs = { 0.0f, 0.0f, 0.0f };
@@ -3332,19 +3336,44 @@ static void CL_AddSmoothFlashlights (const frame_t *frame)
 					atr.ent = (struct edict_s *)1;
 				CL_ClipMoveToEntities (eye, mins, maxs, aim_end, &atr, MASK_SHOT, cl.playernum + 1);
 				aim_dist = atr.fraction * 600.0f;
-				if (aim_dist < 96.0f)
-					aim_dist = 96.0f;
+				if (aim_dist < 40.0f)
+					aim_dist = 40.0f;
 				else if (aim_dist > 380.0f)
 					aim_dist = 380.0f;
 			}
 			VectorMA (eye, aim_dist, view_fwd, aim_pt);
-			VectorSubtract (aim_pt, L->origin, base_fwd);
+			VectorSubtract (aim_pt, bezel_tip, base_fwd);
 			if (VectorNormalize (base_fwd) < 0.01f)
 				VectorCopy (view_fwd, base_fwd);
 
 			CL_FL_ApplyRaisePitch (base_fwd, view_up, down, L->forward, L->right, L->up);
 			VectorCopy (L->forward, local_pitched_fwd);
 			have_local_pitched = true;
+
+			/* Place the frustum apex behind the bezel lens by d_apex = r_lens / (tan(fov/2) * 0.84)
+			 * so the projected cookie AND the volumetric cone share the exact same 3D cone surface! */
+			if (!in_chase)
+			{
+				float fl_fov = Cvar_VariableValue ("r_flashlight_fov");
+				float tan_edge, d_apex;
+				if (fl_fov < 20.0f) fl_fov = 60.0f;
+				else if (fl_fov > 115.0f) fl_fov = 115.0f;
+				tan_edge = tanf (fl_fov * (float)(M_PI / 360.0)) * 0.84f;
+				d_apex = (tan_edge > 0.05f) ? ((1.25f * fov_ratio) / tan_edge) : 2.58f;
+				VectorMA (bezel_tip, -d_apex, L->forward, L->origin);
+			}
+			else
+			{
+				VectorCopy (bezel_tip, L->origin);
+			}
+			/* Clamp apex against solid world geometry so pressing up against a wall never puts light behind it */
+			{
+				vec3_t mins = { -2.0f, -2.0f, -2.0f };
+				vec3_t maxs = {  2.0f,  2.0f,  2.0f };
+				trace_t tr = CM_BoxTrace (eye, L->origin, mins, maxs, 0, MASK_SOLID);
+				if (tr.fraction < 1.0f)
+					VectorCopy (tr.endpos, L->origin);
+			}
 
 			VectorSet (L->color, 1.0f * local_lit, 0.96f * local_lit, 0.90f * local_lit);
 			L->range = 0.0f;	/* use renderer cvar default */
@@ -5253,7 +5282,6 @@ void CL_AddEntities (void)
 	CL_AddDLights ();
 	CL_AddLightStyles ();
 	CL_CalcViewValues ();
-	CL_AddSmoothFlashlights (&cl.frame);
 }
 
 

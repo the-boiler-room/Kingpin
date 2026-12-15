@@ -1430,6 +1430,10 @@ void V_RenderView( float stereo_separation )
 		cl.refdef.height = scr_vrect.height;
 		cl.refdef.fov_y = CalcFov (cl.refdef.fov_x, cl.refdef.width, cl.refdef.height);
 		V_AdjustFov ();
+		{
+			extern void CL_AddSmoothFlashlights (const frame_t *frame);
+			CL_AddSmoothFlashlights (&cl.frame);
+		}
 		CL_AddCasings ();
 		cl.refdef.areabits = cl.frame.areabits;
 		cl.refdef.time = cl.time*0.001;
