@@ -645,6 +645,12 @@ void Cmd_ForwardToServer (void)
 		return;
 	}
 
+	if (!Q_stricmp (cmd, "flashlight"))
+	{
+		extern void CL_FL_NotifyLocalToggle (void);
+		CL_FL_NotifyLocalToggle ();
+	}
+
 	MSG_WriteByte (&cls.netchan.message, clc_stringcmd);
 	SZ_Print (&cls.netchan.message, cmd);
 	if (Cmd_Argc() > 1)
@@ -712,6 +718,11 @@ void CL_ForwardToServer_f (void)
 	// don't forward the first argument
 	if (Cmd_Argc() > 1)
 	{
+		if (!Q_stricmp (Cmd_Argv(1), "flashlight"))
+		{
+			extern void CL_FL_NotifyLocalToggle (void);
+			CL_FL_NotifyLocalToggle ();
+		}
 		MSG_WriteByte (&cls.netchan.message, clc_stringcmd);
 		SZ_Print (&cls.netchan.message, Cmd_Args());
 	}

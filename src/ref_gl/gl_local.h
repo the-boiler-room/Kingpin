@@ -445,6 +445,7 @@ void POST_Begin (void);				// R_RenderView, before the view is drawn: the offscr
 void POST_End (void);				// R_RenderView, after R_Flash: resolve, bloom, composite into the window
 void POST_Shutdown (void);			// R_Shutdown, context current
 unsigned int POST_SceneFramebuffer (void);	// the framebuffer the 3D view is drawn into (0: the window)
+extern int r_outline_mask_mode;				// 1 while rendering solid teammate silhouette mask into offscreen FBO
 void OVL_DrawRelief (void);					// the frame's relief surfaces (normal maps lit by the overlay's lamps), after RW_Flush
 void OVL_Shutdown (void);
 // map overlay drip emitters (gl_rdrip.c): a node of the overlay with extras.kingpin.drip drops water drops, client-side and visual only

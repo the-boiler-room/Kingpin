@@ -1436,11 +1436,15 @@ void FL_DrawVolumetricCones (void)
 		if (is_fp)
 		{
 			/* Place the 1st-person cone origin at the exact screen-projected bezel tip of the 7-o'clock flashlight
-			 * (compensating if gun_fov_y differs from world fov_y so it aligns across all FOVs). */
+			 * (compensating if gun_fov_y differs from world fov_y so it aligns across all FOVs, and following raise/lower). */
 			float side = (L->flags & RFL_LEFTHAND) ? 1.0f : -1.0f;
 			float gun_fovy = (r_newrefdef.gun_fov_y > 10.0f) ? r_newrefdef.gun_fov_y : r_newrefdef.fov_y;
 			float fov_ratio = 1.0f;
 			float tan_full = tanf (fov * (float)(M_PI / 360.0));
+			unsigned int raise_q = (unsigned int)(L->flags & RFL_RAISE_MASK) >> RFL_RAISE_SHIFT;
+			float raise = raise_q ? ((float)raise_q / 255.0f) : 1.0f;
+			float raise_ease = raise * raise * (3.0f - 2.0f * raise);
+			float raise_down = 1.0f - raise_ease;
 			vec3_t endpt;
 
 			if (gun_fovy > 10.0f && r_newrefdef.fov_y > 10.0f)
@@ -1448,9 +1452,9 @@ void FL_DrawVolumetricCones (void)
 					/ tanf (gun_fovy * (float)(M_PI / 360.0));
 
 			VectorCopy (r_newrefdef.vieworg, cone_org);
-			VectorMA (cone_org, 14.8f, vpn, cone_org);
+			VectorMA (cone_org, 14.8f - 3.4f * raise_down, vpn, cone_org);
 			VectorMA (cone_org, 3.5f * side * fov_ratio, vright, cone_org);
-			VectorMA (cone_org, -7.8f * fov_ratio, vup, cone_org);
+			VectorMA (cone_org, (-7.8f - 6.8f * raise_down) * fov_ratio, vup, cone_org);
 
 			max_len = (rng * 0.42f < 240.0f) ? (rng * 0.42f) : 240.0f;
 			if (check_bsp && has_sh < 0.5f)

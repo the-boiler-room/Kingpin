@@ -700,6 +700,385 @@ static void R_DrawBeams (void)
 }
 
 /*
+===============================================================================
+KPX Through-Wall Teammate Silhouette Outline (Smooth Outer-Contour FBO Pass)
+
+Renders all occluded teammate body parts (head + body + legs) as one unified
+solid mask into an offscreen FBO sharing the world depth (via depth blit), then
+composites a smooth, anti-aliased outer-silhouette contour onto the scene
+framebuffer. Eliminates internal mesh/limb seams and keeps outline thickness
+smooth and consistent at all distances.
+===============================================================================
+*/
+int r_outline_mask_mode = 0;
+
+#define SILGL_READ_FRAMEBUFFER			0x8CA8
+#define SILGL_DRAW_FRAMEBUFFER			0x8CA9
+#define SILGL_FRAMEBUFFER				0x8D40
+#define SILGL_RENDERBUFFER				0x8D41
+#define SILGL_COLOR_ATTACHMENT0			0x8CE0
+#define SILGL_DEPTH_STENCIL_ATTACHMENT	0x821A
+#define SILGL_DEPTH24_STENCIL8			0x88F0
+#define SILGL_FRAMEBUFFER_COMPLETE		0x8CD5
+#define SILGL_CLAMP_TO_EDGE				0x812F
+
+static void   (APIENTRY *sglGenFramebuffers) (GLsizei, GLuint *);
+static void   (APIENTRY *sglDeleteFramebuffers) (GLsizei, const GLuint *);
+static void   (APIENTRY *sglBindFramebuffer) (GLenum, GLuint);
+static void   (APIENTRY *sglFramebufferTexture2D) (GLenum, GLenum, GLenum, GLuint, GLint);
+static void   (APIENTRY *sglFramebufferRenderbuffer) (GLenum, GLenum, GLenum, GLuint);
+static GLenum (APIENTRY *sglCheckFramebufferStatus) (GLenum);
+static void   (APIENTRY *sglBlitFramebuffer) (GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum);
+static void   (APIENTRY *sglGenRenderbuffers) (GLsizei, GLuint *);
+static void   (APIENTRY *sglDeleteRenderbuffers) (GLsizei, const GLuint *);
+static void   (APIENTRY *sglBindRenderbuffer) (GLenum, GLuint);
+static void   (APIENTRY *sglRenderbufferStorage) (GLenum, GLenum, GLsizei, GLsizei);
+
+static struct
+{
+	int			state;		/* 0=uninit, 1=ready, -1=unavailable (fallback) */
+	GLuint		fbo;
+	GLuint		tex;
+	GLuint		depth_rb;
+	int			w, h;
+	int			blit_checked;
+	glprog_t	prog;
+	int			u_mask;
+	int			u_inv;
+	int			u_rad;
+} r_sil;
+
+static const char r_sil_vs[] =
+	"varying vec2 v_uv;\n"
+	"void main ()\n"
+	"{\n"
+	"\tgl_Position = vec4 (gl_Vertex.xy, 0.0, 1.0);\n"
+	"\tv_uv = gl_MultiTexCoord0.xy;\n"
+	"}\n";
+
+static const char r_sil_fs[] =
+	"uniform sampler2D u_mask;\n"
+	"uniform float u_inv[2];\n"
+	"uniform float u_rad;\n"
+	"varying vec2 v_uv;\n"
+	"void main ()\n"
+	"{\n"
+	"\tvec2 px = vec2 (u_inv[0], u_inv[1]);\n"
+	"\tvec4 c = texture2D (u_mask, v_uv);\n"
+	"\tfloat c4 = texture2D (u_mask, v_uv + vec2 ( px.x, 0.0)).a\n"
+	"\t         + texture2D (u_mask, v_uv + vec2 (-px.x, 0.0)).a\n"
+	"\t         + texture2D (u_mask, v_uv + vec2 (0.0,  px.y)).a\n"
+	"\t         + texture2D (u_mask, v_uv + vec2 (0.0, -px.y)).a;\n"
+	"\tfloat c_aa = c.a * 0.55 + c4 * 0.1125;\n"
+	"\tfloat outer_only = 1.0 - smoothstep (0.32, 0.86, c_aa);\n"
+	"\tif (outer_only <= 0.004)\n"
+	"\t\tdiscard;\n"
+	"\tfloat core_max = c.a;\n"
+	"\tfloat ring_sum = 0.0;\n"
+	"\tfloat ring_max = 0.0;\n"
+	"\tvec3 col_acc = c.rgb * c.a;\n"
+	"\tfloat col_w = c.a;\n"
+	"\tvec2 d1 = px * (u_rad * 0.48);\n"
+	"\tfor (int i = 0; i < 8; i++)\n"
+	"\t{\n"
+	"\t\tfloat ang = float (i) * 0.78539816;\n"
+	"\t\tvec4 s = texture2D (u_mask, v_uv + vec2 (cos (ang), sin (ang)) * d1);\n"
+	"\t\tcore_max = max (core_max, s.a);\n"
+	"\t\tcol_acc += s.rgb * s.a;\n"
+	"\t\tcol_w += s.a;\n"
+	"\t}\n"
+	"\tvec2 d2 = px * (u_rad * 0.96);\n"
+	"\tfor (int i = 0; i < 16; i++)\n"
+	"\t{\n"
+	"\t\tfloat ang = float (i) * 0.39269908;\n"
+	"\t\tvec4 s = texture2D (u_mask, v_uv + vec2 (cos (ang), sin (ang)) * d2);\n"
+	"\t\tring_sum += s.a;\n"
+	"\t\tring_max = max (ring_max, s.a);\n"
+	"\t\tcol_acc += s.rgb * s.a * 0.5;\n"
+	"\t\tcol_w += s.a * 0.5;\n"
+	"\t}\n"
+	"\tif (core_max <= 0.004 && ring_max <= 0.004)\n"
+	"\t\tdiscard;\n"
+	"\tfloat outer_soft = smoothstep (0.04, 0.30, ring_sum / 16.0);\n"
+	"\tfloat contour = max (smoothstep (0.14, 0.84, core_max), outer_soft * 0.94);\n"
+	"\tfloat alpha = contour * outer_only * 0.92;\n"
+	"\tif (alpha <= 0.004)\n"
+	"\t\tdiscard;\n"
+	"\tvec3 base_col = (col_w > 0.001) ? (col_acc / col_w) : vec3 (1.0);\n"
+	"\tvec3 final_col = mix (base_col, min (base_col * 1.18 + vec3 (0.14), vec3 (1.0)), contour * 0.65);\n"
+	"\tgl_FragColor = vec4 (final_col, alpha);\n"
+	"}\n";
+
+static void R_SilFreeTarget (void)
+{
+	if (r_sil.fbo && sglDeleteFramebuffers)
+		sglDeleteFramebuffers (1, &r_sil.fbo);
+	if (r_sil.depth_rb && sglDeleteRenderbuffers)
+		sglDeleteRenderbuffers (1, &r_sil.depth_rb);
+	if (r_sil.tex)
+		qglDeleteTextures (1, &r_sil.tex);
+	r_sil.fbo = 0;
+	r_sil.depth_rb = 0;
+	r_sil.tex = 0;
+	r_sil.w = 0;
+	r_sil.h = 0;
+}
+
+static void R_ShutdownTeamOutlines (void)
+{
+	if (r_sil.state > 0)
+		R_SilFreeTarget ();
+	memset (&r_sil, 0, sizeof(r_sil));
+	r_outline_mask_mode = 0;
+}
+
+static int R_SilEnsure (int vw, int vh, GLuint scene_fbo)
+{
+	if (r_sil.state < 0)
+		return 0;
+
+	if (r_sil.state == 0)
+	{
+		r_sil.state = -1;
+		sglGenFramebuffers = NULL;
+		if (GLC_Version (3, 0) || GLC_Extension ("GL_ARB_framebuffer_object"))
+		{
+			*(void **)&sglGenFramebuffers = QGL_GetProcAddress ("glGenFramebuffers");
+			*(void **)&sglDeleteFramebuffers = QGL_GetProcAddress ("glDeleteFramebuffers");
+			*(void **)&sglBindFramebuffer = QGL_GetProcAddress ("glBindFramebuffer");
+			*(void **)&sglFramebufferTexture2D = QGL_GetProcAddress ("glFramebufferTexture2D");
+			*(void **)&sglFramebufferRenderbuffer = QGL_GetProcAddress ("glFramebufferRenderbuffer");
+			*(void **)&sglCheckFramebufferStatus = QGL_GetProcAddress ("glCheckFramebufferStatus");
+			*(void **)&sglBlitFramebuffer = QGL_GetProcAddress ("glBlitFramebuffer");
+			*(void **)&sglGenRenderbuffers = QGL_GetProcAddress ("glGenRenderbuffers");
+			*(void **)&sglDeleteRenderbuffers = QGL_GetProcAddress ("glDeleteRenderbuffers");
+			*(void **)&sglBindRenderbuffer = QGL_GetProcAddress ("glBindRenderbuffer");
+			*(void **)&sglRenderbufferStorage = QGL_GetProcAddress ("glRenderbufferStorage");
+		}
+		if (!sglGenFramebuffers || !sglDeleteFramebuffers || !sglBindFramebuffer
+			|| !sglFramebufferTexture2D || !sglFramebufferRenderbuffer || !sglCheckFramebufferStatus
+			|| !sglBlitFramebuffer || !sglGenRenderbuffers || !sglDeleteRenderbuffers
+			|| !sglBindRenderbuffer || !sglRenderbufferStorage || !GLC_OkForGpuPath ()
+			|| !qglSelectTextureSGIS)
+		{
+			return 0;
+		}
+		if (!GLP_Build (&r_sil.prog, "kpx_team_silhouette", r_sil_vs, r_sil_fs, NULL, NULL, 0))
+			return 0;
+		r_sil.u_mask = GLP_Uniform (&r_sil.prog, "u_mask");
+		r_sil.u_inv = GLP_Uniform (&r_sil.prog, "u_inv");
+		r_sil.u_rad = GLP_Uniform (&r_sil.prog, "u_rad");
+		r_sil.state = 1;
+	}
+
+	if (r_sil.w != vw || r_sil.h != vh || !r_sil.fbo)
+	{
+		GLenum	status;
+
+		R_SilFreeTarget ();
+		while (qglGetError () != GL_NO_ERROR)
+			;
+
+		qglGenTextures (1, &r_sil.tex);
+		qglSelectTextureSGIS (GL_TEXTURE0_SGIS + 2);
+		qglBindTexture (GL_TEXTURE_2D, r_sil.tex);
+		qglTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA8, vw, vh, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+		qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, SILGL_CLAMP_TO_EDGE);
+		qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, SILGL_CLAMP_TO_EDGE);
+		qglBindTexture (GL_TEXTURE_2D, 0);
+		qglSelectTextureSGIS (gl_state.currenttmu ? GL_TEXTURE1_SGIS : GL_TEXTURE0_SGIS);
+
+		sglGenRenderbuffers (1, &r_sil.depth_rb);
+		sglBindRenderbuffer (SILGL_RENDERBUFFER, r_sil.depth_rb);
+		sglRenderbufferStorage (SILGL_RENDERBUFFER, SILGL_DEPTH24_STENCIL8, vw, vh);
+		sglBindRenderbuffer (SILGL_RENDERBUFFER, 0);
+
+		sglGenFramebuffers (1, &r_sil.fbo);
+		sglBindFramebuffer (SILGL_FRAMEBUFFER, r_sil.fbo);
+		sglFramebufferTexture2D (SILGL_FRAMEBUFFER, SILGL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r_sil.tex, 0);
+		sglFramebufferRenderbuffer (SILGL_FRAMEBUFFER, SILGL_DEPTH_STENCIL_ATTACHMENT, SILGL_RENDERBUFFER, r_sil.depth_rb);
+		status = sglCheckFramebufferStatus (SILGL_FRAMEBUFFER);
+		sglBindFramebuffer (SILGL_FRAMEBUFFER, scene_fbo);
+		if (status != SILGL_FRAMEBUFFER_COMPLETE || qglGetError () != GL_NO_ERROR)
+		{
+			R_SilFreeTarget ();
+			r_sil.state = -1;
+			return 0;
+		}
+		r_sil.w = vw;
+		r_sil.h = vh;
+		r_sil.blit_checked = 0;
+	}
+
+	return 1;
+}
+
+static void R_DrawTeamOutlines (void)
+{
+	int			index;
+	entity_t	*ent;
+	qboolean	any_outline = false;
+	qboolean	reversed_z = (gldepthmin > gldepthmax) ? true : false;
+	int			vx, vy, vw, vh;
+	GLuint		scene_fbo;
+
+	for (index = 0; index < r_newrefdef.num_entities; index++)
+	{
+		ent = &r_newrefdef.entities[index];
+		if ((ent->renderfx2 & (RF2_KPX_OUTLINE_RED | RF2_KPX_OUTLINE_BLUE))
+			&& !(ent->flags & (RF_WEAPONMODEL | RF_DEPTHHACK))
+			&& ent->model && ((model_t *)ent->model)->type == mod_alias)
+		{
+			any_outline = true;
+			break;
+		}
+	}
+	if (!any_outline)
+		return;
+
+	vx = r_newrefdef.x;
+	vw = r_newrefdef.width;
+	vh = r_newrefdef.height;
+	vy = vid.height - r_newrefdef.y - vh;
+	scene_fbo = (GLuint)POST_SceneFramebuffer ();
+
+	if (!gl_ztrick->value && !gl_state.stereo_enabled && vw > 0 && vh > 0
+		&& R_SilEnsure (vw, vh, scene_fbo))
+	{
+		GLfloat	saved_clear[4];
+		GLenum	saved_sb, saved_db;
+		float	inv[2];
+		float	rad_px;
+
+		/* 1. Copy current world+brush depth into our silhouette mask FBO */
+		if (!r_sil.blit_checked)
+			while (qglGetError () != GL_NO_ERROR)
+				;
+		sglBindFramebuffer (SILGL_READ_FRAMEBUFFER, scene_fbo);
+		sglBindFramebuffer (SILGL_DRAW_FRAMEBUFFER, r_sil.fbo);
+		sglBlitFramebuffer (vx, vy, vx + vw, vy + vh, 0, 0, vw, vh, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+		if (!r_sil.blit_checked)
+		{
+			r_sil.blit_checked = 1;
+			if (qglGetError () != GL_NO_ERROR)
+			{
+				sglBindFramebuffer (SILGL_FRAMEBUFFER, scene_fbo);
+				R_SilFreeTarget ();
+				r_sil.state = -1;
+				goto sil_fallback;
+			}
+		}
+
+		/* 2. Render all behind-wall teammate meshes as a unified flat silhouette mask */
+		sglBindFramebuffer (SILGL_FRAMEBUFFER, r_sil.fbo);
+		qglViewport (0, 0, vw, vh);
+		qglGetFloatv (GL_COLOR_CLEAR_VALUE, saved_clear);
+		qglClearColor (0.0f, 0.0f, 0.0f, 0.0f);
+		qglClear (GL_COLOR_BUFFER_BIT);
+		qglClearColor (saved_clear[0], saved_clear[1], saved_clear[2], saved_clear[3]);
+
+		qglDepthFunc (reversed_z ? GL_LESS : GL_GREATER);
+		qglDepthMask (0);
+		qglEnable (GL_POLYGON_OFFSET_FILL);
+		qglPolygonOffset (reversed_z ? 2.0f : -2.0f, reversed_z ? 1200.0f : -1200.0f);
+		r_outline_mask_mode = 1;
+
+		for (index = 0; index < r_newrefdef.num_entities; index++)
+		{
+			ent = &r_newrefdef.entities[index];
+			if ((ent->renderfx2 & (RF2_KPX_OUTLINE_RED | RF2_KPX_OUTLINE_BLUE))
+				&& !(ent->flags & (RF_WEAPONMODEL | RF_DEPTHHACK))
+				&& ent->model && ((model_t *)ent->model)->type == mod_alias)
+			{
+				currententity = ent;
+				currentmodel = ent->model;
+				R_DrawMeshModel (ent, 2);
+			}
+		}
+
+		r_outline_mask_mode = 0;
+		qglDisable (GL_POLYGON_OFFSET_FILL);
+
+		/* 3. Composite the smooth outer-silhouette contour back onto the scene framebuffer */
+		sglBindFramebuffer (SILGL_FRAMEBUFFER, scene_fbo);
+		if (!scene_fbo)
+		{
+			qglDrawBuffer (GL_BACK);
+			qglReadBuffer (GL_BACK);
+		}
+		qglViewport (vx, vy, vw, vh);
+
+		GLV_Reset ();
+		GLS_BlendFunc (&saved_sb, &saved_db);
+		qglDisable (GL_DEPTH_TEST);
+		qglDisable (GL_CULL_FACE);
+		qglDisable (GL_ALPHA_TEST);
+		qglEnable (GL_BLEND);
+		qglBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+		qglSelectTextureSGIS (GL_TEXTURE0_SGIS + 2);
+		qglBindTexture (GL_TEXTURE_2D, r_sil.tex);
+
+		inv[0] = 1.0f / (float)vw;
+		inv[1] = 1.0f / (float)vh;
+		rad_px = 2.6f * ((float)vh / 720.0f);
+		if (rad_px < 2.0f)
+			rad_px = 2.0f;
+		if (rad_px > 5.0f)
+			rad_px = 5.0f;
+
+		GLP_Use (&r_sil.prog);
+		GLP_Set1i (&r_sil.prog, r_sil.u_mask, 2);
+		GLP_Set1fv (&r_sil.prog, r_sil.u_inv, 2, inv);
+		GLP_Set1f (&r_sil.prog, r_sil.u_rad, rad_px);
+
+		qglBegin (GL_QUADS);
+		qglTexCoord2f (0.0f, 0.0f); qglVertex2f (-1.0f, -1.0f);
+		qglTexCoord2f (1.0f, 0.0f); qglVertex2f ( 1.0f, -1.0f);
+		qglTexCoord2f (1.0f, 1.0f); qglVertex2f ( 1.0f,  1.0f);
+		qglTexCoord2f (0.0f, 1.0f); qglVertex2f (-1.0f,  1.0f);
+		qglEnd ();
+
+		GLP_Use (NULL);
+		qglBindTexture (GL_TEXTURE_2D, 0);
+		qglSelectTextureSGIS (gl_state.currenttmu ? GL_TEXTURE1_SGIS : GL_TEXTURE0_SGIS);
+
+		qglDisable (GL_BLEND);
+		qglBlendFunc (saved_sb, saved_db);
+		if (gl_cull->value)
+			qglEnable (GL_CULL_FACE);
+		qglEnable (GL_DEPTH_TEST);
+		qglDepthFunc (reversed_z ? GL_GEQUAL : GL_LEQUAL);
+		qglDepthMask (1);
+		return;
+	}
+
+sil_fallback:
+	/* Fallback when FBOs are unavailable or gl_ztrick/stereo is enabled */
+	qglDepthFunc (reversed_z ? GL_LESS : GL_GREATER);
+	qglDepthMask (0);
+	qglEnable (GL_POLYGON_OFFSET_FILL);
+	qglPolygonOffset (reversed_z ? 2.0f : -2.0f, reversed_z ? 2.0f : -2.0f);
+	for (index = 0; index < r_newrefdef.num_entities; index++)
+	{
+		ent = &r_newrefdef.entities[index];
+		if ((ent->renderfx2 & (RF2_KPX_OUTLINE_RED | RF2_KPX_OUTLINE_BLUE))
+			&& !(ent->flags & (RF_WEAPONMODEL | RF_DEPTHHACK))
+			&& ent->model && ((model_t *)ent->model)->type == mod_alias)
+		{
+			currententity = ent;
+			currentmodel = ent->model;
+			R_DrawMeshModel (ent, 2);
+		}
+	}
+	qglDisable (GL_POLYGON_OFFSET_FILL);
+	qglDepthFunc (reversed_z ? GL_GEQUAL : GL_LEQUAL);
+	qglDepthMask (1);
+}
+
+/*
 =============
 R_DrawEntitiesOnList
 
@@ -755,41 +1134,11 @@ void R_DrawEntitiesOnList (void)
 		}
 	}
 
-	// Pass 1B: KPX through-wall team-colored silhouette outline pass.
+	// Pass 1B: KPX through-wall team-colored outer silhouette outline pass.
 	// Runs after world + opaque brushes and BEFORE opaque meshes / first-person weapon:
 	// - visible teammates never self-occlude against their own geometry,
 	// - opaque meshes and the RF_WEAPONMODEL/RF_DEPTHHACK gun cleanly overdraw behind-wall outlines.
-	{
-		qboolean	any_outline = false;
-		qboolean	reversed_z = (gldepthmin > gldepthmax) ? true : false;
-
-		for (index = 0; index < r_newrefdef.num_entities; index++)
-		{
-			ent = &r_newrefdef.entities[index];
-			if ((ent->renderfx2 & (RF2_KPX_OUTLINE_RED | RF2_KPX_OUTLINE_BLUE))
-				&& !(ent->flags & (RF_WEAPONMODEL | RF_DEPTHHACK))
-				&& ent->model && ((model_t *)ent->model)->type == mod_alias)
-			{
-				if (!any_outline)
-				{
-					any_outline = true;
-					qglDepthFunc (reversed_z ? GL_LESS : GL_GREATER);
-					qglDepthMask (0);
-					qglEnable (GL_POLYGON_OFFSET_FILL);
-					qglPolygonOffset (reversed_z ? 2.0f : -2.0f, reversed_z ? 2.0f : -2.0f);
-				}
-				currententity = ent;
-				currentmodel = ent->model;
-				R_DrawMeshModel (ent, 2);
-			}
-		}
-		if (any_outline)
-		{
-			qglDisable (GL_POLYGON_OFFSET_FILL);
-			qglDepthFunc (reversed_z ? GL_GEQUAL : GL_LEQUAL);
-			qglDepthMask (1);
-		}
-	}
+	R_DrawTeamOutlines ();
 
 	// Pass 1C: draw remaining non-transparent entities (meshes, weapons, beams, null models)
 	qglDepthMask (1);
@@ -2001,6 +2350,7 @@ void R_Shutdown (void)
 	FX_Shutdown ();
 	POST_Shutdown ();
 	FL_Shutdown ();
+	R_ShutdownTeamOutlines ();
 	{
 		extern void R_ShutdownHandSkins (void);
 		R_ShutdownHandSkins ();

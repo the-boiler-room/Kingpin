@@ -808,6 +808,22 @@ static const kp_feature_t kp_feature_table[] = {
         KP_FEAT_BOOL, KP_SYNC_SERVER_OPT, NULL, 0.0f, 1.0f, 1.0f
     },
     {
+        "sv_stealth_doors", "Silent Slow-Open Doors (Hold Activate)", "Gameplay",
+        "Holding +activate opens doors 4x slower with no sound; releasing early finishes at full speed and plays the remaining portion of the door sound.",
+        "Joyeuse",
+        KP_SCOPE_BOTH, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_SERVER_OPT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "sv_pull_doors", "Pull-Open Doors Toward Player (Activate + Back)", "Gameplay",
+        "Holding +activate while walking backwards pulls bidirectional rotating doors open toward the player (respects one-way doors).",
+        "Joyeuse",
+        KP_SCOPE_BOTH, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_SERVER_OPT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
         "sv_team_outline", "Teammate Outlines Through Walls", "Multiplayer",
         "Shows a team-colored outline around teammates through walls in team modes such as Bagman and Team Deathmatch (default OFF).",
         "Joyeuse",
@@ -900,6 +916,14 @@ static const kp_feature_t kp_feature_table[] = {
     {
         "crash_team_outline", "Crash Teammate Outlines Through Walls", "Crash",
         "Shows a team-colored outline around teammates through walls in Crash (Crash Squad blue, Crenshaw Mafia red; default ON).",
+        "Joyeuse",
+        KP_SCOPE_BOTH, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_SERVER_OPT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "crash_kick", "Crash Kick Button (Players, Doors & Surfaces)", "Crash",
+        "Adds a bindable +kick button with 1st/3rd-person leg animations that jolts players/teammates (scaled by sprint speed, zero damage), kicks open movable rotating doors at 2x-3x speed with a loud door-bash sound, and makes surface impact noises.",
         "Joyeuse",
         KP_SCOPE_BOTH, KP_APPLY_LIVE, COMPAT_ALL,
         "0", "1", PM_EXTFULL, NULL, NULL,

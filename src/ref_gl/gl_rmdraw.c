@@ -1123,7 +1123,8 @@ static void RM_SubmitRuns (const rmodel_t *rm, entity_t *e, rmg_draw_t *g, int h
 	rm_runs_t	r;
 	int			c;
 
-	mask &= ~(unsigned)rm->dismember_block_mask;
+	if (!(e->renderfx2 & RF2_KPX_EXACT_INVIS))
+		mask &= ~(unsigned)rm->dismember_block_mask;
 
 	memset (&r, 0, sizeof(r));
 	r.rm = rm;
@@ -1498,7 +1499,7 @@ static void RM_SubmitMesh (rmodel_t *rm, entity_t *ent, int pass, float backlerp
 	{
 		draw->light = RMG_LIGHT_CONST;
 		VectorCopy (shadelight, draw->shade);
-		draw->alpha = 1.0f;
+		draw->alpha = r_outline_mask_mode ? 2.0f : 1.0f;
 		draw->shell = 2;
 		draw->refl = 0;
 		draw->notex = 1;
@@ -1746,7 +1747,8 @@ static void RM_SubmitMesh (rmodel_t *rm, entity_t *ent, int pass, float backlerp
 	}
 
 	// 6. submission
-	hidden_mask &= ~(unsigned)rm->dismember_block_mask;
+	if (!(ent->renderfx2 & RF2_KPX_EXACT_INVIS))
+		hidden_mask &= ~(unsigned)rm->dismember_block_mask;
 	if (pass != 2)
 		RM_PropsDraw (rm, draw, pass);
 	RM_SubmitRuns (rm, ent, draw, rm->has_objects && pass == 0 && ent->has_parts, rm->has_objects, rm->has_objects ? hidden_mask : 0, pass == 0, spec_ok);
@@ -2315,8 +2317,15 @@ static void RM_DrawEntity_ (entity_t *ent, int pass)
 	GLS_BlendFunc (&saved_src, &saved_dst);
 	if (pass == 2)
 	{
-		qglBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-		qglEnable (GL_BLEND);
+		if (r_outline_mask_mode)
+		{
+			qglDisable (GL_BLEND);
+		}
+		else
+		{
+			qglBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+			qglEnable (GL_BLEND);
+		}
 	}
 	else if (ent->flags & RF_REFL_MAP)
 	{

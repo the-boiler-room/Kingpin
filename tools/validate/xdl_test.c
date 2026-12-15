@@ -413,6 +413,8 @@ static void TestCommands (void)
 	CHECK (XDL_ParsePatchCmd ("\x7fp upd 30 1\n", &p) == XDL_P_UPD && p.a == 30 && p.b == 1, "upd 30 1: %d %d", p.a, p.b);
 	CHECK (XDL_ParsePatchCmd ("\x7fp upd\n", &p) == XDL_P_UPD && p.a == 0 && p.b == 0, "upd without value: %d", p.a);
 	CHECK (XDL_ParsePatchCmd ("\x7fp snp\n", &p) == XDL_P_SNP, "snp");
+	CHECK (XDL_ParsePatchCmd ("\x7fp sndofs 12 4 3 1.0 3.0 420\n", &p) == XDL_P_KPXFX, "sndofs");
+	CHECK (XDL_ParsePatchCmd ("\x7fp ckick 1 420 2\n", &p) == XDL_P_KPXFX, "ckick");
 	CHECK (XDL_ParsePatchCmd ("\x7fp cmpx\n", &p) == XDL_P_OTHER, "cmpx is not cmp");
 	CHECK (XDL_ParsePatchCmd ("say hello\n", &p) == XDL_P_NONE, "other stuffed text");
 	CHECK (XDL_ParsePatchCmd ("\x7fpx", &p) == XDL_P_NONE, "needs the space");

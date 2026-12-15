@@ -774,6 +774,7 @@ playsound_t *S_AllocPlaysound (void)
 	ps->prev->next = ps->next;
 	ps->next->prev = ps->prev;
 	ps->evtag = 0;			// not an event unless S_StartEventAt says so
+	ps->start_ofs_sec = 0.0f;
 	
 	return ps;
 }
@@ -843,7 +844,28 @@ void S_IssuePlaysound (playsound_t *ps)
 
 	ch->pos = 0;
 	sc = S_LoadSound (ch->sfx);
-    ch->end = paintedtime + sc->length;
+	if (!sc || sc->length <= 0)
+	{
+		ch->sfx = NULL;
+		S_FreePlaysound (ps);
+		return;
+	}
+	if (ps->start_ofs_sec > 0.0f && dma.speed > 0)
+	{
+		int start_pos = (int)(ps->start_ofs_sec * (float)dma.speed + 0.5f);
+		if (start_pos >= sc->length)
+		{
+			ch->sfx = NULL;
+			S_FreePlaysound (ps);
+			return;
+		}
+		ch->pos = start_pos;
+		ch->end = paintedtime + (sc->length - start_pos);
+	}
+	else
+	{
+		ch->end = paintedtime + sc->length;
+	}
 
 	// free the playsound
 	S_FreePlaysound (ps);
@@ -953,7 +975,7 @@ if pos is NULL, the sound will be dynamically sourced from the entity
 Entchannel 0 will never override a playing sound
 ====================
 */
-void S_StartSound(vec3_t origin, int entnum, int entchannel, sfx_t *sfx, float fvol, float attenuation, float timeofs)
+static void S_StartSoundInternal (vec3_t origin, int entnum, int entchannel, sfx_t *sfx, float fvol, float attenuation, float timeofs, float start_ofs_sec)
 {
 	sfxcache_t	*sc;
 	int			vol;
@@ -979,14 +1001,15 @@ void S_StartSound(vec3_t origin, int entnum, int entchannel, sfx_t *sfx, float f
 		return;
 
 	// make sure the sound is loaded; s_async: S_Update starts it when the loader thread has it
-	if (!sfx->cache && S_AsyncQueue (origin, entnum, entchannel, sfx, fvol, attenuation, timeofs))
+	// (offset starts load synchronously so start_ofs_sec is never lost across async queue handoff)
+	if (start_ofs_sec <= 0.0f && !sfx->cache && S_AsyncQueue (origin, entnum, entchannel, sfx, fvol, attenuation, timeofs))
 		return;
 	sc = S_LoadSound (sfx);
 	if (!sc)
 		return;		// couldn't load the sound's data
 
 	// a sound with a set plays its layers (snd_setplay.c); every other sound takes the code below
-	if (sfx->kp_set)
+	if (start_ofs_sec <= 0.0f && sfx->kp_set)
 	{
 		S_SetTrigger (origin, entnum, entchannel, sfx, fvol, attenuation, timeofs);
 		return;
@@ -1027,6 +1050,7 @@ void S_StartSound(vec3_t origin, int entnum, int entchannel, sfx_t *sfx, float f
 	ps->attenuation = attenuation;
 	ps->volume = vol;
 	ps->sfx = sfx;
+	ps->start_ofs_sec = (start_ofs_sec > 0.0f) ? start_ofs_sec : 0.0f;
 
 	// drift s_beginofs
 	start = (double)cl.frame.servertime * dma.speed * 0.001 + s_beginofs;
@@ -1061,6 +1085,16 @@ void S_StartSound(vec3_t origin, int entnum, int entchannel, sfx_t *sfx, float f
 
 	ps->next->prev = ps;
 	ps->prev->next = ps;
+}
+
+void S_StartSound(vec3_t origin, int entnum, int entchannel, sfx_t *sfx, float fvol, float attenuation, float timeofs)
+{
+	S_StartSoundInternal (origin, entnum, entchannel, sfx, fvol, attenuation, timeofs, 0.0f);
+}
+
+void S_StartSoundOffset(vec3_t origin, int entnum, int entchannel, sfx_t *sfx, float fvol, float attenuation, float timeofs, float start_ofs_sec)
+{
+	S_StartSoundInternal (origin, entnum, entchannel, sfx, fvol, attenuation, timeofs, start_ofs_sec);
 }
 
 

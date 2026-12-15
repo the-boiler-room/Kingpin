@@ -463,25 +463,39 @@ def patch_g_local_h(text):
             'extern\tcvar_t\t*g_weapon_cancel;\nextern\tcvar_t\t*sv_reload_cancel;\n',
             'g_local.h sv_reload_cancel',
         )
-    if 'ACTIVATE_PULL_OPEN' not in text:
+    if 'sv_stealth_doors' not in text:
+        text = replace_once(
+            text,
+            'extern\tcvar_t\t*sv_activate_range;\n',
+            'extern\tcvar_t\t*sv_activate_range;\nextern\tcvar_t\t*sv_stealth_doors;\nextern\tcvar_t\t*sv_pull_doors;\n',
+            'g_local.h sv_stealth_doors/sv_pull_doors',
+        )
+    if 'ACTIVATE_STEALTH_OPEN' not in text:
         text = replace_once(
             text,
             '\t/* KPX_GP_FIELDS_BAGMAN */\n};',
             '\t/* KPX_GP_FIELDS_BAGMAN */\n'
-            '\t/* KPX bidirectional rotating-door hold-to-pull state (past KP_RETAIL_GCLIENT_SIZE) */\n'
+            '\t/* KPX stealth/pull door & client capability state (past KP_RETAIL_GCLIENT_SIZE) */\n'
             '\tedict_t\t\t\t\t*kpx_door_hold_ent;\n'
-            '\tfloat\t\t\t\t\tkpx_door_hold_start;\n};',
-            'g_local.h gclient_s door hold fields',
+            '\tfloat\t\t\t\t\tkpx_door_hold_start;\n'
+            '\tqboolean\t\t\t\tkpx_client;\n'
+            '\tqboolean\t\t\t\tkpx_seen_btn_activate;\n'
+            '\tqboolean\t\t\t\tkpx_activate_held;\n'
+            '\tint\t\t\t\t\t\tkpx_last_forwardmove;\n};',
+            'g_local.h gclient_s door fields',
         )
         text = replace_once(
             text,
             '#define\tACTIVATE_AND_OPEN 2\n',
             '#define\tACTIVATE_AND_OPEN 2\n'
             '#define ACTIVATE_PULL_OPEN 4\n'
-            '#define ACTIVATE_PULLED_THIS_SWING 8\n\n'
+            '#define ACTIVATE_PULLED_THIS_SWING 8\n'
+            '#define ACTIVATE_STEALTH_OPEN 16\n\n'
             'void KPX_UpdateDoorHold (edict_t *ent);\n'
-            'void KPX_ClearDoorHold (edict_t *ent);\n',
-            'g_local.h ACTIVATE_PULL_OPEN',
+            'void KPX_ClearDoorHold (edict_t *ent);\n'
+            'void KPX_DoorNoteClientThink (edict_t *ent);\n'
+            'void KPX_DoorClearOpener (edict_t *ent);\n',
+            'g_local.h ACTIVATE_PULL_OPEN/STEALTH',
         )
     return text
 
@@ -1012,6 +1026,15 @@ def patch_g_main_c(text):
             'cvar_t\t\t\t*g_weapon_cancel = NULL;\n'
             'cvar_t\t\t\t*sv_reload_cancel = NULL;\n',
             'g_main.c sv_reload_cancel',
+        )
+    if 'sv_stealth_doors' not in text:
+        text = replace_once(
+            text,
+            'cvar_t\t\t\t*sv_activate_range = NULL;\n',
+            'cvar_t\t\t\t*sv_activate_range = NULL;\n'
+            'cvar_t\t\t\t*sv_stealth_doors = NULL;\n'
+            'cvar_t\t\t\t*sv_pull_doors = NULL;\n',
+            'g_main.c sv_stealth_doors/sv_pull_doors',
         )
     return text
 
@@ -2780,6 +2803,8 @@ def patch_g_save_c(text):
             '\tsv_respawn_ammo = gi.cvar ("sv_respawn_ammo", "-1", 0);\n'
             '\tsv_respawn_powerups = gi.cvar ("sv_respawn_powerups", "-1", 0);\n'
             '\tsv_activate_range = gi.cvar ("sv_activate_range", "1", 0);\n'
+            '\tsv_stealth_doors = gi.cvar ("sv_stealth_doors", "1", 0);\n'
+            '\tsv_pull_doors = gi.cvar ("sv_pull_doors", "1", 0);\n'
             '\tsv_melee_cone = gi.cvar ("sv_melee_cone", "1", 0);\n'
             '\tsv_flame_hit = gi.cvar ("sv_flame_hit", "1", 0);\n'
             '\tsv_magmod_drop_invuln = gi.cvar ("sv_magmod_drop_invuln", "1", 0);\n'
@@ -7428,6 +7453,7 @@ def gp_player_patch_p_client_c(text):
         '\t\tqboolean saved_dm_spec = client->kpx_dm_spectator;\n'
         '\t\tint saved_spec_frame = client->kpx_spec_switch_frame;\n'
         '\t\tqboolean saved_pnas = client->kpx_pnas;\n'
+        '\t\tqboolean saved_kpx_client = client->kpx_client;\n'
         '\t\tedict_t *saved_last_spawn = client->kpx_last_spawn;\n'
         '\t\tif (client->kpx_in_cutscene)\n'
         '\t\t\tKPX_CutsceneDetachClient (ent, false);\n'
@@ -7437,6 +7463,7 @@ def gp_player_patch_p_client_c(text):
         '\t\tclient->kpx_dm_spectator = saved_dm_spec;\n'
         '\t\tclient->kpx_spec_switch_frame = saved_spec_frame;\n'
         '\t\tclient->kpx_pnas = saved_pnas;\n'
+        '\t\tclient->kpx_client = saved_kpx_client;\n'
         '\t\tclient->kpx_last_spawn = saved_last_spawn;\n'
         '\t}\n',
         'p_client.c PutClientInServer preserve tail fields',
@@ -7501,9 +7528,16 @@ def gp_player_patch_p_client_c(text):
         'void ClientUserinfoChanged (edict_t *ent, char *userinfo)\n',
         '\t// save off the userinfo in case we want to check something later\n'
         '\tstrncpy (ent->client->pers.userinfo, userinfo, sizeof(ent->client->pers.userinfo)-1);\n',
-        '\t/* #12 cl_pistol_no_autoswitch: parse userinfo pnas */\n'
+        '\t/* #12 cl_pistol_no_autoswitch: parse userinfo pnas + KPX client capability */\n'
         '\ts = Info_ValueForKey (userinfo, "pnas");\n'
-        '\tent->client->kpx_pnas = (s && atoi(s) != 0) ? true : false;\n\n'
+        '\tent->client->kpx_pnas = (s && atoi(s) != 0) ? true : false;\n'
+        '\t{\n'
+        '\t\tconst char *clzs = Info_ValueForKey (userinfo, "clzs");\n'
+        '\t\tconst char *crdr = Info_ValueForKey (userinfo, "crdr");\n'
+        '\t\tconst char *ver_s = Info_ValueForKey (userinfo, "ver");\n'
+        '\t\tent->client->kpx_client = (kpx_active || (s && s[0]) || (clzs && clzs[0]) || (crdr && crdr[0])\n'
+        '\t\t\t|| (ver_s && ver_s[0] && (strstr (ver_s, "kpx") || strstr (ver_s, "KPX")))) ? true : false;\n'
+        '\t}\n\n'
         '\t// save off the userinfo in case we want to check something later\n'
         '\tstrncpy (ent->client->pers.userinfo, userinfo, sizeof(ent->client->pers.userinfo)-1);\n',
         'p_client.c ClientUserinfoChanged pnas',
@@ -7516,9 +7550,11 @@ def gp_player_patch_p_client_c(text):
         '\tent->client->kpx_dm_spectator = false;\n'
         '\tent->client->kpx_spec_switch_frame = 0;\n',
         '\tKPX_CutsceneDetachClient (ent, false);\n'
+        '\tKPX_DoorClearOpener (ent);\n'
         '\tent->client->kpx_dm_spectator = false;\n'
         '\tent->client->kpx_spec_switch_frame = 0;\n'
         '\tent->client->kpx_pnas = false;\n'
+        '\tent->client->kpx_client = false;\n'
         '\tent->client->kpx_manual_pistol = false;\n'
         '\tent->client->kpx_last_spawn = NULL;\n'
         '\tent->client->kpx_has_death_origin = false;\n'
@@ -8787,7 +8823,7 @@ GP_BAGMAN_PATCHERS = {
 # <<< GP_SECTION_BAGMAN
 
 def gp_doors_patch_g_cmds_c(text):
-    if 'KPX_IsClosedBidirRotatingDoor' in text:
+    if 'KPX_IsDoorEntity' in text:
         return text
     if '#include "g_func.h"' not in text:
         text = replace_once(
@@ -8819,49 +8855,24 @@ def gp_doors_patch_g_cmds_c(text):
         '\t\treturn false;\n'
         '\treturn true;\n'
         '}\n\n'
+        'static qboolean KPX_IsDoorEntity (edict_t *target)\n'
+        '{\n'
+        '\tif (!target || !target->inuse || !target->classname)\n'
+        '\t\treturn false;\n'
+        '\treturn (strcmp (target->classname, "func_door") == 0\n'
+        '\t\t|| strcmp (target->classname, "func_door_rotating") == 0);\n'
+        '}\n\n'
         'void KPX_ClearDoorHold (edict_t *ent)\n'
         '{\n'
         '\tif (!ent || !ent->client)\n'
         '\t\treturn;\n'
         '\tent->client->kpx_door_hold_ent = NULL;\n'
         '\tent->client->kpx_door_hold_start = 0.0f;\n'
+        '\tent->client->kpx_activate_held = false;\n'
         '}\n\n'
         'void KPX_UpdateDoorHold (edict_t *ent)\n'
         '{\n'
-        '\tgclient_t\t*cl;\n'
-        '\tedict_t\t\t*door;\n'
-        '\tfloat\t\theld;\n'
-        '\tqboolean\tstill_held;\n'
-        '\tif (!ent || !ent->client)\n'
-        '\t\treturn;\n'
-        '\tcl = ent->client;\n'
-        '\tdoor = cl->kpx_door_hold_ent;\n'
-        '\tif (!door)\n'
-        '\t\treturn;\n'
-        '\tif (!ent->inuse || ent->health <= 0 || ent->deadflag ||\n'
-        '\t\t!door->inuse || !door->use || door->moveinfo.state != STATE_BOTTOM)\n'
-        '\t{\n'
-        '\t\tcl->kpx_door_hold_ent = NULL;\n'
-        '\t\tcl->kpx_door_hold_start = 0.0f;\n'
-        '\t\treturn;\n'
-        '\t}\n'
-        '\theld = level.time - cl->kpx_door_hold_start;\n'
-        '\tstill_held = (cl->buttons & BUTTON_ACTIVATE) != 0;\n'
-        '\tif (still_held && held >= 0.22f)\n'
-        '\t{\n'
-        '\t\tcl->kpx_door_hold_ent = NULL;\n'
-        '\t\tcl->kpx_door_hold_start = 0.0f;\n'
-        '\t\tdoor->activate_flags |= (ACTIVATE_AND_OPEN | ACTIVATE_PULL_OPEN);\n'
-        '\t\tdoor->use (door, ent, ent);\n'
-        '\t}\n'
-        '\telse if (!still_held && held >= 0.05f)\n'
-        '\t{\n'
-        '\t\tcl->kpx_door_hold_ent = NULL;\n'
-        '\t\tcl->kpx_door_hold_start = 0.0f;\n'
-        '\t\tdoor->activate_flags &= ~ACTIVATE_PULL_OPEN;\n'
-        '\t\tdoor->activate_flags |= ACTIVATE_AND_OPEN;\n'
-        '\t\tdoor->use (door, ent, ent);\n'
-        '\t}\n'
+        '\t(void)ent;\n'
         '}\n\n'
         'void Cmd_Activate_f (edict_t *ent)\n',
         'gp_doors g_cmds.c helpers',
@@ -8872,28 +8883,52 @@ def gp_doors_patch_g_cmds_c(text):
         '\t\t\ttarget->activate_flags |= ACTIVATE_AND_OPEN;\n'
         '\t\t\tbreak;\n',
         '\t\t\t// we have a valid one so lets flag it\n'
-        '\t\t\tif (KPX_IsClosedBidirRotatingDoor (target))\n'
+        '\t\t\tif (KPX_IsDoorEntity (target))\n'
         '\t\t\t{\n'
         '\t\t\t\tedict_t *master = ((target->flags & FL_TEAMSLAVE) && target->teammaster) ? target->teammaster : target;\n'
-        '\t\t\t\tent->client->kpx_door_hold_ent = master;\n'
-        '\t\t\t\tent->client->kpx_door_hold_start = level.time;\n'
-        '\t\t\t\ttarget = NULL;\n'
+        '\t\t\t\tmaster->activate_flags &= ~(ACTIVATE_PULL_OPEN | ACTIVATE_STEALTH_OPEN);\n'
+        '\t\t\t\tif (sv_pull_doors && sv_pull_doors->value\n'
+        '\t\t\t\t\t&& KPX_IsClosedBidirRotatingDoor (master)\n'
+        '\t\t\t\t\t&& ent->client->kpx_last_forwardmove < 0)\n'
+        '\t\t\t\t\tmaster->activate_flags |= ACTIVATE_PULL_OPEN;\n'
+        '\t\t\t\tif (sv_stealth_doors && sv_stealth_doors->value)\n'
+        '\t\t\t\t\tmaster->activate_flags |= ACTIVATE_STEALTH_OPEN;\n'
+        '\t\t\t\tmaster->activate_flags |= ACTIVATE_AND_OPEN;\n'
+        '\t\t\t\ttarget = master;\n'
         '\t\t\t\tbreak;\n'
         '\t\t\t}\n'
         '\t\t\ttarget->activate_flags |= ACTIVATE_AND_OPEN;\n'
         '\t\t\tbreak;\n',
         'gp_doors g_cmds.c Cmd_Activate_f',
     )
+    text = replace_once(
+        text,
+        '\telse if (Q_stricmp (cmd, "+activate") == 0)\n'
+        '\t\tCmd_Activate_f (ent);\n',
+        '\telse if (Q_stricmp (cmd, "+activate") == 0)\n'
+        '\t{\n'
+        '\t\tif (ent->client && !ent->deadflag && ent->health > 0 && !ent->client->kpx_seen_btn_activate)\n'
+        '\t\t\tent->client->kpx_activate_held = true;\n'
+        '\t\tCmd_Activate_f (ent);\n'
+        '\t}\n'
+        '\telse if (Q_stricmp (cmd, "-activate") == 0)\n'
+        '\t{\n'
+        '\t\tif (ent->client)\n'
+        '\t\t\tent->client->kpx_activate_held = false;\n'
+        '\t\treturn;\n'
+        '\t}\n',
+        'gp_doors g_cmds.c +/-activate',
+    )
     return text
 
 
 def gp_doors_patch_p_client_c(text):
-    if 'KPX_UpdateDoorHold' in text:
+    if 'KPX_DoorNoteClientThink' in text:
         return text
     text = replace_once(
         text,
         '\tself->s.sound = 0;\n\tself->client->weapon_sound = 0;\n',
-        '\tself->s.sound = 0;\n\tself->client->weapon_sound = 0;\n\tKPX_ClearDoorHold (self);\n',
+        '\tself->s.sound = 0;\n\tself->client->weapon_sound = 0;\n\tKPX_ClearDoorHold (self);\n\tKPX_DoorClearOpener (self);\n',
         'gp_doors p_client.c player_die',
     )
     text = replace_once(
@@ -8904,6 +8939,13 @@ def gp_doors_patch_p_client_c(text):
         '\tclient->oldbuttons = client->buttons;\n'
         '\tclient->buttons = ucmd->buttons;\n'
         '\tclient->latched_buttons |= client->buttons & ~client->oldbuttons;\n'
+        '\tclient->kpx_last_forwardmove = ucmd->forwardmove;\n'
+        '\tif (client->buttons & BUTTON_ACTIVATE)\n'
+        '\t{\n'
+        '\t\tclient->kpx_seen_btn_activate = true;\n'
+        '\t\tclient->kpx_activate_held = false;\n'
+        '\t}\n'
+        '\tKPX_DoorNoteClientThink (ent);\n'
         '\tKPX_UpdateDoorHold (ent);\n',
         'gp_doors p_client.c ClientThink',
     )
@@ -8917,16 +8959,419 @@ def gp_doors_patch_p_client_c(text):
 
 
 def gp_doors_patch_g_func_c(text):
-    if 'ACTIVATE_PULLED_THIS_SWING' in text:
+    if 'KPX_DoorStealthThink' in text:
         return text
+    stealth_helpers = (
+        'void door_go_down (edict_t *self);\n'
+        'void door_hit_top (edict_t *self);\n'
+        'void door_hit_bottom (edict_t *self);\n\n'
+        '#define KPX_MAX_DOOR_MODS 64\n'
+        'typedef struct {\n'
+        '\tedict_t *door;\n'
+        '\tqboolean active, stealth, suppress_end, going_up, is_rot, seen_hold, pull_recheck;\n'
+        '\tedict_t *opener;\n'
+        '\tfloat start_time, total_dist, normal_speed, normal_accel, normal_decel;\n'
+        '\tint sound_start, sound_middle;\n'
+        '} kpx_door_mod_t;\n'
+        'static kpx_door_mod_t kpx_door_mods[KPX_MAX_DOOR_MODS];\n\n'
+        'static qboolean KPX_ClientHoldingActivate (edict_t *ent)\n'
+        '{\n'
+        '\tif (!ent || !ent->inuse || !ent->client || ent->health <= 0 || ent->deadflag) return false;\n'
+        '\treturn ((ent->client->buttons & BUTTON_ACTIVATE) || ent->client->kpx_activate_held) ? true : false;\n'
+        '}\n'
+        'static kpx_door_mod_t *KPX_DoorFindMod (edict_t *door)\n'
+        '{\n'
+        '\tint i;\n'
+        '\tif (!door) return NULL;\n'
+        '\tfor (i = 0; i < KPX_MAX_DOOR_MODS; i++) {\n'
+        '\t\tkpx_door_mod_t *m = &kpx_door_mods[i];\n'
+        '\t\tif (!m->active) continue;\n'
+        '\t\tif (!m->door || !m->door->inuse || level.time < m->start_time - 0.5f) { memset (m, 0, sizeof(*m)); continue; }\n'
+        '\t\tif (m->door == door) return m;\n'
+        '\t}\n'
+        '\treturn NULL;\n'
+        '}\n'
+        'static kpx_door_mod_t *KPX_DoorAllocMod (edict_t *door)\n'
+        '{\n'
+        '\tkpx_door_mod_t *m = KPX_DoorFindMod (door);\n'
+        '\tint i;\n'
+        '\tif (m) return m;\n'
+        '\tfor (i = 0; i < KPX_MAX_DOOR_MODS; i++) {\n'
+        '\t\tif (!kpx_door_mods[i].active) {\n'
+        '\t\t\tmemset (&kpx_door_mods[i], 0, sizeof(kpx_door_mods[i]));\n'
+        '\t\t\tkpx_door_mods[i].door = door;\n'
+        '\t\t\tkpx_door_mods[i].active = true;\n'
+        '\t\t\treturn &kpx_door_mods[i];\n'
+        '\t\t}\n'
+        '\t}\n'
+        '\treturn NULL;\n'
+        '}\n'
+        'static void KPX_DoorRestoreSpeed (edict_t *door)\n'
+        '{\n'
+        '\tkpx_door_mod_t *m = KPX_DoorFindMod (door);\n'
+        '\tif (!m) return;\n'
+        '\tif (m->normal_speed > 0.0f) {\n'
+        '\t\tdoor->moveinfo.speed = m->normal_speed;\n'
+        '\t\tdoor->moveinfo.accel = m->normal_accel;\n'
+        '\t\tdoor->moveinfo.decel = m->normal_decel;\n'
+        '\t}\n'
+        '\tmemset (m, 0, sizeof(*m));\n'
+        '}\n'
+        'static qboolean KPX_DoorConsumeSuppressEnd (edict_t *door)\n'
+        '{\n'
+        '\tkpx_door_mod_t *m = KPX_DoorFindMod (door);\n'
+        '\tqboolean suppress = false;\n'
+        '\tif (!m) return false;\n'
+        '\tsuppress = m->suppress_end;\n'
+        '\tif (m->normal_speed > 0.0f) {\n'
+        '\t\tdoor->moveinfo.speed = m->normal_speed;\n'
+        '\t\tdoor->moveinfo.accel = m->normal_accel;\n'
+        '\t\tdoor->moveinfo.decel = m->normal_decel;\n'
+        '\t}\n'
+        '\tmemset (m, 0, sizeof(*m));\n'
+        '\treturn suppress;\n'
+        '}\n'
+        'static void KPX_DoorEmitOffsetSound (edict_t *door, int sound_idx, int offset_ms)\n'
+        '{\n'
+        '\tint i;\n'
+        '\tvec3_t center;\n'
+        '\tchar pkt[96];\n'
+        '\tif (!door || sound_idx <= 0) return;\n'
+        '\tif (offset_ms < 25) { gi.sound (door, CHAN_NO_PHS_ADD + CHAN_VOICE, sound_idx, 1, ATTN_STATIC, 0); return; }\n'
+        '\tVectorAdd (door->absmin, door->absmax, center);\n'
+        '\tVectorScale (center, 0.5f, center);\n'
+        '\tCom_sprintf (pkt, sizeof(pkt), "\\x7fp sndofs %d %d %d 1.0 3.0 %d\\n", (int)(door - g_edicts), CHAN_VOICE, sound_idx, offset_ms);\n'
+        '\tfor (i = 1; i <= (int)maxclients->value; i++) {\n'
+        '\t\tedict_t *cl = &g_edicts[i];\n'
+        '\t\tif (!cl->inuse || !cl->client || !cl->client->pers.connected) continue;\n'
+        '\t\tif (!cl->client->kpx_client && deathmatch->value) continue;\n'
+        '\t\tif (!gi.inPHS (center, cl->s.origin)) continue;\n'
+        '\t\tgi.WriteByte (svc_stufftext);\n'
+        '\t\tgi.WriteString (pkt);\n'
+        '\t\tgi.unicast (cl, false);\n'
+        '\t}\n'
+        '}\n'
+        'static void KPX_DoorStealthDone (edict_t *self)\n'
+        '{\n'
+        '\tkpx_door_mod_t *m = KPX_DoorFindMod (self);\n'
+        '\tif (m && m->is_rot) VectorClear (self->avelocity);\n'
+        '\telse VectorClear (self->velocity);\n'
+        '\tif (self->moveinfo.endfunc) self->moveinfo.endfunc (self);\n'
+        '}\n'
+        'static void KPX_DoorReleaseStealth (edict_t *master, float master_frac)\n'
+        '{\n'
+        '\tkpx_door_mod_t *mm;\n'
+        '\tedict_t *ent;\n'
+        '\tint sound_start = 0, sound_middle = 0, offset_ms = 0;\n'
+        '\tif (!master) return;\n'
+        '\tmm = KPX_DoorFindMod (master);\n'
+        '\tif (mm) {\n'
+        '\t\tfloat normal_dur = (mm->normal_speed > 0.01f) ? (mm->total_dist / mm->normal_speed) : 0.0f;\n'
+        '\t\tif (master_frac < 0.0f) master_frac = 0.0f; else if (master_frac > 1.0f) master_frac = 1.0f;\n'
+        '\t\toffset_ms = (int)(master_frac * normal_dur * 1000.0f + 0.5f);\n'
+        '\t\tsound_start = mm->sound_start;\n'
+        '\t\tsound_middle = mm->sound_middle;\n'
+        '\t}\n'
+        '\tfor (ent = master; ent; ent = ent->teamchain) {\n'
+        '\t\tkpx_door_mod_t *m = KPX_DoorFindMod (ent);\n'
+        '\t\tqboolean is_rot, going_up;\n'
+        '\t\tif (!m || !m->stealth) continue;\n'
+        '\t\tis_rot = m->is_rot; going_up = m->going_up;\n'
+        '\t\tif (m->normal_speed > 0.0f) {\n'
+        '\t\t\tent->moveinfo.speed = m->normal_speed;\n'
+        '\t\t\tent->moveinfo.accel = m->normal_accel;\n'
+        '\t\t\tent->moveinfo.decel = m->normal_decel;\n'
+        '\t\t}\n'
+        '\t\tmemset (m, 0, sizeof(*m));\n'
+        '\t\tif (is_rot) AngleMove_Begin (ent);\n'
+        '\t\telse { vec3_t dest; vec_t *goal = going_up ? ent->moveinfo.end_origin : ent->moveinfo.start_origin; VectorCopy (goal, dest); Move_Calc (ent, dest, going_up ? door_hit_top : door_hit_bottom); }\n'
+        '\t}\n'
+        '\tif (!(master->flags & FL_TEAMSLAVE)) {\n'
+        '\t\tmaster->s.sound = sound_middle;\n'
+        '\t\tif (sound_start > 0) KPX_DoorEmitOffsetSound (master, sound_start, offset_ms);\n'
+        '\t}\n'
+        '}\n'
+        'static void KPX_DoorFlipPullIfEarly (edict_t *master)\n'
+        '{\n'
+        '\tedict_t *ent;\n'
+        '\tfor (ent = master; ent; ent = ent->teamchain) {\n'
+        '\t\tkpx_door_mod_t *m = KPX_DoorFindMod (ent);\n'
+        '\t\tvec3_t delta; float rem, stealth_spd;\n'
+        '\t\tif (!m || !m->stealth || !m->is_rot || !m->going_up || !m->pull_recheck) continue;\n'
+        '\t\tm->pull_recheck = false;\n'
+        '\t\tif (ent->style != 0 || (ent->spawnflags & DOOR_START_OPEN)) continue;\n'
+        '\t\tVectorNegate (ent->moveinfo.end_angles, ent->moveinfo.end_angles);\n'
+        '\t\tent->activate_flags |= ACTIVATE_PULLED_THIS_SWING;\n'
+        '\t\tVectorSubtract (ent->moveinfo.end_angles, ent->s.angles, delta);\n'
+        '\t\trem = VectorLength (delta); stealth_spd = m->normal_speed * 0.25f;\n'
+        '\t\tif (rem > 0.01f && stealth_spd > 0.01f) VectorScale (delta, stealth_spd / rem, ent->avelocity);\n'
+        '\t}\n'
+        '}\n'
+        'static void KPX_DoorStealthThink (edict_t *self)\n'
+        '{\n'
+        '\tkpx_door_mod_t *m = KPX_DoorFindMod (self);\n'
+        '\tedict_t *master; vec3_t delta; float rem, frac, stealth_spd; qboolean still_held, should_release;\n'
+        '\tif (!m || !m->stealth) return;\n'
+        '\tmaster = ((self->flags & FL_TEAMSLAVE) && self->teammaster) ? self->teammaster : self;\n'
+        '\tif (m->is_rot) { vec_t *goal = m->going_up ? self->moveinfo.end_angles : self->moveinfo.start_angles; VectorSubtract (goal, self->s.angles, delta); }\n'
+        '\telse { vec_t *goal = m->going_up ? self->moveinfo.end_origin : self->moveinfo.start_origin; VectorSubtract (goal, self->s.origin, delta); }\n'
+        '\trem = VectorLength (delta);\n'
+        '\tfrac = (m->total_dist > 0.01f) ? (1.0f - rem / m->total_dist) : 1.0f;\n'
+        '\tif (frac < 0.0f) frac = 0.0f; else if (frac > 1.0f) frac = 1.0f;\n'
+        '\tif (m->pull_recheck && m->going_up && level.time <= m->start_time + 0.12f && frac < 0.04f\n'
+        '\t\t&& m->opener && m->opener->inuse && m->opener->client && m->opener->client->kpx_last_forwardmove < 0) {\n'
+        '\t\tKPX_DoorFlipPullIfEarly (master);\n'
+        '\t\tVectorSubtract (self->moveinfo.end_angles, self->s.angles, delta);\n'
+        '\t\trem = VectorLength (delta);\n'
+        '\t\tfrac = (m->total_dist > 0.01f) ? (1.0f - rem / m->total_dist) : 1.0f;\n'
+        '\t\tif (frac < 0.0f) frac = 0.0f; else if (frac > 1.0f) frac = 1.0f;\n'
+        '\t}\n'
+        '\tstill_held = KPX_ClientHoldingActivate (m->opener);\n'
+        '\tif (still_held) m->seen_hold = true;\n'
+        '\tshould_release = (!still_held && (m->seen_hold || level.time >= m->start_time + 0.12f));\n'
+        '\tif (should_release) { KPX_DoorReleaseStealth (master, frac); return; }\n'
+        '\tstealth_spd = m->normal_speed * 0.25f; if (stealth_spd < 1.0f) stealth_spd = 1.0f;\n'
+        '\tif (rem <= stealth_spd * FRAMETIME * 1.05f) {\n'
+        '\t\tif (m->is_rot) VectorScale (delta, 1.0f / FRAMETIME, self->avelocity);\n'
+        '\t\telse VectorScale (delta, 1.0f / FRAMETIME, self->velocity);\n'
+        '\t\tself->think = KPX_DoorStealthDone; self->nextthink = level.time + FRAMETIME; return;\n'
+        '\t}\n'
+        '\tif (m->is_rot) VectorScale (delta, stealth_spd / rem, self->avelocity);\n'
+        '\telse VectorScale (delta, stealth_spd / rem, self->velocity);\n'
+        '\tself->think = KPX_DoorStealthThink; self->nextthink = level.time + FRAMETIME;\n'
+        '}\n'
+        'static void KPX_DoorStartStealth (edict_t *self, edict_t *opener, qboolean is_rot, qboolean going_up, int sound_start, int sound_middle)\n'
+        '{\n'
+        '\tkpx_door_mod_t *m = KPX_DoorAllocMod (self);\n'
+        '\tvec3_t delta; float total_dist, stealth_spd;\n'
+        '\tif (is_rot) { vec_t *goal = going_up ? self->moveinfo.end_angles : self->moveinfo.start_angles; VectorSubtract (goal, self->s.angles, delta); }\n'
+        '\telse { vec_t *goal = going_up ? self->moveinfo.end_origin : self->moveinfo.start_origin; VectorSubtract (goal, self->s.origin, delta); }\n'
+        '\ttotal_dist = VectorLength (delta);\n'
+        '\tif (!m || total_dist < 0.01f) {\n'
+        '\t\tif (is_rot) AngleMove_Calc (self, going_up ? door_hit_top : door_hit_bottom);\n'
+        '\t\telse Move_Calc (self, going_up ? self->moveinfo.end_origin : self->moveinfo.start_origin, going_up ? door_hit_top : door_hit_bottom);\n'
+        '\t\treturn;\n'
+        '\t}\n'
+        '\tm->stealth = true; m->suppress_end = true; m->going_up = going_up; m->is_rot = is_rot;\n'
+        '\tm->opener = opener; m->start_time = level.time; m->seen_hold = KPX_ClientHoldingActivate (opener);\n'
+        '\tm->pull_recheck = (sv_pull_doors && sv_pull_doors->value && is_rot && going_up && self->style == 0 && !(self->spawnflags & DOOR_START_OPEN) && !(self->activate_flags & ACTIVATE_PULLED_THIS_SWING)) ? true : false;\n'
+        '\tm->total_dist = total_dist; m->normal_speed = self->moveinfo.speed; m->normal_accel = self->moveinfo.accel; m->normal_decel = self->moveinfo.decel;\n'
+        '\tm->sound_start = sound_start; m->sound_middle = sound_middle;\n'
+        '\tself->moveinfo.endfunc = going_up ? door_hit_top : door_hit_bottom;\n'
+        '\tstealth_spd = m->normal_speed * 0.25f; if (stealth_spd < 1.0f) stealth_spd = 1.0f;\n'
+        '\tif (is_rot) VectorScale (delta, stealth_spd / total_dist, self->avelocity);\n'
+        '\telse VectorScale (delta, stealth_spd / total_dist, self->velocity);\n'
+        '\tself->think = KPX_DoorStealthThink; self->nextthink = level.time + FRAMETIME;\n'
+        '}\n'
+        'void KPX_DoorNoteClientThink (edict_t *ent)\n'
+        '{\n'
+        '\tint i;\n'
+        '\tif (!ent || !ent->client) return;\n'
+        '\tfor (i = 0; i < KPX_MAX_DOOR_MODS; i++) {\n'
+        '\t\tkpx_door_mod_t *m = &kpx_door_mods[i];\n'
+        '\t\tif (!m->active || !m->stealth || m->opener != ent) continue;\n'
+        '\t\tif (!m->door || !m->door->inuse) { memset (m, 0, sizeof(*m)); continue; }\n'
+        '\t\tif (KPX_ClientHoldingActivate (ent)) m->seen_hold = true;\n'
+        '\t\tif (m->pull_recheck && m->going_up && level.time <= m->start_time + 0.12f && ent->client->kpx_last_forwardmove < 0) {\n'
+        '\t\t\tedict_t *master = ((m->door->flags & FL_TEAMSLAVE) && m->door->teammaster) ? m->door->teammaster : m->door;\n'
+        '\t\t\tKPX_DoorFlipPullIfEarly (master);\n'
+        '\t\t}\n'
+        '\t}\n'
+        '}\n'
+        'void KPX_DoorClearOpener (edict_t *ent)\n'
+        '{\n'
+        '\tint i;\n'
+        '\tif (!ent) return;\n'
+        '\tfor (i = 0; i < KPX_MAX_DOOR_MODS; i++) {\n'
+        '\t\tkpx_door_mod_t *m = &kpx_door_mods[i];\n'
+        '\t\tif (m->active && m->stealth && m->opener == ent) { m->opener = NULL; m->seen_hold = true; }\n'
+        '\t}\n'
+        '}\n'
+    )
     text = replace_once(
         text,
+        'void door_go_down (edict_t *self);\n\n'
+        '// JOSEPH 7-OCT-98\n'
+        'void door_hit_top (edict_t *self)\n'
+        '{\n'
+        '\tif (!(self->flags & FL_TEAMSLAVE))\n'
+        '\t{\n'
+        '\t\tif (self->moveinfo.sound_end)\n'
+        '\t\t\t// Open end\n'
+        '\t\t\tgi.sound (self, CHAN_NO_PHS_ADD+CHAN_VOICE, self->moveinfo.sound_end, 1, ATTN_STATIC, 0);\n'
+        '\t\tself->s.sound = 0;\n'
+        '\t}\n',
+        stealth_helpers + '\n// JOSEPH 7-OCT-98\n'
+        'void door_hit_top (edict_t *self)\n'
+        '{\n'
+        '\tqboolean suppress_end = KPX_DoorConsumeSuppressEnd (self);\n'
+        '\tif (!(self->flags & FL_TEAMSLAVE))\n'
+        '\t{\n'
+        '\t\tif (!suppress_end && self->moveinfo.sound_end)\n'
+        '\t\t\t// Open end\n'
+        '\t\t\tgi.sound (self, CHAN_NO_PHS_ADD+CHAN_VOICE, self->moveinfo.sound_end, 1, ATTN_STATIC, 0);\n'
+        '\t\tself->s.sound = 0;\n'
+        '\t}\n',
+        'gp_doors g_func.c door_hit_top',
+    )
+    text = replace_once(
+        text,
+        'void door_hit_bottom (edict_t *self)\n'
+        '{\n'
+        '\tif (!(self->flags & FL_TEAMSLAVE))\n'
+        '\t{\n'
+        '\t\tif (self->moveinfo.sound_end2)\n'
+        '\t\t\t// Close end\n'
+        '\t\t\tgi.sound (self, CHAN_NO_PHS_ADD+CHAN_VOICE, self->moveinfo.sound_end2, 1, ATTN_STATIC, 0);\n'
+        '\t\telse if (self->moveinfo.sound_end)\n'
+        '\t\t\tgi.sound (self, CHAN_NO_PHS_ADD+CHAN_VOICE, self->moveinfo.sound_end, 1, ATTN_STATIC, 0);\t\t\n'
+        '\t\tself->s.sound = 0;\n'
+        '\t}\n'
         '\tself->moveinfo.state = STATE_BOTTOM;\n'
-        '\tdoor_use_areaportals (self, false);\n',
+        '\tdoor_use_areaportals (self, false);\n'
+        '}\n',
+        'void door_hit_bottom (edict_t *self)\n'
+        '{\n'
+        '\tqboolean suppress_end = KPX_DoorConsumeSuppressEnd (self);\n'
+        '\tif (!(self->flags & FL_TEAMSLAVE))\n'
+        '\t{\n'
+        '\t\tif (!suppress_end)\n'
+        '\t\t{\n'
+        '\t\t\tif (self->moveinfo.sound_end2)\n'
+        '\t\t\t\tgi.sound (self, CHAN_NO_PHS_ADD+CHAN_VOICE, self->moveinfo.sound_end2, 1, ATTN_STATIC, 0);\n'
+        '\t\t\telse if (self->moveinfo.sound_end)\n'
+        '\t\t\t\tgi.sound (self, CHAN_NO_PHS_ADD+CHAN_VOICE, self->moveinfo.sound_end, 1, ATTN_STATIC, 0);\n'
+        '\t\t}\n'
+        '\t\tself->s.sound = 0;\n'
+        '\t}\n'
         '\tself->moveinfo.state = STATE_BOTTOM;\n'
-        '\tself->activate_flags &= ~(ACTIVATE_PULL_OPEN | ACTIVATE_PULLED_THIS_SWING);\n'
-        '\tdoor_use_areaportals (self, false);\n',
+        '\tself->activate_flags &= ~(ACTIVATE_PULL_OPEN | ACTIVATE_PULLED_THIS_SWING | ACTIVATE_STEALTH_OPEN);\n'
+        '\tdoor_use_areaportals (self, false);\n'
+        '}\n',
         'gp_doors g_func.c door_hit_bottom',
+    )
+    text = replace_once(
+        text,
+        'void door_go_down (edict_t *self)\n'
+        '{\n'
+        '\tif (!(self->flags & FL_TEAMSLAVE))\n'
+        '\t{\n'
+        '\t\tif (self->moveinfo.sound_start2)\n'
+        '\t\t\t// Close start\n'
+        '\t\t\tgi.sound (self, CHAN_NO_PHS_ADD+CHAN_VOICE, self->moveinfo.sound_start2, 1, ATTN_STATIC, 0);\n'
+        '\t\telse if (self->moveinfo.sound_start)\n'
+        '\t\t\tgi.sound (self, CHAN_NO_PHS_ADD+CHAN_VOICE, self->moveinfo.sound_start, 1, ATTN_STATIC, 0); \n'
+        '\t\tif (self->moveinfo.sound_middle2)\n'
+        '\t\t\tself->s.sound = self->moveinfo.sound_middle2;\n'
+        '\t\telse\n'
+        '\t\t\tself->s.sound = self->moveinfo.sound_middle;\n'
+        '\t}\n'
+        '\tif (self->max_health)\n'
+        '\t{\n'
+        '\t\tself->takedamage = DAMAGE_YES;\n'
+        '\t\tself->health = self->max_health;\n'
+        '\t}\n'
+        '\t\n'
+        '\tself->moveinfo.state = STATE_DOWN;\n'
+        '\tif (strcmp(self->classname, "func_door") == 0)\n'
+        '\t\tMove_Calc (self, self->moveinfo.start_origin, door_hit_bottom);\n'
+        '\telse if (strcmp(self->classname, "func_door_rotating") == 0)\n'
+        '\t\tAngleMove_Calc (self, door_hit_bottom);\n',
+        'void door_go_down (edict_t *self)\n'
+        '{\n'
+        '\tqboolean stealth = false;\n'
+        '\tqboolean is_door = (strcmp (self->classname, "func_door") == 0);\n'
+        '\tqboolean is_rot = (strcmp (self->classname, "func_door_rotating") == 0);\n'
+        '\tint snd_start = self->moveinfo.sound_start2 ? self->moveinfo.sound_start2 : self->moveinfo.sound_start;\n'
+        '\tint snd_mid = self->moveinfo.sound_middle2 ? self->moveinfo.sound_middle2 : self->moveinfo.sound_middle;\n'
+        '\tKPX_DoorRestoreSpeed (self);\n'
+        '\tif ((self->activate_flags & ACTIVATE_STEALTH_OPEN) && (sv_stealth_doors && sv_stealth_doors->value)\n'
+        '\t\t&& (is_door || is_rot) && self->target_ent && self->target_ent->client)\n'
+        '\t\tstealth = true;\n'
+        '\tself->activate_flags &= ~ACTIVATE_STEALTH_OPEN;\n'
+        '\tif (!(self->flags & FL_TEAMSLAVE))\n'
+        '\t{\n'
+        '\t\tif (!stealth) {\n'
+        '\t\t\tif (snd_start) gi.sound (self, CHAN_NO_PHS_ADD+CHAN_VOICE, snd_start, 1, ATTN_STATIC, 0);\n'
+        '\t\t\tself->s.sound = snd_mid;\n'
+        '\t\t} else {\n'
+        '\t\t\tself->s.sound = 0;\n'
+        '\t\t}\n'
+        '\t}\n'
+        '\tif (self->max_health)\n'
+        '\t{\n'
+        '\t\tself->takedamage = DAMAGE_YES;\n'
+        '\t\tself->health = self->max_health;\n'
+        '\t}\n'
+        '\tself->moveinfo.state = STATE_DOWN;\n'
+        '\tif (stealth)\n'
+        '\t\tKPX_DoorStartStealth (self, self->target_ent, is_rot, false, snd_start, snd_mid);\n'
+        '\telse if (is_door)\n'
+        '\t\tMove_Calc (self, self->moveinfo.start_origin, door_hit_bottom);\n'
+        '\telse if (is_rot)\n'
+        '\t\tAngleMove_Calc (self, door_hit_bottom);\n',
+        'gp_doors g_func.c door_go_down',
+    )
+    text = replace_once(
+        text,
+        'void door_go_up (edict_t *self, edict_t *activator)\n'
+        '{\n'
+        ' \tif (self->moveinfo.state == STATE_UP)\n'
+        '\t\treturn;\t\t// already going up\n\n'
+        '\tif (self->moveinfo.state == STATE_TOP)\n'
+        '\t{\t// reset top wait time\n'
+        '\t\tif (self->moveinfo.wait >= 0)\n'
+        '\t\t\tself->nextthink = level.time + self->moveinfo.wait;\n'
+        '\t\treturn;\n'
+        '\t}\n'
+        '\t\n'
+        '\tif (!(self->flags & FL_TEAMSLAVE))\n'
+        '\t{\n'
+        '\t\tif (self->moveinfo.sound_start)\n'
+        '\t\t\t// Open start\n'
+        '\t\t\tgi.sound (self, CHAN_NO_PHS_ADD+CHAN_VOICE, self->moveinfo.sound_start, 1, ATTN_STATIC, 0);\n'
+        '\t\tself->s.sound = self->moveinfo.sound_middle;\n'
+        '\t}\n'
+        '\tself->moveinfo.state = STATE_UP;\n'
+        '\tif (strcmp(self->classname, "func_door") == 0)\n'
+        '\t\tMove_Calc (self, self->moveinfo.end_origin, door_hit_top);\n'
+        '\telse if (strcmp(self->classname, "func_door_rotating") == 0)\n',
+        'void door_go_up (edict_t *self, edict_t *activator)\n'
+        '{\n'
+        '\tqboolean stealth = false;\n'
+        '\tqboolean is_door = (strcmp (self->classname, "func_door") == 0);\n'
+        '\tqboolean is_rot = (strcmp (self->classname, "func_door_rotating") == 0);\n'
+        ' \tif (self->moveinfo.state == STATE_UP)\n'
+        '\t\treturn;\t\t// already going up\n\n'
+        '\tif (self->moveinfo.state == STATE_TOP)\n'
+        '\t{\t// reset top wait time\n'
+        '\t\tif (self->moveinfo.wait >= 0)\n'
+        '\t\t\tself->nextthink = level.time + self->moveinfo.wait;\n'
+        '\t\treturn;\n'
+        '\t}\n'
+        '\tKPX_DoorRestoreSpeed (self);\n'
+        '\tif ((self->activate_flags & ACTIVATE_STEALTH_OPEN) && (sv_stealth_doors && sv_stealth_doors->value)\n'
+        '\t\t&& (is_door || is_rot) && activator && activator->client)\n'
+        '\t\tstealth = true;\n'
+        '\tself->activate_flags &= ~ACTIVATE_STEALTH_OPEN;\n'
+        '\tif (!(self->flags & FL_TEAMSLAVE))\n'
+        '\t{\n'
+        '\t\tif (!stealth) {\n'
+        '\t\t\tif (self->moveinfo.sound_start)\n'
+        '\t\t\t\tgi.sound (self, CHAN_NO_PHS_ADD+CHAN_VOICE, self->moveinfo.sound_start, 1, ATTN_STATIC, 0);\n'
+        '\t\t\tself->s.sound = self->moveinfo.sound_middle;\n'
+        '\t\t} else {\n'
+        '\t\t\tself->s.sound = 0;\n'
+        '\t\t}\n'
+        '\t}\n'
+        '\tself->moveinfo.state = STATE_UP;\n'
+        '\tif (is_door)\n'
+        '\t{\n'
+        '\t\tif (stealth) KPX_DoorStartStealth (self, activator, false, true, self->moveinfo.sound_start, self->moveinfo.sound_middle);\n'
+        '\t\telse Move_Calc (self, self->moveinfo.end_origin, door_hit_top);\n'
+        '\t}\n'
+        '\telse if (is_rot)\n',
+        'gp_doors g_func.c door_go_up head',
     )
     text = replace_once(
         text,
@@ -8934,7 +9379,8 @@ def gp_doors_patch_g_func_c(text):
         '\t\t\t\tVectorClear (self->s.angles);\n'
         '\t\t\t\tgi.linkentity(self);\n'
         '\t\t\t}\n'
-        '\t\t}\n',
+        '\t\t}\n\n'
+        '\t\tAngleMove_Calc (self, door_hit_top);\n',
         '\t\t\t\t// move it back\n'
         '\t\t\t\tVectorClear (self->s.angles);\n'
         '\t\t\t\tgi.linkentity(self);\n'
@@ -8947,22 +9393,72 @@ def gp_doors_patch_g_func_c(text):
         '\t\t\t\telse\n'
         '\t\t\t\t\tself->activate_flags &= ~ACTIVATE_PULLED_THIS_SWING;\n'
         '\t\t\t}\n'
-        '\t\t}\n',
-        'gp_doors g_func.c door_go_up',
+        '\t\t}\n\n'
+        '\t\tif (stealth) KPX_DoorStartStealth (self, activator, true, true, self->moveinfo.sound_start, self->moveinfo.sound_middle);\n'
+        '\t\telse AngleMove_Calc (self, door_hit_top);\n',
+        'gp_doors g_func.c door_go_up rot',
     )
     text = replace_in_func(
         text,
         '#endif\n\nvoid door_use (edict_t *self, edict_t *other, edict_t *activator)\n',
         '\tedict_t\t*ent;\n\n\n\t// RAFAEL\n\tif (activator)\n\t{\n\t\tif (self->activate_flags & ACTIVATE_GENERAL && (activator->client))\n\t\t{\n\t\t\tif (!(self->activate_flags & ACTIVATE_AND_OPEN))\n\t\t\t{\n\t\t\t\t//gi.dprintf ("activator: %s next to door\\n", activator->classname);\n\t\t\t\treturn;\n\t\t\t}\n\t\t\telse\n\t\t\t{\n\t\t\t\tself->activate_flags &= ~ACTIVATE_AND_OPEN;\n\t\t\t\t//gi.dprintf ("activator: %s used the door\\n", activator->classname);\n\t\t\t}\n\t\t}\n',
-        '\tedict_t\t*ent;\n\tqboolean\tpull_open = false;\n\n\t// RAFAEL\n\tif (activator)\n\t{\n\t\tif (self->activate_flags & ACTIVATE_GENERAL && (activator->client))\n\t\t{\n\t\t\tif (!(self->activate_flags & ACTIVATE_AND_OPEN))\n\t\t\t{\n\t\t\t\treturn;\n\t\t\t}\n\t\t\telse\n\t\t\t{\n\t\t\t\tpull_open = (self->activate_flags & ACTIVATE_PULL_OPEN) != 0;\n\t\t\t\tself->activate_flags &= ~(ACTIVATE_AND_OPEN | ACTIVATE_PULL_OPEN);\n\t\t\t}\n\t\t}\n',
+        '\tedict_t\t*ent;\n\tqboolean\tpull_open = false;\n\tqboolean\tstealth_open = false;\n\n\t// RAFAEL\n\tif (activator)\n\t{\n\t\tif (self->activate_flags & ACTIVATE_GENERAL && (activator->client))\n\t\t{\n\t\t\tif (!(self->activate_flags & ACTIVATE_AND_OPEN))\n\t\t\t{\n\t\t\t\treturn;\n\t\t\t}\n\t\t\telse\n\t\t\t{\n\t\t\t\tpull_open = (self->activate_flags & ACTIVATE_PULL_OPEN) != 0;\n\t\t\t\tstealth_open = (self->activate_flags & ACTIVATE_STEALTH_OPEN) != 0;\n\t\t\t\tself->activate_flags &= ~(ACTIVATE_AND_OPEN | ACTIVATE_PULL_OPEN | ACTIVATE_STEALTH_OPEN);\n\t\t\t}\n\t\t}\n',
         'gp_doors g_func.c door_use flag',
     )
     text = replace_in_func(
         text,
         '#endif\n\nvoid door_use (edict_t *self, edict_t *other, edict_t *activator)\n',
+        '\t\telse if (activator->movetype == MOVETYPE_FLYMISSILE)\n\t\t\treturn;\n\t}\n',
+        '\t\telse if (activator->movetype == MOVETYPE_FLYMISSILE)\n\t\t\treturn;\n\t\telse if (activator->client)\n\t\t{\n\t\t\tpull_open = (self->activate_flags & ACTIVATE_PULL_OPEN) != 0;\n\t\t\tstealth_open = (self->activate_flags & ACTIVATE_STEALTH_OPEN) != 0;\n\t\t\tself->activate_flags &= ~(ACTIVATE_PULL_OPEN | ACTIVATE_STEALTH_OPEN);\n\t\t}\n\t}\n',
+        'gp_doors g_func.c door_use autoopen flag',
+    )
+    text = replace_in_func(
+        text,
+        '#endif\n\nvoid door_use (edict_t *self, edict_t *other, edict_t *activator)\n',
+        '\t\t\t\t\t\t\tent->message = NULL;\n\t\t\t\t\t\t\tent->touch = NULL;\n\t\t\t\t\t\t\tdoor_go_down (ent);\n',
+        '\t\t\t\t\t\t\tent->target_ent = activator;\n\t\t\t\t\t\t\tent->message = NULL;\n\t\t\t\t\t\t\tent->touch = NULL;\n\t\t\t\t\t\t\tif (stealth_open) ent->activate_flags |= ACTIVATE_STEALTH_OPEN;\n\t\t\t\t\t\t\tdoor_go_down (ent);\n',
+        'gp_doors g_func.c door_use slave toggle down',
+    )
+    text = replace_in_func(
+        text,
+        '#endif\n\nvoid door_use (edict_t *self, edict_t *other, edict_t *activator)\n',
+        '\t\t\t\t\tent->message = NULL;\n\t\t\t\t\tent->touch = NULL;\n\t\t\t\t\tdoor_go_up (ent, activator);\n',
+        '\t\t\t\t\tent->message = NULL;\n\t\t\t\t\tent->touch = NULL;\n\t\t\t\t\tif (stealth_open) ent->activate_flags |= ACTIVATE_STEALTH_OPEN;\n\t\t\t\t\telse ent->activate_flags &= ~ACTIVATE_STEALTH_OPEN;\n\t\t\t\t\tdoor_go_up (ent, activator);\n',
+        'gp_doors g_func.c door_use slave up',
+    )
+    text = replace_in_func(
+        text,
+        '#endif\n\nvoid door_use (edict_t *self, edict_t *other, edict_t *activator)\n',
+        '\t\t\t\tfor (ent = self ; ent ; ent = ent->teamchain)\n\t\t\t\t{\n\t\t\t\t\tent->message = NULL;\n\t\t\t\t\tent->touch = NULL;\n\t\t\t\t\tdoor_go_down (ent);\n',
+        '\t\t\t\tfor (ent = self ; ent ; ent = ent->teamchain)\n\t\t\t\t{\n\t\t\t\t\tent->target_ent = activator;\n\t\t\t\t\tent->message = NULL;\n\t\t\t\t\tent->touch = NULL;\n\t\t\t\t\tif (stealth_open) ent->activate_flags |= ACTIVATE_STEALTH_OPEN;\n\t\t\t\t\tdoor_go_down (ent);\n',
+        'gp_doors g_func.c door_use master toggle down',
+    )
+    text = replace_in_func(
+        text,
+        '#endif\n\nvoid door_use (edict_t *self, edict_t *other, edict_t *activator)\n',
         '\t\t\tent->message = NULL;\n\t\t\tent->touch = NULL;\n\t\t\tdoor_go_up (ent, activator);\n\n\t\t}\n\t}\n',
-        '\t\t\tent->message = NULL;\n\t\t\tent->touch = NULL;\n\t\t\tif (pull_open && !ent->style && strcmp (ent->classname, "func_door_rotating") == 0)\n\t\t\t\tent->activate_flags |= ACTIVATE_PULL_OPEN;\n\t\t\telse\n\t\t\t\tent->activate_flags &= ~ACTIVATE_PULL_OPEN;\n\t\t\tdoor_go_up (ent, activator);\n\n\t\t}\n\t}\n',
+        '\t\t\tent->message = NULL;\n\t\t\tent->touch = NULL;\n\t\t\tif (pull_open && !ent->style && strcmp (ent->classname, "func_door_rotating") == 0)\n\t\t\t\tent->activate_flags |= ACTIVATE_PULL_OPEN;\n\t\t\telse\n\t\t\t\tent->activate_flags &= ~ACTIVATE_PULL_OPEN;\n\t\t\tif (stealth_open)\n\t\t\t\tent->activate_flags |= ACTIVATE_STEALTH_OPEN;\n\t\t\telse\n\t\t\t\tent->activate_flags &= ~ACTIVATE_STEALTH_OPEN;\n\t\t\tdoor_go_up (ent, activator);\n\n\t\t}\n\t}\n',
         'gp_doors g_func.c door_use propagate',
+    )
+    text = replace_once(
+        text,
+        '\tif (level.time < self->touch_debounce_time)\n'
+        '\t\treturn;\n'
+        '\tself->touch_debounce_time = level.time + 1.0;\n\n'
+        '\tdoor_use (self->owner, other, other);\n',
+        '\tif (level.time < self->touch_debounce_time)\n'
+        '\t\treturn;\n'
+        '\tself->touch_debounce_time = level.time + 1.0;\n\n'
+        '\tif (other->client && KPX_ClientHoldingActivate (other) && self->owner) {\n'
+        '\t\tif (sv_stealth_doors && sv_stealth_doors->value)\n'
+        '\t\t\tself->owner->activate_flags |= ACTIVATE_STEALTH_OPEN;\n'
+        '\t\tif (sv_pull_doors && sv_pull_doors->value && other->client->kpx_last_forwardmove < 0\n'
+        '\t\t\t&& !self->owner->style && !(self->owner->spawnflags & DOOR_START_OPEN)\n'
+        '\t\t\t&& strcmp (self->owner->classname, "func_door_rotating") == 0)\n'
+        '\t\t\tself->owner->activate_flags |= ACTIVATE_PULL_OPEN;\n'
+        '\t}\n'
+        '\tdoor_use (self->owner, other, other);\n',
+        'gp_doors g_func.c Touch_DoorTrigger',
     )
     text = replace_once(
         text,
@@ -8983,13 +9479,16 @@ def gp_doors_patch_g_func_c(text):
         '\t{\n'
         '\t\tif (self->moveinfo.state == STATE_DOWN)\n'
         '\t\t{\n'
-        '\t\t\tfor (ent = self->teammaster ; ent ; ent = ent->teamchain)\n'
+        '\t\t\tfor (ent = self->teammaster ; ent ; ent = ent->teamchain) {\n'
+        '\t\t\t\tKPX_DoorRestoreSpeed (ent);\n'
         '\t\t\t\tdoor_go_up (ent, ent->activator);\n'
+        '\t\t\t}\n'
         '\t\t}\n'
         '\t\telse\n'
         '\t\t{\n'
         '\t\t\tfor (ent = self->teammaster ; ent ; ent = ent->teamchain)\n'
         '\t\t\t{\n'
+        '\t\t\t\tKPX_DoorRestoreSpeed (ent);\n'
         '\t\t\t\tent->activate_flags &= ~ACTIVATE_PULLED_THIS_SWING;\n'
         '\t\t\t\tdoor_go_down (ent);\n'
         '\t\t\t}\n'

@@ -64,6 +64,7 @@ typedef struct playsound_s
 	unsigned	begin;			// begin on this sample
 	float		kp_scale;		// Kingpin: S_StartSound stores 1.0f, or -arg for entchannel 2 with arg < 0, here
 	int			evtag;			// the view-weapon event it belongs to (0: none), for S_CancelEvent
+	float		start_ofs_sec;	// KPX: start playback this many seconds into the sample (0 = beginning)
 } playsound_t;
 
 typedef struct

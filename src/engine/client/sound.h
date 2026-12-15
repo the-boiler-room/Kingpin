@@ -34,6 +34,7 @@ void S_Shutdown (void);
 
 // if origin is NULL, the sound will be dynamically sourced from the entity
 void S_StartSound (vec3_t origin, int entnum, int entchannel, struct sfx_s *sfx, float fvol,  float attenuation, float timeofs);
+void S_StartSoundOffset (vec3_t origin, int entnum, int entchannel, struct sfx_s *sfx, float fvol, float attenuation, float timeofs, float start_ofs_sec);
 void S_StartLocalSound (char *s);
 // the view weapon's animation events on time (snd_setplay.c)
 void		S_EventClockSample (void);

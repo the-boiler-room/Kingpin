@@ -1973,8 +1973,14 @@ flame junctions, hovercar / bike wobble of the local player, parental lock and t
 typedef struct
 {
 	qboolean	active;
+	qboolean	on;
 	vec3_t		target_pos;
 	vec3_t		smooth_pos;
+	vec3_t		last_dir;
+	vec3_t		last_owner_eye;
+	int			owner_entnum;
+	int			missed;
+	float		raise;
 	int			last_seen_ms;
 } cl_fl_ext_t;
 
@@ -1989,6 +1995,8 @@ static int			fl_snap_sframe = -1;
 static int			fl_last_processed_sframe = -1;
 static int			fl_local_active_until = 0;
 static int			fl_local_missed = 0;
+static int			fl_local_cmd_on_ms = -10000;
+static int			fl_local_cmd_off_ms = -10000;
 static cl_fl_ext_t	fl_ext_slots[FL_MAX_SPOTS];
 static float		fl_smooth_viewz = 36.0f;
 static qboolean		fl_smooth_viewz_valid = false;
@@ -1997,6 +2005,20 @@ static float		fl_view_raise = 0.0f;
 static int			fl_view_last_rt = 0;
 static float		fl_view_bob_phase = 0.0f;
 static float		fl_view_bob_amp = 0.0f;
+
+void CL_FL_NotifyLocalToggle (void)
+{
+	if (fl_local_active_until >= cls.realtime)
+	{
+		fl_local_cmd_off_ms = cls.realtime;
+		fl_local_cmd_on_ms = -10000;
+	}
+	else
+	{
+		fl_local_cmd_on_ms = cls.realtime;
+		fl_local_cmd_off_ms = -10000;
+	}
+}
 
 void CL_ClearFlashlightSmooth (void)
 {
@@ -2009,6 +2031,8 @@ void CL_ClearFlashlightSmooth (void)
 	fl_last_processed_sframe = -1;
 	fl_local_active_until = 0;
 	fl_local_missed = 0;
+	fl_local_cmd_on_ms = -10000;
+	fl_local_cmd_off_ms = -10000;
 	fl_smooth_viewz_valid = false;
 	fl_view_raise = 0.0f;
 	fl_view_last_rt = 0;
@@ -2769,7 +2793,7 @@ static float CL_BestOtherPlayerRayInfo (const frame_t *frame, const vec3_t spot,
 	for (num = 1; num <= max_clients; num++)
 	{
 		centity_t *cent;
-		vec3_t eye, fwd;
+		vec3_t ray_org, aim_ang, fwd;
 		float along = 0.0f;
 		float d;
 
@@ -2778,17 +2802,26 @@ static float CL_BestOtherPlayerRayInfo (const frame_t *frame, const vec3_t spot,
 		cent = &cl_entities[num];
 		if (cent->serverframe != frame->serverframe)
 			continue;
-		VectorCopy (cent->lerp_origin, eye);
-		eye[2] += 24.0f;
-		AngleVectors (cent->current.angles, fwd, NULL, NULL);
-		d = CL_FL_RayPointDist (eye, fwd, spot, &along);
+		/* Server Think_FlashLight traces from ent->s.origin (z + 0) using v_angle;
+		 * player s.angles[PITCH] is encoded as v_angle[PITCH] / 3 on the wire. */
+		VectorCopy (cent->lerp_origin, ray_org);
+		aim_ang[PITCH] = cent->current.angles[PITCH] * 3.0f;
+		if (aim_ang[PITCH] > 89.0f) aim_ang[PITCH] = 89.0f;
+		else if (aim_ang[PITCH] < -89.0f) aim_ang[PITCH] = -89.0f;
+		aim_ang[YAW] = cent->current.angles[YAW];
+		aim_ang[ROLL] = 0.0f;
+		AngleVectors (aim_ang, fwd, NULL, NULL);
+		d = CL_FL_RayPointDist (ray_org, fwd, spot, &along);
 		if (along >= -24.0f && d < best)
 		{
 			best = d;
 			if (out_entnum)
 				*out_entnum = num;
 			if (out_org)
-				VectorCopy (eye, out_org);
+			{
+				VectorCopy (cent->lerp_origin, out_org);
+				out_org[2] += 22.0f;
+			}
 		}
 	}
 	return best;
@@ -2835,78 +2868,98 @@ static void CL_FL_BasisToEntityAngles (const vec3_t col0, const vec3_t col1, con
 	out_angles[ROLL]  = roll * r2d;
 }
 
-static void CL_AddViewFlashlight (const player_state_t *ps, qboolean active, float crouch_delta_z)
+static float CL_FL_Smoothstep (float t)
+{
+	if (t <= 0.0f) return 0.0f;
+	if (t >= 1.0f) return 1.0f;
+	return t * t * (3.0f - 2.0f * t);
+}
+
+static float CL_FL_RaiseIntensity (float raise)
+{
+	/* Click on near the bottom of the raise so the beam sweeps visibly up from the floor,
+	 * and stay lit while rotating downward on turn-off before clicking off cleanly at pointed-down. */
+	return CL_FL_Smoothstep ((raise - 0.05f) / 0.23f);
+}
+
+static void CL_FL_ApplyRaisePitch (const vec3_t base_fwd, const vec3_t ref_up, float down_frac,
+	vec3_t out_fwd, vec3_t out_right, vec3_t out_up)
+{
+	vec3_t	fwd, r, u, world_up = { 0.0f, 0.0f, 1.0f };
+	float	pitch_rad = down_frac * (62.0f * (float)(M_PI / 180.0));
+	float	cp = cosf (pitch_rad);
+	float	sp = sinf (pitch_rad);
+
+	VectorCopy (base_fwd, fwd);
+	if (VectorNormalize (fwd) < 0.01f)
+		VectorSet (fwd, 1.0f, 0.0f, 0.0f);
+
+	CrossProduct (fwd, ref_up, r);
+	if (VectorNormalize (r) < 0.01f)
+	{
+		if (fabsf (fwd[2]) > 0.95f)
+			VectorSet (world_up, 1.0f, 0.0f, 0.0f);
+		CrossProduct (fwd, world_up, r);
+		VectorNormalize (r);
+	}
+	CrossProduct (r, fwd, u);
+	VectorNormalize (u);
+
+	/* Rotate forward downward toward -u around right axis */
+	out_fwd[0] = fwd[0] * cp - u[0] * sp;
+	out_fwd[1] = fwd[1] * cp - u[1] * sp;
+	out_fwd[2] = fwd[2] * cp - u[2] * sp;
+	VectorNormalize (out_fwd);
+
+	VectorCopy (r, out_right);
+	CrossProduct (out_right, out_fwd, out_up);
+	VectorNormalize (out_up);
+}
+
+static qboolean CL_GetPlayerEyeByEntnum (const frame_t *frame, int entnum, vec3_t out_eye)
+{
+	centity_t	*cent;
+
+	if (entnum < 1 || entnum > CL_MAX_CLIENTS () || entnum == cl.playernum + 1)
+		return false;
+	cent = &cl_entities[entnum];
+	if (cent->serverframe != frame->serverframe)
+		return false;
+	VectorCopy (cent->lerp_origin, out_eye);
+	out_eye[2] += 22.0f;
+	return true;
+}
+
+static void CL_AddViewFlashlight (const player_state_t *ps, float raise, float dt, float crouch_delta_z)
 {
 	extern int		scr_shot_flags;
 	struct model_s	*mod;
 	entity_t		fl_ent;
-	int				dt_ms;
-	float			dt, inv, ease, raise_drop, crouch_nudge;
+	float			ease, down, raise_drop, raise_back, crouch_nudge;
 	float			vx, vy, hspeed, target_amp, bob_x, bob_z;
-	vec3_t			tip_pos, beam_fwd, beam_right, beam_up, neg_fwd;
+	vec3_t			tip_pos, base_fwd, beam_fwd, beam_right, beam_up, neg_fwd;
 	const float		grow = 0.44f;
 	const float		tip_dist = 14.94f * grow;	/* models/pu_icon/f_light/tris.md2 bezel front is at local Z = -14.94 */
 
 	if (!cl_flashlight_model)
 		cl_flashlight_model = Cvar_Get ("cl_flashlight_model", "1", CVAR_ARCHIVE);
 
-	if (!ps || (scr_shot_flags & 4) || !cl_flashlight_model->value || cl.attractloop
+	if (!ps || raise <= 0.001f || (scr_shot_flags & 4) || !cl_flashlight_model->value || cl.attractloop
 		|| ps->pmove.pm_type >= PM_DEAD || ps->stats[STAT_HEALTH] <= 0
 		|| (ps->pmove.pm_flags & PMF_CHASECAM)
 		|| (int)Cvar_VariableValue ("hand") == 2)
 	{
-		fl_view_raise = 0.0f;
-		fl_view_last_rt = 0;
 		return;
-	}
-
-	if (fl_view_last_rt == 0 || cl_paused->value)
-		dt_ms = 0;
-	else
-		dt_ms = cls.realtime - fl_view_last_rt;
-	fl_view_last_rt = cls.realtime;
-	if (dt_ms < 0) dt_ms = 0;
-	if (dt_ms > 50) dt_ms = 50;
-	dt = dt_ms * 0.001f;
-
-	if (active)
-	{
-		if (dt > 0.0f)
-		{
-			fl_view_raise += dt / 0.16f;
-			if (fl_view_raise > 1.0f)
-				fl_view_raise = 1.0f;
-		}
-		else if (fl_view_raise <= 0.0f)
-		{
-			fl_view_raise = 1.0f;
-		}
-	}
-	else
-	{
-		if (fl_view_raise <= 0.001f)
-		{
-			fl_view_raise = 0.0f;
-			return;
-		}
-		if (dt > 0.0f)
-		{
-			fl_view_raise -= dt / 0.14f;
-			if (fl_view_raise <= 0.0f)
-			{
-				fl_view_raise = 0.0f;
-				return;
-			}
-		}
 	}
 
 	mod = re.RegisterModel ("models/pu_icon/f_light/tris.md2");
 	if (!mod)
 		return;
 
-	inv = 1.0f - fl_view_raise;
-	ease = 1.0f - inv * inv * inv;
-	raise_drop = (1.0f - ease) * -8.5f;
+	ease = CL_FL_Smoothstep (raise);
+	down = 1.0f - ease;
+	raise_drop = -6.8f * down;
+	raise_back = -3.4f * down;
 
 	crouch_nudge = crouch_delta_z * 0.12f;
 	if (crouch_nudge > 1.5f) crouch_nudge = 1.5f;
@@ -2939,23 +2992,18 @@ static void CL_AddViewFlashlight (const player_state_t *ps, qboolean active, flo
 	bob_x = cosf (fl_view_bob_phase + 0.6f) * (0.14f * fl_view_bob_amp);
 
 	/* Position just the front bezel at ~7-o'clock (right of carried Bagman bags, left of weapon).
+	 * Lower & pitch smoothly downward when off, swinging upward into aim on enable.
 	 * RF_WEAPONMODEL automatically mirrors X when hand == 1. */
 	VectorCopy (cl.refdef.vieworg, tip_pos);
-	VectorMA (tip_pos, 14.5f, cl.v_forward, tip_pos);
+	VectorMA (tip_pos, 14.5f + raise_back, cl.v_forward, tip_pos);
 	VectorMA (tip_pos, -3.7f + bob_x, cl.v_right, tip_pos);
 	VectorMA (tip_pos, -8.1f + raise_drop + crouch_nudge + bob_z, cl.v_up, tip_pos);
 
-	/* Aim barrel gently inward & slightly up toward the crosshair to match the projected beam */
-	VectorCopy (cl.v_forward, beam_fwd);
-	VectorMA (beam_fwd, 0.14f, cl.v_right, beam_fwd);
-	VectorMA (beam_fwd, 0.16f - (1.0f - ease) * 0.25f, cl.v_up, beam_fwd);
-	VectorNormalize (beam_fwd);
-
-	CrossProduct (beam_fwd, cl.v_up, beam_right);
-	if (VectorNormalize (beam_right) < 0.01f)
-		VectorCopy (cl.v_right, beam_right);
-	CrossProduct (beam_right, beam_fwd, beam_up);
-	VectorNormalize (beam_up);
+	/* Aim barrel gently inward & slightly up toward the crosshair, then apply raise/lower downward pitch */
+	VectorCopy (cl.v_forward, base_fwd);
+	VectorMA (base_fwd, 0.14f, cl.v_right, base_fwd);
+	VectorMA (base_fwd, 0.16f, cl.v_up, base_fwd);
+	CL_FL_ApplyRaisePitch (base_fwd, cl.v_up, down, beam_fwd, beam_right, beam_up);
 	VectorNegate (beam_fwd, neg_fwd);
 
 	memset (&fl_ent, 0, sizeof(fl_ent));
@@ -3063,6 +3111,9 @@ static void CL_AddSmoothFlashlights (const frame_t *frame)
 
 		if (local_alive && spot_count > 0)
 		{
+			qboolean recent_on = (cls.realtime >= fl_local_cmd_on_ms && cls.realtime - fl_local_cmd_on_ms <= 2500);
+			qboolean recent_off = (cls.realtime >= fl_local_cmd_off_ms && cls.realtime - fl_local_cmd_off_ms <= 600);
+
 			CL_TraceFlashlight (player_org, aim_fwd, live_hit);
 			have_live_hit = true;
 
@@ -3070,6 +3121,19 @@ static void CL_AddSmoothFlashlights (const frame_t *frame)
 			{
 				float other_d = CL_BestOtherPlayerRayDist (frame, fl_snap_spots[s]);
 				int was_on = (fl_local_active_until >= cls.realtime) ? 1 : 0;
+
+				/* Never hijack another player's flashlight when local player hasn't toggled theirs on
+				 * (or just toggled theirs off). Still allows SP savegame reload when no other player owns it. */
+				if (!was_on && !recent_on)
+				{
+					if (other_d < 72.0f)
+						continue;
+					if (VectorDistance (fl_snap_spots[s], live_hit) > 28.0f)
+						continue;
+				}
+				if (recent_off && other_d < 72.0f)
+					continue;
+
 				if (CL_FL_MatchLocalSpot (fl_pose_hist, fl_pose_count, cls.realtime, 480,
 						live_hit, 1, fl_snap_spots[s], other_d, was_on))
 				{
@@ -3128,16 +3192,32 @@ static void CL_AddSmoothFlashlights (const frame_t *frame)
 			if (best_slot >= 0)
 			{
 				VectorCopy (fl_snap_spots[s], fl_ext_slots[best_slot].target_pos);
+				fl_ext_slots[best_slot].on = true;
+				fl_ext_slots[best_slot].missed = 0;
 				fl_ext_slots[best_slot].last_seen_ms = cls.realtime;
 				claimed[best_slot] = true;
 			}
 			else if (free_slot >= 0)
 			{
+				memset (&fl_ext_slots[free_slot], 0, sizeof(fl_ext_slots[free_slot]));
 				fl_ext_slots[free_slot].active = true;
+				fl_ext_slots[free_slot].on = true;
+				fl_ext_slots[free_slot].missed = 0;
+				fl_ext_slots[free_slot].raise = 0.0f;
 				VectorCopy (fl_snap_spots[s], fl_ext_slots[free_slot].target_pos);
 				VectorCopy (fl_snap_spots[s], fl_ext_slots[free_slot].smooth_pos);
 				fl_ext_slots[free_slot].last_seen_ms = cls.realtime;
 				claimed[free_slot] = true;
+			}
+		}
+
+		for (i = 0; i < FL_MAX_SPOTS; i++)
+		{
+			if (fl_ext_slots[i].active && fl_ext_slots[i].on && !claimed[i])
+			{
+				fl_ext_slots[i].missed++;
+				if (fl_ext_slots[i].missed >= 2)
+					fl_ext_slots[i].on = false;
 			}
 		}
 
@@ -3150,20 +3230,64 @@ static void CL_AddSmoothFlashlights (const frame_t *frame)
 		int				proj_count = 0;
 		qboolean		ext_projected[FL_MAX_SPOTS];
 		int				projected_ok = 0;
+		float			anim_dt;
+		int				dt_ms;
+		vec3_t			local_pitched_fwd;
+		qboolean		have_local_pitched = false;
+		float			local_lit = 0.0f;
 
 		memset (ext_projected, 0, sizeof(ext_projected));
 
-		/* Slot 0: Local player's flashlight at full render FPS, aligned to the 7-o'clock flashlight
-		 * position with smooth crouch interpolation and natural aim convergence toward crosshair */
+		if (fl_view_last_rt == 0 || cl_paused->value)
+			dt_ms = (int)(dt * 1000.0f);
+		else
+			dt_ms = cls.realtime - fl_view_last_rt;
+		fl_view_last_rt = cls.realtime;
+		if (dt_ms < 0) dt_ms = 0;
+		if (dt_ms > 50) dt_ms = 50;
+		anim_dt = cl_paused->value ? 0.0f : (dt_ms * 0.001f);
+
+		/* Step local flashlight raise/lower animation (0.0 = off/pointed down .. 1.0 = raised/aimed) */
 		local_on = (local_alive && fl_local_active_until >= cls.realtime) ? true : false;
-		if (local_on)
+		if (!local_alive)
+		{
+			fl_view_raise = 0.0f;
+		}
+		else if (local_on)
+		{
+			if (anim_dt > 0.0f)
+			{
+				fl_view_raise += anim_dt / 0.28f;
+				if (fl_view_raise > 1.0f)
+					fl_view_raise = 1.0f;
+			}
+		}
+		else if (fl_view_raise > 0.0f)
+		{
+			if (anim_dt > 0.0f)
+			{
+				fl_view_raise -= anim_dt / 0.25f;
+				if (fl_view_raise < 0.0f)
+					fl_view_raise = 0.0f;
+			}
+		}
+
+		/* Slot 0: Local player's flashlight at full render FPS, aligned to the 7-o'clock flashlight
+		 * position with smooth raise/lower rotation, crouch interpolation, and natural aim convergence */
+		local_lit = CL_FL_RaiseIntensity (fl_view_raise);
+		if (local_alive && fl_view_raise > 0.005f && local_lit > 0.005f)
 		{
 			rflashlight_t *L = &proj_lights[proj_count++];
-			vec3_t view_fwd, view_right, view_up, eye, aim_end, aim_pt, world_up = { 0.0f, 0.0f, 1.0f };
+			vec3_t view_fwd, view_right, view_up, eye, aim_end, aim_pt, base_fwd;
 			qboolean in_chase = (ps->pmove.pm_flags & PMF_CHASECAM) ? true : false;
 			qboolean left_handed = ((int)Cvar_VariableValue ("hand") == 1) ? true : false;
 			float side_sign = left_handed ? 1.0f : -1.0f;
+			float ease = CL_FL_Smoothstep (fl_view_raise);
+			float down = 1.0f - ease;
+			float raise_drop = (in_chase ? -6.0f : -6.8f) * down;
+			float raise_back = (in_chase ? -2.5f : -3.4f) * down;
 			float aim_dist;
+			unsigned int raise_q;
 
 			memset (L, 0, sizeof(*L));
 			if (!in_chase)
@@ -3183,10 +3307,11 @@ static void CL_AddSmoothFlashlights (const frame_t *frame)
 				eye[2] += fl_smooth_viewz;
 			}
 
-			/* Mount light origin at the ~7-o'clock bottom-left bezel (5-o'clock when hand 1) */
+			/* Mount light origin at the ~7-o'clock bottom-left bezel (5-o'clock when hand 1),
+			 * moving smoothly up/forward with raise/lower animation */
 			VectorMA (eye, 5.2f * side_sign, view_right, L->origin);
-			VectorMA (L->origin, in_chase ? -6.0f : -8.2f, view_up, L->origin);
-			VectorMA (L->origin, in_chase ? 12.0f : 10.0f, view_fwd, L->origin);
+			VectorMA (L->origin, (in_chase ? -6.0f : -8.2f) + raise_drop, view_up, L->origin);
+			VectorMA (L->origin, (in_chase ? 12.0f : 10.0f) + raise_back, view_fwd, L->origin);
 			/* Clamp offset against solid world geometry so pressing up against a wall never puts light behind it */
 			{
 				vec3_t mins = { -2.0f, -2.0f, -2.0f };
@@ -3196,7 +3321,7 @@ static void CL_AddSmoothFlashlights (const frame_t *frame)
 					VectorCopy (tr.endpos, L->origin);
 			}
 
-			/* Aim from the 7-o'clock origin toward the crosshair surface so beam angle & shadows originate from the flashlight */
+			/* Aim from the 7-o'clock origin toward the crosshair surface, then apply raise/lower pitch sweep */
 			{
 				vec3_t mins = { 0.0f, 0.0f, 0.0f };
 				vec3_t maxs = { 0.0f, 0.0f, 0.0f };
@@ -3213,26 +3338,22 @@ static void CL_AddSmoothFlashlights (const frame_t *frame)
 					aim_dist = 380.0f;
 			}
 			VectorMA (eye, aim_dist, view_fwd, aim_pt);
-			VectorSubtract (aim_pt, L->origin, L->forward);
-			if (VectorNormalize (L->forward) < 0.01f)
-				VectorCopy (view_fwd, L->forward);
+			VectorSubtract (aim_pt, L->origin, base_fwd);
+			if (VectorNormalize (base_fwd) < 0.01f)
+				VectorCopy (view_fwd, base_fwd);
 
-			CrossProduct (L->forward, view_up, L->right);
-			if (VectorNormalize (L->right) < 0.01f)
-			{
-				if (fabsf (L->forward[2]) > 0.95f)
-					VectorSet (world_up, 1.0f, 0.0f, 0.0f);
-				CrossProduct (L->forward, world_up, L->right);
-				VectorNormalize (L->right);
-			}
-			CrossProduct (L->right, L->forward, L->up);
-			VectorNormalize (L->up);
+			CL_FL_ApplyRaisePitch (base_fwd, view_up, down, L->forward, L->right, L->up);
+			VectorCopy (L->forward, local_pitched_fwd);
+			have_local_pitched = true;
 
-			VectorSet (L->color, 1.0f, 0.96f, 0.90f);
+			VectorSet (L->color, 1.0f * local_lit, 0.96f * local_lit, 0.90f * local_lit);
 			L->range = 0.0f;	/* use renderer cvar default */
 			L->fov_deg = 0.0f;
 			L->owner_entnum = cl.playernum + 1;
-			L->flags = RFL_LOCAL;
+			raise_q = (unsigned int)(fl_view_raise * 255.0f + 0.5f);
+			if (raise_q < 1u) raise_q = 1u;
+			else if (raise_q > 255u) raise_q = 255u;
+			L->flags = RFL_LOCAL | (int)(raise_q << RFL_RAISE_SHIFT);
 			if (!in_chase)
 			{
 				L->flags |= RFL_FIRSTPERSON;
@@ -3241,64 +3362,108 @@ static void CL_AddSmoothFlashlights (const frame_t *frame)
 			}
 		}
 
-		/* Render the 1st-person 7-o'clock flashlight front model (also animates smooth lower when turning off) */
-		CL_AddViewFlashlight (ps, local_on, crouch_delta_z);
+		/* Render the 1st-person 7-o'clock flashlight front model (synced to exact fl_view_raise) */
+		CL_AddViewFlashlight (ps, fl_view_raise, anim_dt, crouch_delta_z);
 
-		/* Step external flashlight trackers and attach projected cones to visible owning players (up to 4 total) */
+		/* Step external flashlight trackers with smooth raise/lower and attach projected cones to owning players */
 		for (i = 0; i < FL_MAX_SPOTS; i++)
 		{
 			int owner_ent = 0;
 			vec3_t owner_eye;
 			float ray_d;
+			float ext_lit, ext_ease, ext_down;
 
 			if (!fl_ext_slots[i].active)
 				continue;
-			if (cls.realtime - fl_ext_slots[i].last_seen_ms > 220 || cls.realtime < fl_ext_slots[i].last_seen_ms - 1000)
+			if (fl_ext_slots[i].on)
 			{
-				fl_ext_slots[i].active = false;
-				continue;
+				if (cls.realtime - fl_ext_slots[i].last_seen_ms > 220 || cls.realtime < fl_ext_slots[i].last_seen_ms - 1000)
+					fl_ext_slots[i].on = false;
 			}
-			CL_FL_SmoothStep (fl_ext_slots[i].smooth_pos, fl_ext_slots[i].target_pos, dt, 0.045f, 512.0f);
 
-			if (proj_count < KP_MAX_FLASHLIGHTS)
+			if (fl_ext_slots[i].on)
 			{
-				ray_d = CL_BestOtherPlayerRayInfo (frame, fl_ext_slots[i].smooth_pos, &owner_ent, owner_eye);
-				if (owner_ent > 0 && ray_d < 96.0f)
+				CL_FL_SmoothStep (fl_ext_slots[i].smooth_pos, fl_ext_slots[i].target_pos, dt, 0.045f, 512.0f);
+				if (anim_dt > 0.0f)
+				{
+					fl_ext_slots[i].raise += anim_dt / 0.28f;
+					if (fl_ext_slots[i].raise > 1.0f)
+						fl_ext_slots[i].raise = 1.0f;
+				}
+			}
+			else
+			{
+				if (anim_dt > 0.0f)
+				{
+					fl_ext_slots[i].raise -= anim_dt / 0.25f;
+					if (fl_ext_slots[i].raise <= 0.0f)
+					{
+						fl_ext_slots[i].raise = 0.0f;
+						fl_ext_slots[i].active = false;
+						continue;
+					}
+				}
+			}
+
+			ext_lit = CL_FL_RaiseIntensity (fl_ext_slots[i].raise);
+			ext_ease = CL_FL_Smoothstep (fl_ext_slots[i].raise);
+			ext_down = 1.0f - ext_ease;
+
+			if (proj_count < KP_MAX_FLASHLIGHTS && ext_lit > 0.005f)
+			{
+				vec3_t base_dir;
+				qboolean have_pose = false;
+
+				if (fl_ext_slots[i].on)
+				{
+					ray_d = CL_BestOtherPlayerRayInfo (frame, fl_ext_slots[i].smooth_pos, &owner_ent, owner_eye);
+					if (owner_ent > 0 && ray_d < 96.0f)
+					{
+						float len;
+						VectorSubtract (fl_ext_slots[i].smooth_pos, owner_eye, base_dir);
+						len = VectorNormalize (base_dir);
+						if (len > 12.0f)
+						{
+							fl_ext_slots[i].owner_entnum = owner_ent;
+							VectorCopy (owner_eye, fl_ext_slots[i].last_owner_eye);
+							VectorCopy (base_dir, fl_ext_slots[i].last_dir);
+							have_pose = true;
+						}
+					}
+				}
+				else if (fl_ext_slots[i].owner_entnum > 0 && VectorLength (fl_ext_slots[i].last_dir) > 0.1f)
+				{
+					owner_ent = fl_ext_slots[i].owner_entnum;
+					if (CL_GetPlayerEyeByEntnum (frame, owner_ent, owner_eye))
+						VectorCopy (owner_eye, fl_ext_slots[i].last_owner_eye);
+					else
+						VectorCopy (fl_ext_slots[i].last_owner_eye, owner_eye);
+					VectorCopy (fl_ext_slots[i].last_dir, base_dir);
+					have_pose = true;
+				}
+
+				if (have_pose)
 				{
 					rflashlight_t *L = &proj_lights[proj_count];
-					vec3_t dir, right, up, world_up = { 0.0f, 0.0f, 1.0f };
-					float len;
+					vec3_t world_up = { 0.0f, 0.0f, 1.0f };
+					vec3_t mins = { -2.0f, -2.0f, -2.0f };
+					vec3_t maxs = {  2.0f,  2.0f,  2.0f };
+					trace_t tr;
 
-					VectorSubtract (fl_ext_slots[i].smooth_pos, owner_eye, dir);
-					len = VectorNormalize (dir);
-					if (len > 12.0f)
-					{
-						vec3_t mins = { -2.0f, -2.0f, -2.0f };
-						vec3_t maxs = {  2.0f,  2.0f,  2.0f };
-						trace_t tr;
+					memset (L, 0, sizeof(*L));
+					CL_FL_ApplyRaisePitch (base_dir, world_up, ext_down, L->forward, L->right, L->up);
 
-						memset (L, 0, sizeof(*L));
-						if (fabsf (dir[2]) > 0.95f)
-							VectorSet (world_up, 1.0f, 0.0f, 0.0f);
-						CrossProduct (dir, world_up, right);
-						VectorNormalize (right);
-						CrossProduct (right, dir, up);
-						VectorNormalize (up);
-
-						VectorMA (owner_eye, 8.0f, right, L->origin);
-						VectorMA (L->origin, 10.0f, dir, L->origin);
-						tr = CM_BoxTrace (owner_eye, L->origin, mins, maxs, 0, MASK_SOLID);
-						if (tr.fraction < 1.0f)
-							VectorCopy (tr.endpos, L->origin);
-						VectorCopy (dir, L->forward);
-						VectorCopy (right, L->right);
-						VectorCopy (up, L->up);
-						VectorSet (L->color, 1.0f, 0.96f, 0.90f);
-						L->owner_entnum = owner_ent;
-						L->flags = 0;
-						proj_count++;
-						ext_projected[i] = true;
-					}
+					VectorMA (owner_eye, 8.0f, L->right, L->origin);
+					VectorMA (L->origin, 10.0f - 3.0f * ext_down, L->forward, L->origin);
+					VectorMA (L->origin, -6.0f * ext_down, world_up, L->origin);
+					tr = CM_BoxTrace (owner_eye, L->origin, mins, maxs, 0, MASK_SOLID);
+					if (tr.fraction < 1.0f)
+						VectorCopy (tr.endpos, L->origin);
+					VectorSet (L->color, 1.0f * ext_lit, 0.96f * ext_lit, 0.90f * ext_lit);
+					L->owner_entnum = owner_ent;
+					L->flags = 0;
+					proj_count++;
+					ext_projected[i] = true;
 				}
 			}
 		}
@@ -3307,21 +3472,27 @@ static void CL_AddSmoothFlashlights (const frame_t *frame)
 			projected_ok = re.SetFlashlights (proj_lights, proj_count);
 
 		/* Fallback to smooth dlight blobs whenever projected path is off/unavailable, or for out-of-PVS external beams */
-		if (local_alive && fl_local_active_until >= cls.realtime && !projected_ok)
+		if (local_alive && local_lit > 0.005f && !projected_ok)
 		{
-			if (!have_live_hit)
+			if (have_local_pitched)
+				CL_TraceFlashlight (player_org, local_pitched_fwd, live_hit);
+			else if (!have_live_hit)
 				CL_TraceFlashlight (player_org, aim_fwd, live_hit);
-			V_AddLight (live_hit, 300, 0.8f, 0.6f, 0.6f);
-			V_AddLight (live_hit, 100, 1.0f, 1.0f, 1.0f);
+			V_AddLight (live_hit, 300.0f * local_lit, 0.8f * local_lit, 0.6f * local_lit, 0.6f * local_lit);
+			V_AddLight (live_hit, 100.0f * local_lit, 1.0f * local_lit, 1.0f * local_lit, 1.0f * local_lit);
 		}
 		for (i = 0; i < FL_MAX_SPOTS; i++)
 		{
+			float ext_lit;
 			if (!fl_ext_slots[i].active)
+				continue;
+			ext_lit = CL_FL_RaiseIntensity (fl_ext_slots[i].raise);
+			if (ext_lit <= 0.005f)
 				continue;
 			if (!projected_ok || !ext_projected[i])
 			{
-				V_AddLight (fl_ext_slots[i].smooth_pos, 300, 0.8f, 0.6f, 0.6f);
-				V_AddLight (fl_ext_slots[i].smooth_pos, 100, 1.0f, 1.0f, 1.0f);
+				V_AddLight (fl_ext_slots[i].smooth_pos, 300.0f * ext_lit, 0.8f * ext_lit, 0.6f * ext_lit, 0.6f * ext_lit);
+				V_AddLight (fl_ext_slots[i].smooth_pos, 100.0f * ext_lit, 1.0f * ext_lit, 1.0f * ext_lit, 1.0f * ext_lit);
 			}
 		}
 	}
@@ -3473,7 +3644,7 @@ void CL_AddPacketEntities (frame_t *frame)
 		 * strip them from the render entity so cash carriers never leak glowing outlines.
 		 * Also strip RF2_TRAIL_BEAM/RF2_TRAIL_FLARE (client-only rail trail flags, CL_AddRails).
 		 * s1->renderfx2 remains untouched for CL_KPX_ObserveCashCarrier and teammate outline checks below. */
-		ent.renderfx2 = (int)(renderfx2 & ~(RF2_CASH_TIER_MASK | RF2_KPX_OUTLINE_RED | RF2_KPX_OUTLINE_BLUE | RF2_TRAIL_BEAM | RF2_TRAIL_FLARE));
+		ent.renderfx2 = (int)(renderfx2 & ~(RF2_CASH_TIER_MASK | RF2_KPX_OUTLINE_RED | RF2_KPX_OUTLINE_BLUE | RF2_KPX_EXACT_INVIS | RF2_TRAIL_BEAM | RF2_TRAIL_FLARE));
 
 		// calculate angles
 		if (effects & EF_ROTATE)
@@ -3851,6 +4022,11 @@ void CL_AddPacketEntities (frame_t *frame)
 				{
 					cl_reload_upper_t rel_upper;
 					cl_taunt_legs_out_t taunt_legs;
+					float kick_deg = 0.0f, kick_lean = 0.0f;
+					unsigned kick_leg_mask = 0;
+					vec3_t kick_hip = { 0.0f, 0.0f, 0.0f };
+					qboolean kick_active = false;
+					qboolean kick_has_spec = false;
 					int saved_frame = ent.frame;
 					int saved_oldframe = ent.oldframe;
 					float saved_backlerp = ent.backlerp;
@@ -3892,6 +4068,13 @@ void CL_AddPacketEntities (frame_t *frame)
 #endif
 				CL_Reload_ComputeUpperBody (s1, ci, &ent, s1->skinnum & 0xff, rel_wpn_idx, &rel_upper);
 				CL_Taunt_ComputeLegs (s1, cent, &ent, s1->skinnum & 0xff, &taunt_legs);
+				if (s1->number >= 1 && s1->number <= CL_MAX_CLIENTS () && s1->solid != 0
+					&& !((s1->frame >= 231 && s1->frame <= 306) || s1->frame >= 374)
+					&& CL_KPX_GetKickAnim (s1->number, &kick_deg, &kick_lean))
+				{
+					kick_active = true;
+					kick_has_spec = CL_KPX_GetPlayerKickLegSpec (s1->skinnum & 0xff, &kick_leg_mask, kick_hip);
+				}
 
 				j = 0;
 				while (ci->model[j])
@@ -4029,6 +4212,51 @@ void CL_AddPacketEntities (frame_t *frame)
 						}
 					}
 
+					/* Crash kick (3rd-person): pivot isolated right leg forward around hip socket
+					 * while keeping left leg + pelvis planted, and lean upper body back slightly. */
+					if (kick_active)
+					{
+						if (j == 1)
+						{
+							if (kick_has_spec && !cl_parental_lock->value)
+							{
+								unsigned base_inv = (unsigned)ent.invisible_objects;
+								entity_t kleg = ent;
+								float rad = -kick_deg * (3.14159265f / 180.0f);
+								float cs = cosf (rad), sn = sinf (rad);
+								float dx = kick_hip[0] - (kick_hip[0] * cs + kick_hip[2] * sn);
+								float dz = kick_hip[2] - (-kick_hip[0] * sn + kick_hip[2] * cs);
+								float sc = 1.0f + kleg.scale;
+								vec3_t kf, ku;
+
+								/* Hide kicking leg on planted legs entity */
+								ent.invisible_objects = (int)(base_inv | kick_leg_mask);
+
+								/* Emit hip-pivoted kicking right leg */
+								kleg.frame = 0;
+								kleg.oldframe = 0;
+								kleg.backlerp = 0.0f;
+								kleg.anim = 0;
+								kleg.invisible_objects = (int)((0x7Fu & ~kick_leg_mask) | (base_inv & kick_leg_mask));
+								kleg.renderfx2 |= RF2_KPX_EXACT_INVIS;
+								kleg.angles[PITCH] -= kick_deg;
+								AngleVectors (saved_angles, kf, NULL, ku);
+								VectorMA (kleg.origin, dx * sc, kf, kleg.origin);
+								VectorMA (kleg.origin, dz * sc, ku, kleg.origin);
+								VectorCopy (kleg.origin, kleg.oldorigin);
+								V_AddEntity (&kleg);
+							}
+							else
+							{
+								ent.angles[PITCH] -= kick_deg * 0.28f;
+							}
+						}
+						else
+						{
+							ent.angles[PITCH] -= kick_lean;
+						}
+					}
+
 					if (use_rel_actor)
 						V_AddEntity (&ent);
 					else
@@ -4100,6 +4328,8 @@ void CL_AddPacketEntities (frame_t *frame)
 							ent.angles[ROLL] += rel_upper.proc_roll;
 						}
 					}
+					if (kick_active)
+						ent.angles[PITCH] -= kick_lean;
 					if (use_rel_wpn)
 						V_AddEntity (&ent);
 					else
@@ -4465,6 +4695,7 @@ void CL_AddViewWeapon (player_state_t *ps, player_state_t *ops)
 	gun.backlerp = 1.0 - cl.lerpfrac;
 	VectorCopy (gun.origin, gun.oldorigin);	// don't lerp at all
 	CL_KPX_ApplyBombLowerView (&gun, ps);
+	CL_KPX_ApplyKickViewWeapon (&gun);
 
 	anim_handle = gun_frame ? 0 : CL_AnimViewWeaponHandle ();
 
@@ -4930,6 +5161,7 @@ void CL_CalcViewValues (void)
 	{
 		CL_AddViewWeapon (ps, ops);
 		CL_KPX_AddViewBag (ps, ops);
+		CL_KPX_AddViewKickLeg (ps, ops);
 	}
 }
 

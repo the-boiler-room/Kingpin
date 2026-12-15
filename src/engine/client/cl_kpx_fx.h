@@ -51,6 +51,14 @@ int         CL_KPX_BagmanBannerBottomPx (void);
 void        CL_KPX_ApplyBombLowerView (entity_t *gun, const player_state_t *ps);
 void        CL_KPX_ApplyBombLowerWorld (const entity_state_t *s1, entity_t *ent);
 int         CL_KPX_CrashLocalTeamBit (void);
+qboolean    CL_KPX_IsCrashMode (void);
+
+/* Crash melee kick (crash_kick): 1st-person kicking leg and 3rd-person kick animation state. */
+void        CL_KPX_OnCrashKick (int entnum, int dur_ms, int hit_kind);
+qboolean    CL_KPX_GetKickAnim (int entnum, float *out_kick_deg, float *out_lean_deg);
+qboolean    CL_KPX_GetPlayerKickLegSpec (int pslot, unsigned *out_leg_mask, vec3_t out_hip);
+void        CL_KPX_AddViewKickLeg (const player_state_t *ps, const player_state_t *ops);
+void        CL_KPX_ApplyKickViewWeapon (entity_t *gun);
 
 /* Team color-coding for server notifications above chat (cl_server_feed). */
 #define KPX_TEAMCOLOR_NONE   0

@@ -668,6 +668,7 @@ char *bindnames[][2] =
 {"invnext", "next notebook page"},
 {"cmd help", "notebook"},
 {"+activate", "activate"},
+{"+kick", "kick (crash)"},
 {"holster", "holster"},
 {"flashlight", "flashlight"},
 {"hud", "hud"},

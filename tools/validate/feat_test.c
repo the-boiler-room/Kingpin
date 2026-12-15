@@ -130,7 +130,10 @@ static void test_presets_and_normalization (void)
             "cl_kill_stats",
             "cl_server_feed",
             "cl_bot_icon",
-            "sv_killer_armor"
+            "sv_killer_armor",
+            "sv_stealth_doors",
+            "sv_pull_doors",
+            "crash_kick"
         };
         const char *patched_mp_feats[] = {
             "dm_lightramp",

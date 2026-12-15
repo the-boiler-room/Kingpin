@@ -218,6 +218,17 @@ typedef struct
 
 static cl_bomb_lower_t		cl_bomb_lower;
 
+/* 8b. Crash melee kick animation state per player entity (1..KPX_DEFAULT_MAX_CLIENTS) */
+typedef struct
+{
+	qboolean	active;
+	int			start_rt;
+	int			dur_ms;
+	int			hit_kind;
+} cl_crash_kick_t;
+
+static cl_crash_kick_t		cl_crash_kicks[KPX_DEFAULT_MAX_CLIENTS];
+
 /* 9. Client team & bot-name cache (survives disconnects within a map, cleared on map change) */
 #define KPX_CLIENT_CACHE_MAX	64
 
@@ -311,7 +322,7 @@ static void CL_KPX_ParseTeamNamesFromStatusbar (char *t1_out, size_t t1_sz, char
 	}
 }
 
-static qboolean CL_KPX_IsCrashMode (void)
+qboolean CL_KPX_IsCrashMode (void)
 {
 	const char	*gvar = Cvar_VariableString ("game");
 	const char	*sb;
@@ -369,7 +380,6 @@ static void CL_KPX_TrimSpaces (char *s)
 		s[--len] = 0;
 }
 
-#ifdef KPX_ENABLE_VISUAL_ARMOR
 static void CL_KPX_ParsePlayerModelDir (int pslot, char *out_dir, size_t out_sz)
 {
 	const char	*cs;
@@ -398,7 +408,6 @@ static void CL_KPX_ParsePlayerModelDir (int pslot, char *out_dir, size_t out_sz)
 	memcpy (out_dir, p, n);
 	out_dir[n] = 0;
 }
-#endif
 
 /* ============================================================================
  * Lifecycle: Init & Clear
@@ -443,6 +452,8 @@ void CL_KPX_FX_Clear (void)
 
 	memset (&cl_bomb_lower, 0, sizeof(cl_bomb_lower));
 	cl_bomb_lower.last_stars = -1;
+
+	memset (cl_crash_kicks, 0, sizeof(cl_crash_kicks));
 
 	memset (cl_kpx_clients, 0, sizeof(cl_kpx_clients));
 	cl_kpx_client_count = 0;
@@ -729,6 +740,50 @@ qboolean CL_KPX_HandlePatchCmd (const char *cmd)
 						q++;
 				}
 			}
+		}
+		return true;
+	}
+
+	/* sndofs <entnum> <chan> <sound_idx> <vol> <atten> <offset_ms> */
+	if (strncmp (p, "sndofs", 6) == 0 && (p[6] == ' ' || p[6] == '\t'))
+	{
+		int		entnum = 0, chan = 0, sound_idx = 0, offset_ms = 0;
+		float	vol = 1.0f, atten = 3.0f;
+
+		if (sscanf (p + 6, "%d %d %d %f %f %d", &entnum, &chan, &sound_idx, &vol, &atten, &offset_ms) == 6)
+		{
+			if (sound_idx > 0 && sound_idx < CL_MAX_SOUNDS ())
+			{
+				struct sfx_s *sfx = cl.sound_precache[sound_idx];
+				if (!sfx && cl.configstrings && cl.configstrings[CL_CS_SOUNDS () + sound_idx][0])
+				{
+					sfx = S_RegisterSound (cl.configstrings[CL_CS_SOUNDS () + sound_idx]);
+					cl.sound_precache[sound_idx] = sfx;
+				}
+				if (vol < 0.0f) vol = 0.0f;
+				else if (vol > 1.0f) vol = 1.0f;
+				if (atten < 0.0f) atten = 0.0f;
+				if (offset_ms < 0) offset_ms = 0;
+				Com_DPrintf ("KPX sndofs: ent=%d chan=%d idx=%d vol=%.2f atten=%.2f ofs=%dms\n",
+					entnum, chan, sound_idx, vol, atten, offset_ms);
+				if (sfx)
+					S_StartSoundOffset (NULL, entnum, chan & 7, sfx, vol, atten, 0.0f, offset_ms * 0.001f);
+			}
+		}
+		return true;
+	}
+
+	/* ckick <entnum> <dur_ms> <hit_kind> */
+	if (strncmp (p, "ckick", 5) == 0 && (p[5] == ' ' || p[5] == '\t'))
+	{
+		int	entnum = 0, dur_ms = 420, hit_kind = 0;
+		int	n = sscanf (p + 5, "%d %d %d", &entnum, &dur_ms, &hit_kind);
+
+		if (n >= 1 && entnum >= 1 && entnum <= CL_MAX_CLIENTS ())
+		{
+			if (dur_ms < 120) dur_ms = 120;
+			else if (dur_ms > 1200) dur_ms = 1200;
+			CL_KPX_OnCrashKick (entnum, dur_ms, hit_kind);
 		}
 		return true;
 	}
@@ -1530,6 +1585,280 @@ void CL_KPX_AddViewBag (const player_state_t *ps, const player_state_t *ops)
 }
 
 /* ============================================================================
+ * Crash Melee Kick (crash_kick): 1st-Person Kicking Leg & 3rd-Person Kick Anim
+ * ============================================================================ */
+
+void CL_KPX_OnCrashKick (int entnum, int dur_ms, int hit_kind)
+{
+	cl_crash_kick_t	*k;
+
+	if (entnum < 1 || entnum > KPX_DEFAULT_MAX_CLIENTS)
+		return;
+	if (dur_ms < 120)
+		dur_ms = 120;
+	else if (dur_ms > 1200)
+		dur_ms = 1200;
+
+	k = &cl_crash_kicks[entnum - 1];
+	k->active = true;
+	k->start_rt = cls.realtime;
+	k->dur_ms = dur_ms;
+	k->hit_kind = hit_kind;
+	Com_DPrintf ("KPX ckick: ent=%d dur=%d hit=%d\n", entnum, dur_ms, hit_kind);
+}
+
+static void CL_KPX_EvalKickCurve (float t, float *out_1p_ext, float *out_3p_deg, float *out_lean_deg)
+{
+	float	ext = 0.0f;
+	float	deg = 0.0f;
+	float	lean = 0.0f;
+
+	if (t < 0.0f)
+		t = 0.0f;
+	if (t > 1.0f)
+		t = 1.0f;
+
+	if (t < 0.14f)
+	{
+		/* Quick wind-up / draw back */
+		float u = t / 0.14f;
+		float s = u * u * (3.0f - 2.0f * u);
+		deg = -16.0f * s;
+		ext = 0.16f * s;
+		lean = -2.0f * s;
+	}
+	else if (t < 0.34f)
+	{
+		/* Snappy forward strike */
+		float u = (t - 0.14f) / 0.20f;
+		float inv = 1.0f - u;
+		float s = 1.0f - inv * inv * inv;
+		deg = -16.0f + 100.0f * s;	/* -16 -> +84 deg */
+		ext = 0.16f + 0.84f * s;	/* 0.16 -> 1.00 */
+		lean = -2.0f + 13.0f * s;	/* -2 -> +11 deg backward torso counterbalance */
+	}
+	else if (t < 0.56f)
+	{
+		/* Brief impact follow-through */
+		float u = (t - 0.34f) / 0.22f;
+		deg = 84.0f - 8.0f * u;		/* +84 -> +76 deg */
+		ext = 1.00f - 0.08f * u;	/* 1.00 -> 0.92 */
+		lean = 11.0f - 1.5f * u;
+	}
+	else
+	{
+		/* Smooth return to stance */
+		float u = (t - 0.56f) / 0.44f;
+		float s = u * u * (3.0f - 2.0f * u);
+		deg = 76.0f * (1.0f - s);
+		ext = 0.92f * (1.0f - s);
+		lean = 9.5f * (1.0f - s);
+	}
+
+	if (out_1p_ext)
+		*out_1p_ext = ext;
+	if (out_3p_deg)
+		*out_3p_deg = deg;
+	if (out_lean_deg)
+		*out_lean_deg = lean;
+}
+
+qboolean CL_KPX_GetKickAnim (int entnum, float *out_kick_deg, float *out_lean_deg)
+{
+	cl_crash_kick_t	*k;
+	int				elapsed;
+	float			t;
+
+	if (entnum < 1 || entnum > KPX_DEFAULT_MAX_CLIENTS)
+		return false;
+
+	k = &cl_crash_kicks[entnum - 1];
+	if (!k->active)
+		return false;
+
+	elapsed = cls.realtime - k->start_rt;
+	if (elapsed < 0 || elapsed >= k->dur_ms)
+	{
+		k->active = false;
+		return false;
+	}
+
+	t = (float)elapsed / (float)k->dur_ms;
+	CL_KPX_EvalKickCurve (t, NULL, out_kick_deg, out_lean_deg);
+	return true;
+}
+
+qboolean CL_KPX_GetPlayerKickLegSpec (int pslot, unsigned *out_leg_mask, vec3_t out_hip)
+{
+	char	dir[48];
+
+	if (pslot < 0 || pslot >= CL_MAX_CLIENTS ())
+		return false;
+
+	CL_KPX_ParsePlayerModelDir (pslot, dir, sizeof(dir));
+	if (!dir[0] || !Q_stricmp (dir, "male_thug"))
+	{
+		/* male_thug/legs.mdx: obj 0=pelvis, 1..3=left, 4..6=right (bits 4,5,6 = 0x70) */
+		if (out_leg_mask)
+			*out_leg_mask = 0x70u;
+		if (out_hip)
+			VectorSet (out_hip, -13.0f, -7.0f, 9.0f);
+		return true;
+	}
+	if (!Q_stricmp (dir, "male_runt"))
+	{
+		/* male_runt/legs.mdx: obj 0=pelvis, 1..3=right (bits 1,2,3 = 0x0E), 4..6=left */
+		if (out_leg_mask)
+			*out_leg_mask = 0x0Eu;
+		if (out_hip)
+			VectorSet (out_hip, -2.0f, -7.0f, 4.0f);
+		return true;
+	}
+	if (!Q_stricmp (dir, "female_chick"))
+	{
+		/* female_chick/legs.mdx: obj 0=pelvis, 1..3=right (bits 1,2,3 = 0x0E), 4..6=left */
+		if (out_leg_mask)
+			*out_leg_mask = 0x0Eu;
+		if (out_hip)
+			VectorSet (out_hip, -5.0f, -4.0f, 10.0f);
+		return true;
+	}
+	return false;
+}
+
+void CL_KPX_AddViewKickLeg (const player_state_t *ps, const player_state_t *ops)
+{
+	cl_crash_kick_t	*k;
+	clientinfo_t	*ci;
+	struct model_s	*mod = NULL;
+	struct image_s	*skin = NULL;
+	entity_t		leg;
+	unsigned		leg_mask = 0x70u;
+	vec3_t			hip = { -13.0f, -7.0f, 9.0f };
+	vec3_t			target_hip, efwd, eright, eup;
+	int				elapsed;
+	float			t, ext, kick_deg, yaw_ofs, roll_ofs;
+	float			cam_fwd, cam_right, cam_up;
+	float			leg_scale = 0.72f;
+
+	(void)ops;
+
+	if (!ps || cl.playernum < 0 || cl.playernum >= KPX_DEFAULT_MAX_CLIENTS)
+		return;
+	if (ps->pmove.pm_type >= PM_DEAD || ps->stats[STAT_HEALTH] <= 0)
+	{
+		cl_crash_kicks[cl.playernum].active = false;
+		return;
+	}
+
+	k = &cl_crash_kicks[cl.playernum];
+	if (!k->active)
+		return;
+
+	elapsed = cls.realtime - k->start_rt;
+	if (elapsed < 0 || elapsed >= k->dur_ms)
+	{
+		k->active = false;
+		return;
+	}
+
+	t = (float)elapsed / (float)k->dur_ms;
+	CL_KPX_EvalKickCurve (t, &ext, NULL, NULL);
+	if (ext <= 0.01f)
+		return;
+
+	ci = &cl.clientinfo[cl.playernum];
+	if (CL_KPX_GetPlayerKickLegSpec (cl.playernum, &leg_mask, hip) && ci->model[1])
+	{
+		mod = ci->model[1];
+		skin = ci->skin[1] ? ci->skin[1] : cl.baseclientinfo.skin[1];
+	}
+	else
+	{
+		/* Custom player model fallback: render standard male_thug right leg cleanly */
+		mod = cl.baseclientinfo.model[1];
+		skin = cl.baseclientinfo.skin[1];
+		leg_mask = 0x70u;
+		VectorSet (hip, -13.0f, -7.0f, 9.0f);
+	}
+	if (!mod)
+		return;
+
+	memset (&leg, 0, sizeof(leg));
+	leg.model = mod;
+	leg.skin = skin;
+	leg.flags = RF_WEAPONMODEL | RF_DEPTHHACK | RF_MINLIGHT;
+	leg.renderfx2 = RF2_SCALE_NO_ZOFF | RF2_KPX_EXACT_INVIS;
+	leg.invisible_objects = (int)(0x7Fu & ~leg_mask);
+	leg.scale = leg_scale - 1.0f;
+	leg.frame = 0;
+	leg.oldframe = 0;
+	leg.backlerp = 0.0f;
+	leg.anim = 0;
+
+	/* Sweep right leg smoothly up from lower-center-left into a crisp center-screen boot strike
+	 * clear of the right-handed weapon (and auto-mirrored cleanly when r_lefthand == 1).
+	 * Keep the hip well past R_GunNear() and tucked below the bottom edge so the thigh never
+	 * foreshortens across the lower-left corner while the knee, shin, and boot strike cleanly. */
+	leg_scale = 0.58f;
+	leg.scale = leg_scale - 1.0f;
+	kick_deg = 22.0f + 72.0f * ext;		/* 22 -> 94 deg (crisp forward-slightly-upward boot strike) */
+	yaw_ofs = -6.0f + 4.0f * ext;		/* straighten toe squarely toward crosshair at strike */
+	roll_ofs = -3.0f + 2.0f * ext;		/* keep boot upright instead of canted sideways */
+
+	leg.angles[PITCH] = cl.refdef.viewangles[PITCH] - kick_deg;
+	leg.angles[YAW] = cl.refdef.viewangles[YAW] + yaw_ofs;
+	leg.angles[ROLL] = cl.refdef.viewangles[ROLL] + roll_ofs;
+
+	cam_fwd = -2.0f + 7.5f * ext;		/* -2.0 -> +5.5u (entire leg safely past R_GunNear 4.0) */
+	cam_right = -4.5f + 1.4f * ext;		/* -4.5 -> -3.1u (boot lands right under center crosshair, clear of gun) */
+	cam_up = -16.8f + 8.5f * ext;		/* -16.8 -> -8.3u (thigh tucked below screen bottom; shin+boot crisp) */
+
+	VectorCopy (cl.refdef.vieworg, target_hip);
+	VectorMA (target_hip, cam_fwd, cl.v_forward, target_hip);
+	VectorMA (target_hip, cam_right, cl.v_right, target_hip);
+	VectorMA (target_hip, cam_up, cl.v_up, target_hip);
+
+	/* Solve exact entity origin so the leg's hip socket sits at target_hip */
+	AngleVectors (leg.angles, efwd, eright, eup);
+	VectorCopy (target_hip, leg.origin);
+	VectorMA (leg.origin, -hip[0] * leg_scale, efwd, leg.origin);
+	VectorMA (leg.origin,  hip[1] * leg_scale, eright, leg.origin);
+	VectorMA (leg.origin, -hip[2] * leg_scale, eup, leg.origin);
+	VectorCopy (leg.origin, leg.oldorigin);
+
+	V_AddEntity (&leg);
+}
+
+void CL_KPX_ApplyKickViewWeapon (entity_t *gun)
+{
+	cl_crash_kick_t	*k;
+	int				elapsed;
+	float			t, ext;
+
+	if (!gun || cl.playernum < 0 || cl.playernum >= KPX_DEFAULT_MAX_CLIENTS)
+		return;
+	k = &cl_crash_kicks[cl.playernum];
+	if (!k->active)
+		return;
+	elapsed = cls.realtime - k->start_rt;
+	if (elapsed < 0 || elapsed >= k->dur_ms)
+		return;
+
+	t = (float)elapsed / (float)k->dur_ms;
+	CL_KPX_EvalKickCurve (t, &ext, NULL, NULL);
+	if (ext <= 0.01f)
+		return;
+
+	/* Subtle counterbalance weapon dip/shift during kick so gun never crowds the boot */
+	VectorMA (gun->origin, -3.2f * ext, cl.v_up, gun->origin);
+	VectorMA (gun->origin,  2.0f * ext, cl.v_right, gun->origin);
+	VectorCopy (gun->origin, gun->oldorigin);
+	gun->angles[PITCH] += 7.0f * ext;
+	gun->angles[ROLL]  += 6.0f * ext;
+}
+
+/* ============================================================================
  * High-Cash (>= $100) Fluttering Dollar Bill Particles + 1s Fading Decals
  * ============================================================================ */
 
@@ -2285,17 +2614,17 @@ static void CL_KPX_DrawCrashRadar (void)
 	vh = viddef.height;
 	step = (Cvar_VariableValue ("r_conchar_high") != 0.0f) ? 5 : 8;
 
-	/* Strictly inside 5% titlesafe margins in top-left */
-	safe_x = ceilf ((float)vw * 0.052f);
-	safe_y = ceilf ((float)vh * 0.055f);
-	R = 52.0f;
-	if (vh < 480)
-		R = (float)vh * 0.105f;
-	if (R < 34.0f)
-		R = 34.0f;
+	/* Larger radar tucked cleanly toward the top-left edge (matching right-side HUD's 16px margin) */
+	safe_x = 16.0f;
+	safe_y = 16.0f;
+	R = (float)vh * 0.115f;
+	if (R < 54.0f)
+		R = 54.0f;
+	if (R > 84.0f)
+		R = 84.0f;
 
-	cx = safe_x + R + 4.0f;
-	cy = safe_y + R + 4.0f;
+	cx = safe_x + R + 2.0f;
+	cy = safe_y + R + 2.0f;
 
 	/* Live client view yaw for 60+ FPS butter-smooth rotation */
 	yaw_deg = cl.refdef.viewangles[YAW];
@@ -2323,7 +2652,7 @@ static void CL_KPX_DrawCrashRadar (void)
 	}
 
 	/* 1. Dark translucent circular backing disc */
-	CL_KPX_DrawDiscRGBA (cx, cy, 0.0f, R + 1.5f, 36, 0.04f, 0.06f, 0.09f, 0.74f);
+	CL_KPX_DrawDiscRGBA (cx, cy, 0.0f, R + 1.8f, 44, 0.04f, 0.06f, 0.09f, 0.74f);
 
 	/* 2. Subtle team-tinted player FOV cone wedge facing straight up (-PI/2) */
 	fov_half_rad = ((cl.refdef.fov_x > 10.0f) ? cl.refdef.fov_x : 90.0f) * 0.5f * (3.14159265f / 180.0f);
@@ -2332,17 +2661,17 @@ static void CL_KPX_DrawCrashRadar (void)
 	if (fov_half_rad > 1.00f)
 		fov_half_rad = 1.00f;
 	CL_KPX_DrawWedgeRGBA (cx, cy, R * 0.96f, -1.5707963f - fov_half_rad, -1.5707963f + fov_half_rad,
-		10, team_r, team_g, team_b, 0.18f, 0.02f);
+		12, team_r, team_g, team_b, 0.18f, 0.02f);
 
 	/* 3. Subtle concentric range rings & crosshair axes */
-	CL_KPX_DrawDiscRGBA (cx, cy, R * 0.33f - 0.5f, R * 0.33f + 0.5f, 28, team_r, team_g, team_b, 0.14f);
-	CL_KPX_DrawDiscRGBA (cx, cy, R * 0.66f - 0.5f, R * 0.66f + 0.5f, 32, team_r, team_g, team_b, 0.14f);
-	CL_KPX_DrawLineRGBA (cx - R * 0.92f, cy, cx + R * 0.92f, cy, 0.5f, team_r, team_g, team_b, 0.12f);
-	CL_KPX_DrawLineRGBA (cx, cy - R * 0.92f, cx, cy + R * 0.92f, 0.5f, team_r, team_g, team_b, 0.12f);
+	CL_KPX_DrawDiscRGBA (cx, cy, R * 0.33f - 0.5f, R * 0.33f + 0.5f, 36, team_r, team_g, team_b, 0.14f);
+	CL_KPX_DrawDiscRGBA (cx, cy, R * 0.66f - 0.5f, R * 0.66f + 0.5f, 40, team_r, team_g, team_b, 0.14f);
+	CL_KPX_DrawLineRGBA (cx - R * 0.92f, cy, cx + R * 0.92f, cy, 0.55f, team_r, team_g, team_b, 0.12f);
+	CL_KPX_DrawLineRGBA (cx, cy - R * 0.92f, cx, cy + R * 0.92f, 0.55f, team_r, team_g, team_b, 0.12f);
 
 	/* 4. Outer bezel ring strictly color-coded to your team (gentle pulse when bomb is planted) */
-	rim_alpha = (cl_cradar.flags & 4) ? (0.68f + 0.28f * pulse) : 0.84f;
-	CL_KPX_DrawDiscRGBA (cx, cy, R - 0.6f, R + 1.9f, 36, team_r, team_g, team_b, rim_alpha);
+	rim_alpha = (cl_cradar.flags & 4) ? (0.68f + 0.28f * pulse) : 0.86f;
+	CL_KPX_DrawDiscRGBA (cx, cy, R - 0.7f, R + 2.2f, 48, team_r, team_g, team_b, rim_alpha);
 
 	/* 5. Rotating cardinal N / E / S / W ticks + North indicator */
 	for (i = 0; i < 4; i++)
@@ -2353,156 +2682,202 @@ static void CL_KPX_DrawCrashRadar (void)
 		float	rd = wx * syaw - wy * cyaw;
 		float	sx = rd;
 		float	sy = -fd;
-		float	inner = (i == 0) ? (R * 0.82f) : (R * 0.88f);
+		float	inner = (i == 0) ? (R * 0.83f) : (R * 0.89f);
 
 		CL_KPX_DrawLineRGBA (cx + sx * inner, cy + sy * inner,
 			cx + sx * (R - 0.5f), cy + sy * (R - 0.5f),
-			(i == 0) ? 1.1f : 0.7f,
+			(i == 0) ? 1.25f : 0.8f,
 			(i == 0) ? 1.00f : 0.75f,
 			(i == 0) ? 0.36f : 0.84f,
 			(i == 0) ? 0.28f : 0.92f,
-			(i == 0) ? 0.92f : 0.45f);
+			(i == 0) ? 0.94f : 0.45f);
 
 		if (i == 0 && re.DrawCharColor)
 		{
-			int	nx = (int)(cx + sx * (R - 10.0f)) - step / 2;
-			int	ny = (int)(cy + sy * (R - 10.0f)) - 4;
+			int	nx = (int)(cx + sx * (R - 11.5f)) - step / 2;
+			int	ny = (int)(cy + sy * (R - 11.5f)) - 4;
 			re.DrawCharColor (nx, ny, 'N', n_color);
 		}
 	}
 
 	/* 6. Blips (crash=blue, mafia=red, objective=green, dropped/planted bomb=yellow) + ^/v elevation carats */
-	for (i = 0; i < cl_cradar.num_blips; i++)
 	{
-		const cl_cradar_blip_t	*bl = &cl_cradar.blips[i];
-		float					fd = bl->dx * cyaw + bl->dy * syaw;
-		float					rd = bl->dx * syaw - bl->dy * cyaw;
-		float					nx = rd / cl_cradar.range_u;
-		float					ny = -fd / cl_cradar.range_u;
-		float					dist = sqrtf (nx * nx + ny * ny);
-		float					br, bg, bb, ba;
-		float					bx, by, carat_y;
-		qboolean				is_obj;
-		qboolean				show_carat;
+		float bscale = 1.0f + (R / 52.0f - 1.0f) * 0.45f;
+		if (bscale < 1.0f)
+			bscale = 1.0f;
 
-		is_obj = (bl->type == 2 || bl->type == 3 || bl->type == 4 || bl->type == 6) ? true : false;
-		/* Elevation carats on teammates (0, 1), dropped/planted bomb (2), and objectives (3, 4, 6) */
-		show_carat = (bl->type == 0 || bl->type == 1 || bl->type == 2 || bl->type == 3 || bl->type == 4 || bl->type == 6) ? true : false;
-
-		switch (bl->type)
+		for (i = 0; i < cl_cradar.num_blips; i++)
 		{
-		case 0: /* Teammate: your team color (Crash=blue, Mafia=red) */
-		case 1: /* Bomb carrier teammate: your team color + yellow carry halo */
-			br = team_r; bg = team_g; bb = team_b; ba = 0.96f;
-			break;
-		case 2: /* Dropped / planted bomb: yellow */
-			br = 1.00f; bg = 0.88f; bb = 0.14f; ba = 0.98f;
-			break;
-		case 3: /* VIP objective: green */
-		case 4: /* VIP escape zone objective: green */
-		case 6: /* Bomb site objective: green */
-			br = 0.20f; bg = 0.94f; bb = 0.34f; ba = 0.96f;
-			break;
-		case 5: /* Spotted enemy: opposing team color */
-			br = enemy_r; bg = enemy_g; bb = enemy_b; ba = 0.96f;
-			break;
-		default:
-			br = 0.85f; bg = 0.85f; bb = 0.85f; ba = 0.90f;
-			break;
-		}
+			const cl_cradar_blip_t	*bl = &cl_cradar.blips[i];
+			float					fd = bl->dx * cyaw + bl->dy * syaw;
+			float					rd = bl->dx * syaw - bl->dy * cyaw;
+			float					nx = rd / cl_cradar.range_u;
+			float					ny = -fd / cl_cradar.range_u;
+			float					dist = sqrtf (nx * nx + ny * ny);
+			float					br, bg, bb, ba;
+			float					bx, by, carat_y;
+			qboolean				is_obj;
+			qboolean				show_carat;
 
-		if (dist > 0.88f)
-		{
-			/* Out-of-range: edge-clamped directional arrow pointing toward blip */
-			float	ux = nx / dist;
-			float	uy = ny / dist;
-			float	px = -uy;
-			float	py = ux;
-			float	tip_r = R * 0.95f;
-			float	len_a = is_obj ? 6.0f : 4.4f;
-			float	wid_a = is_obj ? 3.8f : 2.8f;
-			float	tx = cx + ux * tip_r;
-			float	ty = cy + uy * tip_r;
-			float	base_x = tx - ux * len_a;
-			float	base_y = ty - uy * len_a;
+			is_obj = (bl->type == 2 || bl->type == 3 || bl->type == 4 || bl->type == 6) ? true : false;
+			/* Elevation carats on teammates (0, 1), dropped/planted bomb (2), and objectives (3, 4, 6) */
+			show_carat = (bl->type == 0 || bl->type == 1 || bl->type == 2 || bl->type == 3 || bl->type == 4 || bl->type == 6) ? true : false;
 
-			CL_KPX_DrawTriRGBA (tx, ty,
-				base_x + px * wid_a, base_y + py * wid_a,
-				base_x - px * wid_a, base_y - py * wid_a,
-				br, bg, bb, ba);
+			switch (bl->type)
+			{
+			case 0: /* Teammate: your team color (Crash=blue, Mafia=red) */
+			case 1: /* Bomb carrier teammate: your team color + yellow carry halo */
+				br = team_r; bg = team_g; bb = team_b; ba = 0.96f;
+				break;
+			case 2: /* Dropped / planted bomb: yellow */
+				br = 1.00f; bg = 0.88f; bb = 0.14f; ba = 0.98f;
+				break;
+			case 3: /* VIP objective: green */
+			case 4: /* VIP escape zone objective: green */
+			case 6: /* Bomb site objective: green */
+				br = 0.20f; bg = 0.94f; bb = 0.34f; ba = 0.96f;
+				break;
+			case 5: /* Spotted enemy: opposing team color */
+				br = enemy_r; bg = enemy_g; bb = enemy_b; ba = 0.96f;
+				break;
+			default:
+				br = 0.85f; bg = 0.85f; bb = 0.85f; ba = 0.90f;
+				break;
+			}
 
+			if (dist > 0.88f)
+			{
+				/* Out-of-range: edge-clamped directional arrow pointing toward blip */
+				float	ux = nx / dist;
+				float	uy = ny / dist;
+				float	px = -uy;
+				float	py = ux;
+				float	tip_r = R * 0.95f;
+				float	len_a = (is_obj ? 6.2f : 4.6f) * bscale;
+				float	wid_a = (is_obj ? 3.9f : 2.9f) * bscale;
+				float	tx = cx + ux * tip_r;
+				float	ty = cy + uy * tip_r;
+				float	base_x = tx - ux * len_a;
+				float	base_y = ty - uy * len_a;
+
+				CL_KPX_DrawTriRGBA (tx, ty,
+					base_x + px * wid_a, base_y + py * wid_a,
+					base_x - px * wid_a, base_y - py * wid_a,
+					br, bg, bb, ba);
+
+				if (show_carat && (bl->dz >= 64.0f || bl->dz <= -64.0f))
+				{
+					float	mx = (tx + base_x) * 0.5f;
+					float	my = ((ty < base_y) ? ty : base_y) - 3.4f * bscale;
+					CL_KPX_DrawCaratRGBA (mx, my, (bl->dz >= 64.0f) ? true : false, br, bg, bb, 0.96f);
+				}
+				continue;
+			}
+
+			bx = cx + nx * R;
+			by = cy + ny * R;
+			carat_y = by - 5.4f * bscale;
+
+			if (bl->type == 4)
+			{
+				/* Escape zone objective: green diamond with dark outline */
+				CL_KPX_DrawDiamondRGBA (bx, by, 5.4f * bscale, 0.04f, 0.06f, 0.09f, 0.85f);
+				CL_KPX_DrawDiamondRGBA (bx, by, 4.2f * bscale, br, bg, bb, ba);
+				carat_y = by - 6.8f * bscale;
+			}
+			else if (bl->type == 6)
+			{
+				/* Bomb site objective: pulsing green ring */
+				float	pr = (4.6f + 1.4f * pulse) * bscale;
+				CL_KPX_DrawDiscRGBA (bx, by, 2.8f * bscale, pr, 18, br, bg, bb, ba);
+				CL_KPX_DrawDiscRGBA (bx, by, 0.0f, 1.9f * bscale, 12, br, bg, bb, 0.95f);
+				carat_y = by - 7.0f * bscale;
+			}
+			else if (bl->type == 2)
+			{
+				/* Dropped / planted bomb: yellow core dot + pulsing yellow ring */
+				float	pr = (4.6f + 2.8f * pulse) * bscale;
+				CL_KPX_DrawDiscRGBA (bx, by, pr - 1.4f * bscale, pr, 18, br, bg, bb, 0.86f * (1.0f - 0.30f * pulse));
+				CL_KPX_DrawDiscRGBA (bx, by, 0.0f, 3.8f * bscale, 14, 0.05f, 0.05f, 0.05f, 0.85f);
+				CL_KPX_DrawDiscRGBA (bx, by, 0.0f, 2.8f * bscale, 14, br, bg, bb, ba);
+				carat_y = by - 6.8f * bscale;
+			}
+			else
+			{
+				float	rad = ((bl->type == 1 || bl->type == 3) ? 3.5f : 3.0f) * bscale;
+				if (bl->type == 1)
+					CL_KPX_DrawDiscRGBA (bx, by, rad + 0.8f * bscale, rad + 2.2f * bscale, 16, 1.00f, 0.88f, 0.14f, 0.60f + 0.30f * pulse);
+				else if (bl->type == 3)
+					CL_KPX_DrawDiscRGBA (bx, by, rad + 0.8f * bscale, rad + 2.1f * bscale, 16, br, bg, bb, 0.50f + 0.25f * pulse);
+				CL_KPX_DrawDiscRGBA (bx, by, 0.0f, rad + 1.0f, 14, 0.04f, 0.05f, 0.08f, 0.88f);
+				CL_KPX_DrawDiscRGBA (bx, by, 0.0f, rad, 14, br, bg, bb, ba);
+				carat_y = by - (rad + 3.0f * bscale);
+			}
+
+			/* Little color-coded up/down carat above blip when >= 2m (64 units) above or below you */
 			if (show_carat && (bl->dz >= 64.0f || bl->dz <= -64.0f))
 			{
-				float	mx = (tx + base_x) * 0.5f;
-				float	my = ((ty < base_y) ? ty : base_y) - 3.2f;
-				CL_KPX_DrawCaratRGBA (mx, my, (bl->dz >= 64.0f) ? true : false, br, bg, bb, 0.96f);
+				CL_KPX_DrawCaratRGBA (bx, carat_y, (bl->dz >= 64.0f) ? true : false, br, bg, bb, 0.96f);
 			}
-			continue;
 		}
 
-		bx = cx + nx * R;
-		by = cy + ny * R;
-		carat_y = by - 5.2f;
-
-		if (bl->type == 4)
-		{
-			/* Escape zone objective: green diamond with dark outline */
-			CL_KPX_DrawDiamondRGBA (bx, by, 5.4f, 0.04f, 0.06f, 0.09f, 0.85f);
-			CL_KPX_DrawDiamondRGBA (bx, by, 4.2f, br, bg, bb, ba);
-			carat_y = by - 6.6f;
-		}
-		else if (bl->type == 6)
-		{
-			/* Bomb site objective: pulsing green ring */
-			float	pr = 4.6f + 1.4f * pulse;
-			CL_KPX_DrawDiscRGBA (bx, by, 2.8f, pr, 16, br, bg, bb, ba);
-			CL_KPX_DrawDiscRGBA (bx, by, 0.0f, 1.8f, 10, br, bg, bb, 0.95f);
-			carat_y = by - 6.8f;
-		}
-		else if (bl->type == 2)
-		{
-			/* Dropped / planted bomb: yellow core dot + pulsing yellow ring */
-			float	pr = 4.6f + 2.8f * pulse;
-			CL_KPX_DrawDiscRGBA (bx, by, pr - 1.3f, pr, 16, br, bg, bb, 0.86f * (1.0f - 0.30f * pulse));
-			CL_KPX_DrawDiscRGBA (bx, by, 0.0f, 3.8f, 12, 0.05f, 0.05f, 0.05f, 0.85f);
-			CL_KPX_DrawDiscRGBA (bx, by, 0.0f, 2.8f, 12, br, bg, bb, ba);
-			carat_y = by - 6.6f;
-		}
-		else
-		{
-			float	rad = (bl->type == 1 || bl->type == 3) ? 3.5f : 2.9f;
-			if (bl->type == 1)
-				CL_KPX_DrawDiscRGBA (bx, by, rad + 0.8f, rad + 2.2f, 14, 1.00f, 0.88f, 0.14f, 0.60f + 0.30f * pulse);
-			else if (bl->type == 3)
-				CL_KPX_DrawDiscRGBA (bx, by, rad + 0.8f, rad + 2.1f, 14, br, bg, bb, 0.50f + 0.25f * pulse);
-			CL_KPX_DrawDiscRGBA (bx, by, 0.0f, rad + 0.9f, 12, 0.04f, 0.05f, 0.08f, 0.88f);
-			CL_KPX_DrawDiscRGBA (bx, by, 0.0f, rad, 12, br, bg, bb, ba);
-			carat_y = by - (rad + 2.8f);
-		}
-
-		/* Little color-coded up/down carat above blip when >= 2m (64 units) above or below you */
-		if (show_carat && (bl->dz >= 64.0f || bl->dz <= -64.0f))
-		{
-			CL_KPX_DrawCaratRGBA (bx, carat_y, (bl->dz >= 64.0f) ? true : false, br, bg, bb, 0.96f);
-		}
+		/* 7. Center player directional chevron, color-coded to your team with dark border */
+		CL_KPX_DrawTriRGBA (cx, cy - 5.6f * bscale, cx - 4.1f * bscale, cy + 4.0f * bscale, cx + 4.1f * bscale, cy + 4.0f * bscale,
+			0.03f, 0.04f, 0.06f, 0.90f);
+		CL_KPX_DrawTriRGBA (cx, cy - 4.5f * bscale, cx - 3.0f * bscale, cy + 3.0f * bscale, cx + 3.0f * bscale, cy + 3.0f * bscale,
+			team_r, team_g, team_b, 0.98f);
 	}
 
-	/* 7. Center player directional chevron, color-coded to your team with dark border */
-	CL_KPX_DrawTriRGBA (cx, cy - 5.4f, cx - 3.9f, cy + 3.8f, cx + 3.9f, cy + 3.8f,
-		0.03f, 0.04f, 0.06f, 0.90f);
-	CL_KPX_DrawTriRGBA (cx, cy - 4.3f, cx - 2.9f, cy + 2.9f, cx + 2.9f, cy + 2.9f,
-		team_r, team_g, team_b, 0.98f);
+	/* 8. Remaining alive player counts ("2 v 1") centered directly below the radar */
+	{
+		float	below_y = cy + R + 8.0f;
 
-	/* 8. Compact status label below radar when bomb planted or carried */
-	if (cl_cradar.flags & 4)
-	{
-		CL_KPX_DrawCenteredStringColor ((int)cx, (int)(cy + R + 5.0f),
-			"BOMB PLANTED", 16, step, bomb_lbl_rgb);
-	}
-	else if (cl_cradar.flags & 8)
-	{
-		CL_KPX_DrawCenteredStringColor ((int)cx, (int)(cy + R + 5.0f),
-			"CARRYING BOMB", 16, step, carry_lbl_rgb);
+		if ((cl_cradar.flags & 0x80) && re.DrawCharScoreboard)
+		{
+			int			alive_ally = (cl_cradar.flags >> 8) & 0xFF;
+			int			alive_enemy = (cl_cradar.flags >> 16) & 0xFF;
+			char		s_ally[16], s_enemy[16], full_str[40];
+			const float	sc = 0.88f;
+			int			total_w, draw_x, draw_y;
+			float		ally_col[3], enemy_col[3];
+			static const float v_col[3] = { 0.72f, 0.78f, 0.74f };
+			static const float sh_col[3] = { 0.04f, 0.05f, 0.06f };
+
+			Com_sprintf (s_ally, sizeof(s_ally), "%d", alive_ally);
+			Com_sprintf (s_enemy, sizeof(s_enemy), "%d", alive_enemy);
+			Com_sprintf (full_str, sizeof(full_str), "%s v %s", s_ally, s_enemy);
+
+			ally_col[0] = team_r * 0.48f + 0.52f;
+			ally_col[1] = team_g * 0.48f + 0.52f;
+			ally_col[2] = team_b * 0.48f + 0.52f;
+			enemy_col[0] = enemy_r * 0.48f + 0.52f;
+			enemy_col[1] = enemy_g * 0.48f + 0.52f;
+			enemy_col[2] = enemy_b * 0.48f + 0.52f;
+
+			total_w = CL_KPX_MeasureScoreText (full_str, sc, false, false, false);
+			draw_x = (int)(cx - (float)total_w * 0.5f + 0.5f);
+			draw_y = (int)below_y;
+
+			/* Crisp dark shadow for contrast on bright walls, then team-tinted counts */
+			CL_KPX_DrawScoreText (draw_x + 1, draw_y + 1, full_str, sh_col, sc, 0.78f, false, false, false);
+			draw_x += CL_KPX_DrawScoreText (draw_x, draw_y, s_ally, ally_col, sc, 0.96f, false, false, false);
+			draw_x += CL_KPX_DrawScoreText (draw_x, draw_y, " v ", v_col, sc, 0.90f, false, false, false);
+			CL_KPX_DrawScoreText (draw_x, draw_y, s_enemy, enemy_col, sc, 0.96f, false, false, false);
+
+			below_y += 22.0f;
+		}
+
+		/* 9. Compact status label centered below alive counts when bomb planted or carried */
+		if (cl_cradar.flags & 4)
+		{
+			CL_KPX_DrawCenteredStringColor ((int)cx, (int)below_y,
+				"BOMB PLANTED", 16, step, bomb_lbl_rgb);
+		}
+		else if (cl_cradar.flags & 8)
+		{
+			CL_KPX_DrawCenteredStringColor ((int)cx, (int)below_y,
+				"CARRYING BOMB", 16, step, carry_lbl_rgb);
+		}
 	}
 
 	SCR_HudEnd ();

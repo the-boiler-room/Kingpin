@@ -729,6 +729,7 @@ typedef struct
 #define RF2_TEAM2				(1<<27)	// KPX: Nikki's Boyz (Blue) / Crenshaw Mafia (Red) — alive teamplay players & team grenades
 #define RF2_KPX_OUTLINE_RED		(1<<28)	// KPX: render through-wall red team silhouette outline
 #define RF2_KPX_OUTLINE_BLUE	(1<<29)	// KPX: render through-wall blue team silhouette outline
+#define RF2_KPX_EXACT_INVIS		(1<<30)	// KPX client-only: honor invisible_objects bitmask verbatim (bypass dismember_block_mask)
 #define RF2_CASH_TIER_SHIFT		28
 #define RF2_CASH_TIER_MASK		(7u << RF2_CASH_TIER_SHIFT)	// 0=<$100, 1=$100..149, 2=$150..199, 3=$200..299, 4=$300..499, 5=$500+
 #define RF2_SCALE_NO_ZOFF		0x80000000u	// KPX: entity uses arbitrary float scale without legacy byte Z offset
