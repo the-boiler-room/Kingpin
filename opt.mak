@@ -892,3 +892,13 @@ balancetest: $(BALOUT)\balance_test.exe
 $(BALOUT)\balance_test.exe: tools\validate\balance_test.c src\engine\qcommon\kpx_balance.c src\engine\qcommon\kpx_balance.h
 	@if not exist $(BALOUT) mkdir $(BALOUT)
 	cl $(CFLAGS) /GL- $(GTX) /Isrc\engine\qcommon /Fo$(BALOUT)\ /Fe$@ tools\validate\balance_test.c src\engine\qcommon\kpx_balance.c
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Offline test of Easy Ladders (sv_easy_ladders) and classic ladder parity (tools\validate\pmove_ladder_test.c).
+LADOUT = build-opt\laddertest
+
+laddertest: $(LADOUT)\pmove_ladder_test.exe
+
+$(LADOUT)\pmove_ladder_test.exe: tools\validate\pmove_ladder_test.c src\engine\qcommon\pmove.c src\engine\game\q_shared.c src\engine\qcommon\qcommon.h src\engine\game\q_shared.h
+	@if not exist $(LADOUT) mkdir $(LADOUT)
+	cl $(CFLAGS) /GL- $(GTX) /Isrc\engine\qcommon /Isrc\engine\game /Fo$(LADOUT)\ /Fe$@ tools\validate\pmove_ladder_test.c src\engine\qcommon\pmove.c src\engine\game\q_shared.c

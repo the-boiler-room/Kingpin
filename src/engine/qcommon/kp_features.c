@@ -48,6 +48,13 @@ static const kp_feature_t kp_feature_table[] = {
         "0", "1", PM_EXTFULL, NULL, NULL
     },
     {
+        "r_md3", "MD3 Replacement Models", "Graphics",
+        "Allows .md3 models to replace legacy .md2/.mdx models.",
+        "Steve Carratt",
+        KP_SCOPE_CLIENT, KP_APPLY_MAP, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL
+    },
+    {
         "r_pbr", "PBR Metallic-Roughness Shading", "Graphics",
         "Uses normal, occlusion, and metallic-roughness maps on glTF materials with shading=pbr.",
         "Steve Carratt",
@@ -113,6 +120,13 @@ static const kp_feature_t kp_feature_table[] = {
     {
         "cl_flashlight_smooth", "Smooth High-FPS Flashlight", "Graphics",
         "Interpolates the player flashlight beam every frame instead of stepping at low tick rate.",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL
+    },
+    {
+        "cl_flashlight_model", "First-Person Handheld Flashlight Model", "Graphics",
+        "Draws a handheld first-person flashlight model in the lower-left view when the smooth or projected flashlight is active.",
         "Joyeuse",
         KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
         "0", "1", PM_EXTFULL, NULL, NULL
@@ -871,6 +885,22 @@ static const kp_feature_t kp_feature_table[] = {
         KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
     },
     {
+        "crash_radar_teammates", "Crash Teammate Radar Blips", "Crash",
+        "Shows teammate positions on the Crash radar (default ON; when OFF only objectives, bombs, and spotted enemies appear).",
+        "Joyeuse",
+        KP_SCOPE_BOTH, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_SERVER_OPT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "cl_crash_scope", "Crash Optical Sniper Scope Overlay", "Crash",
+        "Draws a resolution- and aspect-ratio-independent circular optical scope mask and mil-dot reticle when zoomed with Crash sniper rifles (AWSM/MSG90).",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
         "crash_fast_equip", "Crash Fast & Team-Equalized Weapon Equip", "Crash",
         "Speeds up gun draw/equip animations (especially snipers) and equalizes paired team weapon draw/hide durations to the shorter length.",
         "Joyeuse",
@@ -936,10 +966,10 @@ static const kp_feature_t kp_feature_table[] = {
     },
     {
         "crash_team_outline", "Crash Teammate Outlines Through Walls", "Crash",
-        "Shows a team-colored outline around teammates through walls in Crash (Crash Squad blue, Crenshaw Mafia red; default ON).",
+        "Shows a team-colored outline around teammates through walls in Crash (Crash Squad blue, Crenshaw Mafia red; default OFF).",
         "Joyeuse",
         KP_SCOPE_BOTH, KP_APPLY_LIVE, COMPAT_ALL,
-        "0", "1", PM_EXTFULL, NULL, NULL,
+        "0", "1", 0u, NULL, NULL,
         KP_FEAT_BOOL, KP_SYNC_SERVER_OPT, NULL, 0.0f, 1.0f, 1.0f
     },
     {
@@ -951,11 +981,51 @@ static const kp_feature_t kp_feature_table[] = {
         KP_FEAT_BOOL, KP_SYNC_SERVER_OPT, NULL, 0.0f, 1.0f, 1.0f
     },
     {
+        "crash_pointblank_2x", "Crash 2x Point-Blank Damage (0=Off, 1=Shotgun, 2=All)", "Crash",
+        "Doubles point-blank weapon damage in Crash: 0 = Off, 1 = Shotgun only (default), 2 = All weapons (never stacks with melee 50 or backstab).",
+        "Joyeuse",
+        KP_SCOPE_BOTH, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_FLOAT, KP_SYNC_SERVER_OPT, "1", 0.0f, 2.0f, 1.0f
+    },
+    {
+        "crash_melee_50", "Crash Increased Melee Damage (50)", "Crash",
+        "Sets Crash melee damage to 50 (does not stack with 2x point-blank damage).",
+        "Joyeuse",
+        KP_SCOPE_BOTH, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_SERVER_OPT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "crash_backstab", "Crash Instant Melee Backstab", "Crash",
+        "Melee strikes from behind deal an instant kill in Crash (respecting friendly fire and godmode).",
+        "Joyeuse",
+        KP_SCOPE_BOTH, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_SERVER_OPT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "jb_crash_bot_vip", "Crash Bots Can Be VIP", "Crash",
+        "Allows JoyBots to be chosen as the Crash Squad VIP when humans are on Crash Squad (default OFF; ignored if no humans are on Crash Squad).",
+        "Joyeuse",
+        KP_SCOPE_BOTH, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", 0u, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_SERVER_OPT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "jb_crash_bot_bomb", "Crash Bots Can Carry Bomb", "Crash",
+        "Allows JoyBots to carry C4 on Crenshaw Mafia when humans are on Mafia (default ON; ignored if no humans are on Mafia).",
+        "Joyeuse",
+        KP_SCOPE_BOTH, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_SERVER_OPT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
         "cl_crash_hypov8_weapons", "Crash Remastered Weapons Pack (by hypov8)", "Crash",
-        "Enables hypov8's Crash 0.6d remastered weapon models, unified animations, updated sounds, and matching Crash/Mafia team outfits (credit: hypov8). Automatically adapts to legacy Crash 0.6 servers.",
+        "Enables hypov8's Crash 0.6d remastered weapon models, unified animations, updated sounds, and matching Crash/Mafia team outfits (credit: hypov8). Automatically adapts to legacy Crash 0.6 servers. Disabled by default even in Full KPX.",
         "hypov8",
         KP_SCOPE_CLIENT, KP_APPLY_MAP, COMPAT_ALL,
-        "0", "1", PM_EXTFULL, NULL, NULL,
+        "0", "1", 0u, NULL, NULL,
         KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
     },
     {

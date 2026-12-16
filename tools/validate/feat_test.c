@@ -135,9 +135,15 @@ static void test_presets_and_normalization (void)
             "sv_pull_doors",
             "sv_auto_balance",
             "crash_kick",
-            "cl_crash_hypov8_weapons",
+            "crash_radar_teammates",
+            "crash_melee_50",
+            "crash_backstab",
+            "jb_crash_bot_bomb",
+            "cl_crash_scope",
             "cl_crash_team_arms",
-            "cl_crash_controls"
+            "cl_crash_controls",
+            "cl_flashlight_model",
+            "r_md3"
         };
         const char *patched_mp_feats[] = {
             "dm_lightramp",
@@ -252,6 +258,39 @@ static void test_presets_and_normalization (void)
                     CHECK(_stricmp(f_hv->contributor, "hypov8") == 0, "cl_crash_hypov8_weapons credits hypov8");
                     CHECK(strstr(f_hv->label, "hypov8") != NULL && strstr(f_hv->description, "hypov8") != NULL,
                           "cl_crash_hypov8_weapons mentions hypov8 in label and description");
+                    KP_ProfileInitPreset(&prof, KP_PRESET_VANILLA, KP_TARGET_CLIENT);
+                    CHECK(prof.enabled[i_hv] == 0, "vanilla keeps cl_crash_hypov8_weapons OFF");
+                    KP_ProfileInitPreset(&prof, KP_PRESET_MODERN_ONLINE, KP_TARGET_CLIENT);
+                    CHECK(prof.enabled[i_hv] == 0, "patched keeps cl_crash_hypov8_weapons OFF");
+                    KP_ProfileInitPreset(&prof, KP_PRESET_EXT_FULL, KP_TARGET_CLIENT);
+                    CHECK(prof.enabled[i_hv] == 0, "Full KPX keeps cl_crash_hypov8_weapons OFF by default");
+                    prof.enabled[i_hv] = 1;
+                    KP_ProfileNormalize(&prof);
+                    CHECK(prof.enabled[i_hv] == 1 && prof.preset == KP_PRESET_CUSTOM,
+                          "cl_crash_hypov8_weapons toggles ON independently");
+                }
+                {
+                    int i_pb = KP_FeatureFind("crash_pointblank_2x");
+                    const kp_feature_t *f_pb = KP_FeatureGet(i_pb);
+                    CHECK(i_pb >= 0 && f_pb != NULL, "crash_pointblank_2x registered");
+                    if (f_pb)
+                    {
+                        CHECK(KP_FeatureIsNumeric(f_pb), "crash_pointblank_2x is numeric (0..2)");
+                        CHECK(KP_FeatureIsServerOpt(f_pb), "crash_pointblank_2x is KP_SYNC_SERVER_OPT");
+                        KP_ProfileInitPreset(&prof, KP_PRESET_VANILLA, KP_TARGET_CLIENT);
+                        CHECK(prof.enabled[i_pb] == 0 && fabs((double)KP_ProfileGetFloat(&prof, i_pb)) < 0.001,
+                              "vanilla keeps crash_pointblank_2x = 0");
+                        KP_ProfileInitPreset(&prof, KP_PRESET_MODERN_ONLINE, KP_TARGET_CLIENT);
+                        CHECK(prof.enabled[i_pb] == 0 && fabs((double)KP_ProfileGetFloat(&prof, i_pb)) < 0.001,
+                              "patched keeps crash_pointblank_2x = 0");
+                        KP_ProfileInitPreset(&prof, KP_PRESET_EXT_FULL, KP_TARGET_CLIENT);
+                        CHECK(prof.enabled[i_pb] == 1 && fabs((double)(KP_ProfileGetFloat(&prof, i_pb) - 1.0f)) < 0.001,
+                              "Full KPX defaults crash_pointblank_2x = 1");
+                        KP_ProfileSetFloat(&prof, i_pb, 2.0f);
+                        KP_ProfileNormalize(&prof);
+                        CHECK(fabs((double)(KP_ProfileGetFloat(&prof, i_pb) - 2.0f)) < 0.001 && prof.preset == KP_PRESET_CUSTOM,
+                              "crash_pointblank_2x=2 sets Custom");
+                    }
                 }
                 CHECK(i_ta >= 0 && f_ta != NULL, "cl_crash_team_arms registered");
                 if (f_ta)
@@ -614,7 +653,6 @@ static void test_v0422_features_and_numerics (void)
         { "crash_easy_bomb",         KP_SYNC_CLIENT     },
         { "cl_crash_bomb_lower",     KP_SYNC_CLIENT     },
         { "crash_bomb_retract",      KP_SYNC_SERVER_OPT },
-        { "crash_team_outline",      KP_SYNC_SERVER_OPT },
         { "cl_bot_icon",             KP_SYNC_CLIENT     }
     };
     static const struct {
@@ -677,7 +715,7 @@ static void test_v0422_features_and_numerics (void)
 
     /* OFF-by-default server options MUST default OFF=0 in ALL presets (Vanilla, Patched, Full KPX) */
     {
-        const char *off_by_def[] = { "crash_sniper_hs", "sv_team_outline" };
+        const char *off_by_def[] = { "crash_sniper_hs", "sv_team_outline", "crash_team_outline", "jb_crash_bot_vip" };
         int oi;
         for (oi = 0; oi < (int)(sizeof(off_by_def) / sizeof(off_by_def[0])); oi++)
         {
@@ -863,6 +901,51 @@ static void test_patched_preset_purity (void)
     CHECK(van_on == 1, "Vanilla preset has exactly 1 enabled feature (gl_pow2)");
     CHECK(pat_on == allow_n, "Patched preset matches exact stock + MH/MonkeyMod allowlist count");
 
+    /* Explicit audit: EVERY KPX Crash and client/server enhancement MUST be OFF in Patched preset */
+    {
+        static const char *const patched_must_be_off[] = {
+            "cl_crash_radar",
+            "cl_crash_scope",
+            "cl_crash_bomb_lower",
+            "cl_crash_controls",
+            "cl_crash_hypov8_weapons",
+            "cl_crash_team_arms",
+            "cl_crash_gman_vip",
+            "cl_flashlight_model",
+            "r_md3",
+            "cl_vote_menu",
+            "cl_kill_highlight",
+            "cl_kill_teamcolor",
+            "cl_kill_stats",
+            "cl_server_feed",
+            "cl_bot_icon",
+            "cl_hurt_indicator",
+            "cl_flashlight_smooth",
+            "cl_armor_puff",
+            "cl_mp_hands",
+            "cl_reload_anim",
+            "crash_kick",
+            "crash_team_outline",
+            "crash_radar_teammates",
+            "crash_pointblank_2x",
+            "crash_melee_50",
+            "crash_backstab",
+            "jb_crash_bot_vip",
+            "jb_crash_bot_bomb"
+        };
+        int pi;
+        for (pi = 0; pi < (int)(sizeof(patched_must_be_off) / sizeof(patched_must_be_off[0])); pi++)
+        {
+            int idx = KP_FeatureFind(patched_must_be_off[pi]);
+            CHECK(idx >= 0, "audited KPX enhancement exists in registry");
+            if (idx >= 0)
+            {
+                CHECK(pat.enabled[idx] == 0, "Patched preset keeps audited KPX enhancement OFF");
+                CHECK(van.enabled[idx] == 0, "Vanilla preset keeps audited KPX enhancement OFF");
+            }
+        }
+    }
+
     /* Verify KP_ProfileSave emits kp_client_kpx_opts "0" for Vanilla/Patched and "1" for Full KPX/Custom */
     {
         const char *p_van  = "build-opt\\feattest\\purity_van.cfg";
@@ -889,11 +972,33 @@ static void test_patched_preset_purity (void)
 
         fp = fopen(p_pat, "r");
         CHECK(fp != NULL, "read patched cfg");
-        if (fp) { n = fread(buf, 1, sizeof(buf) - 1, fp); buf[n] = 0; fclose(fp); CHECK(strstr(buf, "set kp_client_kpx_opts \"0\"") != NULL, "Patched emits kp_client_kpx_opts 0"); }
+        if (fp) {
+            n = fread(buf, 1, sizeof(buf) - 1, fp); buf[n] = 0; fclose(fp);
+            CHECK(strstr(buf, "set kp_client_kpx_opts \"0\"") != NULL, "Patched emits kp_client_kpx_opts 0");
+            CHECK(strstr(buf, "set cl_crash_radar \"0\"") != NULL, "Patched emits cl_crash_radar 0");
+            CHECK(strstr(buf, "set cl_crash_scope \"0\"") != NULL, "Patched emits cl_crash_scope 0");
+            CHECK(strstr(buf, "set cl_crash_hypov8_weapons \"0\"") != NULL, "Patched emits cl_crash_hypov8_weapons 0");
+            CHECK(strstr(buf, "set cl_crash_team_arms \"0\"") != NULL, "Patched emits cl_crash_team_arms 0");
+            CHECK(strstr(buf, "set cl_crash_bomb_lower \"0\"") != NULL, "Patched emits cl_crash_bomb_lower 0");
+            CHECK(strstr(buf, "set cl_crash_controls \"0\"") != NULL, "Patched emits cl_crash_controls 0");
+            CHECK(strstr(buf, "set crash_team_outline \"0\"") != NULL, "Patched emits crash_team_outline 0");
+            CHECK(strstr(buf, "set crash_radar_teammates \"0\"") != NULL, "Patched emits crash_radar_teammates 0");
+            CHECK(strstr(buf, "set cl_vote_menu \"0\"") != NULL, "Patched emits cl_vote_menu 0");
+        }
 
         fp = fopen(p_full, "r");
         CHECK(fp != NULL, "read full cfg");
-        if (fp) { n = fread(buf, 1, sizeof(buf) - 1, fp); buf[n] = 0; fclose(fp); CHECK(strstr(buf, "set kp_client_kpx_opts \"1\"") != NULL, "Full KPX emits kp_client_kpx_opts 1"); }
+        if (fp) {
+            n = fread(buf, 1, sizeof(buf) - 1, fp); buf[n] = 0; fclose(fp);
+            CHECK(strstr(buf, "set kp_client_kpx_opts \"1\"") != NULL, "Full KPX emits kp_client_kpx_opts 1");
+            CHECK(strstr(buf, "set cl_crash_hypov8_weapons \"0\"") != NULL, "Full KPX defaults cl_crash_hypov8_weapons 0");
+            CHECK(strstr(buf, "set crash_team_outline \"0\"") != NULL, "Full KPX defaults crash_team_outline 0");
+            CHECK(strstr(buf, "set jb_crash_bot_vip \"0\"") != NULL, "Full KPX defaults jb_crash_bot_vip 0");
+            CHECK(strstr(buf, "set cl_crash_radar \"1\"") != NULL, "Full KPX enables cl_crash_radar 1");
+            CHECK(strstr(buf, "set cl_crash_scope \"1\"") != NULL, "Full KPX enables cl_crash_scope 1");
+            CHECK(strstr(buf, "set crash_radar_teammates \"1\"") != NULL, "Full KPX enables crash_radar_teammates 1");
+            CHECK(strstr(buf, "set jb_crash_bot_bomb \"1\"") != NULL, "Full KPX enables jb_crash_bot_bomb 1");
+        }
 
         fp = fopen(p_cust, "r");
         CHECK(fp != NULL, "read custom cfg");

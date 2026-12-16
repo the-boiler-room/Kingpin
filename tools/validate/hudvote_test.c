@@ -959,7 +959,8 @@ static void Test_Voting (void)
 		CHECK (KP_Vote_IsSafeServerCvar ("timelimit", "\"20\"") == 0, "quote injection in val blocked");
 		CHECK (KP_Vote_IsSafeServerCvar ("timelimit", "$rcon_password") == 0, "macro expansion in val blocked");
 
-		/* Every Crash / Bagman / DM voteable gameplay setting MUST pass allowlist, while dangerous kick/ban cvars stay blocked */
+		/* Every Crash / Bagman / DM / MonkeyMod / Mapping voteable gameplay setting MUST pass allowlist,
+		 * while dangerous kick/ban/key/admin/download cvars stay blocked */
 		{
 			const char *voteable_cvars[] = {
 				"map_timelimit", "timelimit", "cashlimit", "fraglimit", "sv_gravity",
@@ -967,19 +968,30 @@ static void Test_Voting (void)
 				"crash_sniper_hs", "crash_kick", "crash_pointblank_2x", "crash_melee_50", "crash_backstab",
 				"crash_quick_nade", "crash_fast_equip",
 				"crash_nade_sync", "crash_easy_bomb", "crash_bomb_retract",
-				"crash_team_outline", "crash_extra_models",
-				"bm_cash_transfer", "bm_team_grenades", "bm_cash_particles",
+				"crash_team_outline", "crash_extra_models", "crash_fix_corpses",
+				"crash_radar_teammates", "jb_crash_bot_vip", "jb_crash_bot_bomb",
+				"bm_cash_transfer", "bm_cash_models", "bm_team_grenades", "bm_cash_particles",
 				"bm_bag_return_near", "bm_bag_return_auto", "bm_team_softcoll",
 				"sv_team_outline", "sv_easy_ladders", "sv_stealth_doors", "sv_pull_doors",
 				"sv_no_weapon_rng", "sv_melee_balance", "sv_melee_cone", "sv_flame_hit",
 				"sv_activate_range", "sv_item_timers", "sv_killer_armor", "sv_killer_health",
 				"sv_fall_impact", "sv_magmod_drop_invuln", "sv_persist_pistol_mods",
-				"dm_realmode", "dm_props", "anti_spawncamp", "dm_ragdoll_corpses"
+				"sv_respawn_time", "sv_respawn_armor", "sv_respawn_health",
+				"sv_respawn_mods", "sv_respawn_weapons", "sv_respawn_ammo", "sv_respawn_powerups",
+				"sv_dm_spawn_fix", "sv_antilag", "antilag", "props", "bonus", "no_zoom",
+				"dm_realmode", "dm_props", "anti_spawncamp", "dm_ragdoll_corpses", "dm_gore",
+				"dm_lightramp", "dm_cast_bum", "dm_jumppad_lock", "dm_modern_entities", "dm_cast",
+				"sv_allow_dm_entities", "sv_dm_cutscenes",
+				"g_props_model", "g_entity_scale", "g_unrestricted_keys"
 			};
 			int vi;
 			for (vi = 0; vi < (int)(sizeof(voteable_cvars) / sizeof(voteable_cvars[0])); vi++)
 				CHECK (KP_Vote_IsSafeServerCvar (voteable_cvars[vi], "1") == 1,
 					"voteable server setting allowed: %s", voteable_cvars[vi]);
+			CHECK (KP_Vote_IsSafeServerCvar ("sv_respawn_armor", "-1") == 1
+				&& KP_Vote_IsSafeServerCvar ("sv_respawn_time", "1.5") == 1
+				&& KP_Vote_IsSafeServerCvar ("dm_realmode", "2") == 1,
+				"numeric / negative / decimal voteable values allowed");
 			CHECK (KP_Vote_IsSafeServerCvar ("crash_pointblank_2x", "0") == 1
 				&& KP_Vote_IsSafeServerCvar ("crash_pointblank_2x", "2") == 1
 				&& KP_Vote_IsSafeServerCvar ("crash_pointblank_2x", "off") == 1
@@ -988,6 +1000,10 @@ static void Test_Voting (void)
 				"crash_pointblank_2x accepts numeric and friendly values");
 			CHECK (KP_Vote_IsSafeServerCvar ("kick_flamehack", "0") == 0, "kick_flamehack remains blocked");
 			CHECK (KP_Vote_IsSafeServerCvar ("sv_kick_idle", "0") == 0, "sv_kick_idle remains blocked");
+			CHECK (KP_Vote_IsSafeServerCvar ("sv_antiwallhack", "0") == 0, "sv_antiwallhack remains blocked");
+			CHECK (KP_Vote_IsSafeServerCvar ("allow_download_paks", "0") == 0, "allow_download_paks remains blocked");
+			CHECK (KP_Vote_IsSafeServerCvar ("sv_key", "1") == 0, "sv_key remains blocked by key rule");
+			CHECK (KP_Vote_IsSafeServerCvar ("key_secret", "1") == 0, "key_secret remains blocked by key rule");
 		}
 	}
 

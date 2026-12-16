@@ -57,7 +57,7 @@ typedef enum
 	VMENU_ADDBOT = 7
 } vote_menu_screen_t;
 
-#define KP_VOTE_MAX_SETTINGS	64
+#define KP_VOTE_MAX_SETTINGS	128
 #define KP_VOTE_MAX_BOTDBG_BTNS	48
 
 typedef struct
@@ -1491,7 +1491,11 @@ static const vote_setting_def_t s_vote_settings[] = {
 	{ "sv_reload_cancel",      "Reload Cancel",            "Allow switching weapons to cancel reloads",       "Require reloads to finish before switching",   VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_ALL },
 	/* Crash-specific gameplay options */
 	{ "crash_sniper_hs",       "Sniper 1-Shot Headshot",   "Sniper headshots deal fatal 1-shot decapitation", "Standard Crash sniper headshot damage",        VSET_TOGGLE,  "0",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_CRASH },
-	{ "crash_kick",            "Kick Button (+kick)",      "Allow kicking players and movable doors",         "Disable Crash melee kick",                     VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_CRASH },
+	{ "crash_kick",            "Player Kicks",             "Allow kicking players, doors, and breakables",    "Disable Crash melee kick",                     VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_CRASH },
+	{ "crash_radar_teammates", "Teammate Radar Blips",     "Show teammate blips on the Crash radar",          "Hide teammate blips on the Crash radar",       VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_CRASH },
+	{ "crash_team_outline",    "Teammate Outlines",        "Show Crash teammate silhouettes through walls",   "Hide teammate silhouettes through walls",      VSET_TOGGLE,  "0",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_CRASH },
+	{ "jb_crash_bot_vip",      "Bots Can Be VIP",          "Allow bots to be Crash Squad VIP (ignored if no humans)", "Only human players become Crash VIP when present", VSET_TOGGLE,  "0",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_CRASH },
+	{ "jb_crash_bot_bomb",     "Bots Can Carry Bomb",      "Allow bots to carry C4 on Mafia (ignored if no humans)", "Only human players carry C4 when present",    VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_CRASH },
 	{ "crash_pointblank_2x",   "2x Point Blank Damage",    "Off / Shotgun (default) / All (no melee stack)",  NULL,                                           VSET_CHOICES, "1",   "",    0,   2,      1, 3, { "Off", "Shotgun", "All", NULL }, { "0", "1", "2", NULL }, VMODE_CRASH },
 	{ "crash_melee_50",        "Increased Melee Damage",   "50 melee damage (does not stack with 2x point blank)", "Standard Crash melee damage",             VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_CRASH },
 	{ "crash_backstab",        "Backstab",                 "Melee from behind is an instant kill",            "Disable instant melee backstab kills",         VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_CRASH },
@@ -1500,10 +1504,11 @@ static const vote_setting_def_t s_vote_settings[] = {
 	{ "crash_nade_sync",       "Grenade Arm Timing Sync",  "Sync pin/lighter arm timing to animations",       "Classic Crash grenade throw timing",           VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_CRASH },
 	{ "crash_easy_bomb",       "Easy Bomb Plant / Defuse", "Crouch + activate auto-plants/defuses in site",   "Manually switch to bomb/kit to arm",           VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_CRASH },
 	{ "crash_bomb_retract",    "Retracting Bomb Bars",     "Smoothly retract plant/defuse progress on pause", "Reset plant/defuse bar immediately",           VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_CRASH },
-	{ "crash_team_outline",    "Teammate Outlines",        "Show Crash teammate silhouettes through walls",   "Hide teammate silhouettes through walls",      VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_CRASH },
+	{ "crash_fix_corpses",     "Round-Reset Corpse Fix",   "Clear dead body blockers cleanly on round reset", "Classic Crash corpse reset behavior",          VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_CRASH },
 	{ "crash_extra_models",    "Female & Runt Models",     "Allow female_chick and male_runt Crash models",   "Standard thug-only Crash models",              VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_CRASH },
 	/* Bagman & shared team options */
 	{ "bm_cash_transfer",      "Teammate Cash Transfer",   "Press activate on teammate to pass carried cash", "Disable teammate cash transfers",              VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_BM },
+	{ "bm_cash_models",        "Cash Drop Bag Models",     "Show small/large cash bags for $30+ / $100+ drops","Standard flat cash drop models",              VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_BM },
 	{ "bm_team_grenades",      "Team-Colored Grenades",    "Tint grenades and glow in thrower's team color",  "Standard uncolored grenades",                  VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_TEAM_NC },
 	{ "bm_cash_particles",     "Fluttering Cash Bills",    "High-cash carriers trail fluttering dollar bills","Disable fluttering cash particles",            VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_BM },
 	{ "bm_bag_return_near",    "Safe-Zone Bag Return",     "Auto-return stolen bags dropped near home safe",  "Disable near-safe bag auto-return",            VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_BM },
@@ -1511,8 +1516,8 @@ static const vote_setting_def_t s_vote_settings[] = {
 	{ "bm_team_softcoll",      "Soft Teammate Collision",  "Pass smoothly past teammates without blocking",   "Solid classic teammate collision",             VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_TEAM },
 	{ "sv_team_outline",       "Teammate Outlines",        "Show teammate outlines through walls",            "Hide teammate outlines through walls",         VSET_TOGGLE,  "0",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_TEAM_NC },
 	/* Shared movement, door, and combat options */
-	{ "sv_easy_ladders",       "Easy Ladders",             "Allow detaching smoothly from ladders",           "Classic sticky Kingpin ladders",               VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_ALL },
-	{ "sv_stealth_doors",      "Stealth Doors",            "Hold +activate to open doors silently",           "Always open doors at full speed",              VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_ALL },
+	{ "sv_easy_ladders",       "Easy Ladders",             "Tight rung grip, controlled strafing & clean detach", "Classic sticky Kingpin ladders",           VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_ALL },
+	{ "sv_stealth_doors",      "Slow-Open Stealth Doors",  "Hold +activate to open doors slowly and silently","Always open doors at full speed",              VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_ALL },
 	{ "sv_pull_doors",         "Pull-Open Doors",          "Hold +activate + back to pull doors open",        "Doors only open away from player",             VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_ALL },
 	{ "sv_no_weapon_rng",      "No Weapon Spread RNG",     "Deterministic weapon spread and damage rolls",    "Classic random spread and damage rolls",       VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
 	{ "sv_melee_balance",      "Balanced Melee & Backstab","Pipe 25 / Crowbar 50 dmg + 2x backstab bonus",    "Classic melee damage",                         VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
@@ -1520,15 +1525,40 @@ static const vote_setting_def_t s_vote_settings[] = {
 	{ "sv_flame_hit",          "Improved Flamethrower",    "Fix close-range flamethrower muzzle deadzone",    "Classic flamethrower hit detection",           VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
 	{ "sv_activate_range",     "Short 1m Activate Range",  "Reduce +activate range to ~1 meter",              "Classic long 192u activate range",             VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
 	{ "sv_item_timers",        "World Item Cooldowns",     "Show world-space item respawn cooldown wheels",   "Hide world-space item respawn wheels",         VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
+	{ "sv_respawn_time",       "Player Respawn Delay",     "Seconds before respawn (0..60, default 1)",       NULL,                                           VSET_NUMERIC, "1",   "s",   0,   60,     1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
+	{ "sv_respawn_armor",      "Armor Respawn Timer",      "Stock (-1) / 15s / 30s / 45s",                    NULL,                                           VSET_CHOICES, "-1",  "",    -1,  600,    0, 4, { "Stock", "15s", "30s", "45s" }, { "-1", "15", "30", "45" }, VMODE_NONCRASH },
+	{ "sv_respawn_health",     "Health Respawn Timer",     "Stock (-1) / 15s / 30s / 45s",                    NULL,                                           VSET_CHOICES, "-1",  "",    -1,  600,    0, 4, { "Stock", "15s", "30s", "45s" }, { "-1", "15", "30", "45" }, VMODE_NONCRASH },
+	{ "sv_respawn_mods",       "Weapon Mods Respawn",      "Stock (-1) / 15s / 30s / 45s",                    NULL,                                           VSET_CHOICES, "-1",  "",    -1,  600,    0, 4, { "Stock", "15s", "30s", "45s" }, { "-1", "15", "30", "45" }, VMODE_NONCRASH },
+	{ "sv_respawn_weapons",    "Weapons Respawn Timer",    "Stock (-1) / 15s / 30s / 45s",                    NULL,                                           VSET_CHOICES, "-1",  "",    -1,  600,    0, 4, { "Stock", "15s", "30s", "45s" }, { "-1", "15", "30", "45" }, VMODE_NONCRASH },
+	{ "sv_respawn_ammo",       "Ammo Respawn Timer",       "Stock (-1) / 15s / 30s / 45s",                    NULL,                                           VSET_CHOICES, "-1",  "",    -1,  600,    0, 4, { "Stock", "15s", "30s", "45s" }, { "-1", "15", "30", "45" }, VMODE_NONCRASH },
+	{ "sv_respawn_powerups",   "Powerups Respawn Timer",   "Stock (-1) / 15s / 30s / 45s",                    NULL,                                           VSET_CHOICES, "-1",  "",    -1,  600,    0, 4, { "Stock", "15s", "30s", "45s" }, { "-1", "15", "30", "45" }, VMODE_NONCRASH },
 	{ "sv_killer_armor",       "Show Killer Armor",        "Show killer's remaining armor on death",          "Hide killer's remaining armor",                VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_ALL },
 	{ "sv_killer_health",      "Show Killer Health",       "Show killer's remaining health on death",         "Hide killer's remaining health",               VSET_TOGGLE,  "0",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_ALL },
 	{ "sv_fall_impact",        "Velocity Fall Damage",     "Compute fall damage from actual impact speed",    "Classic gravity-independent fall damage",      VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
 	{ "sv_magmod_drop_invuln", "Mag Mod Drops Spawn Shield","Drop spawn protection when taking pistol mag",   "Keep spawn shield on pistol mag pickup",       VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
 	{ "sv_persist_pistol_mods","Persist Pistol Mods",      "Keep pistol upgrades with Weapons Stay",          "Classic pistol mod pickup behavior",           VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
-	{ "dm_realmode",           "Realmode Damage",          "High-lethality Realmode rules",                   "Standard multiplayer damage",                  VSET_TOGGLE,  "0",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
-	{ "dm_props",              "Map Props",                "Enable decorative/destructible map props",        "Disable map props",                            VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
+	{ "sv_dm_spawn_fix",       "DM Spawn Selection Fix",   "Avoid re-spawning at exact death/previous spot",  "Classic Kingpin DM spawn selection",           VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
+	/* Mod, MonkeyMod, kpded2 & map-entity options */
+	{ "antilag",               "Mod Anti-Lag",             "Enable hitscan lag compensation in mod DLL",      "Disable mod hitscan lag compensation",         VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_ALL },
+	{ "sv_antilag",            "Server Anti-Lag (kpded2)", "Enable kpded2 engine hitscan anti-lag",           "Disable kpded2 engine anti-lag",               VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_ALL },
+	{ "dm_realmode",           "Realmode / Rocketmode",    "Off / Realmode (1) / Rocketmode (2)",             NULL,                                           VSET_CHOICES, "0",   "",    0,   2,      1, 3, { "Off", "Realmode", "Rocket", NULL }, { "0", "1", "2", NULL }, VMODE_NONCRASH },
+	{ "props",                 "MonkeyMod Map Props",      "Off (0) / Basic (1) / All incl. rats/fish (2)",   NULL,                                           VSET_CHOICES, "2",   "",    0,   2,      1, 3, { "Off", "Basic", "All", NULL }, { "0", "1", "2", NULL }, VMODE_NONCRASH },
+	{ "bonus",                 "Frag-Deficit Bonus Hits",  "Frag lead threshold for +2 bonus (0 = Off)",      NULL,                                           VSET_NUMERIC, "0",   "",    1,   50,     1, 0, { NULL }, { NULL }, VMODE_DM | VMODE_TDM },
+	{ "no_zoom",               "Disable FOV Zoom",         "Block player toggle_zoom command",                "Allow player FOV zooming",                     VSET_TOGGLE,  "0",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
 	{ "anti_spawncamp",        "Anti-Spawncamp",           "Enable spawn protection",                         "Disable spawn protection",                     VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
-	{ "dm_ragdoll_corpses",    "Ragdoll Corpses",          "Enable ragdoll-friendly non-solid corpses",       "Classic solid gibbable corpses",               VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_ALL }
+	{ "dm_ragdoll_corpses",    "Ragdoll Corpses",          "Enable ragdoll-friendly non-solid corpses",       "Classic solid gibbable corpses",               VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_ALL },
+	{ "dm_gore",               "Dismemberment & Pain Skins","Enable MP dismemberment and progressive pain skins","Disable MP dismemberment and pain skins",     VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_ALL },
+	{ "dm_props",              "Map Props & Destructibles","Spawn props_* and destructible glass in MP",      "Disable MP map props and destructibles",       VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
+	{ "dm_lightramp",          "MP Dynamic Lightramps",    "Enable target_lightramp entities in MP maps",     "Disable target_lightramp in MP maps",          VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_ALL },
+	{ "dm_cast_bum",           "MP Sitting Bums",          "Allow cast_bum_sit entities in MP maps",          "Disable sitting bum entities in MP maps",      VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_ALL },
+	{ "dm_jumppad_lock",       "Locked Jump Pads",         "Lock mid-air trajectory on jump pads",            "Allow mid-air steering off jump pads",         VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
+	{ "dm_modern_entities",    "Modern MP Map Entities",   "Enable misc_model, target_timer & MP map fixes",  "Classic 1.21 MP entity spawning only",         VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_ALL },
+	{ "dm_cast",               "MP Full Cast & AI",        "Allow all cast_* and ai_* entities in MP maps",   "Disable cast/AI entities in MP maps",          VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
+	{ "sv_allow_dm_entities",  "SP Entities in DM",        "Allow singleplayer map entities in DM maps",      "Classic strict DM entity filtering",           VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_ALL },
+	{ "sv_dm_cutscenes",       "MP Cutscene Cameras",      "Enable per-client cutscene cameras in MP",        "Disable cutscene cameras in MP",               VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_ALL },
+	{ "g_props_model",         "Generic props_model",      "Enable generic props_model mapper entity",        "Disable props_model mapper entity",            VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_ALL },
+	{ "g_entity_scale",        "Uncapped Entity Scale",    "Allow uncapped scale key on point entities",      "Clamp entity scale to legacy 2.0x cap",        VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_ALL },
+	{ "g_unrestricted_keys",   "Unrestricted Mapper Keys", "Allow extended mapper key/values (e.g. heal triggers)","Enforce legacy mapper key clamps",        VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_ALL }
 };
 #define NUM_VOTE_SETTINGS ((int)(sizeof(s_vote_settings) / sizeof(s_vote_settings[0])))
 
@@ -1915,9 +1945,75 @@ static void CL_Vote_ExecuteBotDbgBtn (const botdbg_btn_t *b)
 	}
 }
 
+static void CL_Vote_PrintConsoleHelp (void)
+{
+	Com_Printf ("\n=== KPX Console Voting Commands ===\n");
+	Com_Printf ("  vote                          Open the F4 voting menu (in multiplayer)\n");
+	Com_Printf ("  votemap <mapname>             Call a vote to change map\n");
+	Com_Printf ("  voterestart                   Call a vote to restart the current map\n");
+	Com_Printf ("  votekick <slot|name>          Call a vote to kick a player\n");
+	Com_Printf ("  voteserver <addr:port> [name] Call a vote to move all players to another server\n");
+	Com_Printf ("  voteset <cvar> <value>        Call a vote to change a server gameplay option\n");
+	Com_Printf ("  vote set <cvar> <value>       Alias for voteset <cvar> <value>\n");
+	Com_Printf ("  callvote <map|restart|kick|server|set> [args]\n");
+	Com_Printf ("  vote bots | nobots | levelbots | morebots | lessbots\n");
+	Com_Printf ("  vote botskill <easy|casual|normal|hard|brutal> | botcount <n|default>\n");
+	Com_Printf ("  vote addbot <persona> | botchat <on|off>\n");
+	Com_Printf ("  yes | no | abstain            Cast your vote (or F1 / F2 / F3 in KPX)\n");
+	Com_Printf ("  votecommands | votecmds       Show this console voting command reference\n\n");
+}
+
 static void CL_Vote_Menu_f (void)
 {
+	if (!cl_vote.menu_open && cls.key_dest == key_console && cls.state == ca_active
+		&& (!cl_vote_menu || cl_vote_menu->value))
+	{
+		Con_ToggleConsole_f ();
+	}
 	CL_Vote_ToggleMenu ();
+}
+
+static void CL_Vote_Console_f (void)
+{
+	if (Cmd_Argc () <= 1)
+	{
+		if (cls.state != ca_active)
+		{
+			Com_Printf ("Not connected to a game. Type 'votecommands' for console vote commands.\n");
+			return;
+		}
+		if (cl_vote_menu && !cl_vote_menu->value)
+		{
+			Cmd_ForwardToServer ();
+			return;
+		}
+		if (CL_Vote_IsSingleplayer ())
+		{
+			Com_Printf ("Voting is only available in multiplayer games.\n");
+			return;
+		}
+		if (cls.key_dest == key_console)
+			Con_ToggleConsole_f ();
+		CL_Vote_OpenMenu ();
+		return;
+	}
+
+	if (cls.state <= ca_connected)
+	{
+		Com_Printf ("Not connected to a server. Type 'votecommands' for console vote commands.\n");
+		return;
+	}
+	Cmd_ForwardToServer ();
+}
+
+static void CL_Vote_Commands_f (void)
+{
+	if (cls.state == ca_active)
+	{
+		Cmd_ForwardToServer ();
+		return;
+	}
+	CL_Vote_PrintConsoleHelp ();
 }
 
 static void CL_Vote_Yes_f (void)
@@ -2085,6 +2181,9 @@ void CL_Vote_Init (void)
 {
 	if (!cl_vote_menu)
 		cl_vote_menu = Cvar_Get ("cl_vote_menu", "1", CVAR_ARCHIVE);
+	Cmd_AddCommand ("vote", CL_Vote_Console_f);
+	Cmd_AddCommand ("votecommands", CL_Vote_Commands_f);
+	Cmd_AddCommand ("votecmds", CL_Vote_Commands_f);
 	Cmd_AddCommand ("votemenu", CL_Vote_Menu_f);
 	Cmd_AddCommand ("vote_yes", CL_Vote_Yes_f);
 	Cmd_AddCommand ("vote_no", CL_Vote_No_f);

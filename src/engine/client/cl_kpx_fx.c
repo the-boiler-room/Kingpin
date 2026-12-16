@@ -43,6 +43,7 @@ static cvar_t	*cv_cl_bm_winner = NULL;
 static cvar_t	*cv_cl_taunt_anim_fix = NULL;
 static cvar_t	*cv_g_entity_scale = NULL;
 static cvar_t	*cv_cl_crash_radar = NULL;
+static cvar_t	*cv_cl_crash_scope = NULL;
 static cvar_t	*cv_cl_bot_icon = NULL;
 
 static void CL_KPX_EnsureCvars (void)
@@ -65,6 +66,8 @@ static void CL_KPX_EnsureCvars (void)
 		cv_g_entity_scale = Cvar_Get ("g_entity_scale", "1", CVAR_ARCHIVE);
 	if (!cv_cl_crash_radar)
 		cv_cl_crash_radar = Cvar_Get ("cl_crash_radar", "1", CVAR_ARCHIVE);
+	if (!cv_cl_crash_scope)
+		cv_cl_crash_scope = Cvar_Get ("cl_crash_scope", "1", CVAR_ARCHIVE);
 	if (!cv_cl_bot_icon)
 		cv_cl_bot_icon = Cvar_Get ("cl_bot_icon", "1", CVAR_ARCHIVE);
 }
@@ -3348,12 +3351,18 @@ static void CL_KPX_DrawCrashRadar (void)
 	float				fov_half_rad, pulse;
 	float				team_r, team_g, team_b;
 	float				enemy_r, enemy_g, enemy_b;
+	float				rim_r, rim_g, rim_b;
 	float				rim_alpha;
 
 	CL_KPX_EnsureCvars ();
 
 	if (!KP_OptEnabled ("cl_crash_radar"))
 		return;
+	{
+		cvar_t *cv_kpx = Cvar_FindVar ("kp_client_kpx_opts");
+		if (cv_kpx && cv_kpx->value == 0.0f)
+			return;
+	}
 	if (!cl_cradar.valid)
 		return;
 
@@ -3397,21 +3406,26 @@ static void CL_KPX_DrawCrashRadar (void)
 
 	pulse = 0.5f + 0.5f * sinf ((float)cls.realtime * 0.0085f);
 
-	/* Crash team color-coding: Team 1 (Crash Squad) = BLUE, Team 2 (Crenshaw Mafia) = RED */
+	/* Crash team color-coding: Team 1 (Crash Squad) = BLUE, Team 2 (Crenshaw Mafia) = RED.
+	 * Outer bezel uses darker, moodier tactical tones (dark navy / dark crimson / charcoal)
+	 * while blips and player chevron retain crisp contrast against the dark backing disc. */
 	if (cl_cradar.flags & 1)
 	{
 		team_r  = 0.24f; team_g  = 0.62f; team_b  = 1.00f;
 		enemy_r = 1.00f; enemy_g = 0.26f; enemy_b = 0.22f;
+		rim_r   = 0.11f; rim_g   = 0.27f; rim_b   = 0.48f;
 	}
 	else if (cl_cradar.flags & 2)
 	{
 		team_r  = 1.00f; team_g  = 0.26f; team_b  = 0.22f;
 		enemy_r = 0.24f; enemy_g = 0.62f; enemy_b = 1.00f;
+		rim_r   = 0.48f; rim_g   = 0.11f; rim_b   = 0.10f;
 	}
 	else
 	{
 		team_r  = 0.62f; team_g  = 0.74f; team_b  = 0.86f;
 		enemy_r = 1.00f; enemy_g = 0.26f; enemy_b = 0.22f;
+		rim_r   = 0.26f; rim_g   = 0.30f; rim_b   = 0.35f;
 	}
 
 	/* 1. Dark translucent circular backing disc */
@@ -3432,9 +3446,9 @@ static void CL_KPX_DrawCrashRadar (void)
 	CL_KPX_DrawLineRGBA (cx - R * 0.92f, cy, cx + R * 0.92f, cy, 0.55f, team_r, team_g, team_b, 0.12f);
 	CL_KPX_DrawLineRGBA (cx, cy - R * 0.92f, cx, cy + R * 0.92f, 0.55f, team_r, team_g, team_b, 0.12f);
 
-	/* 4. Outer bezel ring strictly color-coded to your team (gentle pulse when bomb is planted) */
-	rim_alpha = (cl_cradar.flags & 4) ? (0.68f + 0.28f * pulse) : 0.86f;
-	CL_KPX_DrawDiscRGBA (cx, cy, R - 0.7f, R + 2.2f, 48, team_r, team_g, team_b, rim_alpha);
+	/* 4. Outer bezel ring strictly color-coded to your team (dark tactical trim; gentle pulse when bomb is planted) */
+	rim_alpha = (cl_cradar.flags & 4) ? (0.58f + 0.26f * pulse) : 0.82f;
+	CL_KPX_DrawDiscRGBA (cx, cy, R - 0.7f, R + 2.2f, 48, rim_r, rim_g, rim_b, rim_alpha);
 
 	/* 5. Rotating cardinal N / E / S / W ticks + North indicator */
 	for (i = 0; i < 4; i++)
@@ -3657,6 +3671,15 @@ qboolean CL_KPX_CrashScopeActive (void)
 {
 	const player_state_t *ps;
 
+	CL_KPX_EnsureCvars ();
+
+	if (!KP_OptEnabled ("cl_crash_scope"))
+		return false;
+	{
+		cvar_t *cv_kpx = Cvar_FindVar ("kp_client_kpx_opts");
+		if (cv_kpx && cv_kpx->value == 0.0f)
+			return false;
+	}
 	if (cls.state != ca_active || !cl.frame.valid)
 		return false;
 	if (!CL_KPX_IsCrashMode ())

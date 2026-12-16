@@ -1073,6 +1073,12 @@ static cvar_t	*cl_ctrm_userinfo;
 static cvar_t	*cl_crash_gman_ui;			// KPX Crash HD G-Man VIP toggle (default OFF), sent as userinfo key "cgmn"
 static cvar_t	*cl_cgmn_userinfo;
 
+static qboolean CL_KPXClientOptsAllowed (void)
+{
+	cvar_t *cv = Cvar_FindVar ("kp_client_kpx_opts");
+	return (!cv || cv->value != 0.0f) ? true : false;
+}
+
 static void CL_UserinfoAppendFit (char *info, const char *key, const char *val, size_t max_len)
 {
 	size_t	cur, add;
@@ -1136,8 +1142,8 @@ char *CL_Userinfo (void)
 	}
 
 	/* KPX-only mod feature keys: send over clc_userinfo once connected to a KPX/kpded2/mod server
-	 * so vanilla 1.21 connect tokens stay well under 120 bytes. */
-	if (connected_extended)
+	 * so vanilla 1.21 connect tokens stay well under 120 bytes. Never sent in Vanilla / Patched presets. */
+	if (connected_extended && CL_KPXClientOptsAllowed ())
 	{
 		if (cl_pistol_no_autoswitch && cl_pistol_no_autoswitch->value)
 			CL_UserinfoAppendFit (info, "pnas", "1", max_len);
@@ -3521,17 +3527,18 @@ void CL_InitLocal (void)
 
 	// KPX: pnas, clzs, crdr are tracked without CVAR_USERINFO and appended by CL_Userinfo() on KPX/kpded2/mod servers
 	cl_pistol_no_autoswitch = Cvar_Get ("cl_pistol_no_autoswitch", "1", CVAR_ARCHIVE);
-	cl_pnas_userinfo = Cvar_Get ("pnas", cl_pistol_no_autoswitch->value ? "1" : "", CVAR_NOSET);
+	cl_pnas_userinfo = Cvar_Get ("pnas", (CL_KPXClientOptsAllowed () && cl_pistol_no_autoswitch->value) ? "1" : "", CVAR_NOSET);
 	cl_zoom_sens_ui = Cvar_Get ("cl_zoom_sens", "1", CVAR_ARCHIVE);
-	cl_clzs_userinfo = Cvar_Get ("clzs", cl_zoom_sens_ui->value ? "1" : "", CVAR_NOSET);
+	cl_clzs_userinfo = Cvar_Get ("clzs", (CL_KPXClientOptsAllowed () && cl_zoom_sens_ui->value) ? "1" : "", CVAR_NOSET);
 	cl_crash_radar_ui = Cvar_Get ("cl_crash_radar", "1", CVAR_ARCHIVE);
-	cl_crdr_userinfo = Cvar_Get ("crdr", cl_crash_radar_ui->value ? "1" : "", CVAR_NOSET);
-	cl_crash_hypov8_ui = Cvar_Get ("cl_crash_hypov8_weapons", "1", CVAR_ARCHIVE);
-	cl_chyp_userinfo = Cvar_Get ("chyp", (cl_crash_hypov8_ui->value && FS_CrashHypov8PackAvailable ()) ? "1" : "", CVAR_NOSET);
+	cl_crdr_userinfo = Cvar_Get ("crdr", (CL_KPXClientOptsAllowed () && cl_crash_radar_ui->value) ? "1" : "", CVAR_NOSET);
+	cl_crash_hypov8_ui = Cvar_Get ("cl_crash_hypov8_weapons", "0", CVAR_ARCHIVE);
+	cl_chyp_userinfo = Cvar_Get ("chyp", (CL_KPXClientOptsAllowed () && cl_crash_hypov8_ui->value && FS_CrashHypov8PackAvailable ()) ? "1" : "", CVAR_NOSET);
 	cl_crash_team_arms_ui = Cvar_Get ("cl_crash_team_arms", "1", CVAR_ARCHIVE);
-	cl_ctrm_userinfo = Cvar_Get ("ctrm", (cl_crash_team_arms_ui->value && FS_CrashTeamArmsPackAvailable ()) ? "1" : "", CVAR_NOSET);
+	cl_ctrm_userinfo = Cvar_Get ("ctrm", (CL_KPXClientOptsAllowed () && cl_crash_team_arms_ui->value && FS_CrashTeamArmsPackAvailable ()) ? "1" : "", CVAR_NOSET);
 	cl_crash_gman_ui = Cvar_Get ("cl_crash_gman_vip", "0", CVAR_ARCHIVE);
-	cl_cgmn_userinfo = Cvar_Get ("cgmn", (cl_crash_gman_ui->value && FS_CrashGmanPackAvailable ()) ? "1" : "", CVAR_NOSET);
+	cl_cgmn_userinfo = Cvar_Get ("cgmn", (CL_KPXClientOptsAllowed () && cl_crash_gman_ui->value && FS_CrashGmanPackAvailable ()) ? "1" : "", CVAR_NOSET);
+	Cvar_Get ("cl_crash_scope", "1", CVAR_ARCHIVE);
 	Cvar_Get ("cl_crash_controls", "1", CVAR_ARCHIVE);
 	CL_SyncKPXUserinfo ();
 	Cvar_SetArchiveHook (CL_OnArchiveCvarSet);
@@ -3999,10 +4006,11 @@ userinfo value is not sent), so a KPX server honours it per player and a 1999 se
 static void CL_SyncKPXUserinfo (void)
 {
 	const char	*want;
+	qboolean	allow_kpx = CL_KPXClientOptsAllowed ();
 
 	if (cl_pistol_no_autoswitch && cl_pnas_userinfo)
 	{
-		want = cl_pistol_no_autoswitch->value ? "1" : "";
+		want = (allow_kpx && cl_pistol_no_autoswitch->value) ? "1" : "";
 		if (strcmp (cl_pnas_userinfo->string, want))
 		{
 			Cvar_ForceSet ("pnas", (char *)want);
@@ -4011,7 +4019,7 @@ static void CL_SyncKPXUserinfo (void)
 	}
 	if (cl_zoom_sens_ui && cl_clzs_userinfo)
 	{
-		want = cl_zoom_sens_ui->value ? "1" : "";
+		want = (allow_kpx && cl_zoom_sens_ui->value) ? "1" : "";
 		if (strcmp (cl_clzs_userinfo->string, want))
 		{
 			Cvar_ForceSet ("clzs", (char *)want);
@@ -4020,7 +4028,7 @@ static void CL_SyncKPXUserinfo (void)
 	}
 	if (cl_crash_radar_ui && cl_crdr_userinfo)
 	{
-		want = cl_crash_radar_ui->value ? "1" : "";
+		want = (allow_kpx && cl_crash_radar_ui->value) ? "1" : "";
 		if (strcmp (cl_crdr_userinfo->string, want))
 		{
 			Cvar_ForceSet ("crdr", (char *)want);
@@ -4029,7 +4037,7 @@ static void CL_SyncKPXUserinfo (void)
 	}
 	if (cl_crash_hypov8_ui && cl_chyp_userinfo)
 	{
-		qboolean want_chyp = (cl_crash_hypov8_ui->value != 0.0f
+		qboolean want_chyp = (allow_kpx && cl_crash_hypov8_ui->value != 0.0f
 			&& ((cls.state >= ca_active) ? FS_CrashHypov8Active () : FS_CrashHypov8PackAvailable ())) ? true : false;
 		want = want_chyp ? "1" : "";
 		if (strcmp (cl_chyp_userinfo->string, want))
@@ -4040,7 +4048,7 @@ static void CL_SyncKPXUserinfo (void)
 	}
 	if (cl_crash_team_arms_ui && cl_ctrm_userinfo)
 	{
-		qboolean want_ctrm = (cl_crash_team_arms_ui->value != 0.0f
+		qboolean want_ctrm = (allow_kpx && cl_crash_team_arms_ui->value != 0.0f
 			&& ((cls.state >= ca_active) ? FS_CrashTeamArmsActive () : FS_CrashTeamArmsPackAvailable ())) ? true : false;
 		want = want_ctrm ? "1" : "";
 		if (strcmp (cl_ctrm_userinfo->string, want))
@@ -4051,7 +4059,7 @@ static void CL_SyncKPXUserinfo (void)
 	}
 	if (cl_crash_gman_ui && cl_cgmn_userinfo)
 	{
-		qboolean want_cgmn = (cl_crash_gman_ui->value != 0.0f
+		qboolean want_cgmn = (allow_kpx && cl_crash_gman_ui->value != 0.0f
 			&& ((cls.state >= ca_active) ? FS_CrashGmanActive () : FS_CrashGmanPackAvailable ())) ? true : false;
 		want = want_cgmn ? "1" : "";
 		if (strcmp (cl_cgmn_userinfo->string, want))

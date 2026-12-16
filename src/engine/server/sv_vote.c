@@ -929,6 +929,54 @@ static void SV_Vote_ExecuteAction (void)
 				SV_BroadcastPrintf (PRINT_HIGH, "Server setting updated by vote: Backstab = %s (crash_backstab %s)\n",
 					on ? "ON" : "OFF", sv_vote.arg2);
 			}
+			else if (Q_stricmp (sv_vote.arg, "crash_radar_teammates") == 0)
+			{
+				int on = (atoi (sv_vote.arg2) != 0);
+				SV_BroadcastPrintf (PRINT_HIGH, "Server setting updated by vote: Teammate Radar Blips = %s (crash_radar_teammates %s)\n",
+					on ? "ON" : "OFF", sv_vote.arg2);
+			}
+			else if (Q_stricmp (sv_vote.arg, "crash_kick") == 0)
+			{
+				int on = (atoi (sv_vote.arg2) != 0);
+				SV_BroadcastPrintf (PRINT_HIGH, "Server setting updated by vote: Player Kicks = %s (crash_kick %s)\n",
+					on ? "ON" : "OFF", sv_vote.arg2);
+			}
+			else if (Q_stricmp (sv_vote.arg, "crash_team_outline") == 0)
+			{
+				int on = (atoi (sv_vote.arg2) != 0);
+				SV_BroadcastPrintf (PRINT_HIGH, "Server setting updated by vote: Teammate Outlines = %s (crash_team_outline %s)\n",
+					on ? "ON" : "OFF", sv_vote.arg2);
+			}
+			else if (Q_stricmp (sv_vote.arg, "jb_crash_bot_vip") == 0)
+			{
+				int on = (atoi (sv_vote.arg2) != 0);
+				SV_BroadcastPrintf (PRINT_HIGH, "Server setting updated by vote: Bots Can Be VIP = %s (jb_crash_bot_vip %s)\n",
+					on ? "ON" : "OFF", sv_vote.arg2);
+			}
+			else if (Q_stricmp (sv_vote.arg, "jb_crash_bot_bomb") == 0)
+			{
+				int on = (atoi (sv_vote.arg2) != 0);
+				SV_BroadcastPrintf (PRINT_HIGH, "Server setting updated by vote: Bots Can Carry Bomb = %s (jb_crash_bot_bomb %s)\n",
+					on ? "ON" : "OFF", sv_vote.arg2);
+			}
+			else if (Q_stricmp (sv_vote.arg, "sv_stealth_doors") == 0)
+			{
+				int on = (atoi (sv_vote.arg2) != 0);
+				SV_BroadcastPrintf (PRINT_HIGH, "Server setting updated by vote: Slow-Open Stealth Doors = %s (sv_stealth_doors %s)\n",
+					on ? "ON" : "OFF", sv_vote.arg2);
+			}
+			else if (Q_stricmp (sv_vote.arg, "sv_pull_doors") == 0)
+			{
+				int on = (atoi (sv_vote.arg2) != 0);
+				SV_BroadcastPrintf (PRINT_HIGH, "Server setting updated by vote: Pull-Open Doors = %s (sv_pull_doors %s)\n",
+					on ? "ON" : "OFF", sv_vote.arg2);
+			}
+			else if (Q_stricmp (sv_vote.arg, "sv_easy_ladders") == 0)
+			{
+				int on = (atoi (sv_vote.arg2) != 0);
+				SV_BroadcastPrintf (PRINT_HIGH, "Server setting updated by vote: Easy Ladders = %s (sv_easy_ladders %s)\n",
+					on ? "ON" : "OFF", sv_vote.arg2);
+			}
 			else
 			{
 				SV_BroadcastPrintf (PRINT_HIGH, "Server setting updated by vote: %s = %s%s\n",
@@ -1248,23 +1296,41 @@ static void SV_Vote_Call (client_t *caller, int kind, const char *arg, const cha
 			Com_sprintf (sv_vote.desc, sizeof(sv_vote.desc), "2x Point Blank Damage: %s",
 				KP_Vote_PointBlankModeLabel (mode));
 		}
-		else if (Q_stricmp (arg, "crash_melee_50") == 0 || Q_stricmp (arg, "crash_backstab") == 0)
+		else if (Q_stricmp ((char *)arg, "crash_melee_50") == 0
+			|| Q_stricmp ((char *)arg, "crash_backstab") == 0
+			|| Q_stricmp ((char *)arg, "crash_radar_teammates") == 0
+			|| Q_stricmp ((char *)arg, "crash_kick") == 0
+			|| Q_stricmp ((char *)arg, "crash_team_outline") == 0
+			|| Q_stricmp ((char *)arg, "jb_crash_bot_vip") == 0
+			|| Q_stricmp ((char *)arg, "jb_crash_bot_bomb") == 0
+			|| Q_stricmp ((char *)arg, "sv_stealth_doors") == 0
+			|| Q_stricmp ((char *)arg, "sv_pull_doors") == 0
+			|| Q_stricmp ((char *)arg, "sv_easy_ladders") == 0)
 		{
+			const char *pretty = arg;
 			int on = -1;
-			if (Q_stricmp (label, "0") == 0 || Q_stricmp (label, "off") == 0)
+			if (Q_stricmp ((char *)label, "0") == 0 || Q_stricmp ((char *)label, "off") == 0)
 				on = 0;
-			else if (Q_stricmp (label, "1") == 0 || Q_stricmp (label, "on") == 0)
+			else if (Q_stricmp ((char *)label, "1") == 0 || Q_stricmp ((char *)label, "on") == 0)
 				on = 1;
 			if (on < 0)
 			{
 				SV_ClientPrintf (caller, PRINT_HIGH, "Invalid %s value '%s' (use 0=Off, 1=On).\n", arg, label);
 				return;
 			}
+			if (Q_stricmp ((char *)arg, "crash_melee_50") == 0) pretty = "Increased Melee Damage";
+			else if (Q_stricmp ((char *)arg, "crash_backstab") == 0) pretty = "Backstab";
+			else if (Q_stricmp ((char *)arg, "crash_radar_teammates") == 0) pretty = "Teammate Radar Blips";
+			else if (Q_stricmp ((char *)arg, "crash_kick") == 0) pretty = "Player Kicks";
+			else if (Q_stricmp ((char *)arg, "crash_team_outline") == 0) pretty = "Teammate Outlines";
+			else if (Q_stricmp ((char *)arg, "jb_crash_bot_vip") == 0) pretty = "Bots Can Be VIP";
+			else if (Q_stricmp ((char *)arg, "jb_crash_bot_bomb") == 0) pretty = "Bots Can Carry Bomb";
+			else if (Q_stricmp ((char *)arg, "sv_stealth_doors") == 0) pretty = "Slow-Open Stealth Doors";
+			else if (Q_stricmp ((char *)arg, "sv_pull_doors") == 0) pretty = "Pull-Open Doors";
+			else if (Q_stricmp ((char *)arg, "sv_easy_ladders") == 0) pretty = "Easy Ladders";
 			VoteStrCpy (sv_vote.arg, arg, sizeof(sv_vote.arg));
 			VoteStrCpy (sv_vote.arg2, on ? "1" : "0", sizeof(sv_vote.arg2));
-			Com_sprintf (sv_vote.desc, sizeof(sv_vote.desc), "%s: %s",
-				(Q_stricmp (arg, "crash_melee_50") == 0) ? "Increased Melee Damage" : "Backstab",
-				on ? "ON" : "OFF");
+			Com_sprintf (sv_vote.desc, sizeof(sv_vote.desc), "%s: %s", pretty, on ? "ON" : "OFF");
 		}
 		else
 		{
@@ -1531,6 +1597,25 @@ qboolean SV_Vote_HandlePatchCmd (client_t *cl)
  *     "votemove <addr[:port]> [name]", "votekick <slot|name>", "voterestart", and
  *     "callvote <map|server|kick|restart> [args]".
  */
+static void SV_Vote_PrintCommands (client_t *cl)
+{
+	SV_ClientPrintf (cl, PRINT_HIGH,
+		"\n=== Server Console Voting Commands ===\n"
+		"  vote                          Open the F4 voting menu (KPX client)\n"
+		"  votemap <mapname>             Vote to change map\n"
+		"  voterestart                   Vote to restart current map\n"
+		"  votekick <slot|name>          Vote to kick a player\n"
+		"  voteserver <addr:port> [name] Vote to move everyone to another server\n"
+		"  voteset <cvar> <value>        Vote to change a server option\n"
+		"  vote set <cvar> <value>       Alias for voteset <cvar> <value>\n"
+		"  callvote <map|restart|kick|server|set> [args]\n"
+		"  vote bots | nobots | levelbots | morebots | lessbots\n"
+		"  vote botskill <easy|casual|normal|hard|brutal> | botcount <n|default>\n"
+		"  vote addbot <persona> | botchat <on|off>\n"
+		"  yes | no | abstain            Cast your vote (or F1 / F2 / F3 in KPX)\n"
+		"  votecommands | votecmds       Show this list of vote commands\n\n");
+}
+
 qboolean SV_Vote_HandleClientCmd (client_t *cl)
 {
 	const char *cmd;
@@ -1539,6 +1624,18 @@ qboolean SV_Vote_HandleClientCmd (client_t *cl)
 		return false;
 
 	cmd = Cmd_Argv (0);
+
+	if (Q_stricmp ((char *)cmd, "votecommands") == 0 || Q_stricmp ((char *)cmd, "votecmds") == 0)
+	{
+		SV_Vote_PrintCommands (cl);
+		return true;
+	}
+	if ((Q_stricmp ((char *)cmd, "vote") == 0 || Q_stricmp ((char *)cmd, "callvote") == 0)
+		&& Cmd_Argc () >= 2 && Q_stricmp (Cmd_Argv (1), "help") == 0)
+	{
+		SV_Vote_PrintCommands (cl);
+		return true;
+	}
 
 	/* Casting into an active KPX server vote */
 	if (sv_vote.active)

@@ -1414,7 +1414,7 @@ static qboolean FS_WantCrashHypov8Pack (const char *dir)
 	if (!FS_IsCrashGamedir (dir) || !fs_crash_hypov8_compat)
 		return false;
 	cv = Cvar_FindVar ("cl_crash_hypov8_weapons");
-	if (cv && cv->value == 0.0f)
+	if (!cv || cv->value == 0.0f)
 		return false;
 	return true;
 }
@@ -1514,7 +1514,7 @@ qboolean FS_CrashTeamArmsPackAvailable (void)
 	char		pakfile[MAX_OSPATH];
 	const char	*curgame = (fs_gamedirvar && fs_gamedirvar->string[0]) ? fs_gamedirvar->string : "crash";
 	cvar_t		*hv = Cvar_FindVar ("cl_crash_hypov8_weapons");
-	qboolean	want_hv = (fs_crash_hypov8_compat && (!hv || hv->value != 0.0f)
+	qboolean	want_hv = (fs_crash_hypov8_compat && hv && hv->value != 0.0f
 		&& FS_FindCrashOptionalPack (curgame, "kpx_crash_hypov8.pak", pakfile, (int)sizeof(pakfile))) ? true : false;
 	return FS_FindCrashOptionalPack (curgame, want_hv ? "kpx_crash_arms.pak" : "kpx_crash_stock_arms.pak",
 		pakfile, (int)sizeof(pakfile));

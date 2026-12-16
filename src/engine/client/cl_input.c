@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "client.h"
 #include "cl_movecore.h"
 #include "cl_kpx_fx.h"
+#include "../qcommon/kp_svopts.h"
 
 /* Data of this file */
 float	deadcam_last_angles[3] = {-999, -999, -999};	// the lagged view angles
@@ -236,7 +237,7 @@ void IN_ActivateUp (void)
 
 void IN_KickDown (void)
 {
-	if (cls.state == ca_active && CL_KPX_IsCrashMode ())
+	if (cls.state == ca_active && CL_KPX_IsCrashMode () && KP_OptEnabled ("crash_kick"))
 	{
 		MSG_WriteByte (&cls.netchan.message, clc_stringcmd);
 		MSG_WriteString (&cls.netchan.message, "+kick");
