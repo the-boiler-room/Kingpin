@@ -1855,6 +1855,8 @@ static void KP_Preset_f (void)
 		KP_ProfileGetValue (&prof, i, valbuf, sizeof(valbuf));
 		Cvar_Set ((char *)f->cvar, valbuf);
 	}
+	Cvar_Set ("kp_client_kpx_opts",
+		(preset == KP_PRESET_VANILLA || preset == KP_PRESET_MODERN_ONLINE) ? "0" : "1");
 	Com_Printf ("Applied live preset \"%s\" (startup-latched limits require restart or launcher).\n", KP_PresetName (preset));
 }
 

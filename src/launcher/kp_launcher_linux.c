@@ -301,9 +301,12 @@ static char         g_self_exe[PATH_MAX];
 static char         g_game_root[PATH_MAX];
 static char         g_latest_ver[32] = KPX_VERSION_STR;
 static char         g_manifest_url[512] = KPX_UPDATE_MANIFEST_URL;
+static char         g_beta_manifest_url[512] = KPX_BETA_MANIFEST_URL;
 static kp_profile_t g_prof;
 
 static int          g_auto_update = 1;
+static int          g_beta_branch = 0;
+static char         g_installed_beta_sha[65] = "";
 static int          g_close_after_launch = 1;
 
 static char         g_bases[MAX_BASES][64];
@@ -578,6 +581,9 @@ static void SaveLauncherIni (void)
     fprintf(fp, "runner=%s\n", (g_runner_idx >= 0 && g_runner_idx < g_runner_count) ? g_runners[g_runner_idx].path : "auto");
     fprintf(fp, "custom_runner=%s\n", g_custom_runner);
     fprintf(fp, "auto_update=%d\n", g_auto_update ? 1 : 0);
+    fprintf(fp, "beta_branch=%d\n", g_beta_branch ? 1 : 0);
+    if (g_installed_beta_sha[0])
+        fprintf(fp, "installed_beta_sha=%s\n", g_installed_beta_sha);
     fprintf(fp, "close_after_launch=%d\n", g_close_after_launch ? 1 : 0);
     fclose(fp);
 }
@@ -619,6 +625,14 @@ static int LoadLauncherIni (void)
         else if (strncmp(line, "auto_update=", 12) == 0)
         {
             g_auto_update = (atoi(line + 12) != 0) ? 1 : 0;
+        }
+        else if (strncmp(line, "beta_branch=", 12) == 0)
+        {
+            g_beta_branch = (atoi(line + 12) != 0) ? 1 : 0;
+        }
+        else if (strncmp(line, "installed_beta_sha=", 19) == 0 && strlen(line + 19) == 64)
+        {
+            CopyStr(g_installed_beta_sha, line + 19, sizeof(g_installed_beta_sha));
         }
         else if (strncmp(line, "close_after_launch=", 19) == 0)
         {
@@ -1150,6 +1164,8 @@ static int LaunchGame (int dry_run, char *err_out, size_t err_sz)
  * ------------------------------------------------------------------------- */
 typedef struct {
     char     version[32];
+    char     channel[16];
+    int      is_beta;
     char     released[32];
     char     notes[256];
     char     url[512];
@@ -1268,6 +1284,9 @@ static int FetchLinuxManifest (const char *url, kpx_linux_manifest_t *out, char 
         snprintf(err, err_sz, "Invalid version in manifest");
         return 0;
     }
+    JsonExtractString(buf, "channel", out->channel, sizeof(out->channel));
+    out->is_beta = ((out->channel[0] && strcasecmp(out->channel, "beta") == 0) ||
+                    strchr(out->version, '-') != NULL) ? 1 : 0;
     JsonExtractString(buf, "released", out->released, sizeof(out->released));
     JsonExtractString(buf, "notes", out->notes, sizeof(out->notes));
     if (!JsonExtractString(buf, "linux_package_url", out->url, sizeof(out->url))
@@ -1287,6 +1306,7 @@ static int ApplyLinuxUpdate (const kpx_linux_manifest_t *man, char *err, size_t 
     char *tar_argv[] = { "tar", "-xzf", archive, "-C", stage, NULL };
     const char *files[] = {
         "kingpin_kpx.exe", "ref_kpx.dll", "ragdoll.dll", "gamex86_kpx.dll",
+        "kpx_crash_hypov8.pak", "kpx_crash_arms.pak", "kpx_crash_stock_arms.pak", "kpx_crash_gman.pak",
         "README-KPX.txt", "README-KPX-Linux.txt", "kpx_launcher.png", "kpx_launcher.desktop",
         "kpx_launcher", NULL
     };
@@ -1352,14 +1372,30 @@ static void *UpdateCheckThread (void *arg)
     kpx_linux_manifest_t man;
     char err[256];
 
-    if (FetchLinuxManifest(g_manifest_url, &man, err, sizeof(err)))
+    int is_beta_branch = g_beta_branch ? 1 : 0;
+    const char *url = is_beta_branch ? g_beta_manifest_url : g_manifest_url;
+
+    if (FetchLinuxManifest(url, &man, err, sizeof(err)))
     {
-        int newer = KPX_CompareSemVer(KPX_VERSION_STR, man.version) < 0;
+        int newer;
+        int allow_auto;
+        if (is_beta_branch)
+            man.is_beta = 1;
+        if (is_beta_branch)
+            newer = (!g_installed_beta_sha[0] || strcasecmp(g_installed_beta_sha, man.sha256) != 0);
+        else if (man.is_beta)
+            newer = 0;
+        else
+            newer = (KPX_CompareSemVer(KPX_VERSION_STR, man.version) < 0) || (g_installed_beta_sha[0] != 0);
+        /* Beta builds are strictly excluded from automatic updates */
+        allow_auto = (auto_apply && !is_beta_branch && !man.is_beta &&
+                      KPX_CompareSemVer(KPX_VERSION_STR, man.version) < 0);
         pthread_mutex_lock(&g_upd_mu);
         g_upd_man = man;
-        CopyStr(g_latest_ver, man.version, sizeof(g_latest_ver));
+        if (!is_beta_branch && !man.is_beta)
+            CopyStr(g_latest_ver, man.version, sizeof(g_latest_ver));
         g_upd_available = newer;
-        if (newer && auto_apply)
+        if (newer && allow_auto)
         {
             snprintf(g_upd_status, sizeof(g_upd_status), "Downloading v%s...", man.version);
             g_upd_dirty = 1;
@@ -1367,6 +1403,8 @@ static void *UpdateCheckThread (void *arg)
             if (ApplyLinuxUpdate(&man, err, sizeof(err)))
             {
                 pthread_mutex_lock(&g_upd_mu);
+                g_installed_beta_sha[0] = 0;
+                SaveLauncherIni();
                 g_upd_applied = 1;
                 g_upd_available = 0;
                 snprintf(g_upd_status, sizeof(g_upd_status), "Updated to v%s (reopen launcher)", man.version);
@@ -1379,11 +1417,13 @@ static void *UpdateCheckThread (void *arg)
         }
         else if (newer)
         {
-            snprintf(g_upd_status, sizeof(g_upd_status), "Update v%s ready", man.version);
+            snprintf(g_upd_status, sizeof(g_upd_status),
+                     is_beta_branch ? "Beta v%s ready (manual)" : "Update v%s ready", man.version);
         }
         else
         {
-            snprintf(g_upd_status, sizeof(g_upd_status), "Up to date (v%s)", KPX_VERSION_STR);
+            snprintf(g_upd_status, sizeof(g_upd_status),
+                     is_beta_branch ? "Beta up to date" : "Up to date (v%s)", KPX_VERSION_STR);
         }
         g_upd_busy = 0;
         g_upd_dirty = 1;
@@ -1407,16 +1447,22 @@ static void *UpdateApplyThread (void *arg)
     (void)arg;
     pthread_mutex_lock(&g_upd_mu);
     man = g_upd_man;
-    snprintf(g_upd_status, sizeof(g_upd_status), "Downloading v%s...", man.version);
+    snprintf(g_upd_status, sizeof(g_upd_status), "Downloading %sv%s...", man.is_beta ? "Beta " : "", man.version);
     g_upd_dirty = 1;
     pthread_mutex_unlock(&g_upd_mu);
 
     if (ApplyLinuxUpdate(&man, err, sizeof(err)))
     {
         pthread_mutex_lock(&g_upd_mu);
+        if (man.is_beta && man.sha256[0])
+            CopyStr(g_installed_beta_sha, man.sha256, sizeof(g_installed_beta_sha));
+        else
+            g_installed_beta_sha[0] = 0;
+        SaveLauncherIni();
         g_upd_applied = 1;
         g_upd_available = 0;
-        snprintf(g_upd_status, sizeof(g_upd_status), "Updated to v%s (reopen launcher)", man.version);
+        snprintf(g_upd_status, sizeof(g_upd_status), "Updated to %sv%s (reopen launcher)",
+                 man.is_beta ? "Beta " : "", man.version);
     }
     else
     {
@@ -1435,12 +1481,13 @@ static void StartUpdateAction (int is_apply)
     pthread_mutex_lock(&g_upd_mu);
     if (g_upd_busy) { pthread_mutex_unlock(&g_upd_mu); return; }
     g_upd_busy = 1;
-    snprintf(g_upd_status, sizeof(g_upd_status), is_apply ? "Installing update..." : "Checking updates...");
+    snprintf(g_upd_status, sizeof(g_upd_status),
+             is_apply ? "Installing update..." : (g_beta_branch ? "Checking Beta..." : "Checking updates..."));
     g_upd_dirty = 1;
     pthread_mutex_unlock(&g_upd_mu);
 
     if (pthread_create(&th, NULL, is_apply ? UpdateApplyThread : UpdateCheckThread,
-                       (void *)(intptr_t)(!is_apply && g_auto_update)) == 0)
+                       (void *)(intptr_t)(!is_apply && g_auto_update && !g_beta_branch)) == 0)
         pthread_detach(th);
     else
     {
@@ -1818,7 +1865,7 @@ typedef struct {
     int  toast_is_err;
 
     /* Computed hit rects per frame */
-    rect_t r_upd_btn, r_autoupd_chk;
+    rect_t r_upd_btn, r_autoupd_chk, r_beta_chk;
     rect_t r_gamedir, r_browse_btn;
     rect_t r_runner_dd, r_runner_custom;
     rect_t r_target_dd, r_base_dd, r_preset_dd;
@@ -2076,7 +2123,11 @@ static void RenderUI (canvas_t *c)
 
     g_ui.r_autoupd_chk = (rect_t){ W - pad - 134, 46, 16, 16 };
     DrawCheckbox(c, g_ui.r_autoupd_chk, g_auto_update, PtInRect(g_ui.mx, g_ui.my, g_ui.r_autoupd_chk));
-    DrawTextClip(c, "Auto-update", g_ui.r_autoupd_chk.x + 22, 44, 112, 20, 11.5, 0, 0, 0xc4cbc4, 0);
+    DrawTextClip(c, "Auto", g_ui.r_autoupd_chk.x + 20, 44, 44, 20, 11.5, 0, 0, 0xc4cbc4, 0);
+
+    g_ui.r_beta_chk = (rect_t){ W - pad - 66, 46, 16, 16 };
+    DrawCheckbox(c, g_ui.r_beta_chk, g_beta_branch, PtInRect(g_ui.mx, g_ui.my, g_ui.r_beta_chk));
+    DrawTextClip(c, "Beta", g_ui.r_beta_chk.x + 20, 44, 46, 20, 11.5, 0, 0, g_beta_branch ? 0xd8ae60 : 0xc4cbc4, 0);
 
     if (upd_stat[0])
         DrawTextClip(c, upd_stat, W - pad - 350, 44, 205, 20, 11.0, 0, 0, upd_avail ? 0xd8ae60 : 0x8ea092, 0);
@@ -2238,6 +2289,11 @@ static void RenderUI (canvas_t *c)
 
                     DrawCheckbox(c, cb, g_prof.enabled[fi] != 0, PtInRect(g_ui.mx, g_ui.my, cb));
                     KP_ProfileGetValue(&g_prof, fi, vbuf, sizeof(vbuf));
+                    if (strcasecmp(f->cvar, "sv_auto_balance") == 0)
+                    {
+                        int m = atoi(vbuf);
+                        snprintf(vbuf, sizeof(vbuf), "%s", (m <= 0) ? "Off" : ((m >= 2) ? "Per Round" : "Per Map"));
+                    }
                     DrawTextClip(c, f->category,    cx_cat, ry, 92,  row_h, 11.5, 0, 0, 0x9aa39c, 0);
                     DrawTextClip(c, f->label,       cx_lbl, ry, cx_val - cx_lbl - 8, row_h, 12.0, is_sel, 0,
                                  g_prof.enabled[fi] ? 0xeee9df : 0x8d958e, 0);
@@ -2508,6 +2564,16 @@ static int HandleClick (int x, int y, int *should_quit)
         SaveLauncherIni();
         return 1;
     }
+    if (PtInRect(x, y, g_ui.r_beta_chk))
+    {
+        g_beta_branch = !g_beta_branch;
+        pthread_mutex_lock(&g_upd_mu);
+        g_upd_available = 0;
+        pthread_mutex_unlock(&g_upd_mu);
+        SaveLauncherIni();
+        StartUpdateAction(0);
+        return 1;
+    }
 
     /* Setup inputs & dropdowns */
     if (PtInRect(x, y, g_ui.r_gamedir)) { g_ui.active_edit = EDIT_GAMEDIR; return 1; }
@@ -2561,7 +2627,11 @@ static int HandleClick (int x, int y, int *should_quit)
                 g_ui.feat_sel = idx;
                 if (x < g_ui.r_list_area.x + 34)
                 {
-                    g_prof.enabled[fi] = !g_prof.enabled[fi];
+                    const kp_feature_t *f = KP_FeatureGet(fi);
+                    if (f && strcasecmp(f->cvar, "sv_auto_balance") == 0)
+                        KP_ProfileSetFloat(&g_prof, fi, g_prof.enabled[fi] ? 0.0f : 1.0f);
+                    else
+                        g_prof.enabled[fi] = !g_prof.enabled[fi];
                     KP_ProfileNormalize(&g_prof);
                 }
                 KP_ProfileGetValue(&g_prof, fi, g_ui.feat_val_buf, sizeof(g_ui.feat_val_buf));

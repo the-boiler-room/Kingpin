@@ -92,12 +92,58 @@ static void delete_tree (const char *dir)
     RemoveDirectoryA(dir);
 }
 
+const char *KPX_GetManifestUrlForChannel (int channel)
+{
+    if (channel == KPX_CHANNEL_BETA)
+    {
+        const char *env = getenv("KPX_BETA_MANIFEST_URL");
+        if (env && env[0])
+            return env;
+        return KPX_BETA_MANIFEST_URL;
+    }
+    {
+        const char *env = getenv("KPX_MANIFEST_URL");
+        if (env && env[0])
+            return env;
+        return KPX_UPDATE_MANIFEST_URL;
+    }
+}
+
 const char *KPX_GetManifestUrl (void)
 {
-    const char *env = getenv("KPX_MANIFEST_URL");
-    if (env && env[0])
-        return env;
-    return KPX_UPDATE_MANIFEST_URL;
+    return KPX_GetManifestUrlForChannel(KPX_CHANNEL_STABLE);
+}
+
+int KPX_IsBetaVersion (const char *version)
+{
+    const char *dash;
+    if (!version || !version[0])
+        return 0;
+    /* Any semver prerelease suffix (e.g. "-beta.1", "-rc1", "-alpha", "-dev", "-test") is non-stable. */
+    dash = strchr(version, '-');
+    return (dash != NULL && dash[1] != '\0') ? 1 : 0;
+}
+
+int KPX_IsBetaManifest (const kpx_manifest_t *m)
+{
+    if (!m)
+        return 0;
+    if (m->is_beta)
+        return 1;
+    if (m->channel[0] && _stricmp(m->channel, "beta") == 0)
+        return 1;
+    return KPX_IsBetaVersion(m->version);
+}
+
+int KPX_ShouldAutoUpdate (int channel, int auto_update_enabled, const kpx_manifest_t *m)
+{
+    if (!auto_update_enabled || !m)
+        return 0;
+    if (channel != KPX_CHANNEL_STABLE)
+        return 0;
+    if (KPX_IsBetaManifest(m))
+        return 0;
+    return (KPX_CompareSemVer(KPX_VERSION_STR, m->version) < 0) ? 1 : 0;
 }
 
 static const char *find_json_key (const char *json, const char *key)
@@ -217,6 +263,12 @@ int KPX_ParseManifestJSON (const char *json, kpx_manifest_t *out, char *err, int
         }
         out->package_sha256[i] = (char)tolower((unsigned char)out->package_sha256[i]);
     }
+
+    v = find_json_key(json, "channel");
+    if (v)
+        parse_json_string(v, out->channel, sizeof(out->channel));
+    out->is_beta = ((out->channel[0] && _stricmp(out->channel, "beta") == 0) ||
+                    KPX_IsBetaVersion(out->version)) ? 1 : 0;
 
     v = find_json_key(json, "released");
     if (v)
@@ -573,12 +625,14 @@ int KPX_IsFileLockedByRunningProcess (const char *path)
     return (err == ERROR_SHARING_VIOLATION) ? 1 : 0;
 }
 
-int KPX_CheckForUpdateConditional (const char *if_none_match,
-                                   char *out_etag, int etag_size,
-                                   int *out_not_modified,
-                                   kpx_manifest_t *out_manifest,
-                                   int *out_has_update,
-                                   char *err, int err_size)
+int KPX_CheckForUpdateChannel (int channel,
+                               const char *installed_beta_sha,
+                               const char *if_none_match,
+                               char *out_etag, int etag_size,
+                               int *out_not_modified,
+                               kpx_manifest_t *out_manifest,
+                               int *out_has_update,
+                               char *err, int err_size)
 {
     char buf[16384];
     int len = 0;
@@ -595,7 +649,7 @@ int KPX_CheckForUpdateConditional (const char *if_none_match,
         return 0;
     }
 
-    if (!http_fetch_internal(KPX_GetManifestUrl(), buf, sizeof(buf), &len,
+    if (!http_fetch_internal(KPX_GetManifestUrlForChannel(channel), buf, sizeof(buf), &len,
                              NULL, NULL, NULL,
                              if_none_match, out_etag, etag_size, &not_mod,
                              err, err_size))
@@ -612,10 +666,49 @@ int KPX_CheckForUpdateConditional (const char *if_none_match,
     if (!KPX_ParseManifestJSON(buf, &m, err, err_size))
         return 0;
 
+    if (channel == KPX_CHANNEL_BETA)
+    {
+        m.is_beta = 1;
+        if (!m.channel[0])
+            lstrcpynA(m.channel, "beta", sizeof(m.channel));
+    }
+
     *out_manifest = m;
     if (out_has_update)
-        *out_has_update = (KPX_CompareSemVer(KPX_VERSION_STR, m.version) < 0) ? 1 : 0;
+    {
+        if (channel == KPX_CHANNEL_BETA)
+        {
+            if (installed_beta_sha && installed_beta_sha[0])
+                *out_has_update = (_stricmp(installed_beta_sha, m.package_sha256) != 0) ? 1 : 0;
+            else
+                *out_has_update = 1;
+        }
+        else
+        {
+            if (KPX_IsBetaManifest(&m))
+                *out_has_update = 0;
+            else if (KPX_CompareSemVer(KPX_VERSION_STR, m.version) < 0)
+                *out_has_update = 1;
+            else if (installed_beta_sha && installed_beta_sha[0])
+                *out_has_update = 1; /* Allow manual switch back from Beta to Stable */
+            else
+                *out_has_update = 0;
+        }
+    }
     return 1;
+}
+
+int KPX_CheckForUpdateConditional (const char *if_none_match,
+                                   char *out_etag, int etag_size,
+                                   int *out_not_modified,
+                                   kpx_manifest_t *out_manifest,
+                                   int *out_has_update,
+                                   char *err, int err_size)
+{
+    return KPX_CheckForUpdateChannel(KPX_CHANNEL_STABLE, NULL,
+                                     if_none_match, out_etag, etag_size,
+                                     out_not_modified, out_manifest,
+                                     out_has_update, err, err_size);
 }
 
 int KPX_CheckForUpdate (kpx_manifest_t *out_manifest, int *out_has_update, char *err, int err_size)
@@ -1001,6 +1094,10 @@ static int is_allowed_update_relpath (const char *rel)
         "kpx_launcher.exe",
         "kpded2_kpx.exe",
         "README-KPX.txt",
+        "kpx_crash_hypov8.pak",
+        "kpx_crash_arms.pak",
+        "kpx_crash_stock_arms.pak",
+        "kpx_crash_gman.pak",
         "kingpin_kpx.pdb",
         "ref_kpx.pdb",
         "mmod/gamex86_kpx.dll",

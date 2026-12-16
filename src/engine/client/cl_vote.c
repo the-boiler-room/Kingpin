@@ -13,12 +13,37 @@ of the License, or (at your option) any later version.
 #define KPLOG_AREA	LA_CLIENT
 #include "client.h"
 #include "../qcommon/cl_votecore.h"
+#include "../qcommon/kp_svopts.h"
 #include "cl_vote.h"
 
 #include <ctype.h>
 
 extern float	SCR_ConScale (void);
+extern float	SCR_HudScale (void);
+extern float	SCR_GuiScale (void);
+extern qboolean	CL_KPX_IsCrashMode (void);
 extern int		con_chat_top_y;		/* console.c: top pixel Y of active lower-left chat block */
+
+static float CL_Vote_MenuScale (void)
+{
+	static cvar_t *cv_menusize = NULL;
+	static cvar_t *cv_hudsize = NULL;
+
+	if (!cv_menusize)
+		cv_menusize = Cvar_Get ("menusize", "0", CVAR_ARCHIVE);
+	if (!cv_hudsize)
+		cv_hudsize = Cvar_Get ("hudsize", "5", CVAR_ARCHIVE);
+	return KP_Vote_ComputeMenuScale (viddef.width, viddef.height,
+		cv_menusize ? cv_menusize->value : 0.0f,
+		cv_hudsize ? cv_hudsize->value : 5.0f,
+		re.Set2DScale != NULL ? 1 : 0);
+}
+
+static float CL_Vote_HudScale (int panel_w, int panel_h)
+{
+	return KP_Vote_ComputeHudPanelScale (viddef.width, viddef.height,
+		SCR_GuiScale (), panel_w, panel_h, re.Set2DScale != NULL ? 1 : 0);
+}
 
 typedef enum
 {
@@ -28,10 +53,11 @@ typedef enum
 	VMENU_SERVER = 3,
 	VMENU_BOTS = 4,
 	VMENU_SETTINGS = 5,
-	VMENU_BOTDBG = 6
+	VMENU_BOTDBG = 6,
+	VMENU_ADDBOT = 7
 } vote_menu_screen_t;
 
-#define KP_VOTE_MAX_SETTINGS	32
+#define KP_VOTE_MAX_SETTINGS	64
 #define KP_VOTE_MAX_BOTDBG_BTNS	48
 
 typedef struct
@@ -53,6 +79,25 @@ typedef struct
 	int				legacy_ml_last_ms;	/* realtime of last received maplist row */
 	int				legacy_ml_mode;		/* cached gamemode for local fallback (0=SP,1=DM,2=Bagman) */
 	int				bot_mode;			/* 0 = On (auto-fill), 1 = Off, 2 = Level Teams only */
+	qboolean		bot_state_known;	/* true once server confirms JoyBots support (vbots / '+' bot / local jb_*) */
+	float			bot_skill;			/* live jb_skill float (default 1.0) */
+	qboolean		bot_skill_known;
+	int				bot_chat;			/* live jb_chat 0/1 (default 1) */
+	qboolean		bot_chat_known;
+	int				bot_target_count;	/* live jb_min_players (0 = auto) */
+	qboolean		bot_target_known;
+	int				bot_skill_sel;		/* 0..KP_VOTE_BOTSKILL_COUNT-1 keyboard focus inside Bot Skill row */
+	int				bot_skill_hover;	/* 0..KP_VOTE_BOTSKILL_COUNT-1 mouse hover inside Bot Skill row, -1 = none */
+	int				set_choice_sel;		/* 0..choice_count-1 keyboard focus inside VSET_CHOICES row */
+	int				set_choice_hover;	/* 0..choice_count-1 mouse hover inside VSET_CHOICES row, -1 = none */
+
+	/* Inline numeric input state (VMENU_SETTINGS numeric rows & VMENU_BOTS Bot Count) */
+	qboolean		num_edit_active;
+	vote_menu_screen_t num_edit_screen;
+	int				num_edit_idx;		/* s_vote_settings[] index or 0 for VMENU_BOTS Bot Count */
+	char			num_buf[16];
+	int				num_len;
+	char			num_err[64];
 
 	/* Server-gated admin/local/cheats Bot Debug / Test sandbox state ("\x7fp vbotdbg <allowed> <mask_hex> <hud_on>") */
 	qboolean		botdbg_allowed;
@@ -95,10 +140,26 @@ typedef struct
 	int				filter_len;
 	int				filtered_idx[KP_VOTE_MAX_MAPS];
 	int				filtered_count;
+	int				map_sort_mode;			/* KP_MAPSORT_ALPHA / POPULAR / DATE */
+	qboolean		maps_have_server_plays;
+	qboolean		maps_have_server_dates;
+	qboolean		maps_local_dates_filled;
 	int				srv_filtered_idx[KP_VOTE_MAX_SERVERS];
 	int				srv_filtered_count;
 	int				kick_slots[MAX_CLIENTS];
 	int				kick_count;
+
+	/* Server bot roster for searchable Add Specific Bot submenu */
+	kp_vote_bot_t	bots[KP_VOTE_MAX_BOTS];
+	int				bot_count;
+	qboolean		bots_ready;
+	qboolean		bots_requested;
+	int				bots_req_time;
+	int				bot_filtered_idx[KP_VOTE_MAX_BOTS];
+	int				bot_filtered_count;
+
+	/* Click debounce to prevent accidental double-clicks bleeding into submenus */
+	int				last_click_ms;
 
 	/* Mouse state in virtual ConScale coordinates */
 	float			cursor_x;
@@ -123,6 +184,7 @@ static int					vote_server_last_refresh_ms = -60000;
 static int					vote_server_refresh_until_ms = 0;
 static char					vote_status_server[MAX_OSPATH];
 static qboolean				vote_status_legacy = false;
+static char					vote_status_info[MAX_INFO_STRING];
 
 static qboolean VoteStrContainsCI (const char *hay, const char *needle)
 {
@@ -170,9 +232,116 @@ void CL_Vote_ObserveServerInfo (const char *info)
 		mod = Info_ValueForKey ((char *)info, "mod");
 	strncpy (vote_status_server, cls.servername, sizeof(vote_status_server) - 1);
 	vote_status_server[sizeof(vote_status_server) - 1] = 0;
+	strncpy (vote_status_info, info, sizeof(vote_status_info) - 1);
+	vote_status_info[sizeof(vote_status_info) - 1] = 0;
 	vote_status_legacy = (VoteGametypeSupportsLegacyVote (gt) || VoteGametypeSupportsLegacyVote (mod)) ? true : false;
 	if (vote_status_legacy)
 		cl_vote.server_legacy_vote = true;
+}
+
+static void CL_Vote_ClearNumEdit (void)
+{
+	cl_vote.num_edit_active = false;
+	cl_vote.num_edit_idx = -1;
+	cl_vote.num_buf[0] = 0;
+	cl_vote.num_len = 0;
+	cl_vote.num_err[0] = 0;
+}
+
+static void CL_Vote_GetLiveCvarStr (const char *cvar, const char *fallback, char *out, int out_sz)
+{
+	if (!out || out_sz <= 0)
+		return;
+	out[0] = 0;
+	if (!cvar || !cvar[0])
+	{
+		if (fallback)
+		{
+			strncpy (out, fallback, (size_t)(out_sz - 1));
+			out[out_sz - 1] = 0;
+		}
+		return;
+	}
+
+	if (Com_ServerState () != 0)
+	{
+		cvar_t *v = Cvar_FindVar ((char *)cvar);
+		if (v && v->string && v->string[0])
+		{
+			strncpy (out, v->string, (size_t)(out_sz - 1));
+			out[out_sz - 1] = 0;
+			return;
+		}
+		if (Q_stricmp (cvar, "sv_reload_cancel") == 0)
+		{
+			v = Cvar_FindVar ("g_weapon_cancel");
+			if (v && v->string && v->string[0])
+			{
+				strncpy (out, v->string, (size_t)(out_sz - 1));
+				out[out_sz - 1] = 0;
+				return;
+			}
+		}
+	}
+	else
+	{
+		if (KP_OptGetRemote (cvar, out, out_sz) && out[0])
+			return;
+		if (Q_stricmp (cvar, "sv_reload_cancel") == 0
+			&& KP_OptGetRemote ("g_weapon_cancel", out, out_sz) && out[0])
+			return;
+		if (Q_stricmp (cvar, "jb_skill") == 0 && cl_vote.bot_skill_known)
+		{
+			Com_sprintf (out, out_sz, "%.2f", cl_vote.bot_skill);
+			return;
+		}
+		if (Q_stricmp (cvar, "jb_chat") == 0 && cl_vote.bot_chat_known)
+		{
+			Com_sprintf (out, out_sz, "%d", cl_vote.bot_chat ? 1 : 0);
+			return;
+		}
+		if (Q_stricmp (cvar, "jb_min_players") == 0 && cl_vote.bot_target_known)
+		{
+			Com_sprintf (out, out_sz, "%d", cl_vote.bot_target_count);
+			return;
+		}
+		if (vote_status_info[0] && cls.servername[0] && Q_stricmp (cls.servername, vote_status_server) == 0)
+		{
+			const char *iv = Info_ValueForKey (vote_status_info, (char *)cvar);
+			if (iv && iv[0])
+			{
+				strncpy (out, iv, (size_t)(out_sz - 1));
+				out[out_sz - 1] = 0;
+				return;
+			}
+		}
+	}
+
+	if (fallback)
+	{
+		strncpy (out, fallback, (size_t)(out_sz - 1));
+		out[out_sz - 1] = 0;
+	}
+}
+
+static int CL_Vote_GetLiveBool (const char *cvar, int fallback_on)
+{
+	char buf[32];
+	CL_Vote_GetLiveCvarStr (cvar, fallback_on ? "1" : "0", buf, sizeof(buf));
+	return (atof (buf) != 0.0) ? 1 : 0;
+}
+
+static float CL_Vote_GetLiveFloat (const char *cvar, float fallback_val)
+{
+	char buf[32], fbuf[32];
+	Com_sprintf (fbuf, sizeof(fbuf), "%g", fallback_val);
+	CL_Vote_GetLiveCvarStr (cvar, fbuf, buf, sizeof(buf));
+	return (float)atof (buf);
+}
+
+static int CL_Vote_GetBotSkillTier (void)
+{
+	return KP_Vote_BotSkillTierFromFloat (CL_Vote_GetLiveFloat ("jb_skill", 1.0f));
 }
 
 static void VoteCopyStr (char *dst, const char *src, size_t dst_size)
@@ -253,15 +422,179 @@ static void VoteDrawBox (int x, int y, int w, int h,
 	}
 }
 
-static int VoteMapCmp (const void *a, const void *b)
+/* Persistent client-side map play counts (fallback for offline / non-KPX servers) */
+typedef struct
 {
-	const kp_vote_map_t *ma = (const kp_vote_map_t *)a;
-	const kp_vote_map_t *mb = (const kp_vote_map_t *)b;
-	return Q_stricmp (ma->bsp, mb->bsp);
+	char	bsp[KP_VOTE_BSP_LEN];
+	int		plays;
+} cl_vote_play_t;
+
+static cl_vote_play_t	cl_vote_local_plays[KP_VOTE_MAX_MAPS];
+static int				cl_vote_local_play_count = 0;
+static char				cl_vote_local_plays_gdir[MAX_OSPATH];
+static qboolean			cl_vote_local_plays_loaded = false;
+static char				cl_vote_last_counted_map[KP_VOTE_BSP_LEN];
+
+static void CL_Vote_LoadLocalMapPlays (void)
+{
+	const char	*gdir = FS_Gamedir ();
+	char		path[MAX_OSPATH];
+	FILE		*f;
+	char		line[160];
+
+	if (!gdir || !gdir[0])
+		return;
+	if (cl_vote_local_plays_loaded && strcmp (cl_vote_local_plays_gdir, gdir) == 0)
+		return;
+
+	cl_vote_local_play_count = 0;
+	VoteCopyStr (cl_vote_local_plays_gdir, gdir, sizeof(cl_vote_local_plays_gdir));
+	cl_vote_local_plays_loaded = true;
+
+	Com_sprintf (path, sizeof(path), "%s/kpx_mapplays.dat", gdir);
+	f = FS_fopen (path, "r");
+	if (!f)
+		return;
+	while (fgets (line, sizeof(line), f) && cl_vote_local_play_count < KP_VOTE_MAX_MAPS)
+	{
+		char bsp[KP_VOTE_BSP_LEN];
+		int cnt = 0, i;
+		qboolean found = false;
+		if (sscanf (line, "%63s %d", bsp, &cnt) != 2 || cnt <= 0)
+			continue;
+		for (i = 0; i < cl_vote_local_play_count; i++)
+		{
+			if (Q_stricmp (cl_vote_local_plays[i].bsp, bsp) == 0)
+			{
+				if (cnt > cl_vote_local_plays[i].plays)
+					cl_vote_local_plays[i].plays = cnt;
+				found = true;
+				break;
+			}
+		}
+		if (!found)
+		{
+			VoteCopyStr (cl_vote_local_plays[cl_vote_local_play_count].bsp, bsp, KP_VOTE_BSP_LEN);
+			cl_vote_local_plays[cl_vote_local_play_count].plays = cnt;
+			cl_vote_local_play_count++;
+		}
+	}
+	fclose (f);
+}
+
+static void CL_Vote_SaveLocalMapPlays (void)
+{
+	char	path[MAX_OSPATH];
+	FILE	*f;
+	int		i;
+
+	if (!cl_vote_local_plays_loaded || !cl_vote_local_plays_gdir[0])
+		return;
+	Com_sprintf (path, sizeof(path), "%s/kpx_mapplays.dat", cl_vote_local_plays_gdir);
+	FS_CreatePath (path);
+	f = FS_fopen (path, "w");
+	if (!f)
+		return;
+	for (i = 0; i < cl_vote_local_play_count; i++)
+	{
+		if (cl_vote_local_plays[i].bsp[0] && cl_vote_local_plays[i].plays > 0)
+			fprintf (f, "%s %d\n", cl_vote_local_plays[i].bsp, cl_vote_local_plays[i].plays);
+	}
+	fclose (f);
+}
+
+static void CL_Vote_ObserveActiveMap (void)
+{
+	const char	*cs;
+	const char	*slash, *dot;
+	char		bsp[KP_VOTE_BSP_LEN];
+	size_t		len;
+	int			i;
+
+	if (cls.state != ca_active || !cl.configstrings)
+		return;
+	/* When hosting locally, sv_vote.c already increments <gamedir>/kpx_mapplays.dat */
+	if (Com_ServerState () != 0)
+		return;
+	cs = cl.configstrings[CL_CS_MODELS () + 1];
+	if (!cs || !cs[0])
+		return;
+	slash = strrchr (cs, '/');
+	if (!slash)
+		slash = strrchr (cs, '\\');
+	cs = slash ? (slash + 1) : cs;
+	dot = strrchr (cs, '.');
+	len = dot ? (size_t)(dot - cs) : strlen (cs);
+	if (len == 0 || len >= sizeof(bsp))
+		return;
+	memcpy (bsp, cs, len);
+	bsp[len] = 0;
+
+	if (Q_stricmp (cl_vote_last_counted_map, bsp) == 0)
+		return;
+	VoteCopyStr (cl_vote_last_counted_map, bsp, sizeof(cl_vote_last_counted_map));
+
+	CL_Vote_LoadLocalMapPlays ();
+	for (i = 0; i < cl_vote_local_play_count; i++)
+	{
+		if (Q_stricmp (cl_vote_local_plays[i].bsp, bsp) == 0)
+		{
+			cl_vote_local_plays[i].plays++;
+			CL_Vote_SaveLocalMapPlays ();
+			return;
+		}
+	}
+	if (cl_vote_local_play_count < KP_VOTE_MAX_MAPS)
+	{
+		VoteCopyStr (cl_vote_local_plays[cl_vote_local_play_count].bsp, bsp, KP_VOTE_BSP_LEN);
+		cl_vote_local_plays[cl_vote_local_play_count].plays = 1;
+		cl_vote_local_play_count++;
+		CL_Vote_SaveLocalMapPlays ();
+	}
+}
+
+static void CL_Vote_ApplyLocalMapPlays (void)
+{
+	int	i, j;
+
+	if (cl_vote.maps_have_server_plays || cl_vote.map_count <= 0)
+		return;
+	CL_Vote_LoadLocalMapPlays ();
+	for (i = 0; i < cl_vote.map_count; i++)
+	{
+		int base = KP_Vote_BaselineMapPlays (cl_vote.maps[i].bsp);
+		int local = 0;
+		for (j = 0; j < cl_vote_local_play_count; j++)
+		{
+			if (Q_stricmp (cl_vote.maps[i].bsp, cl_vote_local_plays[j].bsp) == 0)
+			{
+				local = cl_vote_local_plays[j].plays;
+				break;
+			}
+		}
+		if (base + local > cl_vote.maps[i].plays)
+			cl_vote.maps[i].plays = base + local;
+	}
+}
+
+static void CL_Vote_ApplyLocalMapDatesFallback (void)
+{
+	int	i;
+
+	if (cl_vote.maps_have_server_dates || cl_vote.maps_local_dates_filled || cl_vote.map_count <= 0)
+		return;
+	cl_vote.maps_local_dates_filled = true;
+	for (i = 0; i < cl_vote.map_count; i++)
+	{
+		if (cl_vote.maps[i].mtime == 0u)
+			FS_ReadBspMetaEx (cl_vote.maps[i].bsp, NULL, 0, NULL, &cl_vote.maps[i].mtime);
+	}
 }
 
 static void CL_Vote_RebuildFilteredMaps (void)
 {
+	CL_Vote_ApplyLocalMapPlays ();
+	KP_Vote_SortMaps (cl_vote.maps, cl_vote.map_count, cl_vote.map_sort_mode);
 	cl_vote.filtered_count = KP_Vote_FilterMaps (cl_vote.maps, cl_vote.map_count,
 		cl_vote.filter, cl_vote.filtered_idx, KP_VOTE_MAX_MAPS);
 	if (cl_vote.filtered_count <= 0)
@@ -518,8 +851,9 @@ static void CL_Vote_AddLegacyMap (const char *bsp)
 	m = &cl_vote.maps[cl_vote.map_count++];
 	memset (m, 0, sizeof(*m));
 	VoteCopyStr (m->bsp, bsp, sizeof(m->bsp));
-	/* Enrich with local BSP title if installed, but keep map even if server-only (auto-downloadable) */
-	FS_ReadBspMeta (bsp, m->title, sizeof(m->title), &m->flags);
+	/* Enrich with local BSP title & timestamp if installed, but keep map even if server-only (auto-downloadable) */
+	FS_ReadBspMetaEx (bsp, m->title, sizeof(m->title), &m->flags, &m->mtime);
+	m->plays = KP_Vote_BaselineMapPlays (m->bsp);
 }
 
 static void CL_Vote_PopulateLocalFallbackMaps (void)
@@ -553,7 +887,8 @@ static void CL_Vote_PopulateLocalFallbackMaps (void)
 			m = &all_maps[all_count++];
 			memset (m, 0, sizeof(*m));
 			VoteCopyStr (m->bsp, bsp, sizeof(m->bsp));
-			FS_ReadBspMeta (bsp, m->title, sizeof(m->title), &m->flags);
+			FS_ReadBspMetaEx (bsp, m->title, sizeof(m->title), &m->flags, &m->mtime);
+			m->plays = KP_Vote_BaselineMapPlays (m->bsp);
 		}
 	}
 	if (files)
@@ -597,11 +932,11 @@ static void CL_Vote_PopulateLocalFallbackMaps (void)
 			cl_vote.maps[cl_vote.map_count++] = all_maps[i];
 	}
 
-	if (cl_vote.map_count > 1)
-		qsort (cl_vote.maps, (size_t)cl_vote.map_count, sizeof(cl_vote.maps[0]), VoteMapCmp);
+	KP_Vote_SortMaps (cl_vote.maps, cl_vote.map_count, cl_vote.map_sort_mode);
 	cl_vote.maps_ready = true;
 	cl_vote.maps_requested = false;
 	cl_vote.maps_from_fallback = true;
+	cl_vote.maps_local_dates_filled = true;
 	cl_vote.legacy_ml_state = 0;
 	CL_Vote_RebuildFilteredMaps ();
 }
@@ -619,8 +954,7 @@ static void CL_Vote_TickLegacyMapList (void)
 			cl_vote.legacy_ml_state = 0;
 			cl_vote.maps_requested = false;
 			cl_vote.legacy_ml_mode = CL_Vote_DetectClientMode ();
-			if (cl_vote.map_count > 1)
-				qsort (cl_vote.maps, (size_t)cl_vote.map_count, sizeof(cl_vote.maps[0]), VoteMapCmp);
+			KP_Vote_SortMaps (cl_vote.maps, cl_vote.map_count, cl_vote.map_sort_mode);
 			if (cl_vote.map_count > 0)
 			{
 				cl_vote.maps_ready = true;
@@ -639,6 +973,212 @@ static void CL_Vote_TickLegacyMapList (void)
 		if (cls.realtime - cl_vote.legacy_ml_time >= 2000)
 			CL_Vote_PopulateLocalFallbackMaps ();
 	}
+}
+
+static int VoteBotCmp (const void *a, const void *b)
+{
+	const kp_vote_bot_t *ba = (const kp_vote_bot_t *)a;
+	const kp_vote_bot_t *bb = (const kp_vote_bot_t *)b;
+	int r = Q_stricmp ((char *)ba->name, (char *)bb->name);
+	if (r != 0)
+		return r;
+	return Q_stricmp ((char *)ba->slug, (char *)bb->slug);
+}
+
+static void CL_Vote_RebuildFilteredBots (void)
+{
+	cl_vote.bot_filtered_count = KP_Vote_FilterBots (cl_vote.bots, cl_vote.bot_count,
+		cl_vote.filter, cl_vote.bot_filtered_idx, KP_VOTE_MAX_BOTS);
+	if (cl_vote.screen == VMENU_ADDBOT)
+	{
+		if (cl_vote.sel >= cl_vote.bot_filtered_count)
+			cl_vote.sel = cl_vote.bot_filtered_count > 0 ? cl_vote.bot_filtered_count - 1 : 0;
+		if (cl_vote.sel < 0)
+			cl_vote.sel = 0;
+		if (cl_vote.scroll > cl_vote.sel)
+			cl_vote.scroll = cl_vote.sel;
+	}
+}
+
+static void CL_Vote_AddBotEntry (const char *slug, const char *name, const char *info)
+{
+	int i;
+	kp_vote_bot_t *b;
+
+	if (!slug || !slug[0] || cl_vote.bot_count >= KP_VOTE_MAX_BOTS)
+		return;
+	for (i = 0; i < cl_vote.bot_count; i++)
+	{
+		if (Q_stricmp (cl_vote.bots[i].slug, (char *)slug) == 0)
+			return;
+	}
+	b = &cl_vote.bots[cl_vote.bot_count++];
+	memset (b, 0, sizeof(*b));
+	VoteCopyStr (b->slug, slug, sizeof(b->slug));
+	VoteCopyStr (b->name, (name && name[0]) ? name : slug, sizeof(b->name));
+	VoteCopyStr (b->info, info ? info : "", sizeof(b->info));
+}
+
+static void CL_Vote_PopulateLocalFallbackBots (void)
+{
+	char **files;
+	int numfiles = 0, i;
+
+	cl_vote.bot_count = 0;
+	files = FS_ListFilesAll ("personas", "", ".jbp", &numfiles);
+	if (files && numfiles > 1)
+	{
+		for (i = 0; i < numfiles - 1 && cl_vote.bot_count < KP_VOTE_MAX_BOTS; i++)
+		{
+			char slug[KP_VOTE_BOT_NAME_LEN];
+			char disp[KP_VOTE_BOT_NAME_LEN];
+			char info[KP_VOTE_BOT_INFO_LEN];
+			char relpath[MAX_QPATH];
+			void *raw = NULL;
+			int fsize;
+			size_t len;
+			int auto_spawn = 1;
+			float skill = 0.0f;
+
+			if (!files[i])
+				continue;
+			VoteCopyStr (slug, files[i], sizeof(slug));
+			len = strlen (slug);
+			if (len > 4 && Q_stricmp (slug + len - 4, ".jbp") == 0)
+				slug[len - 4] = 0;
+			if (!slug[0] || Q_stricmp (slug, "generic") == 0)
+				continue;
+
+			VoteCopyStr (disp, slug, sizeof(disp));
+			info[0] = 0;
+
+			Com_sprintf (relpath, sizeof(relpath), "personas/%s.jbp", slug);
+			fsize = FS_LoadFile (relpath, &raw);
+			if (fsize > 0 && raw)
+			{
+				const char *p = (const char *)raw;
+				const char *end = p + fsize;
+				while (p < end)
+				{
+					char line[160];
+					int ln = 0;
+					while (p < end && *p != '\n' && *p != '\r')
+					{
+						if (ln + 1 < (int)sizeof(line))
+							line[ln++] = *p;
+						p++;
+					}
+					line[ln] = 0;
+					while (p < end && (*p == '\n' || *p == '\r'))
+						p++;
+
+					if (Q_strncasecmp (line, "name", 4) == 0)
+					{
+						const char *eq = strchr (line, '=');
+						if (eq)
+						{
+							eq++;
+							while (*eq == ' ' || *eq == '\t')
+								eq++;
+							if (*eq)
+								KP_Vote_SanitizeText (eq, disp, sizeof(disp));
+						}
+					}
+					else if (Q_strncasecmp (line, "auto_spawn", 10) == 0)
+					{
+						const char *eq = strchr (line, '=');
+						if (eq)
+							auto_spawn = atoi (eq + 1);
+					}
+					else if (Q_strncasecmp (line, "skill", 5) == 0 && (line[5] == ' ' || line[5] == '\t' || line[5] == '='))
+					{
+						const char *eq = strchr (line, '=');
+						if (eq)
+							skill = (float)atof (eq + 1);
+					}
+				}
+				FS_FreeFile (raw);
+			}
+
+			if (skill > 0.0f && !auto_spawn)
+				Com_sprintf (info, sizeof(info), "Skill %.2f (Manual)", skill);
+			else if (skill > 0.0f)
+				Com_sprintf (info, sizeof(info), "Skill %.2f", skill);
+			else if (!auto_spawn)
+				VoteCopyStr (info, "(Manual)", sizeof(info));
+
+			CL_Vote_AddBotEntry (slug, disp, info);
+		}
+	}
+	if (files)
+	{
+		for (i = 0; i < numfiles - 1; i++)
+			free (files[i]);
+		free (files);
+	}
+	if (cl_vote.bot_count > 1)
+		qsort (cl_vote.bots, (size_t)cl_vote.bot_count, sizeof(cl_vote.bots[0]), VoteBotCmp);
+	cl_vote.bots_ready = true;
+	cl_vote.bots_requested = false;
+	CL_Vote_RebuildFilteredBots ();
+}
+
+static void CL_Vote_TickBotList (void)
+{
+	if (!cl_vote.bots_requested || cl_vote.bots_ready)
+		return;
+	if (cls.realtime - cl_vote.bots_req_time >= 1500)
+		CL_Vote_PopulateLocalFallbackBots ();
+}
+
+static void CL_Vote_ParseBotBatch (const char *payload)
+{
+	const char *p = payload;
+
+	while (p && *p && *p != '\n' && *p != '\r' && cl_vote.bot_count < KP_VOTE_MAX_BOTS)
+	{
+		char slug[KP_VOTE_BOT_NAME_LEN];
+		char name[KP_VOTE_BOT_NAME_LEN];
+		char info[KP_VOTE_BOT_INFO_LEN];
+		int sn = 0, nn = 0, in = 0;
+
+		while (*p && *p != '\t' && *p != '|' && *p != '\n' && *p != '\r')
+		{
+			if (sn + 1 < (int)sizeof(slug))
+				slug[sn++] = *p;
+			p++;
+		}
+		slug[sn] = 0;
+		if (*p == '\t')
+		{
+			p++;
+			while (*p && *p != '\t' && *p != '|' && *p != '\n' && *p != '\r')
+			{
+				if (nn + 1 < (int)sizeof(name))
+					name[nn++] = *p;
+				p++;
+			}
+		}
+		name[nn] = 0;
+		if (*p == '\t')
+		{
+			p++;
+			while (*p && *p != '|' && *p != '\n' && *p != '\r')
+			{
+				if (in + 1 < (int)sizeof(info))
+					info[in++] = *p;
+				p++;
+			}
+		}
+		info[in] = 0;
+		if (*p == '|')
+			p++;
+
+		if (slug[0])
+			CL_Vote_AddBotEntry (slug, name[0] ? name : slug, info);
+	}
+	if (cl_vote.menu_open && cl_vote.screen == VMENU_ADDBOT)
+		CL_Vote_RebuildFilteredBots ();
 }
 
 static void CL_Vote_RebuildKickList (void)
@@ -809,6 +1349,31 @@ static void CL_Vote_CallRestart (void)
 	CL_Vote_CloseMenu ();
 }
 
+static qboolean CL_Vote_ServerHasBots (void)
+{
+	int i, max_c;
+
+	if (cl_vote.bot_state_known)
+		return true;
+	if (Com_ServerState () != 0 && Cvar_FindVar ("jb_min_players") != NULL)
+	{
+		cl_vote.bot_state_known = true;
+		return true;
+	}
+	max_c = CL_MAX_CLIENTS ();
+	if (max_c > MAX_CLIENTS)
+		max_c = MAX_CLIENTS;
+	for (i = 0; i < max_c; i++)
+	{
+		if (cl.clientinfo[i].name[0] && (cl.clientinfo[i].name[0] & 0x7f) == '+')
+		{
+			cl_vote.bot_state_known = true;
+			return true;
+		}
+	}
+	return false;
+}
+
 static int CL_Vote_GetBotMode (void)
 {
 	/* Only auto-clear Off (1) if a '+' bot actually appears; Level Teams (2) legitimately spawns bots on uneven teams. */
@@ -822,6 +1387,7 @@ static int CL_Vote_GetBotMode (void)
 			if (cl.clientinfo[i].name[0] && (cl.clientinfo[i].name[0] & 0x7f) == '+')
 			{
 				cl_vote.bot_mode = 0;
+				cl_vote.bot_state_known = true;
 				break;
 			}
 		}
@@ -846,69 +1412,319 @@ static void CL_Vote_CallBotMode (int mode_wire)
 	CL_Vote_CloseMenu ();
 }
 
+typedef enum
+{
+	VBOT_MODE = 0,
+	VBOT_COUNT_NUM = 1,
+	VBOT_CMD = 2,
+	VBOT_SKILL_BTNS = 3,
+	VBOT_CHAT_TOGGLE = 4,
+	VBOT_ADDBOT = 5
+} vote_bot_kind_t;
+
 typedef struct
 {
-	const char	*label;
-	const char	*sub;
-	const char	*cmd;
-	int			mode_wire;	/* >=0 for bot mode rows (0/1/2), -1 for direct bot vote cmds */
+	const char		*label;
+	const char		*sub;
+	const char		*cmd;
+	vote_bot_kind_t	kind;
+	int				mode_wire;	/* 0/1/2 for VBOT_MODE, -1 otherwise */
 } vote_bot_item_t;
 
 static const vote_bot_item_t s_vote_bot_items[] = {
-	{ "Bot Mode: Off",              "Remove all bots until all human players leave",                     "cmd vote nobots\n",           1 },
-	{ "Bot Mode: On (Auto-Fill)",   "Auto-fill maps up to minimum-viable player counts",                 "cmd vote bots\n",             0 },
-	{ "Bot Mode: Level Teams",      "Only spawn bots to balance uneven teams (0 bots when even)",        "cmd vote levelbots\n",        2 },
-	{ "More Bots (+2)",             "Vote to increase target bot count on this server",                  "cmd vote morebots\n",        -1 },
-	{ "Fewer Bots (-2)",            "Vote to decrease target bot count on this server",                  "cmd vote lessbots\n",        -1 },
-	{ "Reset Bot Count (Default)",  "Restore the server's default map bot count",                        "cmd vote botcount default\n",-1 },
-	{ "Bot Skill: Easy (1)",        "Vote for easier bot aim and reaction speed",                        "cmd vote botskill 1\n",      -1 },
-	{ "Bot Skill: Normal (2)",      "Vote for balanced standard bot difficulty",                         "cmd vote botskill 2\n",      -1 },
-	{ "Bot Skill: Hard (3)",        "Vote for aggressive high-accuracy bots",                            "cmd vote botskill 3\n",      -1 },
-	{ "Bot Skill: Nightmare (4)",   "Vote for maximum bot difficulty",                                   "cmd vote botskill 4\n",      -1 },
-	{ "Bot Chat: On",               "Enable bot banter and team radio chatter",                          "cmd vote botchat on\n",      -1 },
-	{ "Bot Chat: Off",              "Mute bot chat messages",                                            "cmd vote botchat off\n",     -1 }
+	{ "Bot Mode: Off",              "Remove all bots until all human players leave",                     "cmd vote nobots\n",   VBOT_MODE,        1 },
+	{ "Bot Mode: On (Auto-Fill)",   "Auto-fill maps up to recommended player counts",                    "cmd vote bots\n",     VBOT_MODE,        0 },
+	{ "Bot Mode: Level Teams",      "Only spawn bots to balance uneven teams (0 bots when even)",        "cmd vote levelbots\n",VBOT_MODE,        2 },
+	{ "Bot Count",                  "Target players (0 = Auto)",                                         NULL,                  VBOT_COUNT_NUM,  -1 },
+	{ "More Bots (+2)",             "Vote to increase target bot count on this server",                  "cmd vote morebots\n", VBOT_CMD,        -1 },
+	{ "Fewer Bots (-2)",            "Vote to decrease target bot count on this server",                  "cmd vote lessbots\n", VBOT_CMD,        -1 },
+	{ "Add Specific Bot",           "Search and summon any bot persona (incl. manual-only)",             NULL,                  VBOT_ADDBOT,     -1 },
+	{ "Bot Skill",                  "Choose bot difficulty tier",                                        NULL,                  VBOT_SKILL_BTNS, -1 },
+	{ "Bot Chat",                   "Toggle bot banter and team radio chatter",                          NULL,                  VBOT_CHAT_TOGGLE,-1 }
 };
 #define NUM_VOTE_BOT_ITEMS ((int)(sizeof(s_vote_bot_items) / sizeof(s_vote_bot_items[0])))
 
+typedef enum
+{
+	VSET_NUMERIC = 0,
+	VSET_TOGGLE  = 1,
+	VSET_CHOICES = 2
+} vote_setting_kind_t;
+
+#define VMODE_DM        1
+#define VMODE_BM        2
+#define VMODE_CRASH     4
+#define VMODE_TDM       8
+#define VMODE_NONCRASH  (VMODE_DM | VMODE_BM | VMODE_TDM)
+#define VMODE_TEAM      (VMODE_BM | VMODE_CRASH | VMODE_TDM)
+#define VMODE_TEAM_NC   (VMODE_BM | VMODE_TDM)
+#define VMODE_ALL       (VMODE_DM | VMODE_BM | VMODE_CRASH | VMODE_TDM)
+
 typedef struct
 {
-	const char	*cvar;
-	const char	*val;
-	const char	*label;
-	const char	*desc;
-} vote_setting_preset_t;
+	const char			*cvar;
+	const char			*label;
+	const char			*desc_on;	/* for numeric: range hint; for toggle: desc when voting ON */
+	const char			*desc_off;	/* for toggle: desc when voting OFF */
+	vote_setting_kind_t	kind;
+	const char			*fallback;	/* fallback default if server has not synced this cvar */
+	const char			*unit;		/* numeric display unit: "min", "$", or "" */
+	int					min_val;
+	int					max_val;
+	int					allow_zero;	/* 1 = 0 means Unlimited */
+	int					choice_count;
+	const char			*choice_labels[4];
+	const char			*choice_vals[4];
+	int					mode_mask;	/* VMODE_* bitmask of game modes where this setting applies */
+} vote_setting_def_t;
 
-static const vote_setting_preset_t s_vote_settings[] = {
-	{ "timelimit",        "15",   "Time Limit: 15 min",          "Set match timelimit to 15 minutes" },
-	{ "timelimit",        "20",   "Time Limit: 20 min",          "Set match timelimit to 20 minutes" },
-	{ "timelimit",        "30",   "Time Limit: 30 min",          "Set match timelimit to 30 minutes" },
-	{ "timelimit",        "0",    "Time Limit: Unlimited",       "Remove match timelimit (timelimit 0)" },
-	{ "cashlimit",        "3000", "Bagman Cash Limit: $3000",    "Set Bagman cashlimit to $3000" },
-	{ "cashlimit",        "5000", "Bagman Cash Limit: $5000",    "Set Bagman cashlimit to $5000" },
-	{ "cashlimit",        "0",    "Bagman Cash Limit: Unlimited","Remove Bagman cashlimit (cashlimit 0)" },
-	{ "fraglimit",        "30",   "Frag Limit: 30",              "Set fraglimit to 30" },
-	{ "fraglimit",        "50",   "Frag Limit: 50",              "Set fraglimit to 50" },
-	{ "fraglimit",        "0",    "Frag Limit: Unlimited",       "Remove fraglimit (fraglimit 0)" },
-	{ "sv_reload_cancel", "1",    "Reload Cancel: ON",           "Allow switching weapons to cancel reloads" },
-	{ "sv_reload_cancel", "0",    "Reload Cancel: OFF (Stock)",  "Require reloads to finish before switching" },
-	{ "sv_gravity",       "800",  "Gravity: Normal (800)",       "Standard Kingpin gravity" },
-	{ "sv_gravity",       "400",  "Gravity: Low (400)",          "Half gravity low-G match" },
-	{ "sv_easy_ladders",  "1",    "Easy Ladders: ON",            "Allow detaching smoothly from ladders" },
-	{ "sv_easy_ladders",  "0",    "Easy Ladders: OFF (Stock)",   "Classic sticky Kingpin ladders" },
-	{ "sv_auto_balance",  "1",    "Auto-Balance Teams: ON",      "Rebalance teams between rounds by skill" },
-	{ "sv_auto_balance",  "0",    "Auto-Balance Teams: OFF",     "Keep teams fixed between rounds" },
-	{ "sv_stealth_doors", "1",    "Stealth Doors: ON",           "Hold +activate to open doors silently" },
-	{ "sv_stealth_doors", "0",    "Stealth Doors: OFF",          "Always open doors at full speed" },
-	{ "sv_pull_doors",    "1",    "Pull-Open Doors: ON",         "Hold +activate + back to pull doors open" },
-	{ "sv_pull_doors",    "0",    "Pull-Open Doors: OFF",        "Doors only open away from player" },
-	{ "dm_realmode",      "1",    "Realmode Damage: ON",         "High-lethality Realmode rules" },
-	{ "dm_realmode",      "0",    "Realmode Damage: OFF",        "Standard multiplayer damage" },
-	{ "dm_props",         "1",    "Map Props: ON",               "Enable decorative/destructible map props" },
-	{ "dm_props",         "0",    "Map Props: OFF",              "Disable map props" },
-	{ "anti_spawncamp",   "1",    "Anti-Spawncamp: ON",          "Enable spawn protection" },
-	{ "anti_spawncamp",   "0",    "Anti-Spawncamp: OFF",         "Disable spawn protection" }
+static const vote_setting_def_t s_vote_settings[] = {
+	/* Match limits & physics */
+	{ "map_timelimit",         "Map Time Limit",           "Map minutes (0 = Unlimited)",                     NULL,                                           VSET_NUMERIC, "30",  "min", 1,   180,    1, 0, { NULL }, { NULL }, VMODE_CRASH },
+	{ "timelimit",             "Round Time Limit",         "Round minutes (0 = Unlimited)",                   NULL,                                           VSET_NUMERIC, "4",   "min", 1,   30,     1, 0, { NULL }, { NULL }, VMODE_CRASH },
+	{ "timelimit",             "Time Limit",               "Minutes (0 = Unlimited)",                         NULL,                                           VSET_NUMERIC, "20",  "min", 1,   180,    1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
+	{ "cashlimit",             "Bagman Cash Limit",        "Dollars (0 = Unlimited)",                         NULL,                                           VSET_NUMERIC, "0",   "$",   100, 100000, 1, 0, { NULL }, { NULL }, VMODE_BM },
+	{ "fraglimit",             "Frag Limit",               "Frags (0 = Unlimited)",                           NULL,                                           VSET_NUMERIC, "0",   "",    1,   500,    1, 0, { NULL }, { NULL }, VMODE_DM | VMODE_TDM },
+	{ "sv_gravity",            "Gravity",                  "Gravity (50..2000, default 800)",                 NULL,                                           VSET_NUMERIC, "800", "",    50,  2000,   0, 0, { NULL }, { NULL }, VMODE_ALL },
+	/* Core team & movement options */
+	{ "sv_auto_balance",       "Auto-Balance Teams",       "Off / Per Map (default) / Per Round",             NULL,                                           VSET_CHOICES, "1",   "",    0,   2,      1, 3, { "Off", "Per Map", "Per Round", NULL }, { "0", "1", "2", NULL }, VMODE_TEAM },
+	{ "sv_reload_cancel",      "Reload Cancel",            "Allow switching weapons to cancel reloads",       "Require reloads to finish before switching",   VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_ALL },
+	/* Crash-specific gameplay options */
+	{ "crash_sniper_hs",       "Sniper 1-Shot Headshot",   "Sniper headshots deal fatal 1-shot decapitation", "Standard Crash sniper headshot damage",        VSET_TOGGLE,  "0",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_CRASH },
+	{ "crash_kick",            "Kick Button (+kick)",      "Allow kicking players and movable doors",         "Disable Crash melee kick",                     VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_CRASH },
+	{ "crash_pointblank_2x",   "2x Point Blank Damage",    "Off / Shotgun (default) / All (no melee stack)",  NULL,                                           VSET_CHOICES, "1",   "",    0,   2,      1, 3, { "Off", "Shotgun", "All", NULL }, { "0", "1", "2", NULL }, VMODE_CRASH },
+	{ "crash_melee_50",        "Increased Melee Damage",   "50 melee damage (does not stack with 2x point blank)", "Standard Crash melee damage",             VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_CRASH },
+	{ "crash_backstab",        "Backstab",                 "Melee from behind is an instant kill",            "Disable instant melee backstab kills",         VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_CRASH },
+	{ "crash_quick_nade",      "Quick Grenade / Molotov",  "Throw grenades/molotovs without switching guns",  "Require switching to grenade/molotov",         VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_CRASH },
+	{ "crash_fast_equip",      "Fast Weapon Equip",        "Faster, team-equalized weapon draw speed",        "Classic Crash weapon draw speed",              VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_CRASH },
+	{ "crash_nade_sync",       "Grenade Arm Timing Sync",  "Sync pin/lighter arm timing to animations",       "Classic Crash grenade throw timing",           VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_CRASH },
+	{ "crash_easy_bomb",       "Easy Bomb Plant / Defuse", "Crouch + activate auto-plants/defuses in site",   "Manually switch to bomb/kit to arm",           VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_CRASH },
+	{ "crash_bomb_retract",    "Retracting Bomb Bars",     "Smoothly retract plant/defuse progress on pause", "Reset plant/defuse bar immediately",           VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_CRASH },
+	{ "crash_team_outline",    "Teammate Outlines",        "Show Crash teammate silhouettes through walls",   "Hide teammate silhouettes through walls",      VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_CRASH },
+	{ "crash_extra_models",    "Female & Runt Models",     "Allow female_chick and male_runt Crash models",   "Standard thug-only Crash models",              VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_CRASH },
+	/* Bagman & shared team options */
+	{ "bm_cash_transfer",      "Teammate Cash Transfer",   "Press activate on teammate to pass carried cash", "Disable teammate cash transfers",              VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_BM },
+	{ "bm_team_grenades",      "Team-Colored Grenades",    "Tint grenades and glow in thrower's team color",  "Standard uncolored grenades",                  VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_TEAM_NC },
+	{ "bm_cash_particles",     "Fluttering Cash Bills",    "High-cash carriers trail fluttering dollar bills","Disable fluttering cash particles",            VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_BM },
+	{ "bm_bag_return_near",    "Safe-Zone Bag Return",     "Auto-return stolen bags dropped near home safe",  "Disable near-safe bag auto-return",            VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_BM },
+	{ "bm_bag_return_auto",    "Instant Safe Bag Return",  "Instantly return bags dropped within 3m of safe", "Disable instant 3m bag return",                VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_BM },
+	{ "bm_team_softcoll",      "Soft Teammate Collision",  "Pass smoothly past teammates without blocking",   "Solid classic teammate collision",             VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_TEAM },
+	{ "sv_team_outline",       "Teammate Outlines",        "Show teammate outlines through walls",            "Hide teammate outlines through walls",         VSET_TOGGLE,  "0",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_TEAM_NC },
+	/* Shared movement, door, and combat options */
+	{ "sv_easy_ladders",       "Easy Ladders",             "Allow detaching smoothly from ladders",           "Classic sticky Kingpin ladders",               VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_ALL },
+	{ "sv_stealth_doors",      "Stealth Doors",            "Hold +activate to open doors silently",           "Always open doors at full speed",              VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_ALL },
+	{ "sv_pull_doors",         "Pull-Open Doors",          "Hold +activate + back to pull doors open",        "Doors only open away from player",             VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_ALL },
+	{ "sv_no_weapon_rng",      "No Weapon Spread RNG",     "Deterministic weapon spread and damage rolls",    "Classic random spread and damage rolls",       VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
+	{ "sv_melee_balance",      "Balanced Melee & Backstab","Pipe 25 / Crowbar 50 dmg + 2x backstab bonus",    "Classic melee damage",                         VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
+	{ "sv_melee_cone",         "Cone Melee Hit Detection", "Swept forward cone melee hit detection",          "Classic point-trace melee hits",               VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
+	{ "sv_flame_hit",          "Improved Flamethrower",    "Fix close-range flamethrower muzzle deadzone",    "Classic flamethrower hit detection",           VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
+	{ "sv_activate_range",     "Short 1m Activate Range",  "Reduce +activate range to ~1 meter",              "Classic long 192u activate range",             VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
+	{ "sv_item_timers",        "World Item Cooldowns",     "Show world-space item respawn cooldown wheels",   "Hide world-space item respawn wheels",         VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
+	{ "sv_killer_armor",       "Show Killer Armor",        "Show killer's remaining armor on death",          "Hide killer's remaining armor",                VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_ALL },
+	{ "sv_killer_health",      "Show Killer Health",       "Show killer's remaining health on death",         "Hide killer's remaining health",               VSET_TOGGLE,  "0",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_ALL },
+	{ "sv_fall_impact",        "Velocity Fall Damage",     "Compute fall damage from actual impact speed",    "Classic gravity-independent fall damage",      VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
+	{ "sv_magmod_drop_invuln", "Mag Mod Drops Spawn Shield","Drop spawn protection when taking pistol mag",   "Keep spawn shield on pistol mag pickup",       VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
+	{ "sv_persist_pistol_mods","Persist Pistol Mods",      "Keep pistol upgrades with Weapons Stay",          "Classic pistol mod pickup behavior",           VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
+	{ "dm_realmode",           "Realmode Damage",          "High-lethality Realmode rules",                   "Standard multiplayer damage",                  VSET_TOGGLE,  "0",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
+	{ "dm_props",              "Map Props",                "Enable decorative/destructible map props",        "Disable map props",                            VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
+	{ "anti_spawncamp",        "Anti-Spawncamp",           "Enable spawn protection",                         "Disable spawn protection",                     VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
+	{ "dm_ragdoll_corpses",    "Ragdoll Corpses",          "Enable ragdoll-friendly non-solid corpses",       "Classic solid gibbable corpses",               VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_ALL }
 };
 #define NUM_VOTE_SETTINGS ((int)(sizeof(s_vote_settings) / sizeof(s_vote_settings[0])))
+
+static int CL_Vote_CurrentSettingModeBit (void)
+{
+	const char *sb;
+	int tp = 0;
+
+	if (CL_KPX_IsCrashMode ())
+		return VMODE_CRASH;
+	if (CL_Vote_DetectClientMode () == 2)
+		return VMODE_BM;
+
+	if (Com_ServerState () != 0)
+		tp = (int)Cvar_VariableValue ("teamplay");
+	else if (vote_status_info[0] && cls.servername[0] && Q_stricmp (cls.servername, vote_status_server) == 0)
+	{
+		const char *iv = Info_ValueForKey (vote_status_info, "teamplay");
+		if (iv && iv[0])
+			tp = atoi (iv);
+	}
+	if (tp == 4)
+		return VMODE_CRASH;
+	if (tp == 1)
+		return VMODE_BM;
+	sb = cl.configstrings[CS_STATUSBAR];
+	if (tp != 0 || (sb && strstr (sb, "teams")))
+		return VMODE_TDM;
+	return VMODE_DM;
+}
+
+static int CL_Vote_GetSettingChoiceIdx (const vote_setting_def_t *s)
+{
+	char raw[32];
+	int i, v;
+
+	if (!s || s->choice_count <= 0)
+		return 0;
+	CL_Vote_GetLiveCvarStr (s->cvar, s->fallback, raw, sizeof(raw));
+	if (Q_stricmp (s->cvar, "sv_auto_balance") == 0)
+		return KP_Vote_AutoBalModeFromInt (atoi (raw));
+	if (Q_stricmp (s->cvar, "crash_pointblank_2x") == 0)
+	{
+		int parsed = KP_Vote_ParsePointBlankValue (raw);
+		return (parsed >= 0) ? parsed : KP_Vote_PointBlankModeFromInt (atoi (raw));
+	}
+	for (i = 0; i < s->choice_count; i++)
+	{
+		if (s->choice_vals[i] && Q_stricmp (raw, s->choice_vals[i]) == 0)
+			return i;
+	}
+	v = atoi (raw);
+	if (v < 0) v = 0;
+	if (v >= s->choice_count) v = s->choice_count - 1;
+	return v;
+}
+
+static void CL_Vote_FormatNumericCurrent (const vote_setting_def_t *s, char *out, int out_sz)
+{
+	char raw[32];
+	int val;
+
+	CL_Vote_GetLiveCvarStr (s->cvar, s->fallback, raw, sizeof(raw));
+	val = atoi (raw);
+	if (s->allow_zero && val <= 0)
+		Com_sprintf (out, out_sz, "Now: Unlim");
+	else if (s->unit && s->unit[0] == '$')
+		Com_sprintf (out, out_sz, "Now: $%d", val);
+	else if (s->unit && s->unit[0])
+		Com_sprintf (out, out_sz, "Now: %d %s", val, s->unit);
+	else
+		Com_sprintf (out, out_sz, "Now: %d", val);
+}
+
+static void CL_Vote_CallBotSkill (int tier)
+{
+	if (tier < 0 || tier >= KP_VOTE_BOTSKILL_COUNT)
+		return;
+	if (tier == CL_Vote_GetBotSkillTier ())
+		return;
+	if (!cl_vote.server_kpx && !CL_Vote_ServerSupportsLegacyVote ())
+	{
+		Com_Printf ("Bot difficulty voting is not supported on this server.\n");
+		CL_Vote_CloseMenu ();
+		return;
+	}
+	Cbuf_AddText (va ("cmd vote botskill %s\n", KP_Vote_BotSkillTierArg (tier)));
+	CL_Vote_CloseMenu ();
+}
+
+static void CL_Vote_CallBotCount (int count)
+{
+	if (!cl_vote.server_kpx && !CL_Vote_ServerSupportsLegacyVote ())
+	{
+		Com_Printf ("Bot count voting is not supported on this server.\n");
+		CL_Vote_CloseMenu ();
+		return;
+	}
+	if (count <= 0)
+		Cbuf_AddText ("cmd vote botcount default\n");
+	else
+		Cbuf_AddText (va ("cmd vote botcount %d\n", count));
+	CL_Vote_CloseMenu ();
+}
+
+static void CL_Vote_OpenAddBotScreen (void)
+{
+	CL_Vote_ClearNumEdit ();
+	cl_vote.screen = VMENU_ADDBOT;
+	cl_vote.sel = 0;
+	cl_vote.scroll = 0;
+	cl_vote.filter[0] = 0;
+	cl_vote.filter_len = 0;
+	if (!cl_vote.bots_ready && !cl_vote.bots_requested)
+	{
+		if (cl_vote.server_kpx || CL_Vote_ServerSupportsLegacyVote ())
+		{
+			cl_vote.bots_requested = true;
+			cl_vote.bots_req_time = cls.realtime;
+			CL_Vote_SendStringCmd ("jb_botlist");
+		}
+		else
+		{
+			CL_Vote_PopulateLocalFallbackBots ();
+		}
+	}
+	CL_Vote_RebuildFilteredBots ();
+}
+
+static void CL_Vote_CallAddBot (const kp_vote_bot_t *bot)
+{
+	if (!bot || !bot->slug[0])
+		return;
+	if (!cl_vote.server_kpx && !CL_Vote_ServerSupportsLegacyVote ())
+	{
+		Com_Printf ("Bot voting is not supported on this server.\n");
+		CL_Vote_CloseMenu ();
+		return;
+	}
+	Cbuf_AddText (va ("cmd vote addbot %s\n", bot->slug));
+	CL_Vote_CloseMenu ();
+}
+
+static void CL_Vote_StartNumEdit (vote_menu_screen_t screen, int idx)
+{
+	cl_vote.num_edit_active = true;
+	cl_vote.num_edit_screen = screen;
+	cl_vote.num_edit_idx = idx;
+	cl_vote.num_buf[0] = 0;
+	cl_vote.num_len = 0;
+	cl_vote.num_err[0] = 0;
+}
+
+static void CL_Vote_CallCvar (const char *cvar, const char *val);
+
+static qboolean CL_Vote_SubmitNumEdit (void)
+{
+	int parsed = 0;
+
+	if (!cl_vote.num_edit_active)
+		return false;
+
+	if (cl_vote.num_edit_screen == VMENU_SETTINGS)
+	{
+		const vote_setting_def_t *s;
+		if (cl_vote.num_edit_idx < 0 || cl_vote.num_edit_idx >= NUM_VOTE_SETTINGS)
+		{
+			CL_Vote_ClearNumEdit ();
+			return false;
+		}
+		s = &s_vote_settings[cl_vote.num_edit_idx];
+		if (!KP_Vote_ValidateNumericInput (cl_vote.num_buf, s->min_val, s->max_val, s->allow_zero, &parsed))
+		{
+			if (s->allow_zero)
+				Com_sprintf (cl_vote.num_err, sizeof(cl_vote.num_err), "Enter 0 (Unlimited) or %d..%d", s->min_val, s->max_val);
+			else
+				Com_sprintf (cl_vote.num_err, sizeof(cl_vote.num_err), "Enter a number between %d and %d", s->min_val, s->max_val);
+			return false;
+		}
+		CL_Vote_ClearNumEdit ();
+		CL_Vote_CallCvar (s->cvar, va ("%d", parsed));
+		return true;
+	}
+	else if (cl_vote.num_edit_screen == VMENU_BOTS)
+	{
+		if (!KP_Vote_ValidateNumericInput (cl_vote.num_buf, 2, 24, 1, &parsed))
+		{
+			Com_sprintf (cl_vote.num_err, sizeof(cl_vote.num_err), "Enter 0 (Auto) or 2..24 players");
+			return false;
+		}
+		CL_Vote_ClearNumEdit ();
+		CL_Vote_CallBotCount (parsed);
+		return true;
+	}
+	return false;
+}
 
 static qboolean CL_Vote_ParseCustomCvarInput (const char *input, char *cvar_out, int cvar_sz, char *val_out, int val_sz)
 {
@@ -936,18 +1752,33 @@ static qboolean CL_Vote_ParseCustomCvarInput (const char *input, char *cvar_out,
 	return (cn > 0 && vn > 0) ? true : false;
 }
 
+static void CL_Vote_SyncSelectedSettingChoice (void)
+{
+	if (cl_vote.set_filtered_count > 0 && cl_vote.sel >= 0 && cl_vote.sel < cl_vote.set_filtered_count)
+	{
+		const vote_setting_def_t *s = &s_vote_settings[cl_vote.set_filtered_idx[cl_vote.sel]];
+		cl_vote.set_choice_hover = -1;
+		if (s->kind == VSET_CHOICES)
+			cl_vote.set_choice_sel = CL_Vote_GetSettingChoiceIdx (s);
+	}
+}
+
 static void CL_Vote_RebuildFilteredSettings (void)
 {
 	int i;
+	int mode_bit = CL_Vote_CurrentSettingModeBit ();
+
 	cl_vote.set_filtered_count = 0;
 	for (i = 0; i < NUM_VOTE_SETTINGS && cl_vote.set_filtered_count < KP_VOTE_MAX_SETTINGS; i++)
 	{
-		const vote_setting_preset_t *p = &s_vote_settings[i];
+		const vote_setting_def_t *p = &s_vote_settings[i];
+		if (p->mode_mask && !(p->mode_mask & mode_bit))
+			continue;
 		if (!cl_vote.filter[0]
 			|| VoteStrContainsCI (p->cvar, cl_vote.filter)
-			|| VoteStrContainsCI (p->val, cl_vote.filter)
 			|| VoteStrContainsCI (p->label, cl_vote.filter)
-			|| VoteStrContainsCI (p->desc, cl_vote.filter))
+			|| (p->desc_on && VoteStrContainsCI (p->desc_on, cl_vote.filter))
+			|| (p->desc_off && VoteStrContainsCI (p->desc_off, cl_vote.filter)))
 		{
 			cl_vote.set_filtered_idx[cl_vote.set_filtered_count++] = i;
 		}
@@ -965,6 +1796,7 @@ static void CL_Vote_RebuildFilteredSettings (void)
 			cl_vote.sel = 0;
 		if (cl_vote.scroll > cl_vote.sel)
 			cl_vote.scroll = cl_vote.sel;
+		CL_Vote_SyncSelectedSettingChoice ();
 	}
 }
 
@@ -977,10 +1809,8 @@ static void CL_Vote_CallCvar (const char *cvar, const char *val)
 	}
 	if (cl_vote.server_kpx)
 		CL_Vote_SendStringCmd (va ("\x7fp vcall cvar %s %s", cvar, val));
-	else if (CL_Vote_ServerSupportsLegacyVote ())
-		Cbuf_AddText (va ("cmd vote set %s %s\n", cvar, val));
 	else
-		Com_Printf ("Server-setting voting requires a KPX or JoyBots server.\n");
+		Com_Printf ("Server-setting voting requires a KPX-enabled server (updated kpded2 or KPX host).\n");
 	CL_Vote_CloseMenu ();
 }
 
@@ -1155,6 +1985,59 @@ static void CL_Vote_Test_f (void)
 		return;
 	}
 
+	if (Q_stricmp (arg, "settings") == 0)
+	{
+		CL_Vote_OpenMenu ();
+		cl_vote.screen = VMENU_SETTINGS;
+		cl_vote.sel = 0;
+		cl_vote.scroll = 0;
+		CL_Vote_RebuildFilteredSettings ();
+		return;
+	}
+
+	if (Q_stricmp (arg, "bots") == 0)
+	{
+		CL_Vote_OpenMenu ();
+		cl_vote.screen = VMENU_BOTS;
+		cl_vote.sel = 0;
+		cl_vote.scroll = 0;
+		cl_vote.bot_skill_sel = CL_Vote_GetBotSkillTier ();
+		return;
+	}
+
+	if (Q_stricmp (arg, "maps") == 0)
+	{
+		CL_Vote_OpenMenu ();
+		cl_vote.screen = VMENU_MAP;
+		cl_vote.sel = 0;
+		cl_vote.scroll = 0;
+		cl_vote.maps_ready = true;
+		cl_vote.maps_have_server_plays = true;
+		if (cl_vote.map_count < 4)
+		{
+			static const struct { const char *bsp; const char *title; int plays; } sample_maps[] = {
+				{ "team_arabian",     "Arabian Nights",     14 },
+				{ "team_fucked_2018", "Team Fucked 2018",   47 },
+				{ "team_pv",          "Poisonville",        29 },
+				{ "team_rc",          "Radio City",         63 },
+				{ "team_sr",          "Skid Row",           35 },
+				{ "team_sy",          "Shipyard",           19 },
+				{ "team_up",          "Uptown",              8 }
+			};
+			cl_vote.map_count = 0;
+			for (i = 0; i < (int)(sizeof(sample_maps) / sizeof(sample_maps[0])); i++)
+			{
+				kp_vote_map_t *m = &cl_vote.maps[cl_vote.map_count++];
+				memset (m, 0, sizeof(*m));
+				VoteCopyStr (m->bsp, sample_maps[i].bsp, sizeof(m->bsp));
+				VoteCopyStr (m->title, sample_maps[i].title, sizeof(m->title));
+				m->plays = sample_maps[i].plays;
+			}
+		}
+		CL_Vote_RebuildFilteredMaps ();
+		return;
+	}
+
 	if (Q_stricmp (arg, "server") == 0)
 	{
 		cl_vote.local_sim = true;
@@ -1213,8 +2096,16 @@ void CL_Vote_Init (void)
 void CL_Vote_ClearState (void)
 {
 	memset (&cl_vote, 0, sizeof(cl_vote));
+	cl_vote_last_counted_map[0] = 0;
 	cl_vote.server_allow_vote = true;			/* default ON */
 	cl_vote.server_allow_vote_server = true;	/* default ON */
+	cl_vote.bot_skill = 1.0f;
+	cl_vote.bot_chat = 1;
+	cl_vote.bot_skill_sel = 2;					/* Normal */
+	cl_vote.bot_skill_hover = -1;
+	cl_vote.set_choice_sel = 1;					/* Per Map */
+	cl_vote.set_choice_hover = -1;
+	cl_vote.num_edit_idx = -1;
 }
 
 qboolean CL_Vote_IsMenuOpen (void)
@@ -1229,7 +2120,7 @@ qboolean CL_Vote_IsActive (void)
 
 void CL_Vote_OpenMenu (void)
 {
-	float con_s;
+	float ui_s;
 
 	if (cls.state != ca_active)
 		return;
@@ -1242,18 +2133,23 @@ void CL_Vote_OpenMenu (void)
 	cl_vote.scroll = 0;
 	cl_vote.filter[0] = 0;
 	cl_vote.filter_len = 0;
+	cl_vote.last_click_ms = 0;
+	cl_vote.bot_skill_hover = -1;
+	cl_vote.bot_skill_sel = CL_Vote_GetBotSkillTier ();
+	cl_vote.set_choice_hover = -1;
+	CL_Vote_ClearNumEdit ();
 
 	/* Immediately sync Win32 mouse capture state (releases cursor in windowed mode)
 	   and flush any pending raw deltas so the cursor never jumps or fights on open. */
 	IN_Frame ();
 	IN_ClearStates ();
 
-	con_s = SCR_ConScale ();
-	if (con_s < 1.0f)
-		con_s = 1.0f;
+	ui_s = CL_Vote_MenuScale ();
+	if (ui_s < 1.0f)
+		ui_s = 1.0f;
 	{
-		float vw = (float)viddef.width / con_s;
-		float vh = (float)viddef.height / con_s;
+		float vw = (float)viddef.width / ui_s;
+		float vh = (float)viddef.height / ui_s;
 		if (!cl_vote.cursor_valid)
 		{
 			cl_vote.cursor_x = vw * 0.5f;
@@ -1307,6 +2203,9 @@ void CL_Vote_CloseMenu (void)
 		return;
 	cl_vote.menu_open = false;
 	cl_vote.cursor_draw_custom = false;
+	cl_vote.bot_skill_hover = -1;
+	cl_vote.set_choice_hover = -1;
+	CL_Vote_ClearNumEdit ();
 	IN_Frame ();
 	IN_ClearStates ();
 	Key_ClearStates ();
@@ -1334,21 +2233,26 @@ typedef struct
 	int clear_x, clear_y, clear_w, clear_h;
 	int back_x, back_y, back_w, back_h;
 	int refresh_x, refresh_y, refresh_w, refresh_h;
+	int sort_x, sort_y, sort_w, sort_h;
 } vote_layout_t;
 
 static void CL_Vote_GetLayout (vote_layout_t *L)
 {
-	float con_s = SCR_ConScale ();
-	if (con_s < 1.0f)
-		con_s = 1.0f;
+	float ui_s = CL_Vote_MenuScale ();
+	if (ui_s < 1.0f)
+		ui_s = 1.0f;
 
-	L->vw = (int)(viddef.width / con_s);
-	L->vh = (int)(viddef.height / con_s);
+	L->vw = (int)(viddef.width / ui_s);
+	L->vh = (int)(viddef.height / ui_s);
 
-	L->mw = (cl_vote.screen == VMENU_BOTDBG) ? 484 : ((cl_vote.screen == VMENU_SERVER || cl_vote.screen == VMENU_SETTINGS) ? 440 : 390);
+	L->mw = (cl_vote.screen == VMENU_BOTDBG || cl_vote.screen == VMENU_SETTINGS) ? 484
+		: (cl_vote.screen == VMENU_BOTS) ? 470
+		: (cl_vote.screen == VMENU_SERVER) ? 460
+		: (cl_vote.screen == VMENU_MAP || cl_vote.screen == VMENU_ADDBOT) ? 440 : 420;
 	if (L->mw > L->vw - 16)
 		L->mw = L->vw - 16;
-	L->mh = (cl_vote.screen == VMENU_BOTDBG) ? 336 : 316;
+	L->mh = (cl_vote.screen == VMENU_BOTDBG) ? 336
+		: ((cl_vote.screen == VMENU_SETTINGS || cl_vote.screen == VMENU_BOTS) ? 324 : 316);
 	if (L->mh > L->vh - 16)
 		L->mh = L->vh - 16;
 
@@ -1376,12 +2280,17 @@ static void CL_Vote_GetLayout (vote_layout_t *L)
 	L->refresh_x = L->back_x + L->back_w + 6;
 	L->refresh_y = L->back_y;
 
+	L->sort_w = 68;
+	L->sort_h = 16;
+	L->sort_x = L->mx + L->mw - 12 - L->sort_w;
+	L->sort_y = L->back_y;
+
 	L->list_x = L->mx + 12;
 	L->list_w = L->mw - 24;
-	if (cl_vote.screen == VMENU_MAP || cl_vote.screen == VMENU_SERVER || cl_vote.screen == VMENU_SETTINGS)
+	if (cl_vote.screen == VMENU_MAP || cl_vote.screen == VMENU_SERVER || cl_vote.screen == VMENU_SETTINGS || cl_vote.screen == VMENU_ADDBOT)
 	{
 		L->list_y = L->filter_y + L->filter_h + 18;
-		L->row_h = (cl_vote.screen == VMENU_SETTINGS) ? 16 : 15;
+		L->row_h = (cl_vote.screen == VMENU_SETTINGS) ? 18 : 15;
 	}
 	else if (cl_vote.screen == VMENU_KICK)
 	{
@@ -1391,7 +2300,7 @@ static void CL_Vote_GetLayout (vote_layout_t *L)
 	else if (cl_vote.screen == VMENU_BOTS)
 	{
 		L->list_y = L->my + L->header_h + 14;
-		L->row_h = 22;
+		L->row_h = 24;
 	}
 	else if (cl_vote.screen == VMENU_BOTDBG)
 	{
@@ -1410,6 +2319,88 @@ static void CL_Vote_GetLayout (vote_layout_t *L)
 	L->vis_rows = L->list_h / L->row_h;
 	if (L->vis_rows < 1)
 		L->vis_rows = 1;
+}
+
+static void CL_Vote_GetBotSkillBtnRect (const vote_layout_t *L, int list_inner_w, int ry, int tier,
+	int *bx, int *by, int *bw, int *bh)
+{
+	int x0 = L->list_x + 90;
+	int right = L->list_x + list_inner_w - 6;
+	int gap = 4;
+	int avail = right - x0;
+	int w = (avail - gap * (KP_VOTE_BOTSKILL_COUNT - 1)) / KP_VOTE_BOTSKILL_COUNT;
+	int h = L->row_h - 6;
+
+	if (w < 24) w = 24;
+	if (h < 12) h = 12;
+	*bx = x0 + tier * (w + gap);
+	*bw = (tier == KP_VOTE_BOTSKILL_COUNT - 1) ? (right - *bx) : w;
+	if (*bw < 24) *bw = 24;
+	*bh = h;
+	*by = ry + (L->row_h - h) / 2;
+}
+
+static void CL_Vote_GetSettingChoiceBtnRect (const vote_layout_t *L, int list_inner_w, int ry, int count, int idx,
+	int *bx, int *by, int *bw, int *bh)
+{
+	int x0 = L->list_x + 180;
+	int right = L->list_x + list_inner_w - 4;
+	int gap = 4;
+	int avail = right - x0;
+	int w;
+	int h = L->row_h - 4;
+
+	if (count < 1) count = 1;
+	w = (avail - gap * (count - 1)) / count;
+	if (w < 28) w = 28;
+	if (h < 12) h = 12;
+	*bx = x0 + idx * (w + gap);
+	*bw = (idx == count - 1) ? (right - *bx) : w;
+	if (*bw < 28) *bw = 28;
+	*bh = h;
+	*by = ry + (L->row_h - h) / 2;
+}
+
+static void CL_Vote_GetSettingsNumRects (const vote_layout_t *L, int list_inner_w, int ry,
+	int *in_x, int *in_y, int *in_w, int *in_h,
+	int *btn_x, int *btn_y, int *btn_w, int *btn_h)
+{
+	int right = L->list_x + list_inner_w - 4;
+	int bw = 54;
+	int iw = 92;
+	int h = L->row_h - 4;
+
+	if (h < 12) h = 12;
+	*btn_w = bw;
+	*btn_x = right - bw;
+	*btn_y = ry + (L->row_h - h) / 2;
+	*btn_h = h;
+
+	*in_w = iw;
+	*in_x = *btn_x - 4 - iw;
+	*in_y = *btn_y;
+	*in_h = h;
+}
+
+static void CL_Vote_GetBotCountNumRects (const vote_layout_t *L, int list_inner_w, int ry,
+	int *in_x, int *in_y, int *in_w, int *in_h,
+	int *btn_x, int *btn_y, int *btn_w, int *btn_h)
+{
+	int right = L->list_x + list_inner_w - 6;
+	int bw = 54;
+	int iw = 88;
+	int h = L->row_h - 8;
+
+	if (h < 14) h = 14;
+	*btn_w = bw;
+	*btn_x = right - bw;
+	*btn_y = ry + (L->row_h - h) / 2;
+	*btn_h = h;
+
+	*in_w = iw;
+	*in_x = *btn_x - 4 - iw;
+	*in_y = *btn_y;
+	*in_h = h;
 }
 
 static void BotDbgAddBtn (botdbg_btn_t *btns, int *n, int x, int y, int w, int h,
@@ -1617,29 +2608,88 @@ static void CL_Vote_UpdateHover (void)
 		else if (cl_vote.screen == VMENU_BOTS)
 		{
 			int idx = cl_vote.scroll + row;
+			cl_vote.bot_skill_hover = -1;
 			if (idx >= 0 && idx < NUM_VOTE_BOT_ITEMS)
-				cl_vote.sel = idx;
+			{
+				if (!cl_vote.num_edit_active)
+					cl_vote.sel = idx;
+				if (s_vote_bot_items[idx].kind == VBOT_SKILL_BTNS)
+				{
+					int list_inner_w = (NUM_VOTE_BOT_ITEMS > L.vis_rows) ? (L.list_w - 8) : (L.list_w - 2);
+					int ry = L.list_y + row * L.row_h;
+					int t;
+					for (t = 0; t < KP_VOTE_BOTSKILL_COUNT; t++)
+					{
+						int bx, by, bw, bh;
+						CL_Vote_GetBotSkillBtnRect (&L, list_inner_w, ry, t, &bx, &by, &bw, &bh);
+						if (PtInRect (cl_vote.cursor_x, cl_vote.cursor_y, bx, by, bw, bh))
+						{
+							cl_vote.bot_skill_hover = t;
+							cl_vote.bot_skill_sel = t;
+							break;
+						}
+					}
+				}
+			}
 		}
 		else if (cl_vote.screen == VMENU_SETTINGS)
 		{
 			int idx = cl_vote.scroll + row;
-			if (idx >= 0 && idx < cl_vote.set_filtered_count)
+			cl_vote.set_choice_hover = -1;
+			if (!cl_vote.num_edit_active && idx >= 0 && idx < cl_vote.set_filtered_count)
+			{
+				int sidx = cl_vote.set_filtered_idx[idx];
+				const vote_setting_def_t *s = &s_vote_settings[sidx];
+				if (cl_vote.sel != idx && s->kind == VSET_CHOICES)
+					cl_vote.set_choice_sel = CL_Vote_GetSettingChoiceIdx (s);
+				cl_vote.sel = idx;
+				if (s->kind == VSET_CHOICES && s->choice_count > 0)
+				{
+					int list_inner_w = (cl_vote.set_filtered_count > L.vis_rows) ? (L.list_w - 8) : (L.list_w - 2);
+					int ry = L.list_y + row * L.row_h;
+					int c;
+					for (c = 0; c < s->choice_count; c++)
+					{
+						int bx, by, bw, bh;
+						CL_Vote_GetSettingChoiceBtnRect (&L, list_inner_w, ry, s->choice_count, c, &bx, &by, &bw, &bh);
+						if (PtInRect (cl_vote.cursor_x, cl_vote.cursor_y, bx, by, bw, bh))
+						{
+							cl_vote.set_choice_hover = c;
+							cl_vote.set_choice_sel = c;
+							break;
+						}
+					}
+				}
+			}
+		}
+		else if (cl_vote.screen == VMENU_ADDBOT)
+		{
+			int idx = cl_vote.scroll + row;
+			if (idx >= 0 && idx < cl_vote.bot_filtered_count)
 				cl_vote.sel = idx;
 		}
+	}
+	else if (cl_vote.screen == VMENU_BOTS)
+	{
+		cl_vote.bot_skill_hover = -1;
+	}
+	else if (cl_vote.screen == VMENU_SETTINGS)
+	{
+		cl_vote.set_choice_hover = -1;
 	}
 }
 
 void CL_Vote_MousePos (int win_x, int win_y)
 {
-	float con_s;
+	float ui_s;
 
 	if (!cl_vote.menu_open || IN_IsMouseCaptured ())
 		return;
-	con_s = SCR_ConScale ();
-	if (con_s < 1.0f)
-		con_s = 1.0f;
-	cl_vote.cursor_x = (float)win_x / con_s;
-	cl_vote.cursor_y = (float)win_y / con_s;
+	ui_s = CL_Vote_MenuScale ();
+	if (ui_s < 1.0f)
+		ui_s = 1.0f;
+	cl_vote.cursor_x = (float)win_x / ui_s;
+	cl_vote.cursor_y = (float)win_y / ui_s;
 	cl_vote.cursor_valid = true;
 	cl_vote.cursor_draw_custom = IN_ShouldDrawCustomUICursor ();
 	CL_Vote_UpdateHover ();
@@ -1723,9 +2773,14 @@ static void CL_Vote_ActivateCurrent (void)
 		}
 		else if (cl_vote.sel == 4)
 		{
+			if (!CL_Vote_ServerHasBots ())
+				return;
 			cl_vote.screen = VMENU_BOTS;
 			cl_vote.sel = 0;
 			cl_vote.scroll = 0;
+			cl_vote.bot_skill_sel = CL_Vote_GetBotSkillTier ();
+			cl_vote.bot_skill_hover = -1;
+			CL_Vote_ClearNumEdit ();
 		}
 		else if (cl_vote.sel == 5)
 		{
@@ -1734,7 +2789,15 @@ static void CL_Vote_ActivateCurrent (void)
 			cl_vote.scroll = 0;
 			cl_vote.filter[0] = 0;
 			cl_vote.filter_len = 0;
+			cl_vote.set_choice_hover = -1;
+			CL_Vote_ClearNumEdit ();
 			CL_Vote_RebuildFilteredSettings ();
+			if (cl_vote.set_filtered_count > 0)
+			{
+				const vote_setting_def_t *s0 = &s_vote_settings[cl_vote.set_filtered_idx[0]];
+				if (s0->kind == VSET_CHOICES)
+					cl_vote.set_choice_sel = CL_Vote_GetSettingChoiceIdx (s0);
+			}
 		}
 	}
 	else if (cl_vote.screen == VMENU_MAP)
@@ -1761,15 +2824,41 @@ static void CL_Vote_ActivateCurrent (void)
 	}
 	else if (cl_vote.screen == VMENU_BOTS)
 	{
+		if (cl_vote.num_edit_active && cl_vote.num_edit_screen == VMENU_BOTS)
+		{
+			CL_Vote_SubmitNumEdit ();
+			return;
+		}
 		if (cl_vote.sel >= 0 && cl_vote.sel < NUM_VOTE_BOT_ITEMS)
 		{
 			const vote_bot_item_t *bi = &s_vote_bot_items[cl_vote.sel];
-			if (bi->mode_wire >= 0)
+			if (bi->kind == VBOT_MODE)
 			{
 				if (bi->mode_wire != CL_Vote_GetBotMode ())
 					CL_Vote_CallBotMode (bi->mode_wire);
 			}
-			else
+			else if (bi->kind == VBOT_COUNT_NUM)
+			{
+				CL_Vote_StartNumEdit (VMENU_BOTS, 0);
+			}
+			else if (bi->kind == VBOT_ADDBOT)
+			{
+				CL_Vote_OpenAddBotScreen ();
+			}
+			else if (bi->kind == VBOT_SKILL_BTNS)
+			{
+				CL_Vote_CallBotSkill (cl_vote.bot_skill_sel);
+			}
+			else if (bi->kind == VBOT_CHAT_TOGGLE)
+			{
+				int chat_on = CL_Vote_GetLiveBool ("jb_chat", 1);
+				if (!cl_vote.server_kpx && !CL_Vote_ServerSupportsLegacyVote ())
+					Com_Printf ("Bot voting is not supported on this server.\n");
+				else
+					Cbuf_AddText (chat_on ? "cmd vote botchat off\n" : "cmd vote botchat on\n");
+				CL_Vote_CloseMenu ();
+			}
+			else if (bi->cmd)
 			{
 				if (!cl_vote.server_kpx && !CL_Vote_ServerSupportsLegacyVote ())
 					Com_Printf ("Bot voting is not supported on this server.\n");
@@ -1782,14 +2871,37 @@ static void CL_Vote_ActivateCurrent (void)
 	else if (cl_vote.screen == VMENU_SETTINGS)
 	{
 		char cv[64], val[64];
+		if (cl_vote.num_edit_active && cl_vote.num_edit_screen == VMENU_SETTINGS)
+		{
+			CL_Vote_SubmitNumEdit ();
+			return;
+		}
 		if (CL_Vote_ParseCustomCvarInput (cl_vote.filter, cv, sizeof(cv), val, sizeof(val)))
 		{
 			CL_Vote_CallCvar (cv, val);
 		}
 		else if (cl_vote.set_filtered_count > 0 && cl_vote.sel >= 0 && cl_vote.sel < cl_vote.set_filtered_count)
 		{
-			const vote_setting_preset_t *p = &s_vote_settings[cl_vote.set_filtered_idx[cl_vote.sel]];
-			CL_Vote_CallCvar (p->cvar, p->val);
+			int sidx = cl_vote.set_filtered_idx[cl_vote.sel];
+			const vote_setting_def_t *s = &s_vote_settings[sidx];
+			if (s->kind == VSET_NUMERIC)
+			{
+				CL_Vote_StartNumEdit (VMENU_SETTINGS, sidx);
+			}
+			else if (s->kind == VSET_CHOICES && s->choice_count > 0)
+			{
+				int cur_c = CL_Vote_GetSettingChoiceIdx (s);
+				int want = cl_vote.set_choice_sel;
+				if (want < 0 || want >= s->choice_count)
+					want = cur_c;
+				if (want != cur_c && s->choice_vals[want])
+					CL_Vote_CallCvar (s->cvar, s->choice_vals[want]);
+			}
+			else
+			{
+				int cur_on = CL_Vote_GetLiveBool (s->cvar, atoi (s->fallback));
+				CL_Vote_CallCvar (s->cvar, KP_Vote_ToggleOppositeValue (cur_on));
+			}
 		}
 	}
 	else if (cl_vote.screen == VMENU_BOTDBG)
@@ -1802,11 +2914,25 @@ static void CL_Vote_ActivateCurrent (void)
 		if (cl_vote.sel >= 0 && cl_vote.sel < n)
 			CL_Vote_ExecuteBotDbgBtn (&btns[cl_vote.sel]);
 	}
+	else if (cl_vote.screen == VMENU_ADDBOT)
+	{
+		if (cl_vote.bot_filtered_count > 0 && cl_vote.sel >= 0 && cl_vote.sel < cl_vote.bot_filtered_count)
+		{
+			int bidx = cl_vote.bot_filtered_idx[cl_vote.sel];
+			if (bidx >= 0 && bidx < cl_vote.bot_count)
+				CL_Vote_CallAddBot (&cl_vote.bots[bidx]);
+		}
+	}
 }
 
 static void CL_Vote_HandleClick (void)
 {
 	vote_layout_t L;
+
+	if (KP_Vote_ShouldIgnoreClick (cls.realtime, cl_vote.last_click_ms, KP_VOTE_CLICK_DEBOUNCE_MS))
+		return;
+	cl_vote.last_click_ms = cls.realtime;
+
 	CL_Vote_GetLayout (&L);
 
 	/* Clicking outside the panel closes it */
@@ -1842,35 +2968,42 @@ static void CL_Vote_HandleClick (void)
 	}
 
 	/* Filter Clear / Call Vote button on Map / Server / Settings screen */
-	if (cl_vote.screen == VMENU_SETTINGS && cl_vote.filter_len > 0)
+	if (cl_vote.screen == VMENU_SETTINGS && PtInRect (cl_vote.cursor_x, cl_vote.cursor_y, L.filter_x, L.filter_y, L.filter_w, L.filter_h))
 	{
-		char cv[64], val[64];
-		int call_w = 56;
-		int call_x = L.clear_x - call_w - 4;
-		if (CL_Vote_ParseCustomCvarInput (cl_vote.filter, cv, sizeof(cv), val, sizeof(val))
-			&& KP_Vote_IsSafeServerCvar (cv, val)
-			&& PtInRect (cl_vote.cursor_x, cl_vote.cursor_y, call_x, L.clear_y, call_w, L.clear_h))
+		CL_Vote_ClearNumEdit ();
+		if (cl_vote.filter_len > 0)
 		{
-			CL_Vote_CallCvar (cv, val);
-			return;
+			char cv[64], val[64];
+			int call_w = 56;
+			int call_x = L.clear_x - call_w - 4;
+			if (CL_Vote_ParseCustomCvarInput (cl_vote.filter, cv, sizeof(cv), val, sizeof(val))
+				&& KP_Vote_IsSafeServerCvar (cv, val)
+				&& PtInRect (cl_vote.cursor_x, cl_vote.cursor_y, call_x, L.clear_y, call_w, L.clear_h))
+			{
+				CL_Vote_CallCvar (cv, val);
+				return;
+			}
+			if (PtInRect (cl_vote.cursor_x, cl_vote.cursor_y, L.clear_x, L.clear_y, L.clear_w, L.clear_h))
+			{
+				cl_vote.filter[0] = 0;
+				cl_vote.filter_len = 0;
+				CL_Vote_RebuildFilteredSettings ();
+				return;
+			}
 		}
-		if (PtInRect (cl_vote.cursor_x, cl_vote.cursor_y, L.clear_x, L.clear_y, L.clear_w, L.clear_h))
-		{
-			cl_vote.filter[0] = 0;
-			cl_vote.filter_len = 0;
-			CL_Vote_RebuildFilteredSettings ();
-			return;
-		}
+		return;
 	}
-	else if ((cl_vote.screen == VMENU_MAP || cl_vote.screen == VMENU_SERVER) && cl_vote.filter_len > 0
+	else if ((cl_vote.screen == VMENU_MAP || cl_vote.screen == VMENU_SERVER || cl_vote.screen == VMENU_ADDBOT) && cl_vote.filter_len > 0
 		&& PtInRect (cl_vote.cursor_x, cl_vote.cursor_y, L.clear_x, L.clear_y, L.clear_w, L.clear_h))
 	{
 		cl_vote.filter[0] = 0;
 		cl_vote.filter_len = 0;
 		if (cl_vote.screen == VMENU_MAP)
 			CL_Vote_RebuildFilteredMaps ();
-		else
+		else if (cl_vote.screen == VMENU_SERVER)
 			CL_Vote_RebuildFilteredServers (false);
+		else
+			CL_Vote_RebuildFilteredBots ();
 		return;
 	}
 
@@ -1882,11 +3015,34 @@ static void CL_Vote_HandleClick (void)
 		return;
 	}
 
+	/* Lower-right A - Z / Popular / Date sort cycler on Map screen */
+	if (cl_vote.screen == VMENU_MAP
+		&& PtInRect (cl_vote.cursor_x, cl_vote.cursor_y, L.sort_x, L.sort_y, L.sort_w, L.sort_h))
+	{
+		cl_vote.map_sort_mode = KP_Vote_NextMapSortMode (cl_vote.map_sort_mode);
+		if (cl_vote.map_sort_mode == KP_MAPSORT_DATE && cl_vote.maps_ready && !cl_vote.maps_have_server_dates)
+			CL_Vote_ApplyLocalMapDatesFallback ();
+		cl_vote.sel = 0;
+		cl_vote.scroll = 0;
+		CL_Vote_RebuildFilteredMaps ();
+		return;
+	}
+
 	/* Back button on sub-screens */
 	if (cl_vote.screen != VMENU_MAIN
 		&& PtInRect (cl_vote.cursor_x, cl_vote.cursor_y, L.back_x, L.back_y, L.back_w, L.back_h))
 	{
-		cl_vote.screen = VMENU_MAIN;
+		CL_Vote_ClearNumEdit ();
+		if (cl_vote.screen == VMENU_ADDBOT)
+		{
+			cl_vote.screen = VMENU_BOTS;
+			cl_vote.filter[0] = 0;
+			cl_vote.filter_len = 0;
+		}
+		else
+		{
+			cl_vote.screen = VMENU_MAIN;
+		}
 		cl_vote.sel = 0;
 		cl_vote.scroll = 0;
 		return;
@@ -1913,19 +3069,118 @@ static void CL_Vote_HandleClick (void)
 	/* List item click */
 	if (PtInRect (cl_vote.cursor_x, cl_vote.cursor_y, L.list_x, L.list_y, L.list_w, L.vis_rows * L.row_h))
 	{
-		CL_Vote_UpdateHover ();
 		if (cl_vote.screen == VMENU_SETTINGS)
 		{
 			int row = (int)((cl_vote.cursor_y - (float)L.list_y) / (float)L.row_h);
 			int idx = cl_vote.scroll + row;
 			if (idx >= 0 && idx < cl_vote.set_filtered_count)
 			{
-				const vote_setting_preset_t *p = &s_vote_settings[cl_vote.set_filtered_idx[idx]];
-				CL_Vote_CallCvar (p->cvar, p->val);
+				int sidx = cl_vote.set_filtered_idx[idx];
+				const vote_setting_def_t *s = &s_vote_settings[sidx];
+				cl_vote.sel = idx;
+				if (s->kind == VSET_NUMERIC)
+				{
+					int list_inner_w = (cl_vote.set_filtered_count > L.vis_rows) ? (L.list_w - 8) : (L.list_w - 2);
+					int ry = L.list_y + row * L.row_h;
+					int in_x, in_y, in_w, in_h, btn_x, btn_y, btn_w, btn_h;
+					CL_Vote_GetSettingsNumRects (&L, list_inner_w, ry,
+						&in_x, &in_y, &in_w, &in_h, &btn_x, &btn_y, &btn_w, &btn_h);
+
+					if (cl_vote.num_edit_active && cl_vote.num_edit_screen == VMENU_SETTINGS
+						&& cl_vote.num_edit_idx == sidx
+						&& PtInRect (cl_vote.cursor_x, cl_vote.cursor_y, btn_x, btn_y, btn_w, btn_h))
+					{
+						CL_Vote_SubmitNumEdit ();
+					}
+					else if (!(cl_vote.num_edit_active && cl_vote.num_edit_screen == VMENU_SETTINGS
+						&& cl_vote.num_edit_idx == sidx))
+					{
+						CL_Vote_StartNumEdit (VMENU_SETTINGS, sidx);
+					}
+				}
+				else if (s->kind == VSET_CHOICES && s->choice_count > 0)
+				{
+					int list_inner_w = (cl_vote.set_filtered_count > L.vis_rows) ? (L.list_w - 8) : (L.list_w - 2);
+					int ry = L.list_y + row * L.row_h;
+					int cur_c = CL_Vote_GetSettingChoiceIdx (s);
+					int c;
+					CL_Vote_ClearNumEdit ();
+					for (c = 0; c < s->choice_count; c++)
+					{
+						int bx, by, bw, bh;
+						CL_Vote_GetSettingChoiceBtnRect (&L, list_inner_w, ry, s->choice_count, c, &bx, &by, &bw, &bh);
+						if (PtInRect (cl_vote.cursor_x, cl_vote.cursor_y, bx, by, bw, bh))
+						{
+							cl_vote.set_choice_sel = c;
+							if (c != cur_c && s->choice_vals[c])
+								CL_Vote_CallCvar (s->cvar, s->choice_vals[c]);
+							return;
+						}
+					}
+					return;
+				}
+				else
+				{
+					int cur_on = CL_Vote_GetLiveBool (s->cvar, atoi (s->fallback));
+					CL_Vote_ClearNumEdit ();
+					CL_Vote_CallCvar (s->cvar, KP_Vote_ToggleOppositeValue (cur_on));
+				}
+			}
+		}
+		else if (cl_vote.screen == VMENU_BOTS)
+		{
+			int row = (int)((cl_vote.cursor_y - (float)L.list_y) / (float)L.row_h);
+			int idx = cl_vote.scroll + row;
+			if (idx >= 0 && idx < NUM_VOTE_BOT_ITEMS)
+			{
+				const vote_bot_item_t *bi = &s_vote_bot_items[idx];
+				int list_inner_w = (NUM_VOTE_BOT_ITEMS > L.vis_rows) ? (L.list_w - 8) : (L.list_w - 2);
+				int ry = L.list_y + row * L.row_h;
+				cl_vote.sel = idx;
+
+				if (bi->kind == VBOT_SKILL_BTNS)
+				{
+					int t;
+					CL_Vote_ClearNumEdit ();
+					for (t = 0; t < KP_VOTE_BOTSKILL_COUNT; t++)
+					{
+						int bx, by, bw, bh;
+						CL_Vote_GetBotSkillBtnRect (&L, list_inner_w, ry, t, &bx, &by, &bw, &bh);
+						if (PtInRect (cl_vote.cursor_x, cl_vote.cursor_y, bx, by, bw, bh))
+						{
+							cl_vote.bot_skill_sel = t;
+							CL_Vote_CallBotSkill (t);
+							return;
+						}
+					}
+					return;
+				}
+				else if (bi->kind == VBOT_COUNT_NUM)
+				{
+					int in_x, in_y, in_w, in_h, btn_x, btn_y, btn_w, btn_h;
+					CL_Vote_GetBotCountNumRects (&L, list_inner_w, ry,
+						&in_x, &in_y, &in_w, &in_h, &btn_x, &btn_y, &btn_w, &btn_h);
+					if (cl_vote.num_edit_active && cl_vote.num_edit_screen == VMENU_BOTS
+						&& PtInRect (cl_vote.cursor_x, cl_vote.cursor_y, btn_x, btn_y, btn_w, btn_h))
+					{
+						CL_Vote_SubmitNumEdit ();
+					}
+					else if (!(cl_vote.num_edit_active && cl_vote.num_edit_screen == VMENU_BOTS))
+					{
+						CL_Vote_StartNumEdit (VMENU_BOTS, 0);
+					}
+					return;
+				}
+				else
+				{
+					CL_Vote_ClearNumEdit ();
+					CL_Vote_ActivateCurrent ();
+				}
 			}
 		}
 		else
 		{
+			CL_Vote_UpdateHover ();
 			CL_Vote_ActivateCurrent ();
 		}
 	}
@@ -1987,9 +3242,24 @@ qboolean CL_Vote_KeyEvent (int key, qboolean down)
 	}
 	if (key == K_ESCAPE)
 	{
+		if (cl_vote.num_edit_active)
+		{
+			CL_Vote_ClearNumEdit ();
+			return true;
+		}
 		if (cl_vote.screen != VMENU_MAIN)
 		{
-			cl_vote.screen = VMENU_MAIN;
+			CL_Vote_ClearNumEdit ();
+			if (cl_vote.screen == VMENU_ADDBOT)
+			{
+				cl_vote.screen = VMENU_BOTS;
+				cl_vote.filter[0] = 0;
+				cl_vote.filter_len = 0;
+			}
+			else
+			{
+				cl_vote.screen = VMENU_MAIN;
+			}
 			cl_vote.sel = 0;
 			cl_vote.scroll = 0;
 		}
@@ -2017,6 +3287,8 @@ qboolean CL_Vote_KeyEvent (int key, qboolean down)
 		total_items = NUM_VOTE_BOT_ITEMS;
 	else if (cl_vote.screen == VMENU_SETTINGS)
 		total_items = cl_vote.set_filtered_count;
+	else if (cl_vote.screen == VMENU_ADDBOT)
+		total_items = cl_vote.bot_filtered_count;
 	else if (cl_vote.screen == VMENU_BOTDBG)
 	{
 		botdbg_btn_t btns[KP_VOTE_MAX_BOTDBG_BTNS];
@@ -2031,19 +3303,65 @@ qboolean CL_Vote_KeyEvent (int key, qboolean down)
 	{
 	case K_UPARROW:
 	case K_KP_UPARROW:
+		CL_Vote_ClearNumEdit ();
 		if (total_items > 0)
 		{
 			cl_vote.sel = (cl_vote.sel - 1 + total_items) % total_items;
 			CL_Vote_EnsureSelVisible (L.vis_rows, total_items);
+			if (cl_vote.screen == VMENU_SETTINGS && cl_vote.sel >= 0 && cl_vote.sel < cl_vote.set_filtered_count)
+			{
+				const vote_setting_def_t *s = &s_vote_settings[cl_vote.set_filtered_idx[cl_vote.sel]];
+				cl_vote.set_choice_hover = -1;
+				if (s->kind == VSET_CHOICES)
+					cl_vote.set_choice_sel = CL_Vote_GetSettingChoiceIdx (s);
+			}
 		}
 		return true;
 
 	case K_DOWNARROW:
 	case K_KP_DOWNARROW:
+		CL_Vote_ClearNumEdit ();
 		if (total_items > 0)
 		{
 			cl_vote.sel = (cl_vote.sel + 1) % total_items;
 			CL_Vote_EnsureSelVisible (L.vis_rows, total_items);
+			if (cl_vote.screen == VMENU_SETTINGS && cl_vote.sel >= 0 && cl_vote.sel < cl_vote.set_filtered_count)
+			{
+				const vote_setting_def_t *s = &s_vote_settings[cl_vote.set_filtered_idx[cl_vote.sel]];
+				cl_vote.set_choice_hover = -1;
+				if (s->kind == VSET_CHOICES)
+					cl_vote.set_choice_sel = CL_Vote_GetSettingChoiceIdx (s);
+			}
+		}
+		return true;
+
+	case K_LEFTARROW:
+	case K_KP_LEFTARROW:
+		if (cl_vote.screen == VMENU_BOTS && cl_vote.sel >= 0 && cl_vote.sel < NUM_VOTE_BOT_ITEMS
+			&& s_vote_bot_items[cl_vote.sel].kind == VBOT_SKILL_BTNS)
+		{
+			cl_vote.bot_skill_sel = (cl_vote.bot_skill_sel - 1 + KP_VOTE_BOTSKILL_COUNT) % KP_VOTE_BOTSKILL_COUNT;
+		}
+		else if (cl_vote.screen == VMENU_SETTINGS && cl_vote.sel >= 0 && cl_vote.sel < cl_vote.set_filtered_count)
+		{
+			const vote_setting_def_t *s = &s_vote_settings[cl_vote.set_filtered_idx[cl_vote.sel]];
+			if (s->kind == VSET_CHOICES && s->choice_count > 0)
+				cl_vote.set_choice_sel = (cl_vote.set_choice_sel - 1 + s->choice_count) % s->choice_count;
+		}
+		return true;
+
+	case K_RIGHTARROW:
+	case K_KP_RIGHTARROW:
+		if (cl_vote.screen == VMENU_BOTS && cl_vote.sel >= 0 && cl_vote.sel < NUM_VOTE_BOT_ITEMS
+			&& s_vote_bot_items[cl_vote.sel].kind == VBOT_SKILL_BTNS)
+		{
+			cl_vote.bot_skill_sel = (cl_vote.bot_skill_sel + 1) % KP_VOTE_BOTSKILL_COUNT;
+		}
+		else if (cl_vote.screen == VMENU_SETTINGS && cl_vote.sel >= 0 && cl_vote.sel < cl_vote.set_filtered_count)
+		{
+			const vote_setting_def_t *s = &s_vote_settings[cl_vote.set_filtered_idx[cl_vote.sel]];
+			if (s->kind == VSET_CHOICES && s->choice_count > 0)
+				cl_vote.set_choice_sel = (cl_vote.set_choice_sel + 1) % s->choice_count;
 		}
 		return true;
 
@@ -2055,6 +3373,8 @@ qboolean CL_Vote_KeyEvent (int key, qboolean down)
 			if (cl_vote.sel < 0)
 				cl_vote.sel = 0;
 			CL_Vote_EnsureSelVisible (L.vis_rows, total_items);
+			if (cl_vote.screen == VMENU_SETTINGS)
+				CL_Vote_SyncSelectedSettingChoice ();
 		}
 		return true;
 
@@ -2066,6 +3386,8 @@ qboolean CL_Vote_KeyEvent (int key, qboolean down)
 			if (cl_vote.sel >= total_items)
 				cl_vote.sel = total_items - 1;
 			CL_Vote_EnsureSelVisible (L.vis_rows, total_items);
+			if (cl_vote.screen == VMENU_SETTINGS)
+				CL_Vote_SyncSelectedSettingChoice ();
 		}
 		return true;
 
@@ -2075,6 +3397,8 @@ qboolean CL_Vote_KeyEvent (int key, qboolean down)
 		{
 			cl_vote.sel = 0;
 			CL_Vote_EnsureSelVisible (L.vis_rows, total_items);
+			if (cl_vote.screen == VMENU_SETTINGS)
+				CL_Vote_SyncSelectedSettingChoice ();
 		}
 		return true;
 
@@ -2084,6 +3408,8 @@ qboolean CL_Vote_KeyEvent (int key, qboolean down)
 		{
 			cl_vote.sel = total_items - 1;
 			CL_Vote_EnsureSelVisible (L.vis_rows, total_items);
+			if (cl_vote.screen == VMENU_SETTINGS)
+				CL_Vote_SyncSelectedSettingChoice ();
 		}
 		return true;
 
@@ -2117,9 +3443,24 @@ qboolean CL_Vote_KeyEvent (int key, qboolean down)
 		return true;
 
 	case K_MOUSE2:
+		if (cl_vote.num_edit_active)
+		{
+			CL_Vote_ClearNumEdit ();
+			return true;
+		}
 		if (cl_vote.screen != VMENU_MAIN)
 		{
-			cl_vote.screen = VMENU_MAIN;
+			CL_Vote_ClearNumEdit ();
+			if (cl_vote.screen == VMENU_ADDBOT)
+			{
+				cl_vote.screen = VMENU_BOTS;
+				cl_vote.filter[0] = 0;
+				cl_vote.filter_len = 0;
+			}
+			else
+			{
+				cl_vote.screen = VMENU_MAIN;
+			}
 			cl_vote.sel = 0;
 			cl_vote.scroll = 0;
 		}
@@ -2128,7 +3469,16 @@ qboolean CL_Vote_KeyEvent (int key, qboolean down)
 		return true;
 
 	case K_BACKSPACE:
-		if (cl_vote.screen == VMENU_MAP || cl_vote.screen == VMENU_SERVER || cl_vote.screen == VMENU_SETTINGS)
+		if (cl_vote.num_edit_active)
+		{
+			if (cl_vote.num_len > 0)
+			{
+				cl_vote.num_buf[--cl_vote.num_len] = 0;
+				cl_vote.num_err[0] = 0;
+			}
+			return true;
+		}
+		if (cl_vote.screen == VMENU_MAP || cl_vote.screen == VMENU_SERVER || cl_vote.screen == VMENU_SETTINGS || cl_vote.screen == VMENU_ADDBOT)
 		{
 			if (cl_vote.filter_len > 0)
 			{
@@ -2137,12 +3487,15 @@ qboolean CL_Vote_KeyEvent (int key, qboolean down)
 					CL_Vote_RebuildFilteredMaps ();
 				else if (cl_vote.screen == VMENU_SERVER)
 					CL_Vote_RebuildFilteredServers (false);
-				else
+				else if (cl_vote.screen == VMENU_SETTINGS)
 					CL_Vote_RebuildFilteredSettings ();
+				else
+					CL_Vote_RebuildFilteredBots ();
 			}
 		}
 		else if (cl_vote.screen != VMENU_MAIN)
 		{
+			CL_Vote_ClearNumEdit ();
 			cl_vote.screen = VMENU_MAIN;
 			cl_vote.sel = 0;
 		}
@@ -2150,7 +3503,14 @@ qboolean CL_Vote_KeyEvent (int key, qboolean down)
 
 	case K_DEL:
 	case K_KP_DEL:
-		if ((cl_vote.screen == VMENU_MAP || cl_vote.screen == VMENU_SERVER || cl_vote.screen == VMENU_SETTINGS) && cl_vote.filter_len > 0)
+		if (cl_vote.num_edit_active)
+		{
+			cl_vote.num_buf[0] = 0;
+			cl_vote.num_len = 0;
+			cl_vote.num_err[0] = 0;
+			return true;
+		}
+		if ((cl_vote.screen == VMENU_MAP || cl_vote.screen == VMENU_SERVER || cl_vote.screen == VMENU_SETTINGS || cl_vote.screen == VMENU_ADDBOT) && cl_vote.filter_len > 0)
 		{
 			cl_vote.filter[0] = 0;
 			cl_vote.filter_len = 0;
@@ -2158,8 +3518,10 @@ qboolean CL_Vote_KeyEvent (int key, qboolean down)
 				CL_Vote_RebuildFilteredMaps ();
 			else if (cl_vote.screen == VMENU_SERVER)
 				CL_Vote_RebuildFilteredServers (false);
-			else
+			else if (cl_vote.screen == VMENU_SETTINGS)
 				CL_Vote_RebuildFilteredSettings ();
+			else
+				CL_Vote_RebuildFilteredBots ();
 		}
 		return true;
 	}
@@ -2173,7 +3535,49 @@ qboolean CL_Vote_CharEvent (int ch)
 	if (!cl_vote.menu_open)
 		return false;
 
-	if ((cl_vote.screen == VMENU_MAP || cl_vote.screen == VMENU_SERVER || cl_vote.screen == VMENU_SETTINGS) && ch >= 32 && ch < 127)
+	/* Inline numeric input mode (settings numeric rows or Bot Count row) */
+	if (cl_vote.num_edit_active)
+	{
+		if (ch >= '0' && ch <= '9')
+		{
+			if (cl_vote.num_len < 7)
+			{
+				cl_vote.num_buf[cl_vote.num_len++] = (char)ch;
+				cl_vote.num_buf[cl_vote.num_len] = 0;
+				cl_vote.num_err[0] = 0;
+			}
+		}
+		return true;
+	}
+
+	/* Typing digits while a numeric row is highlighted starts inline numeric editing immediately */
+	if (ch >= '0' && ch <= '9')
+	{
+		if (cl_vote.screen == VMENU_SETTINGS && cl_vote.filter_len == 0
+			&& cl_vote.sel >= 0 && cl_vote.sel < cl_vote.set_filtered_count)
+		{
+			int sidx = cl_vote.set_filtered_idx[cl_vote.sel];
+			if (s_vote_settings[sidx].kind == VSET_NUMERIC)
+			{
+				CL_Vote_StartNumEdit (VMENU_SETTINGS, sidx);
+				cl_vote.num_buf[0] = (char)ch;
+				cl_vote.num_buf[1] = 0;
+				cl_vote.num_len = 1;
+				return true;
+			}
+		}
+		else if (cl_vote.screen == VMENU_BOTS && cl_vote.sel >= 0 && cl_vote.sel < NUM_VOTE_BOT_ITEMS
+			&& s_vote_bot_items[cl_vote.sel].kind == VBOT_COUNT_NUM)
+		{
+			CL_Vote_StartNumEdit (VMENU_BOTS, 0);
+			cl_vote.num_buf[0] = (char)ch;
+			cl_vote.num_buf[1] = 0;
+			cl_vote.num_len = 1;
+			return true;
+		}
+	}
+
+	if ((cl_vote.screen == VMENU_MAP || cl_vote.screen == VMENU_SERVER || cl_vote.screen == VMENU_SETTINGS || cl_vote.screen == VMENU_ADDBOT) && ch >= 32 && ch < 127)
 	{
 		if (cl_vote.filter_len + 1 < (int)sizeof(cl_vote.filter))
 		{
@@ -2185,8 +3589,10 @@ qboolean CL_Vote_CharEvent (int ch)
 				CL_Vote_RebuildFilteredMaps ();
 			else if (cl_vote.screen == VMENU_SERVER)
 				CL_Vote_RebuildFilteredServers (false);
-			else
+			else if (cl_vote.screen == VMENU_SETTINGS)
 				CL_Vote_RebuildFilteredSettings ();
+			else
+				CL_Vote_RebuildFilteredBots ();
 		}
 	}
 	return true;
@@ -2231,6 +3637,7 @@ static void CL_Vote_ParseMapBatch (const char *payload)
 			memset (m, 0, sizeof(*m));
 			VoteCopyStr (m->bsp, bsp, sizeof(m->bsp));
 			VoteCopyStr (m->title, title, sizeof(m->title));
+			m->plays = KP_Vote_BaselineMapPlays (m->bsp);
 		}
 	}
 	if (cl_vote.menu_open && cl_vote.screen == VMENU_MAP)
@@ -2247,11 +3654,25 @@ qboolean CL_Vote_HandlePatchCmd (const char *s)
 	while (*w == ' ')
 		w++;
 
-	if (strncmp (w, "vbots ", 6) == 0)
 	{
-		int m = atoi (w + 6);
-		cl_vote.bot_mode = (m == 1 || m == 2) ? m : 0;
-		return true;
+		int bmode = 0, bchat = 1, has_skill = 0, has_chat = 0;
+		float bskill = 1.0f;
+		if (KP_Vote_ParseBotStateCmd (s, &bmode, &bskill, &has_skill, &bchat, &has_chat))
+		{
+			cl_vote.bot_mode = bmode;
+			cl_vote.bot_state_known = true;
+			if (has_skill)
+			{
+				cl_vote.bot_skill = bskill;
+				cl_vote.bot_skill_known = true;
+			}
+			if (has_chat)
+			{
+				cl_vote.bot_chat = bchat;
+				cl_vote.bot_chat_known = true;
+			}
+			return true;
+		}
 	}
 
 	{
@@ -2287,6 +3708,9 @@ qboolean CL_Vote_HandlePatchCmd (const char *s)
 		cl_vote.server_kpx = true;
 		cl_vote.map_count = 0;
 		cl_vote.maps_ready = false;
+		cl_vote.maps_have_server_plays = false;
+		cl_vote.maps_have_server_dates = false;
+		cl_vote.maps_local_dates_filled = false;
 		return true;
 	}
 
@@ -2297,12 +3721,49 @@ qboolean CL_Vote_HandlePatchCmd (const char *s)
 		return true;
 	}
 
+	if (strncmp (w, "vmp ", 4) == 0)
+	{
+		cl_vote.server_kpx = true;
+		cl_vote.maps_have_server_plays = true;
+		if (strchr (w + 4, ',') != NULL)
+			cl_vote.maps_have_server_dates = true;
+		KP_Vote_ApplyMapPlaysBatch (cl_vote.maps, cl_vote.map_count, w + 4);
+		if (cl_vote.menu_open && cl_vote.screen == VMENU_MAP)
+			CL_Vote_RebuildFilteredMaps ();
+		return true;
+	}
+
 	if (strncmp (w, "vml1", 4) == 0 && (w[4] == ' ' || w[4] == 0 || w[4] == '\n'))
 	{
 		cl_vote.server_kpx = true;
 		cl_vote.maps_ready = true;
 		cl_vote.maps_requested = false;
+		if (!cl_vote.maps_have_server_dates && cl_vote.map_sort_mode == KP_MAPSORT_DATE)
+			CL_Vote_ApplyLocalMapDatesFallback ();
 		CL_Vote_RebuildFilteredMaps ();
+		return true;
+	}
+
+	if (strncmp (w, "vbl0", 4) == 0 && (w[4] == ' ' || w[4] == 0 || w[4] == '\n'))
+	{
+		cl_vote.bot_count = 0;
+		cl_vote.bots_ready = false;
+		return true;
+	}
+
+	if (strncmp (w, "vblb ", 5) == 0)
+	{
+		CL_Vote_ParseBotBatch (w + 5);
+		return true;
+	}
+
+	if (strncmp (w, "vbl1", 4) == 0 && (w[4] == ' ' || w[4] == 0 || w[4] == '\n'))
+	{
+		if (cl_vote.bot_count > 1)
+			qsort (cl_vote.bots, (size_t)cl_vote.bot_count, sizeof(cl_vote.bots[0]), VoteBotCmp);
+		cl_vote.bots_ready = true;
+		cl_vote.bots_requested = false;
+		CL_Vote_RebuildFilteredBots ();
 		return true;
 	}
 
@@ -2382,17 +3843,21 @@ qboolean CL_Vote_ObservePrint (int print_level, const char *msg)
 
 	if (!msg)
 		return false;
+	if (cl_vote_menu && !cl_vote_menu->value)
+		return false;
 
 	/* Track bot mode state from server broadcasts even on servers without vbots sync */
 	if (strstr (msg, "All bots have been removed by vote")
 		|| strstr (msg, "Bots have already been voted off"))
 	{
 		cl_vote.bot_mode = 1;
+		cl_vote.bot_state_known = true;
 	}
 	else if (strstr (msg, "Bots set to level teams only by vote")
 		|| strstr (msg, "Bots are already set to level teams only"))
 	{
 		cl_vote.bot_mode = 2;
+		cl_vote.bot_state_known = true;
 	}
 	else if (strstr (msg, "Bots have been re-enabled by vote")
 		|| strstr (msg, "Bots are already enabled")
@@ -2400,6 +3865,48 @@ qboolean CL_Vote_ObservePrint (int print_level, const char *msg)
 		|| strstr (msg, "all human players left; restoring default bot mode"))
 	{
 		cl_vote.bot_mode = 0;
+		cl_vote.bot_state_known = true;
+	}
+	{
+		const char *p;
+		if ((p = strstr (msg, "The bot vote has passed (bot skill ")) != NULL)
+		{
+			float sk = 0.0f;
+			if (sscanf (p + 35, "%f", &sk) == 1 && sk >= 0.1f && sk <= 5.0f)
+			{
+				cl_vote.bot_skill = sk;
+				cl_vote.bot_skill_known = true;
+				cl_vote.bot_state_known = true;
+			}
+		}
+		else if (strstr (msg, "The bot vote has passed (bot chat OFF)"))
+		{
+			cl_vote.bot_chat = 0;
+			cl_vote.bot_chat_known = true;
+			cl_vote.bot_state_known = true;
+		}
+		else if (strstr (msg, "The bot vote has passed (bot chat ON)"))
+		{
+			cl_vote.bot_chat = 1;
+			cl_vote.bot_chat_known = true;
+			cl_vote.bot_state_known = true;
+		}
+		else if ((p = strstr (msg, "The bot vote has passed (target players = ")) != NULL)
+		{
+			int cnt = 0;
+			if (sscanf (p + 42, "%d", &cnt) == 1 && cnt >= 0)
+			{
+				cl_vote.bot_target_count = cnt;
+				cl_vote.bot_target_known = true;
+				cl_vote.bot_state_known = true;
+			}
+		}
+		else if (strstr (msg, "The bot vote has passed (bot count reset to auto)"))
+		{
+			cl_vote.bot_target_count = 0;
+			cl_vote.bot_target_known = true;
+			cl_vote.bot_state_known = true;
+		}
 	}
 
 	/* Capture silent "cmd maplist" reply from legacy MonkeyMod / CompBots servers
@@ -2552,8 +4059,15 @@ void CL_Vote_DrawHud (void)
 		cl_vote.hud_slide = 0.0f;
 		return;
 	}
+	if (cl_vote_menu && !cl_vote_menu->value)
+	{
+		cl_vote.hud_slide = 0.0f;
+		return;
+	}
 
+	CL_Vote_ObserveActiveMap ();
 	CL_Vote_TickLegacyMapList ();
+	CL_Vote_TickBotList ();
 
 	/* Local sim / legacy timeout handling + post-vote auto-slide-out */
 	{
@@ -2618,25 +4132,25 @@ void CL_Vote_DrawHud (void)
 	if (cl_vote.hud_slide <= 0.001f)
 		return;
 
-	con_s = SCR_ConScale ();
+	step = VoteCharStep ();
+	pw = (step <= 5) ? 236 : 284;
+	ph = 54;
+
+	con_s = CL_Vote_HudScale (pw, ph);
 	if (con_s < 1.0f)
 		con_s = 1.0f;
-	if (con_s > 1.0f)
+	if (con_s > 1.0f && re.Set2DScale)
 		re.Set2DScale (con_s);
 
 	vw = (int)(viddef.width / con_s);
 	vh = (int)(viddef.height / con_s);
-	step = VoteCharStep ();
-
-	pw = (step <= 5) ? 236 : 284;
 	if (pw > (int)(vw * 0.44f))
 		pw = (int)(vw * 0.44f);
-	ph = 54;
 
-	/* Anchor in lower-left directly above the chat area */
+	/* Anchor in lower-left directly above the system messages / chat area */
 	chat_top_v = (con_chat_top_y > 0) ? (int)(con_chat_top_y / con_s) : (int)(vh * 0.72f);
-	max_y = (int)(vh * 0.65f) - ph;
-	min_y = (int)(vh * 0.20f);
+	max_y = (int)(vh * 0.68f) - ph;
+	min_y = (int)(vh * 0.18f);
 	py = chat_top_v - ph - 8;
 	if (py > max_y)
 		py = max_y;
@@ -2794,7 +4308,7 @@ void CL_Vote_DrawHud (void)
 			cl_vote.my_vote == KP_VOTE_ABSTAIN ? col_amber : (cl_vote.my_vote ? col_dim : col_white));
 	}
 
-	if (con_s > 1.0f)
+	if (con_s > 1.0f && re.Set2DScale)
 		re.Set2DScale (1.0f);
 }
 
@@ -2836,12 +4350,13 @@ void CL_Vote_DrawMenu (void)
 		return;
 
 	CL_Vote_TickLegacyMapList ();
+	CL_Vote_TickBotList ();
 	cl_vote.cursor_draw_custom = IN_ShouldDrawCustomUICursor ();
 
-	con_s = SCR_ConScale ();
+	con_s = CL_Vote_MenuScale ();
 	if (con_s < 1.0f)
 		con_s = 1.0f;
-	if (con_s > 1.0f)
+	if (con_s > 1.0f && re.Set2DScale)
 		re.Set2DScale (con_s);
 
 	CL_Vote_GetLayout (&L);
@@ -2872,7 +4387,8 @@ void CL_Vote_DrawMenu (void)
 		{
 			title = (cl_vote.screen == VMENU_MAP) ? "VOTE: CHANGE MAP"
 				: (cl_vote.screen == VMENU_KICK) ? "VOTE: KICK PLAYER"
-				: (cl_vote.screen == VMENU_BOTS) ? "VOTE: BOTS & DIFFICULTY"
+				: (cl_vote.screen == VMENU_BOTS) ? "VOTE: BOT SETTINGS"
+				: (cl_vote.screen == VMENU_ADDBOT) ? "VOTE: ADD SPECIFIC BOT"
 				: (cl_vote.screen == VMENU_SETTINGS) ? "VOTE: SERVER SETTINGS"
 				: (cl_vote.screen == VMENU_BOTDBG) ? "BOT DEBUG / TEST SANDBOX  [ADMIN]"
 				: "CALL A VOTE";
@@ -2887,7 +4403,7 @@ void CL_Vote_DrawMenu (void)
 
 	if (cl_vote.screen == VMENU_MAIN)
 	{
-		int bmode = CL_Vote_GetBotMode ();
+		qboolean has_bots = CL_Vote_ServerHasBots ();
 		int nmain = CL_Vote_MainItemCount ();
 		int close_idx = nmain - 1;
 		const char *labels[8];
@@ -2898,8 +4414,7 @@ void CL_Vote_DrawMenu (void)
 		labels[1] = "Move to Server";
 		labels[2] = "Kick Player";
 		labels[3] = "Restart Map";
-		labels[4] = (bmode == 1) ? "Bots & Mode  [Off]"
-			: ((bmode == 2) ? "Bots & Mode  [Level Teams]" : "Bots & Mode  [On]");
+		labels[4] = !has_bots ? "Bot Settings  [Unavailable]" : "Bot Settings";
 		labels[5] = "Server Settings";
 		if (cl_vote.botdbg_allowed)
 		{
@@ -2919,7 +4434,9 @@ void CL_Vote_DrawMenu (void)
 				: "Search live public servers and vote to move everyone");
 		subs[2] = "Vote to remove a disruptive player from the server";
 		subs[3] = "Restart the current map immediately";
-		subs[4] = "Vote bot mode (Off/On/Level), count, skill, and chat";
+		subs[4] = has_bots
+			? "Vote bot mode, count, add specific bot, skill, and chat"
+			: "This server does not have JoyBots installed";
 		subs[5] = "Vote to change gameplay server settings (timelimit, gravity, etc.)";
 		if (cl_vote.botdbg_allowed)
 		{
@@ -2966,7 +4483,9 @@ void CL_Vote_DrawMenu (void)
 			qboolean selected = (cl_vote.sel == i);
 			qboolean is_dbg = (cl_vote.botdbg_allowed && i == 6);
 			qboolean enabled = (i == close_idx) || is_dbg
-				|| (can_call && (i != 1 || !cl_vote.server_kpx || cl_vote.server_allow_vote_server));
+				|| (can_call
+					&& (i != 1 || !cl_vote.server_kpx || cl_vote.server_allow_vote_server)
+					&& (i != 4 || has_bots));
 
 			if (selected)
 				VoteDrawBox (L.list_x, ry, L.list_w, L.row_h - 3,
@@ -2979,8 +4498,13 @@ void CL_Vote_DrawMenu (void)
 
 			VoteDrawText (L.list_x + 10, ry + 3, labels[i], 0,
 				!enabled ? col_dim : (selected ? col_gold : (is_dbg ? col_amber : col_white)));
-			VoteDrawTextEllipsis (L.list_x + 10, ry + 13, subs[i], (L.list_w - 18) / step,
+			VoteDrawTextEllipsis (L.list_x + 10, ry + 13, subs[i], (L.list_w - (i == 4 ? 28 : 18)) / step,
 				!enabled ? col_dim : col_muted);
+			if (i == 4)
+			{
+				VoteDrawText (L.list_x + L.list_w - step - 10, ry + (L.row_h - 11) / 2, ">", 0,
+					!enabled ? col_dim : (selected ? col_gold : col_amber));
+			}
 		}
 
 		VoteDrawText (L.mx + 12, L.back_y + 4, "Up/Down or Mouse to select   Enter/Click to choose", 0, col_muted);
@@ -2989,7 +4513,11 @@ void CL_Vote_DrawMenu (void)
 	{
 		int col_title_x = L.list_x + 124;
 		int max_bsp_chars = 114 / step;
-		int max_title_chars = (L.list_w - 140) / step;
+		int meta_col_w = (cl_vote.map_sort_mode == KP_MAPSORT_DATE) ? (10 * step + 10)
+			: (cl_vote.map_sort_mode == KP_MAPSORT_POPULAR) ? (5 * step + 8) : 0;
+		int max_title_chars = (L.list_w - 140 - meta_col_w) / step;
+		if (max_title_chars < 8)
+			max_title_chars = 8;
 
 		/* Search / Filter box */
 		VoteDrawBox (L.filter_x, L.filter_y, L.filter_w, L.filter_h,
@@ -3069,6 +4597,27 @@ void CL_Vote_DrawMenu (void)
 					VoteDrawTextEllipsis (col_title_x, ry + 3, m->title, max_title_chars, selected ? col_white : col_muted);
 				else
 					VoteDrawText (col_title_x, ry + 3, "(untitled)", max_title_chars, col_dim);
+				if (cl_vote.map_sort_mode == KP_MAPSORT_POPULAR && m->plays > 0)
+				{
+					char pstr[16];
+					int pw;
+					Com_sprintf (pstr, sizeof(pstr), "%dx", m->plays);
+					pw = (int)strlen (pstr) * step;
+					VoteDrawText (L.list_x + list_inner_w - pw - 4, ry + 3, pstr, 0,
+						selected ? col_gold : col_amber);
+				}
+				else if (cl_vote.map_sort_mode == KP_MAPSORT_DATE && m->mtime > 0u)
+				{
+					char dstr[16];
+					int dw;
+					KP_Vote_FormatMapDate (m->mtime, dstr, sizeof(dstr));
+					if (dstr[0])
+					{
+						dw = (int)strlen (dstr) * step;
+						VoteDrawText (L.list_x + list_inner_w - dw - 4, ry + 3, dstr, 0,
+							selected ? col_gold : col_amber);
+					}
+				}
 			}
 
 			/* Proportional scrollbar */
@@ -3086,11 +4635,35 @@ void CL_Vote_DrawMenu (void)
 			}
 		}
 
-		/* Back button + footer hint */
+		/* Back button + footer hint + lower-right A - Z / Popular / Date sort cycler */
 		VoteDrawBox (L.back_x, L.back_y, L.back_w, L.back_h,
 			0.17f, 0.13f, 0.09f, 0.92f, 0.62f, 0.46f, 0.22f, 0.88f);
 		VoteDrawText (L.back_x + 8, L.back_y + 4, "< Back", 0, col_white);
-		VoteDrawText (L.back_x + L.back_w + 10, L.back_y + 4, "Type to filter   Enter/Click: Start Map Vote", 0, col_muted);
+		{
+			int hx = L.back_x + L.back_w + 10;
+			int havail = (L.sort_x - 8 - hx) / step;
+			if (havail > 0)
+				VoteDrawTextEllipsis (hx, L.back_y + 4, "Type to filter   Enter/Click: Start Map Vote", havail, col_muted);
+		}
+		{
+			const char *sort_lbl = KP_Vote_MapSortLabel (cl_vote.map_sort_mode);
+			qboolean sort_active = (cl_vote.map_sort_mode != KP_MAPSORT_ALPHA);
+			qboolean sort_hover = cl_vote.cursor_valid
+				&& PtInRect (cl_vote.cursor_x, cl_vote.cursor_y, L.sort_x, L.sort_y, L.sort_w, L.sort_h);
+			int slx = L.sort_x + (L.sort_w - (int)strlen (sort_lbl) * step) / 2;
+			if (slx < L.sort_x + 3) slx = L.sort_x + 3;
+			if (sort_hover)
+				VoteDrawBox (L.sort_x, L.sort_y, L.sort_w, L.sort_h,
+					0.34f, 0.24f, 0.10f, 0.96f, 0.94f, 0.72f, 0.28f, 0.98f);
+			else if (sort_active)
+				VoteDrawBox (L.sort_x, L.sort_y, L.sort_w, L.sort_h,
+					0.28f, 0.19f, 0.08f, 0.94f, 0.88f, 0.66f, 0.26f, 0.96f);
+			else
+				VoteDrawBox (L.sort_x, L.sort_y, L.sort_w, L.sort_h,
+					0.17f, 0.13f, 0.09f, 0.92f, 0.62f, 0.46f, 0.22f, 0.88f);
+			VoteDrawText (slx, L.sort_y + 4, sort_lbl, 0,
+				(sort_hover || sort_active) ? col_gold : col_white);
+		}
 	}
 	else if (cl_vote.screen == VMENU_SERVER)
 	{
@@ -3272,7 +4845,10 @@ void CL_Vote_DrawMenu (void)
 	else if (cl_vote.screen == VMENU_BOTS)
 	{
 		int cur_mode = CL_Vote_GetBotMode ();
+		int cur_skill_tier = CL_Vote_GetBotSkillTier ();
+		int cur_chat_on = CL_Vote_GetLiveBool ("jb_chat", 1);
 		int list_inner_w = (NUM_VOTE_BOT_ITEMS > L.vis_rows) ? (L.list_w - 8) : (L.list_w - 2);
+		qboolean blink = ((cls.realtime / 450) & 1) != 0;
 
 		VoteDrawBox (L.list_x, L.list_y, L.list_w, L.vis_rows * L.row_h,
 			0.045f, 0.038f, 0.031f, 0.88f, 0.36f, 0.28f, 0.17f, 0.84f);
@@ -3282,29 +4858,145 @@ void CL_Vote_DrawMenu (void)
 			int idx = cl_vote.scroll + i;
 			int ry = L.list_y + i * L.row_h;
 			const vote_bot_item_t *bi;
-			qboolean selected, is_cur;
-			char lbuf[80];
+			qboolean selected;
 
 			if (idx >= NUM_VOTE_BOT_ITEMS)
 				break;
 			bi = &s_vote_bot_items[idx];
 			selected = (idx == cl_vote.sel);
-			is_cur = (bi->mode_wire >= 0 && bi->mode_wire == cur_mode);
 
-			if (is_cur)
-				Com_sprintf (lbuf, sizeof(lbuf), "%s  (Current)", bi->label);
+			if (bi->kind == VBOT_SKILL_BTNS)
+			{
+				int t;
+				if (selected)
+					re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.16f, 0.12f, 0.07f, 0.86f);
+				else if (i & 1)
+					re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.095f, 0.080f, 0.065f, 0.60f);
+
+				VoteDrawText (L.list_x + 8, ry + (L.row_h - 8) / 2, bi->label, 0, selected ? col_gold : col_white);
+
+				for (t = 0; t < KP_VOTE_BOTSKILL_COUNT; t++)
+				{
+					int bx, by, bw, bh, tx, ty;
+					const char *tlbl = KP_Vote_BotSkillTierLabel (t);
+					int lw = (int)strlen (tlbl) * step;
+					qboolean is_cur_tier = (t == cur_skill_tier);
+					qboolean is_hov = (t == cl_vote.bot_skill_hover) || (selected && t == cl_vote.bot_skill_sel);
+
+					CL_Vote_GetBotSkillBtnRect (&L, list_inner_w, ry, t, &bx, &by, &bw, &bh);
+					if (is_cur_tier)
+					{
+						/* Currently active difficulty: lit in the exact menu gold palette */
+						VoteDrawBox (bx, by, bw, bh, 0.32f, 0.22f, 0.09f, 0.94f, 0.90f, 0.67f, 0.26f, 0.96f);
+					}
+					else if (is_hov)
+					{
+						VoteDrawBox (bx, by, bw, bh, 0.21f, 0.15f, 0.085f, 0.92f, 0.78f, 0.58f, 0.25f, 0.92f);
+					}
+					else
+					{
+						VoteDrawBox (bx, by, bw, bh, 0.105f, 0.088f, 0.072f, 0.86f, 0.36f, 0.28f, 0.18f, 0.76f);
+					}
+					tx = bx + (bw - lw) / 2;
+					if (tx < bx + 2) tx = bx + 2;
+					ty = by + (bh - 8) / 2;
+					VoteDrawText (tx, ty, tlbl, (bw - 4) / step,
+						is_cur_tier ? col_gold : (is_hov ? col_white : col_muted));
+				}
+			}
+			else if (bi->kind == VBOT_COUNT_NUM)
+			{
+				qboolean editing = (cl_vote.num_edit_active && cl_vote.num_edit_screen == VMENU_BOTS);
+				int in_x, in_y, in_w, in_h, btn_x, btn_y, btn_w, btn_h;
+				char raw[32], cur_str[32], disp[24];
+				int cur_cnt, parsed = 0;
+				qboolean val_ok = editing && (KP_Vote_ValidateNumericInput (cl_vote.num_buf, 2, 24, 1, &parsed) != 0);
+
+				if (selected || editing)
+					re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.24f, 0.17f, 0.08f, 0.90f);
+				else if (i & 1)
+					re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.095f, 0.080f, 0.065f, 0.60f);
+
+				CL_Vote_GetLiveCvarStr ("jb_min_players", "0", raw, sizeof(raw));
+				cur_cnt = atoi (raw);
+				if (cur_cnt <= 0)
+					Com_sprintf (cur_str, sizeof(cur_str), "Now: Auto");
+				else
+					Com_sprintf (cur_str, sizeof(cur_str), "Now: %d", cur_cnt);
+
+				CL_Vote_GetBotCountNumRects (&L, list_inner_w, ry,
+					&in_x, &in_y, &in_w, &in_h, &btn_x, &btn_y, &btn_w, &btn_h);
+
+				VoteDrawText (L.list_x + 8, ry + 3, bi->label, 0, (selected || editing) ? col_gold : col_white);
+				VoteDrawTextEllipsis (L.list_x + 8, ry + 13, bi->sub, (170) / step, col_muted);
+				VoteDrawText (L.list_x + 186, ry + (L.row_h - 8) / 2, cur_str, (in_x - (L.list_x + 190)) / step, col_amber);
+
+				if (editing)
+				{
+					VoteDrawBox (in_x, in_y, in_w, in_h, 0.035f, 0.028f, 0.022f, 0.98f, 0.96f, 0.76f, 0.30f, 0.98f);
+					Com_sprintf (disp, sizeof(disp), "%s%s", cl_vote.num_buf, blink ? "_" : "");
+					VoteDrawTextEllipsis (in_x + 5, in_y + (in_h - 8) / 2, disp, (in_w - 8) / step, col_white);
+				}
+				else
+				{
+					VoteDrawBox (in_x, in_y, in_w, in_h, 0.055f, 0.045f, 0.036f, 0.92f, 0.44f, 0.34f, 0.20f, 0.84f);
+					VoteDrawTextEllipsis (in_x + 5, in_y + (in_h - 8) / 2, "Type #", (in_w - 8) / step, col_dim);
+				}
+
+				if (editing && val_ok)
+					VoteDrawBox (btn_x, btn_y, btn_w, btn_h, 0.12f, 0.30f, 0.13f, 0.94f, 0.40f, 0.82f, 0.38f, 0.95f);
+				else if (editing && cl_vote.num_len > 0)
+					VoteDrawBox (btn_x, btn_y, btn_w, btn_h, 0.34f, 0.11f, 0.10f, 0.92f, 0.86f, 0.28f, 0.22f, 0.90f);
+				else
+					VoteDrawBox (btn_x, btn_y, btn_w, btn_h, 0.15f, 0.115f, 0.082f, 0.90f, 0.56f, 0.42f, 0.21f, 0.86f);
+				{
+					int vtx = btn_x + (btn_w - 4 * step) / 2;
+					if (vtx < btn_x + 2) vtx = btn_x + 2;
+					VoteDrawText (vtx, btn_y + (btn_h - 8) / 2, "Vote", 4,
+						(editing && val_ok) ? col_green : ((editing && cl_vote.num_len > 0) ? col_red : (selected ? col_white : col_muted)));
+				}
+			}
+			else if (bi->kind == VBOT_CHAT_TOGGLE)
+			{
+				/* Toggle option: ONLY show the option that isn't currently on */
+				const char *lbl = cur_chat_on ? "Bot Chat: Turn Off" : "Bot Chat: Turn On";
+				const char *sub = cur_chat_on
+					? "Currently ON - vote to mute bot chat messages"
+					: "Currently OFF - vote to enable bot banter and team radio";
+
+				if (selected)
+					re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.32f, 0.22f, 0.09f, 0.92f);
+				else if (i & 1)
+					re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.095f, 0.080f, 0.065f, 0.60f);
+
+				VoteDrawTextEllipsis (L.list_x + 8, ry + 3, lbl, (list_inner_w - 14) / step, selected ? col_gold : col_white);
+				VoteDrawTextEllipsis (L.list_x + 8, ry + 13, sub, (list_inner_w - 14) / step, col_muted);
+			}
 			else
-				VoteCopyStr (lbuf, bi->label, sizeof(lbuf));
+			{
+				qboolean is_cur = (bi->kind == VBOT_MODE && bi->mode_wire == cur_mode);
+				char lbuf[80];
 
-			if (selected)
-				re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.32f, 0.22f, 0.09f, 0.92f);
-			else if (i & 1)
-				re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.095f, 0.080f, 0.065f, 0.60f);
+				if (is_cur)
+					Com_sprintf (lbuf, sizeof(lbuf), "%s  (Current)", bi->label);
+				else
+					VoteCopyStr (lbuf, bi->label, sizeof(lbuf));
 
-			VoteDrawTextEllipsis (L.list_x + 8, ry + 2, lbuf, (list_inner_w - 14) / step,
-				is_cur ? col_dim : (selected ? col_gold : col_white));
-			VoteDrawTextEllipsis (L.list_x + 8, ry + 12, bi->sub, (list_inner_w - 14) / step,
-				is_cur ? col_dim : col_muted);
+				if (selected)
+					re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.32f, 0.22f, 0.09f, 0.92f);
+				else if (i & 1)
+					re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.095f, 0.080f, 0.065f, 0.60f);
+
+				VoteDrawTextEllipsis (L.list_x + 8, ry + 3, lbuf, (list_inner_w - (bi->kind == VBOT_ADDBOT ? 26 : 14)) / step,
+					is_cur ? col_gold : (selected ? col_gold : col_white));
+				VoteDrawTextEllipsis (L.list_x + 8, ry + 13, bi->sub, (list_inner_w - (bi->kind == VBOT_ADDBOT ? 26 : 14)) / step,
+					is_cur ? col_dim : col_muted);
+				if (bi->kind == VBOT_ADDBOT)
+				{
+					VoteDrawText (L.list_x + list_inner_w - step - 8, ry + (L.row_h - 8) / 2, ">", 0,
+						selected ? col_gold : col_amber);
+				}
+			}
 		}
 
 		if (NUM_VOTE_BOT_ITEMS > L.vis_rows)
@@ -3323,7 +5015,16 @@ void CL_Vote_DrawMenu (void)
 		VoteDrawBox (L.back_x, L.back_y, L.back_w, L.back_h,
 			0.17f, 0.13f, 0.09f, 0.92f, 0.62f, 0.46f, 0.22f, 0.88f);
 		VoteDrawText (L.back_x + 8, L.back_y + 4, "< Back", 0, col_white);
-		VoteDrawText (L.back_x + L.back_w + 10, L.back_y + 4, "Enter/Click: Call Bot Vote", 0, col_muted);
+		{
+			int hx = L.back_x + L.back_w + 10;
+			int havail = (L.mx + L.mw - 10 - hx) / step;
+			if (cl_vote.num_err[0])
+				VoteDrawTextEllipsis (hx, L.back_y + 4, cl_vote.num_err, havail, col_red);
+			else if (cl_vote.num_edit_active && cl_vote.num_edit_screen == VMENU_BOTS)
+				VoteDrawTextEllipsis (hx, L.back_y + 4, "Type 0 (Auto) or 2..24   Enter/Vote: Submit   Esc: Cancel", havail, col_gold);
+			else
+				VoteDrawTextEllipsis (hx, L.back_y + 4, "Click/Enter: Vote   Left/Right: Pick Bot Skill", havail, col_muted);
+		}
 	}
 	else if (cl_vote.screen == VMENU_SETTINGS)
 	{
@@ -3331,28 +5032,33 @@ void CL_Vote_DrawMenu (void)
 		qboolean has_pair = CL_Vote_ParseCustomCvarInput (cl_vote.filter, cv, sizeof(cv), val, sizeof(val));
 		qboolean pair_safe = has_pair && (KP_Vote_IsSafeServerCvar (cv, val) != 0);
 		int list_inner_w = (cl_vote.set_filtered_count > L.vis_rows) ? (L.list_w - 8) : (L.list_w - 2);
-		int col_cvar_x = L.list_x + 178;
-		int max_lbl_chars = 166 / step;
-		int max_cvar_chars = (list_inner_w - 184) / step;
+		int col_cur_x = L.list_x + 180;
+		int col_act_x = L.list_x + list_inner_w - 154;
+		int max_lbl_chars = (col_cur_x - (L.list_x + 6) - 6) / step;
+		int max_cur_chars = (col_act_x - col_cur_x - 6) / step;
 		int call_w = 56;
 		int call_x = L.clear_x - call_w - 4;
+		qboolean top_focused = !cl_vote.num_edit_active;
+		qboolean blink = ((cls.realtime / 450) & 1) != 0;
+
+		if (max_lbl_chars < 10) max_lbl_chars = 10;
+		if (max_cur_chars < 8) max_cur_chars = 8;
 
 		/* Custom "<cvar> <value>" input + preset filter box */
 		VoteDrawBox (L.filter_x, L.filter_y, L.filter_w, L.filter_h,
 			0.042f, 0.035f, 0.028f, 0.96f,
-			has_pair ? (pair_safe ? 0.38f : 0.88f) : 0.76f,
-			has_pair ? (pair_safe ? 0.80f : 0.28f) : 0.56f,
-			has_pair ? (pair_safe ? 0.38f : 0.22f) : 0.24f, 0.95f);
+			has_pair ? (pair_safe ? 0.38f : 0.88f) : (top_focused ? 0.76f : 0.42f),
+			has_pair ? (pair_safe ? 0.80f : 0.28f) : (top_focused ? 0.56f : 0.32f),
+			has_pair ? (pair_safe ? 0.38f : 0.22f) : (top_focused ? 0.24f : 0.18f), 0.95f);
 		VoteDrawText (L.filter_x + 6, L.filter_y + 5, "Set:", 0, col_amber);
 		{
 			int fx = L.filter_x + 6 + 5 * step;
 			int right_edge = cl_vote.filter_len > 0 ? (has_pair ? call_x - 4 : L.clear_x - 4) : (L.filter_x + L.filter_w - 6);
 			int avail = (right_edge - fx) / step;
-			qboolean blink = ((cls.realtime / 450) & 1) != 0;
 			if (cl_vote.filter_len > 0)
 			{
 				char shown[80];
-				Com_sprintf (shown, sizeof(shown), "%s%s", cl_vote.filter, blink ? "_" : "");
+				Com_sprintf (shown, sizeof(shown), "%s%s", cl_vote.filter, (top_focused && blink) ? "_" : "");
 				VoteDrawTextEllipsis (fx, L.filter_y + 5, shown, avail, col_white);
 
 				if (has_pair)
@@ -3377,13 +5083,14 @@ void CL_Vote_DrawMenu (void)
 			else
 			{
 				VoteDrawTextEllipsis (fx, L.filter_y + 5,
-					blink ? "_ Type '<cvar> <value>' or filter presets..." : "  Type '<cvar> <value>' or filter presets...",
+					(top_focused && blink) ? "_ Filter settings or type '<cvar> <value>'..." : "  Filter settings or type '<cvar> <value>'...",
 					avail, col_dim);
 			}
 		}
 
-		VoteDrawText (L.list_x + 6, L.list_y - 13, "QUICK SETTING PRESET", 0, col_muted);
-		VoteDrawText (col_cvar_x, L.list_y - 13, "CVAR & VALUE", 0, col_muted);
+		VoteDrawText (L.list_x + 6, L.list_y - 13, "SETTING", 0, col_muted);
+		VoteDrawText (col_cur_x, L.list_y - 13, "CURRENT", 0, col_muted);
+		VoteDrawText (col_act_x, L.list_y - 13, "VOTE VALUE / ACTION", 0, col_muted);
 
 		VoteDrawBox (L.list_x, L.list_y, L.list_w, L.vis_rows * L.row_h,
 			0.045f, 0.038f, 0.031f, 0.88f, 0.36f, 0.28f, 0.17f, 0.84f);
@@ -3393,7 +5100,7 @@ void CL_Vote_DrawMenu (void)
 			const char *emsg = has_pair
 				? (pair_safe ? "Press Enter or click 'Call Vote' above to vote this setting."
 					: "Blocked: sensitive/admin server cvars cannot be voted.")
-				: "No presets match. Type '<cvar> <value>' (e.g. timelimit 25).";
+				: "No settings match. Type '<cvar> <value>' (e.g. timelimit 25).";
 			VoteDrawTextEllipsis (L.list_x + 10, L.list_y + 12, emsg, (L.list_w - 20) / step,
 				has_pair ? (pair_safe ? col_green : col_red) : col_muted);
 		}
@@ -3403,23 +5110,143 @@ void CL_Vote_DrawMenu (void)
 			{
 				int idx = cl_vote.scroll + i;
 				int ry = L.list_y + i * L.row_h;
-				const vote_setting_preset_t *p;
+				int sidx;
+				const vote_setting_def_t *s;
 				qboolean selected;
-				char cvstr[80];
 
 				if (idx >= cl_vote.set_filtered_count)
 					break;
-				p = &s_vote_settings[cl_vote.set_filtered_idx[idx]];
+				sidx = cl_vote.set_filtered_idx[idx];
+				s = &s_vote_settings[sidx];
 				selected = (idx == cl_vote.sel);
-				Com_sprintf (cvstr, sizeof(cvstr), "%s %s", p->cvar, p->val);
 
-				if (selected)
-					re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.32f, 0.22f, 0.09f, 0.92f);
-				else if (i & 1)
-					re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.095f, 0.080f, 0.065f, 0.60f);
+				if (s->kind == VSET_NUMERIC)
+				{
+					qboolean editing = (cl_vote.num_edit_active && cl_vote.num_edit_screen == VMENU_SETTINGS && cl_vote.num_edit_idx == sidx);
+					int in_x, in_y, in_w, in_h, btn_x, btn_y, btn_w, btn_h;
+					char cur_str[32], disp[24];
+					int parsed = 0;
+					qboolean val_ok = editing && (KP_Vote_ValidateNumericInput (cl_vote.num_buf, s->min_val, s->max_val, s->allow_zero, &parsed) != 0);
 
-				VoteDrawTextEllipsis (L.list_x + 6, ry + 3, p->label, max_lbl_chars, selected ? col_gold : col_white);
-				VoteDrawTextEllipsis (col_cvar_x, ry + 3, cvstr, max_cvar_chars, selected ? col_amber : col_muted);
+					if (editing || selected)
+						re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.24f, 0.17f, 0.08f, 0.90f);
+					else if (i & 1)
+						re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.095f, 0.080f, 0.065f, 0.60f);
+
+					CL_Vote_FormatNumericCurrent (s, cur_str, sizeof(cur_str));
+					CL_Vote_GetSettingsNumRects (&L, list_inner_w, ry,
+						&in_x, &in_y, &in_w, &in_h, &btn_x, &btn_y, &btn_w, &btn_h);
+
+					VoteDrawTextEllipsis (L.list_x + 6, ry + (L.row_h - 8) / 2, s->label, max_lbl_chars,
+						(editing || selected) ? col_gold : col_white);
+					VoteDrawTextEllipsis (col_cur_x, ry + (L.row_h - 8) / 2, cur_str, max_cur_chars, col_amber);
+
+					if (editing)
+					{
+						VoteDrawBox (in_x, in_y, in_w, in_h, 0.035f, 0.028f, 0.022f, 0.98f, 0.96f, 0.76f, 0.30f, 0.98f);
+						Com_sprintf (disp, sizeof(disp), "%s%s", cl_vote.num_buf, blink ? "_" : "");
+						VoteDrawTextEllipsis (in_x + 4, in_y + (in_h - 8) / 2, disp, (in_w - 6) / step, col_white);
+					}
+					else
+					{
+						VoteDrawBox (in_x, in_y, in_w, in_h, 0.055f, 0.045f, 0.036f, 0.92f, 0.44f, 0.34f, 0.20f, 0.84f);
+						VoteDrawTextEllipsis (in_x + 4, in_y + (in_h - 8) / 2,
+							(selected && s->allow_zero) ? "0=Unlim" : "Type #", (in_w - 6) / step, col_dim);
+					}
+
+					if (editing && val_ok)
+						VoteDrawBox (btn_x, btn_y, btn_w, btn_h, 0.12f, 0.30f, 0.13f, 0.94f, 0.40f, 0.82f, 0.38f, 0.95f);
+					else if (editing && cl_vote.num_len > 0)
+						VoteDrawBox (btn_x, btn_y, btn_w, btn_h, 0.34f, 0.11f, 0.10f, 0.92f, 0.86f, 0.28f, 0.22f, 0.90f);
+					else
+						VoteDrawBox (btn_x, btn_y, btn_w, btn_h, 0.15f, 0.115f, 0.082f, 0.90f, 0.56f, 0.42f, 0.21f, 0.86f);
+					{
+						int vtx = btn_x + (btn_w - 4 * step) / 2;
+						if (vtx < btn_x + 2) vtx = btn_x + 2;
+						VoteDrawText (vtx, btn_y + (btn_h - 8) / 2, "Vote", 4,
+							(editing && val_ok) ? col_green : ((editing && cl_vote.num_len > 0) ? col_red : (selected ? col_white : col_muted)));
+					}
+				}
+				else if (s->kind == VSET_CHOICES && s->choice_count > 0)
+				{
+					int cur_c = CL_Vote_GetSettingChoiceIdx (s);
+					int c;
+
+					if (selected)
+						re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.16f, 0.12f, 0.07f, 0.86f);
+					else if (i & 1)
+						re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.095f, 0.080f, 0.065f, 0.60f);
+
+					VoteDrawTextEllipsis (L.list_x + 6, ry + (L.row_h - 8) / 2, s->label, max_lbl_chars,
+						selected ? col_gold : col_white);
+
+					for (c = 0; c < s->choice_count; c++)
+					{
+						int bx, by, bw, bh, tx, ty;
+						const char *clbl = s->choice_labels[c] ? s->choice_labels[c] : "";
+						int lw = (int)strlen (clbl) * step;
+						qboolean is_cur = (c == cur_c);
+						qboolean is_hov = selected && ((c == cl_vote.set_choice_hover) || (c == cl_vote.set_choice_sel));
+
+						CL_Vote_GetSettingChoiceBtnRect (&L, list_inner_w, ry, s->choice_count, c, &bx, &by, &bw, &bh);
+						if (is_cur)
+						{
+							/* Active mode lit in the exact menu gold palette matching Bot Skill */
+							VoteDrawBox (bx, by, bw, bh, 0.32f, 0.22f, 0.09f, 0.94f, 0.90f, 0.67f, 0.26f, 0.96f);
+						}
+						else if (is_hov)
+						{
+							VoteDrawBox (bx, by, bw, bh, 0.21f, 0.15f, 0.085f, 0.92f, 0.78f, 0.58f, 0.25f, 0.92f);
+						}
+						else
+						{
+							VoteDrawBox (bx, by, bw, bh, 0.105f, 0.088f, 0.072f, 0.86f, 0.36f, 0.28f, 0.18f, 0.76f);
+						}
+						tx = bx + (bw - lw) / 2;
+						if (tx < bx + 2) tx = bx + 2;
+						ty = by + (bh - 8) / 2;
+						VoteDrawText (tx, ty, clbl, (bw - 4) / step,
+							is_cur ? col_gold : (is_hov ? col_white : col_muted));
+					}
+				}
+				else
+				{
+					/* Toggle option: ONLY show the option that isn't currently on */
+					int cur_on = CL_Vote_GetLiveBool (s->cvar, atoi (s->fallback));
+					const char *act_lbl = cur_on ? "Vote: Turn OFF" : "Vote: Turn ON";
+					int pill_x = L.list_x + list_inner_w - 154;
+					int pill_w = 150;
+					int pill_h = L.row_h - 4;
+					int pill_y = ry + (L.row_h - pill_h) / 2;
+					int ptx = pill_x + (pill_w - (int)strlen (act_lbl) * step) / 2;
+
+					if (ptx < pill_x + 4) ptx = pill_x + 4;
+
+					if (selected)
+						re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.32f, 0.22f, 0.09f, 0.92f);
+					else if (i & 1)
+						re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.095f, 0.080f, 0.065f, 0.60f);
+
+					VoteDrawTextEllipsis (L.list_x + 6, ry + (L.row_h - 8) / 2, s->label, max_lbl_chars,
+						selected ? col_gold : col_white);
+					VoteDrawTextEllipsis (col_cur_x, ry + (L.row_h - 8) / 2,
+						cur_on ? "Now: ON" : "Now: OFF", max_cur_chars,
+						cur_on ? col_green : col_muted);
+
+					if (selected)
+					{
+						if (cur_on)
+							VoteDrawBox (pill_x, pill_y, pill_w, pill_h, 0.34f, 0.12f, 0.10f, 0.94f, 0.88f, 0.32f, 0.24f, 0.95f);
+						else
+							VoteDrawBox (pill_x, pill_y, pill_w, pill_h, 0.12f, 0.28f, 0.13f, 0.94f, 0.40f, 0.82f, 0.38f, 0.95f);
+					}
+					else
+					{
+						VoteDrawBox (pill_x, pill_y, pill_w, pill_h, 0.12f, 0.098f, 0.078f, 0.88f, 0.42f, 0.33f, 0.20f, 0.82f);
+					}
+					VoteDrawText (ptx, pill_y + (pill_h - 8) / 2, act_lbl, (pill_w - 6) / step,
+						selected ? (cur_on ? col_white : col_green) : col_white);
+				}
 			}
 
 			if (cl_vote.set_filtered_count > L.vis_rows)
@@ -3439,8 +5266,28 @@ void CL_Vote_DrawMenu (void)
 		VoteDrawBox (L.back_x, L.back_y, L.back_w, L.back_h,
 			0.17f, 0.13f, 0.09f, 0.92f, 0.62f, 0.46f, 0.22f, 0.88f);
 		VoteDrawText (L.back_x + 8, L.back_y + 4, "< Back", 0, col_white);
-		VoteDrawTextEllipsis (L.back_x + L.back_w + 10, L.back_y + 4,
-			"Enter/Click: Call Setting Vote (sensitive cvars blocked)", (L.mx + L.mw - 10 - (L.back_x + L.back_w + 10)) / step, col_muted);
+		{
+			int hx = L.back_x + L.back_w + 10;
+			int havail = (L.mx + L.mw - 10 - hx) / step;
+			if (cl_vote.num_err[0])
+				VoteDrawTextEllipsis (hx, L.back_y + 4, cl_vote.num_err, havail, col_red);
+			else if (cl_vote.num_edit_active && cl_vote.num_edit_screen == VMENU_SETTINGS)
+				VoteDrawTextEllipsis (hx, L.back_y + 4, "Type a number and press Enter or click Vote   Esc: Cancel", havail, col_gold);
+			else if (!cl_vote.server_kpx)
+				VoteDrawTextEllipsis (hx, L.back_y + 4, "Requires a KPX server (updated kpded2 or KPX host)", havail, col_amber);
+			else if (cl_vote.set_filtered_count > 0 && cl_vote.sel >= 0 && cl_vote.sel < cl_vote.set_filtered_count)
+			{
+				const vote_setting_def_t *hs = &s_vote_settings[cl_vote.set_filtered_idx[cl_vote.sel]];
+				const char *hdesc = hs->desc_on;
+				if (hs->kind == VSET_TOGGLE && CL_Vote_GetLiveBool (hs->cvar, atoi (hs->fallback)) && hs->desc_off)
+					hdesc = hs->desc_off;
+				VoteDrawTextEllipsis (hx, L.back_y + 4,
+					(hdesc && hdesc[0]) ? hdesc : "Click a toggle, or click a number row & type a value to vote",
+					havail, col_muted);
+			}
+			else
+				VoteDrawTextEllipsis (hx, L.back_y + 4, "Click a toggle, or click a number row & type a value to vote", havail, col_muted);
+		}
 	}
 	else if (cl_vote.screen == VMENU_BOTDBG)
 	{
@@ -3494,11 +5341,125 @@ void CL_Vote_DrawMenu (void)
 			"Click any checkbox or action (stays open for rapid QA; sends jb_test)",
 			(L.mx + L.mw - 10 - (L.back_x + L.back_w + 10)) / step, col_muted);
 	}
+	else if (cl_vote.screen == VMENU_ADDBOT)
+	{
+		int list_inner_w = (cl_vote.bot_filtered_count > L.vis_rows) ? (L.list_w - 8) : (L.list_w - 2);
+		int col_slug_x = L.list_x + 158;
+		int col_info_x = L.list_x + 266;
+		int max_name_chars = (col_slug_x - (L.list_x + 6) - 6) / step;
+		int max_slug_chars = (col_info_x - col_slug_x - 6) / step;
+		int max_info_chars = (L.list_x + list_inner_w - col_info_x - 4) / step;
+
+		if (max_name_chars < 8) max_name_chars = 8;
+		if (max_slug_chars < 6) max_slug_chars = 6;
+		if (max_info_chars < 6) max_info_chars = 6;
+
+		/* Search / Filter box (matches VMENU_MAP) */
+		VoteDrawBox (L.filter_x, L.filter_y, L.filter_w, L.filter_h,
+			0.042f, 0.035f, 0.028f, 0.96f, 0.76f, 0.56f, 0.24f, 0.94f);
+		VoteDrawText (L.filter_x + 6, L.filter_y + 5, "Filter:", 0, col_amber);
+		{
+			int fx = L.filter_x + 6 + 8 * step;
+			int avail = (L.clear_x - fx - 6) / step;
+			if (cl_vote.filter_len > 0)
+			{
+				char shown[80];
+				qboolean blink = ((cls.realtime / 450) & 1) != 0;
+				Com_sprintf (shown, sizeof(shown), "%s%s", cl_vote.filter, blink ? "_" : "");
+				VoteDrawTextEllipsis (fx, L.filter_y + 5, shown, avail, col_white);
+
+				VoteDrawBox (L.clear_x, L.clear_y, L.clear_w, L.clear_h,
+					0.28f, 0.11f, 0.10f, 0.92f, 0.78f, 0.30f, 0.24f, 0.88f);
+				VoteDrawText (L.clear_x + 4, L.clear_y + 3, "Clear", 0, col_white);
+			}
+			else
+			{
+				qboolean blink = ((cls.realtime / 450) & 1) != 0;
+				VoteDrawTextEllipsis (fx, L.filter_y + 5,
+					blink ? "_ Type bot name or slug..." : "  Type bot name or slug...",
+					avail, col_dim);
+			}
+		}
+
+		/* Column headers & match count */
+		VoteDrawText (L.list_x + 6, L.list_y - 13, "BOT NAME", 0, col_muted);
+		VoteDrawText (col_slug_x, L.list_y - 13, "SLUG", 0, col_muted);
+		VoteDrawText (col_info_x, L.list_y - 13, "DETAILS", 0, col_muted);
+		{
+			char cnt_str[48];
+			int cw;
+			if (!cl_vote.bots_ready && cl_vote.bots_requested)
+				Com_sprintf (cnt_str, sizeof(cnt_str), "Loading... %d bots", cl_vote.bot_count);
+			else
+				Com_sprintf (cnt_str, sizeof(cnt_str), "%d / %d bots", cl_vote.bot_filtered_count, cl_vote.bot_count);
+			cw = (int)strlen (cnt_str) * step;
+			VoteDrawText (L.list_x + L.list_w - cw - 4, L.list_y - 13, cnt_str, 0, col_gold);
+		}
+
+		/* Bot list container */
+		VoteDrawBox (L.list_x, L.list_y, L.list_w, L.vis_rows * L.row_h,
+			0.045f, 0.038f, 0.031f, 0.88f, 0.36f, 0.28f, 0.17f, 0.84f);
+
+		if (cl_vote.bot_filtered_count <= 0)
+		{
+			const char *empty_msg = (cl_vote.bot_count == 0 && !cl_vote.bots_ready && cl_vote.bots_requested)
+				? "Loading server bot roster..."
+				: "No bots match your filter.";
+			VoteDrawText (L.list_x + 12, L.list_y + 12, empty_msg, 0, col_muted);
+		}
+		else
+		{
+			for (i = 0; i < L.vis_rows; i++)
+			{
+				int idx = cl_vote.scroll + i;
+				int ry = L.list_y + i * L.row_h;
+				const kp_vote_bot_t *b;
+				qboolean selected;
+
+				if (idx >= cl_vote.bot_filtered_count)
+					break;
+				b = &cl_vote.bots[cl_vote.bot_filtered_idx[idx]];
+				selected = (idx == cl_vote.sel);
+
+				if (selected)
+					re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.32f, 0.22f, 0.09f, 0.92f);
+				else if (i & 1)
+					re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.095f, 0.080f, 0.065f, 0.60f);
+
+				VoteDrawTextEllipsis (L.list_x + 6, ry + 3, b->name, max_name_chars, selected ? col_gold : col_white);
+				VoteDrawTextEllipsis (col_slug_x, ry + 3, b->slug, max_slug_chars, selected ? col_white : col_muted);
+				if (b->info[0])
+					VoteDrawTextEllipsis (col_info_x, ry + 3, b->info, max_info_chars,
+						strstr (b->info, "Manual") ? col_amber : (selected ? col_white : col_muted));
+			}
+
+			/* Proportional scrollbar */
+			if (cl_vote.bot_filtered_count > L.vis_rows)
+			{
+				int sb_x = L.list_x + L.list_w - 6;
+				int sb_h = L.vis_rows * L.row_h - 2;
+				int thumb_h = (sb_h * L.vis_rows) / cl_vote.bot_filtered_count;
+				int max_scroll = cl_vote.bot_filtered_count - L.vis_rows;
+				int thumb_y;
+				if (thumb_h < 14) thumb_h = 14;
+				thumb_y = L.list_y + 1 + (max_scroll > 0 ? ((sb_h - thumb_h) * cl_vote.scroll) / max_scroll : 0);
+				re.DrawFillRGBAlpha (sb_x, L.list_y + 1, 4, sb_h, 0.13f, 0.105f, 0.082f, 0.88f);
+				re.DrawFillRGBAlpha (sb_x, thumb_y, 4, thumb_h, 0.78f, 0.58f, 0.25f, 0.94f);
+			}
+		}
+
+		VoteDrawBox (L.back_x, L.back_y, L.back_w, L.back_h,
+			0.17f, 0.13f, 0.09f, 0.92f, 0.62f, 0.46f, 0.22f, 0.88f);
+		VoteDrawText (L.back_x + 8, L.back_y + 4, "< Back", 0, col_white);
+		VoteDrawTextEllipsis (L.back_x + L.back_w + 10, L.back_y + 4,
+			"Type to filter   Enter/Click: Vote to Add Bot",
+			(L.mx + L.mw - 10 - (L.back_x + L.back_w + 10)) / step, col_muted);
+	}
 
 	/* Draw custom cursor when OS cursor is hidden (fullscreen) */
 	if (cl_vote.cursor_draw_custom && cl_vote.cursor_valid)
 		VoteDrawCursor ((int)cl_vote.cursor_x, (int)cl_vote.cursor_y);
 
-	if (con_s > 1.0f)
+	if (con_s > 1.0f && re.Set2DScale)
 		re.Set2DScale (1.0f);
 }

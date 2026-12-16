@@ -156,6 +156,23 @@ static cl_bm_winner_state_t	cl_bm_winner_state;
 static char					cl_bm_layout_mvp_name[64];
 static int					cl_bm_layout_mvp_team = 0;
 
+/* 5b. Auto-balance team assignment banner ("\x7Fp autobal <team> <team_name>") */
+#define KPX_AUTOBAL_DEFAULT_MS	6500
+#define KPX_AUTOBAL_FADEIN_MS	220
+#define KPX_AUTOBAL_FADEOUT_MS	600
+
+typedef struct
+{
+	qboolean	active;
+	qboolean	is_test;
+	int			team;				/* 1=team1, 2=team2 */
+	char		team_name_upper[64];
+	int			start_rt;
+	int			dur_ms;
+} cl_autobal_banner_t;
+
+static cl_autobal_banner_t	cl_autobal_banner;
+
 #ifdef KPX_ENABLE_VISUAL_ARMOR
 /* 6. Fitted player armor probe cache (avoids repeated FS_LoadFile hits per frame;
  *    stores only presence flags, never renderer pointers, so vid_restart is safe) */
@@ -228,6 +245,47 @@ typedef struct
 } cl_crash_kick_t;
 
 static cl_crash_kick_t		cl_crash_kicks[KPX_DEFAULT_MAX_CLIENTS];
+
+#define KPX_KICK_MDX_CACHE_MAX	12
+
+typedef struct
+{
+	char		model_dir[48];
+	qboolean	loaded;
+	qboolean	has_isolated_leg;
+	unsigned	leg_mask;
+	int			num_frames;
+	int			pose_frame;
+	vec3_t		pose_hip;
+	vec3_t		f0_hip;
+	vec3_t		*pelvis_hip;
+	vec3_t		*waist;
+} cl_kpx_kick_mdx_t;
+
+static cl_kpx_kick_mdx_t	cl_kick_mdx_cache[KPX_KICK_MDX_CACHE_MAX];
+static int					cl_kick_mdx_cache_count = 0;
+
+static void CL_KPX_KickCacheClear (void)
+{
+	int	i;
+
+	for (i = 0; i < KPX_KICK_MDX_CACHE_MAX; i++)
+	{
+		if (cl_kick_mdx_cache[i].pelvis_hip)
+		{
+			free (cl_kick_mdx_cache[i].pelvis_hip);
+			cl_kick_mdx_cache[i].pelvis_hip = NULL;
+		}
+		if (cl_kick_mdx_cache[i].waist)
+		{
+			free (cl_kick_mdx_cache[i].waist);
+			cl_kick_mdx_cache[i].waist = NULL;
+		}
+		cl_kick_mdx_cache[i].loaded = false;
+		cl_kick_mdx_cache[i].model_dir[0] = 0;
+	}
+	cl_kick_mdx_cache_count = 0;
+}
 
 /* 9. Client team & bot-name cache (survives disconnects within a map, cleared on map change) */
 #define KPX_CLIENT_CACHE_MAX	64
@@ -413,10 +471,78 @@ static void CL_KPX_ParsePlayerModelDir (int pslot, char *out_dir, size_t out_sz)
  * Lifecycle: Init & Clear
  * ============================================================================ */
 
+static void CL_KPX_TriggerAutoBalanceBanner (int team, const char *team_name, int dur_ms, qboolean is_test)
+{
+	char	t1[64], t2[64];
+	char	raw[64];
+	size_t	i, n;
+
+	if (team != 1 && team != 2)
+		return;
+	if (!is_test && !KP_OptEnabled ("sv_auto_balance"))
+		return;
+
+	raw[0] = 0;
+	if (team_name && team_name[0])
+	{
+		CL_KPX_CopyStr (raw, team_name, sizeof(raw));
+		CL_KPX_TrimSpaces (raw);
+	}
+	if (!raw[0])
+	{
+		CL_KPX_ParseTeamNamesFromStatusbar (t1, sizeof(t1), t2, sizeof(t2));
+		CL_KPX_CopyStr (raw, (team == 1) ? t1 : t2, sizeof(raw));
+		CL_KPX_TrimSpaces (raw);
+	}
+	if (!raw[0])
+		CL_KPX_CopyStr (raw, (team == 1) ? "DRAGONS" : "NIKKI'S BOYZ", sizeof(raw));
+
+	n = strlen (raw);
+	if (n >= sizeof(cl_autobal_banner.team_name_upper))
+		n = sizeof(cl_autobal_banner.team_name_upper) - 1;
+	for (i = 0; i < n; i++)
+		cl_autobal_banner.team_name_upper[i] = (char)toupper ((unsigned char)raw[i]);
+	cl_autobal_banner.team_name_upper[n] = 0;
+
+	cl_autobal_banner.team = team;
+	cl_autobal_banner.start_rt = cls.realtime;
+	cl_autobal_banner.dur_ms = (dur_ms >= 1000) ? dur_ms : KPX_AUTOBAL_DEFAULT_MS;
+	cl_autobal_banner.is_test = is_test;
+	cl_autobal_banner.active = true;
+}
+
+static void CL_KPX_AutoBalTest_f (void)
+{
+	const char	*arg1;
+	const char	*arg2;
+	int			team;
+	int			dur_ms = KPX_AUTOBAL_DEFAULT_MS;
+
+	if (Cmd_Argc () < 2)
+	{
+		Com_Printf ("Usage: cl_autobal_test <1|2|off> [team_name] [dur_ms]\n");
+		return;
+	}
+	arg1 = Cmd_Argv (1);
+	if (!Q_stricmp (arg1, "off") || !Q_stricmp (arg1, "clear") || !Q_stricmp (arg1, "0"))
+	{
+		memset (&cl_autobal_banner, 0, sizeof(cl_autobal_banner));
+		return;
+	}
+	team = atoi (arg1);
+	if (team != 1 && team != 2)
+		team = 1;
+	arg2 = (Cmd_Argc () >= 3) ? Cmd_Argv (2) : "";
+	if (Cmd_Argc () >= 4)
+		dur_ms = atoi (Cmd_Argv (3));
+	CL_KPX_TriggerAutoBalanceBanner (team, arg2, dur_ms, true);
+}
+
 void CL_KPX_FX_Init (void)
 {
 	CL_KPX_EnsureCvars ();
 	CL_KPX_FX_Clear ();
+	Cmd_AddCommand ("cl_autobal_test", CL_KPX_AutoBalTest_f);
 }
 
 void CL_KPX_FX_Clear (void)
@@ -443,6 +569,8 @@ void CL_KPX_FX_Clear (void)
 	cl_bm_layout_mvp_name[0] = 0;
 	cl_bm_layout_mvp_team = 0;
 
+	memset (&cl_autobal_banner, 0, sizeof(cl_autobal_banner));
+
 #ifdef KPX_ENABLE_VISUAL_ARMOR
 	memset (cl_armor_probes, 0, sizeof(cl_armor_probes));
 	cl_armor_probe_count = 0;
@@ -454,6 +582,7 @@ void CL_KPX_FX_Clear (void)
 	cl_bomb_lower.last_stars = -1;
 
 	memset (cl_crash_kicks, 0, sizeof(cl_crash_kicks));
+	CL_KPX_KickCacheClear ();
 
 	memset (cl_kpx_clients, 0, sizeof(cl_kpx_clients));
 	cl_kpx_client_count = 0;
@@ -750,7 +879,8 @@ qboolean CL_KPX_HandlePatchCmd (const char *cmd)
 		int		entnum = 0, chan = 0, sound_idx = 0, offset_ms = 0;
 		float	vol = 1.0f, atten = 3.0f;
 
-		if (sscanf (p + 6, "%d %d %d %f %f %d", &entnum, &chan, &sound_idx, &vol, &atten, &offset_ms) == 6)
+		if (KP_OptEnabled ("sv_stealth_doors")
+			&& sscanf (p + 6, "%d %d %d %f %f %d", &entnum, &chan, &sound_idx, &vol, &atten, &offset_ms) == 6)
 		{
 			if (sound_idx > 0 && sound_idx < CL_MAX_SOUNDS ())
 			{
@@ -779,11 +909,29 @@ qboolean CL_KPX_HandlePatchCmd (const char *cmd)
 		int	entnum = 0, dur_ms = 420, hit_kind = 0;
 		int	n = sscanf (p + 5, "%d %d %d", &entnum, &dur_ms, &hit_kind);
 
-		if (n >= 1 && entnum >= 1 && entnum <= CL_MAX_CLIENTS ())
+		if (KP_OptEnabled ("crash_kick") && n >= 1 && entnum >= 1 && entnum <= CL_MAX_CLIENTS ())
 		{
 			if (dur_ms < 120) dur_ms = 120;
 			else if (dur_ms > 1200) dur_ms = 1200;
 			CL_KPX_OnCrashKick (entnum, dur_ms, hit_kind);
+		}
+		return true;
+	}
+
+	/* autobal <team> [team_name] */
+	if (strncmp (p, "autobal", 7) == 0 && (p[7] == ' ' || p[7] == '\t'))
+	{
+		int			team = 0;
+		int			consumed = 0;
+		const char	*rest;
+
+		if (KP_OptEnabled ("sv_auto_balance")
+			&& sscanf (p + 7, "%d%n", &team, &consumed) >= 1 && (team == 1 || team == 2))
+		{
+			rest = p + 7 + consumed;
+			while (*rest == ' ' || *rest == '\t')
+				rest++;
+			CL_KPX_TriggerAutoBalanceBanner (team, rest, KPX_AUTOBAL_DEFAULT_MS, false);
 		}
 		return true;
 	}
@@ -1592,6 +1740,8 @@ void CL_KPX_OnCrashKick (int entnum, int dur_ms, int hit_kind)
 {
 	cl_crash_kick_t	*k;
 
+	if (!KP_OptEnabled ("crash_kick"))
+		return;
 	if (entnum < 1 || entnum > KPX_DEFAULT_MAX_CLIENTS)
 		return;
 	if (dur_ms < 120)
@@ -1669,6 +1819,8 @@ qboolean CL_KPX_GetKickAnim (int entnum, float *out_kick_deg, float *out_lean_de
 	int				elapsed;
 	float			t;
 
+	if (!KP_OptEnabled ("crash_kick"))
+		return false;
 	if (entnum < 1 || entnum > KPX_DEFAULT_MAX_CLIENTS)
 		return false;
 
@@ -1688,42 +1840,616 @@ qboolean CL_KPX_GetKickAnim (int entnum, float *out_kick_deg, float *out_lean_de
 	return true;
 }
 
+static void CL_KPX_DecodeMdxVertex (const byte *frame_ptr, int vidx, vec3_t out)
+{
+	float		sc[3], tr[3];
+	const byte	*vp;
+
+	memcpy (sc, frame_ptr, 12);
+	memcpy (tr, frame_ptr + 12, 12);
+	vp = frame_ptr + 40 + vidx * 4;
+	out[0] = (float)vp[0] * sc[0] + tr[0];
+	out[1] = (float)vp[1] * sc[1] + tr[1];
+	out[2] = (float)vp[2] * sc[2] + tr[2];
+}
+
+static const cl_kpx_kick_mdx_t *CL_KPX_GetKickModelCache (const char *model_dir)
+{
+	char				dir[48];
+	char				path[MAX_QPATH];
+	cl_kpx_kick_mdx_t	*c = NULL;
+	byte				*raw = NULL;
+	int					flen, i, j;
+	dmdx_t				hdr;
+	unsigned char		*obj_bits = NULL;
+	float				*f0_pos = NULL;
+	int					thigh_obj = -1, foot_obj = -1;
+	unsigned			leg_mask = 0u;
+	int					seam_thigh[32], seam_pelvis[32], seam_count = 0;
+	int					waist_v[10], waist_count = 0;
+	int					best_pose = 0;
+	float				best_pose_score = 1e30f;
+
+	if (model_dir && model_dir[0])
+		CL_KPX_CopyStr (dir, model_dir, sizeof(dir));
+	else
+		CL_KPX_CopyStr (dir, "male_thug", sizeof(dir));
+
+	for (i = 0; i < cl_kick_mdx_cache_count; i++)
+	{
+		if (cl_kick_mdx_cache[i].loaded && !Q_stricmp (cl_kick_mdx_cache[i].model_dir, dir))
+			return &cl_kick_mdx_cache[i];
+	}
+
+	if (cl_kick_mdx_cache_count < KPX_KICK_MDX_CACHE_MAX)
+	{
+		c = &cl_kick_mdx_cache[cl_kick_mdx_cache_count++];
+	}
+	else
+	{
+		c = &cl_kick_mdx_cache[KPX_KICK_MDX_CACHE_MAX - 1];
+		if (c->pelvis_hip)
+		{
+			free (c->pelvis_hip);
+			c->pelvis_hip = NULL;
+		}
+		if (c->waist)
+		{
+			free (c->waist);
+			c->waist = NULL;
+		}
+	}
+
+	memset (c, 0, sizeof(*c));
+	CL_KPX_CopyStr (c->model_dir, dir, sizeof(c->model_dir));
+	c->loaded = true;
+
+	Com_sprintf (path, sizeof(path), "players/%s/legs.mdx", dir);
+	flen = FS_LoadFile (path, (void **)&raw);
+	if (flen < (int)sizeof(dmdx_t) || !raw)
+	{
+		if (raw)
+			FS_FreeFile (raw);
+		return c;
+	}
+
+	memcpy (&hdr, raw, sizeof(hdr));
+	if (hdr.ident != IDMDXHEADER || hdr.version != MDX_VERSION
+		|| hdr.num_frames <= 0 || hdr.num_frames > 2048
+		|| hdr.num_xyz <= 0 || hdr.num_xyz > 4096
+		|| hdr.framesize < 40 + 4 * hdr.num_xyz
+		|| hdr.ofs_frames < (int)sizeof(dmdx_t)
+		|| (int64_t)hdr.ofs_frames + (int64_t)hdr.num_frames * (int64_t)hdr.framesize > (int64_t)flen)
+	{
+		FS_FreeFile (raw);
+		return c;
+	}
+
+	c->num_frames = hdr.num_frames;
+	if (hdr.num_subobjects < 2 || hdr.ofs_glcmds < (int)sizeof(dmdx_t) || hdr.ofs_glcmds >= flen)
+	{
+		/* 1-subobject legs.mdx (e.g. stock male_vip & G-Man male_vip) -> whole-body jumping kick */
+		FS_FreeFile (raw);
+		return c;
+	}
+
+	obj_bits = (unsigned char *)calloc ((size_t)hdr.num_xyz, 1);
+	f0_pos = (float *)malloc ((size_t)hdr.num_xyz * 3 * sizeof(float));
+	if (!obj_bits || !f0_pos)
+	{
+		free (obj_bits);
+		free (f0_pos);
+		FS_FreeFile (raw);
+		return c;
+	}
+
+	/* Walk MDX glcmds identically to gl_rmload.c to record per-vertex subobject membership */
+	{
+		int	pos = hdr.ofs_glcmds;
+		while (pos + 4 <= flen)
+		{
+			int	count, obj, n, k;
+			memcpy (&count, raw + pos, 4);
+			pos += 4;
+			if (count == 0)
+				break;
+			n = (count < 0) ? -count : count;
+			if (pos + 4 > flen)
+				break;
+			memcpy (&obj, raw + pos, 4);
+			pos += 4;
+			if (n > 2048 || pos + n * 12 > flen)
+				break;
+			for (k = 0; k < n; k++)
+			{
+				int	vi;
+				memcpy (&vi, raw + pos + k * 12 + 8, 4);
+				if (vi >= 0 && vi < hdr.num_xyz && obj >= 0 && obj < 8)
+					obj_bits[vi] |= (unsigned char)(1u << obj);
+			}
+			pos += n * 12;
+		}
+	}
+
+	/* Decode frame 0 vertices */
+	for (i = 0; i < hdr.num_xyz; i++)
+		CL_KPX_DecodeMdxVertex (raw + hdr.ofs_frames, i, &f0_pos[i * 3]);
+
+	/* Identify right-leg subobjects (obj 4..6 = 0x70 on male_thug; obj 1..3 = 0x0E on chick/runt;
+	 * auto-detected by negative-Y right side on any custom 7-subobject model). */
+	if (!Q_stricmp (dir, "male_thug"))
+	{
+		leg_mask = 0x70u;
+		thigh_obj = 4;
+		foot_obj = 6;
+	}
+	else if (!Q_stricmp (dir, "male_runt") || !Q_stricmp (dir, "female_chick"))
+	{
+		leg_mask = 0x0Eu;
+		thigh_obj = 1;
+		foot_obj = 3;
+	}
+	else
+	{
+		float	y1 = 0.0f, y4 = 0.0f;
+		int		n1 = 0, n4 = 0;
+		for (i = 0; i < hdr.num_xyz; i++)
+		{
+			if (obj_bits[i] & (1u << 1)) { y1 += f0_pos[i * 3 + 1]; n1++; }
+			if (obj_bits[i] & (1u << 4)) { y4 += f0_pos[i * 3 + 1]; n4++; }
+		}
+		if (n1 >= 3 && n4 >= 3 && (y4 / (float)n4) < (y1 / (float)n1))
+		{
+			leg_mask = 0x70u;
+			thigh_obj = 4;
+			foot_obj = 6;
+		}
+		else if (n1 >= 3)
+		{
+			leg_mask = 0x0Eu;
+			thigh_obj = 1;
+			foot_obj = 3;
+		}
+	}
+
+	if (thigh_obj < 0 || foot_obj < 0)
+	{
+		free (obj_bits);
+		free (f0_pos);
+		FS_FreeFile (raw);
+		return c;
+	}
+
+	/* Find exact hip seam vertex pairs between pelvis (obj 0) and right thigh (thigh_obj) */
+	for (j = 0; j < hdr.num_xyz && seam_count < 32; j++)
+	{
+		float	best_d2 = 1e30f;
+		int		best_i = -1;
+		if (!(obj_bits[j] & (1u << thigh_obj)))
+			continue;
+		for (i = 0; i < hdr.num_xyz; i++)
+		{
+			float	dx, dy, dz, d2;
+			if (!(obj_bits[i] & 1u))
+				continue;
+			dx = f0_pos[j * 3 + 0] - f0_pos[i * 3 + 0];
+			dy = f0_pos[j * 3 + 1] - f0_pos[i * 3 + 1];
+			dz = f0_pos[j * 3 + 2] - f0_pos[i * 3 + 2];
+			d2 = dx * dx + dy * dy + dz * dz;
+			if (d2 < best_d2)
+			{
+				best_d2 = d2;
+				best_i = i;
+			}
+		}
+		if (best_i >= 0 && best_d2 < (1.5f * 1.5f))
+		{
+			seam_thigh[seam_count] = j;
+			seam_pelvis[seam_count] = best_i;
+			seam_count++;
+		}
+	}
+
+	/* Fallback for custom models with wider seam tolerance */
+	if (seam_count == 0)
+	{
+		for (j = 0; j < hdr.num_xyz && seam_count < 8; j++)
+		{
+			float	best_d2 = 1e30f;
+			int		best_i = -1;
+			if (!(obj_bits[j] & (1u << thigh_obj)))
+				continue;
+			for (i = 0; i < hdr.num_xyz; i++)
+			{
+				float	dx, dy, dz, d2;
+				if (!(obj_bits[i] & 1u))
+					continue;
+				dx = f0_pos[j * 3 + 0] - f0_pos[i * 3 + 0];
+				dy = f0_pos[j * 3 + 1] - f0_pos[i * 3 + 1];
+				dz = f0_pos[j * 3 + 2] - f0_pos[i * 3 + 2];
+				d2 = dx * dx + dy * dy + dz * dz;
+				if (d2 < best_d2)
+				{
+					best_d2 = d2;
+					best_i = i;
+				}
+			}
+			if (best_i >= 0 && best_d2 < (6.0f * 6.0f))
+			{
+				seam_thigh[seam_count] = j;
+				seam_pelvis[seam_count] = best_i;
+				seam_count++;
+			}
+		}
+	}
+
+	if (seam_count == 0)
+	{
+		free (obj_bits);
+		free (f0_pos);
+		FS_FreeFile (raw);
+		return c;
+	}
+
+	/* Select top-10 highest-Z pelvis vertices for waist lean pivot */
+	{
+		int	k;
+		for (k = 0; k < 10; k++)
+		{
+			float	max_z = -1e30f;
+			int		best_i = -1;
+			for (i = 0; i < hdr.num_xyz; i++)
+			{
+				int	used = 0, u;
+				if (!(obj_bits[i] & 1u))
+					continue;
+				for (u = 0; u < waist_count; u++)
+				{
+					if (waist_v[u] == i)
+					{
+						used = 1;
+						break;
+					}
+				}
+				if (!used && f0_pos[i * 3 + 2] > max_z)
+				{
+					max_z = f0_pos[i * 3 + 2];
+					best_i = i;
+				}
+			}
+			if (best_i < 0)
+				break;
+			waist_v[waist_count++] = best_i;
+		}
+	}
+
+	/* Record frame-0 hip seam for 1st-person view kick */
+	VectorClear (c->f0_hip);
+	for (i = 0; i < seam_count; i++)
+	{
+		c->f0_hip[0] += f0_pos[seam_thigh[i] * 3 + 0];
+		c->f0_hip[1] += f0_pos[seam_thigh[i] * 3 + 1];
+		c->f0_hip[2] += f0_pos[seam_thigh[i] * 3 + 2];
+	}
+	VectorScale (c->f0_hip, 1.0f / (float)seam_count, c->f0_hip);
+
+	/* Find straightest forward-facing upright right-leg pose frame across standing/walking/running frames */
+	{
+		int	max_scan = (hdr.num_frames < 225) ? hdr.num_frames : 225;
+		int	fi;
+		for (fi = 0; fi < max_scan; fi++)
+		{
+			const byte	*fptr = raw + hdr.ofs_frames + fi * hdr.framesize;
+			vec3_t		hip_f, foot_f, v;
+			float		fx_min = 1e30f, fx_max = -1e30f, fy_min = 1e30f, fy_max = -1e30f;
+			int			fc = 0;
+			float		dx, dy, dz, score;
+
+			VectorClear (hip_f);
+			for (i = 0; i < seam_count; i++)
+			{
+				CL_KPX_DecodeMdxVertex (fptr, seam_thigh[i], v);
+				VectorAdd (hip_f, v, hip_f);
+			}
+			VectorScale (hip_f, 1.0f / (float)seam_count, hip_f);
+
+			VectorClear (foot_f);
+			for (i = 0; i < hdr.num_xyz; i++)
+			{
+				if (!(obj_bits[i] & (1u << foot_obj)))
+					continue;
+				CL_KPX_DecodeMdxVertex (fptr, i, v);
+				VectorAdd (foot_f, v, foot_f);
+				if (v[0] < fx_min) fx_min = v[0];
+				if (v[0] > fx_max) fx_max = v[0];
+				if (v[1] < fy_min) fy_min = v[1];
+				if (v[1] > fy_max) fy_max = v[1];
+				fc++;
+			}
+			if (fc < 3)
+				continue;
+			VectorScale (foot_f, 1.0f / (float)fc, foot_f);
+
+			dx = foot_f[0] - hip_f[0];
+			dy = foot_f[1] - hip_f[1];
+			dz = foot_f[2] - hip_f[2];
+			if (-dz < 20.0f)
+				continue;
+			if ((fx_max - fx_min) < (fy_max - fy_min))
+				continue;
+
+			score = dx * dx + dy * dy;
+			if (score < best_pose_score)
+			{
+				best_pose_score = score;
+				best_pose = fi;
+			}
+		}
+	}
+
+	c->pelvis_hip = (vec3_t *)malloc ((size_t)hdr.num_frames * sizeof(vec3_t));
+	c->waist = (vec3_t *)malloc ((size_t)hdr.num_frames * sizeof(vec3_t));
+	if (!c->pelvis_hip || !c->waist)
+	{
+		free (c->pelvis_hip);
+		free (c->waist);
+		c->pelvis_hip = NULL;
+		c->waist = NULL;
+		free (obj_bits);
+		free (f0_pos);
+		FS_FreeFile (raw);
+		return c;
+	}
+
+	/* Cache per-frame live pelvis hip socket and waist pivot across all frames */
+	{
+		int	fi;
+		for (fi = 0; fi < hdr.num_frames; fi++)
+		{
+			const byte	*fptr = raw + hdr.ofs_frames + fi * hdr.framesize;
+			vec3_t		sum, v;
+
+			VectorClear (sum);
+			for (i = 0; i < seam_count; i++)
+			{
+				CL_KPX_DecodeMdxVertex (fptr, seam_pelvis[i], v);
+				VectorAdd (sum, v, sum);
+			}
+			VectorScale (sum, 1.0f / (float)seam_count, c->pelvis_hip[fi]);
+
+			if (waist_count > 0)
+			{
+				VectorClear (sum);
+				for (i = 0; i < waist_count; i++)
+				{
+					CL_KPX_DecodeMdxVertex (fptr, waist_v[i], v);
+					VectorAdd (sum, v, sum);
+				}
+				VectorScale (sum, 1.0f / (float)waist_count, c->waist[fi]);
+			}
+			else
+			{
+				VectorCopy (c->pelvis_hip[fi], c->waist[fi]);
+				c->waist[fi][2] += 8.0f;
+			}
+
+			if (fi == best_pose)
+			{
+				VectorClear (sum);
+				for (i = 0; i < seam_count; i++)
+				{
+					CL_KPX_DecodeMdxVertex (fptr, seam_thigh[i], v);
+					VectorAdd (sum, v, sum);
+				}
+				VectorScale (sum, 1.0f / (float)seam_count, c->pose_hip);
+			}
+		}
+	}
+
+	c->leg_mask = leg_mask;
+	c->pose_frame = best_pose;
+	c->has_isolated_leg = true;
+
+	free (obj_bits);
+	free (f0_pos);
+	FS_FreeFile (raw);
+	return c;
+}
+
+static void CL_KPX_SampleCacheVec (const vec3_t *arr, int num_frames, int frame, int oldframe, float backlerp, vec3_t out)
+{
+	int		f1, f0;
+	float	front;
+
+	if (!arr || num_frames <= 0)
+	{
+		VectorClear (out);
+		return;
+	}
+	f1 = frame % num_frames;
+	if (f1 < 0) f1 += num_frames;
+	f0 = oldframe % num_frames;
+	if (f0 < 0) f0 += num_frames;
+	if (backlerp < 0.0f) backlerp = 0.0f;
+	else if (backlerp > 1.0f) backlerp = 1.0f;
+	front = 1.0f - backlerp;
+	out[0] = arr[f1][0] * front + arr[f0][0] * backlerp;
+	out[1] = arr[f1][1] * front + arr[f0][1] * backlerp;
+	out[2] = arr[f1][2] * front + arr[f0][2] * backlerp;
+}
+
+/* Exact OpenGL alias/MDX entity transform matching gl_rmdraw.c (R_RotateForEntity with negated pitch + scale + zoff) */
+static void CL_KPX_TransformModelPoint (const vec3_t local, const vec3_t origin, const vec3_t angles,
+	float scale, int renderfx2, vec3_t out_world)
+{
+	const float	d2r = 3.14159265358979323846f / 180.0f;
+	float		yaw = angles[YAW] * d2r;
+	float		pitch = angles[PITCH] * d2r;
+	float		roll = -angles[ROLL] * d2r;
+	float		cy = cosf (yaw), sy = sinf (yaw);
+	float		cp = cosf (pitch), sp = sinf (pitch);
+	float		cr = cosf (roll), sr = sinf (roll);
+	float		r[9], t[3];
+	int			k;
+
+	r[0] = cy * cp;  r[1] = cy * sp * sr - sy * cr;  r[2] = cy * sp * cr + sy * sr;
+	r[3] = sy * cp;  r[4] = sy * sp * sr + cy * cr;  r[5] = sy * sp * cr - cy * sr;
+	r[6] = -sp;      r[7] = cp * sr;                 r[8] = cp * cr;
+	VectorCopy (origin, t);
+
+	if (scale != 0.0f)
+	{
+		float	grow = scale + 1.0f;
+		float	zoff = (renderfx2 & RF2_SCALE_NO_ZOFF) ? 0.0f : (scale * 24.0f);
+		if (grow < 0.01f)
+			grow = 0.01f;
+		t[0] += r[2] * zoff * grow;
+		t[1] += r[5] * zoff * grow;
+		t[2] += r[8] * zoff * grow;
+		for (k = 0; k < 9; k++)
+			r[k] *= grow;
+	}
+
+	out_world[0] = t[0] + r[0] * local[0] + r[1] * local[1] + r[2] * local[2];
+	out_world[1] = t[1] + r[3] * local[0] + r[4] * local[1] + r[5] * local[2];
+	out_world[2] = t[2] + r[6] * local[0] + r[7] * local[1] + r[8] * local[2];
+}
+
+void CL_KPX_SolveEntityOriginForPivot (
+	const vec3_t target_local, const vec3_t target_origin, const vec3_t target_angles,
+	float target_scale, int target_rf2,
+	const vec3_t src_local, const vec3_t src_angles,
+	float src_scale, int src_rf2,
+	vec3_t out_src_origin)
+{
+	vec3_t	w_target, w_src_zero;
+
+	CL_KPX_TransformModelPoint (target_local, target_origin, target_angles, target_scale, target_rf2, w_target);
+	CL_KPX_TransformModelPoint (src_local, vec3_origin, src_angles, src_scale, src_rf2, w_src_zero);
+	VectorSubtract (w_target, w_src_zero, out_src_origin);
+}
+
 qboolean CL_KPX_GetPlayerKickLegSpec (int pslot, unsigned *out_leg_mask, vec3_t out_hip)
 {
-	char	dir[48];
+	char					dir[48];
+	const cl_kpx_kick_mdx_t	*c;
 
 	if (pslot < 0 || pslot >= CL_MAX_CLIENTS ())
 		return false;
 
 	CL_KPX_ParsePlayerModelDir (pslot, dir, sizeof(dir));
+	c = CL_KPX_GetKickModelCache (dir);
+	if (c && c->has_isolated_leg)
+	{
+		if (out_leg_mask)
+			*out_leg_mask = c->leg_mask;
+		if (out_hip)
+			VectorCopy (c->f0_hip, out_hip);
+		return true;
+	}
+
+	/* 1-subobject models (stock male_vip, G-Man male_vip, custom 1-subobject models) cannot isolate a single leg */
+	if (c && c->num_frames > 0 && !c->has_isolated_leg)
+		return false;
+
+	/* Fallback defaults only if legs.mdx was unreadable */
 	if (!dir[0] || !Q_stricmp (dir, "male_thug"))
 	{
-		/* male_thug/legs.mdx: obj 0=pelvis, 1..3=left, 4..6=right (bits 4,5,6 = 0x70) */
 		if (out_leg_mask)
 			*out_leg_mask = 0x70u;
 		if (out_hip)
-			VectorSet (out_hip, -13.0f, -7.0f, 9.0f);
+			VectorSet (out_hip, -11.75f, -6.25f, 9.25f);
 		return true;
 	}
 	if (!Q_stricmp (dir, "male_runt"))
 	{
-		/* male_runt/legs.mdx: obj 0=pelvis, 1..3=right (bits 1,2,3 = 0x0E), 4..6=left */
 		if (out_leg_mask)
 			*out_leg_mask = 0x0Eu;
 		if (out_hip)
-			VectorSet (out_hip, -2.0f, -7.0f, 4.0f);
+			VectorSet (out_hip, -0.25f, -6.27f, 2.66f);
 		return true;
 	}
 	if (!Q_stricmp (dir, "female_chick"))
 	{
-		/* female_chick/legs.mdx: obj 0=pelvis, 1..3=right (bits 1,2,3 = 0x0E), 4..6=left */
 		if (out_leg_mask)
 			*out_leg_mask = 0x0Eu;
 		if (out_hip)
-			VectorSet (out_hip, -5.0f, -4.0f, 10.0f);
+			VectorSet (out_hip, -5.82f, -0.03f, 8.44f);
 		return true;
 	}
 	return false;
+}
+
+qboolean CL_KPX_EvalKick3P (int entnum, int pslot,
+	int legs_frame, int legs_oldframe, float legs_backlerp,
+	int body_frame, int body_oldframe, float body_backlerp,
+	cl_kpx_kick3p_t *out)
+{
+	cl_crash_kick_t			*k;
+	const cl_kpx_kick_mdx_t	*c;
+	char					dir[48];
+	int						elapsed;
+	float					t, ext, kick_deg, lean_deg;
+
+	if (!out)
+		return false;
+	memset (out, 0, sizeof(*out));
+
+	if (!KP_OptEnabled ("crash_kick"))
+		return false;
+	if (entnum < 1 || entnum > KPX_DEFAULT_MAX_CLIENTS)
+		return false;
+	if (pslot < 0 || pslot >= CL_MAX_CLIENTS ())
+		return false;
+
+	k = &cl_crash_kicks[entnum - 1];
+	if (!k->active)
+		return false;
+
+	elapsed = cls.realtime - k->start_rt;
+	if (elapsed < 0 || elapsed >= k->dur_ms)
+	{
+		k->active = false;
+		return false;
+	}
+
+	t = (float)elapsed / (float)k->dur_ms;
+	CL_KPX_EvalKickCurve (t, &ext, &kick_deg, &lean_deg);
+	out->kick_deg = kick_deg;
+	out->lean_deg = lean_deg;
+
+	CL_KPX_ParsePlayerModelDir (pslot, dir, sizeof(dir));
+	c = CL_KPX_GetKickModelCache (dir);
+
+	if (c && c->has_isolated_leg && !cl_parental_lock->value)
+	{
+		out->whole_body = false;
+		out->leg_mask = c->leg_mask;
+		out->pose_frame = c->pose_frame;
+		VectorCopy (c->pose_hip, out->pose_hip);
+		CL_KPX_SampleCacheVec (c->pelvis_hip, c->num_frames, legs_frame, legs_oldframe, legs_backlerp, out->live_hip);
+		CL_KPX_SampleCacheVec (c->waist, c->num_frames, body_frame, body_oldframe, body_backlerp, out->live_waist);
+		return true;
+	}
+
+	/* Whole-body flying jumping kick for 1-subobject models (stock male_vip, G-Man male_vip, custom models)
+	 * and parental-lock fallback: moves head, body, legs, and weapon together as one cohesive rigid body. */
+	out->whole_body = true;
+	out->jump_pitch = kick_deg * 0.62f;		/* -10 deg wind-up -> +52 deg flying drop-kick */
+	out->jump_lift_z = 16.0f * ext;			/* crisp 16u vertical jump arc */
+	out->jump_fwd = 6.0f * ext;				/* 6u forward lunge into target */
+	VectorSet (out->body_pivot, 0.0f, 0.0f, 12.0f);
+
+	if ((!c || c->num_frames > 128) && ext > 0.18f)
+	{
+		float	blend = (ext - 0.18f) / 0.22f;
+		if (blend > 1.0f)
+			blend = 1.0f;
+		out->use_jump_pose = true;
+		out->jump_frame = 128;				/* run_tg_sht_04: one leg thrust forward, rear knee tucked */
+		out->jump_blend = blend;
+	}
+	return true;
 }
 
 void CL_KPX_AddViewKickLeg (const player_state_t *ps, const player_state_t *ops)
@@ -1743,6 +2469,8 @@ void CL_KPX_AddViewKickLeg (const player_state_t *ps, const player_state_t *ops)
 
 	(void)ops;
 
+	if (!KP_OptEnabled ("crash_kick"))
+		return;
 	if (!ps || cl.playernum < 0 || cl.playernum >= KPX_DEFAULT_MAX_CLIENTS)
 		return;
 	if (ps->pmove.pm_type >= PM_DEAD || ps->stats[STAT_HEALTH] <= 0)
@@ -1775,11 +2503,11 @@ void CL_KPX_AddViewKickLeg (const player_state_t *ps, const player_state_t *ops)
 	}
 	else
 	{
-		/* Custom player model fallback: render standard male_thug right leg cleanly */
+		/* Custom / 1-subobject player model fallback (e.g. male_vip): render standard male_thug right leg cleanly */
 		mod = cl.baseclientinfo.model[1];
 		skin = cl.baseclientinfo.skin[1];
 		leg_mask = 0x70u;
-		VectorSet (hip, -13.0f, -7.0f, 9.0f);
+		VectorSet (hip, -11.75f, -6.25f, 9.25f);
 	}
 	if (!mod)
 		return;
@@ -1836,6 +2564,8 @@ void CL_KPX_ApplyKickViewWeapon (entity_t *gun)
 	int				elapsed;
 	float			t, ext;
 
+	if (!KP_OptEnabled ("crash_kick"))
+		return;
 	if (!gun || cl.playernum < 0 || cl.playernum >= KPX_DEFAULT_MAX_CLIENTS)
 		return;
 	k = &cl_crash_kicks[cl.playernum];
@@ -2251,7 +2981,7 @@ void CL_KPX_SubmitRendererVisuals (void)
 		return;
 
 	blood_lighting = KP_OptEnabled ("r_blood_lighting");
-	team_grenades = KP_OptEnabled ("bm_team_grenades");
+	team_grenades = KP_OptEnabled ("bm_team_grenades") && !CL_KPX_IsCrashMode ();
 	hmg_muzzle = KP_OptEnabled ("cl_hmg_muzzle");
 	if (hmg_muzzle && CL_HMGFlashActive ())
 	{
@@ -2474,6 +3204,39 @@ static void CL_KPX_DrawDiscRGBA (float cx, float cy, float r_in, float r_out, in
 			rgba[k * 4 + 2] = b;
 			rgba[k * 4 + 3] = a;
 		}
+		re.DrawQuadRGBA (xy, rgba);
+	}
+}
+
+static void CL_KPX_DrawRingFadeRGBA (float cx, float cy, float r_in, float r_out, int segs,
+	float r, float g, float b, float a_in, float a_out)
+{
+	int		i;
+	float	step;
+
+	if (segs < 6 || !re.DrawQuadRGBA)
+		return;
+
+	step = 6.2831853f / (float)segs;
+	for (i = 0; i < segs; i++)
+	{
+		float	a0 = step * (float)i;
+		float	a1 = step * (float)(i + 1);
+		float	c0 = cosf (a0), s0 = sinf (a0);
+		float	c1 = cosf (a1), s1 = sinf (a1);
+		float	xy[8];
+		float	rgba[16];
+
+		xy[0] = cx + c0 * r_in;  xy[1] = cy + s0 * r_in;
+		xy[2] = cx + c0 * r_out; xy[3] = cy + s0 * r_out;
+		xy[4] = cx + c1 * r_out; xy[5] = cy + s1 * r_out;
+		xy[6] = cx + c1 * r_in;  xy[7] = cy + s1 * r_in;
+
+		rgba[0]  = r; rgba[1]  = g; rgba[2]  = b; rgba[3]  = a_in;
+		rgba[4]  = r; rgba[5]  = g; rgba[6]  = b; rgba[7]  = a_out;
+		rgba[8]  = r; rgba[9]  = g; rgba[10] = b; rgba[11] = a_out;
+		rgba[12] = r; rgba[13] = g; rgba[14] = b; rgba[15] = a_in;
+
 		re.DrawQuadRGBA (xy, rgba);
 	}
 }
@@ -2881,6 +3644,162 @@ static void CL_KPX_DrawCrashRadar (void)
 	}
 
 	SCR_HudEnd ();
+}
+
+/*
+ * CL_KPX_CrashScopeActive / CL_KPX_DrawCrashScope:
+ * Resolution- and aspect-ratio-independent optical scope overlay for Crash sniper
+ * zoom (AWSM / MSG90). Masks the full screen outside the centered circular aperture
+ * in solid black and draws an authentic Crash mil-dot rangefinder reticle, replacing
+ * the broken 4:3 fixed-resolution SCORE_SCOPE tile tables disabled in Crash 0.6d.
+ */
+qboolean CL_KPX_CrashScopeActive (void)
+{
+	const player_state_t *ps;
+
+	if (cls.state != ca_active || !cl.frame.valid)
+		return false;
+	if (!CL_KPX_IsCrashMode ())
+		return false;
+	ps = &cl.frame.playerstate;
+	if (ps->pmove.pm_type == PM_DEAD || ps->pmove.pm_type == PM_GIB)
+		return false;
+	if (ps->stats[STAT_HIDE_HUD])
+		return false;
+	/* Crash clamps normal FOV to 90..160 and sets ps.fov = 40 (1st zoom) or 15 (2nd zoom). */
+	if (ps->fov <= 0.0f || ps->fov > 55.0f)
+		return false;
+	return true;
+}
+
+void CL_KPX_DrawCrashScope (void)
+{
+	extern vrect_t	scr_vrect;
+	float			vx, vy, vw, vh;
+	float			cx, cy, R, R_far, px_s;
+	float			thin_hw, thick_hw, tick_hw;
+	int				i;
+	static const float	outer_pos[3] = { 0.86f, 0.70f, 0.55f };
+	static const float	outer_len[3] = { 0.145f, 0.105f, 0.068f };
+	static const float	inner_pos[3] = { 0.12f, 0.22f, 0.32f };
+	static const float	inner_len[3] = { 4.0f, 5.5f, 7.0f };
+
+	if (!CL_KPX_CrashScopeActive ())
+		return;
+
+	if (re.Set2DScale)
+		re.Set2DScale (1.0f);
+
+	if (scr_vrect.width > 0 && scr_vrect.height > 0)
+	{
+		vx = (float)scr_vrect.x;
+		vy = (float)scr_vrect.y;
+		vw = (float)scr_vrect.width;
+		vh = (float)scr_vrect.height;
+	}
+	else
+	{
+		vx = 0.0f;
+		vy = 0.0f;
+		vw = (float)viddef.width;
+		vh = (float)viddef.height;
+	}
+
+	cx = vx + vw * 0.5f;
+	cy = vy + vh * 0.5f;
+	R = vh * 0.395f;
+	if (R < 48.0f)
+		R = 48.0f;
+	R_far = sqrtf ((float)viddef.width * (float)viddef.width + (float)viddef.height * (float)viddef.height) + 16.0f;
+	px_s = R / 420.0f;
+	if (px_s < 0.6f)
+		px_s = 0.6f;
+
+	/* 1. Solid black mask covering the entire viewport outside the centered scope circle */
+	if (re.DrawQuadRGBA)
+	{
+		CL_KPX_DrawDiscRGBA (cx, cy, R, R_far, 128, 0.0f, 0.0f, 0.0f, 1.0f);
+		/* Smooth anti-aliased optical aperture rim & subtle outer tube lens vignette */
+		CL_KPX_DrawRingFadeRGBA (cx, cy, R - 4.5f * px_s, R + 1.0f, 128, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f);
+		CL_KPX_DrawRingFadeRGBA (cx, cy, R * 0.86f, R - 4.0f * px_s, 128, 0.0f, 0.0f, 0.0f, 0.0f, 0.28f);
+	}
+	else
+	{
+		/* Fallback scanline circle mask for renderers without DrawQuadRGBA */
+		int y_top = (int)(cy - R);
+		int y_bot = (int)(cy + R);
+		int y;
+
+		if (y_top > 0)
+			re.DrawFillRGBAlpha (0, 0, viddef.width, y_top, 0.0f, 0.0f, 0.0f, 1.0f);
+		if (y_bot < viddef.height)
+			re.DrawFillRGBAlpha (0, y_bot, viddef.width, viddef.height - y_bot, 0.0f, 0.0f, 0.0f, 1.0f);
+		for (y = (y_top > 0 ? y_top : 0); y < y_bot && y < viddef.height; y++)
+		{
+			float dy = ((float)y + 0.5f) - cy;
+			float dx2 = R * R - dy * dy;
+			int x_l, x_r;
+			if (dx2 <= 0.0f)
+			{
+				re.DrawFillRGBAlpha (0, y, viddef.width, 1, 0.0f, 0.0f, 0.0f, 1.0f);
+				continue;
+			}
+			x_l = (int)(cx - sqrtf (dx2));
+			x_r = (int)(cx + sqrtf (dx2) + 1.0f);
+			if (x_l > 0)
+				re.DrawFillRGBAlpha (0, y, x_l, 1, 0.0f, 0.0f, 0.0f, 1.0f);
+			if (x_r < viddef.width)
+				re.DrawFillRGBAlpha (x_r, y, viddef.width - x_r, 1, 0.0f, 0.0f, 0.0f, 1.0f);
+		}
+	}
+
+	/* 2. Authentic Crash optical reticle: inner thin ring, fine crosshairs, outer stadia posts & ticks */
+	thin_hw = 0.65f * px_s;
+	if (thin_hw < 0.55f)
+		thin_hw = 0.55f;
+	thick_hw = 1.85f * px_s;
+	if (thick_hw < 1.2f)
+		thick_hw = 1.2f;
+	tick_hw = 1.10f * px_s;
+	if (tick_hw < 0.85f)
+		tick_hw = 0.85f;
+
+	/* Inner thin reference ring matching classic Crash scope proportions (0.765 * R) */
+	if (re.DrawQuadRGBA)
+		CL_KPX_DrawDiscRGBA (cx, cy, R * 0.765f - 0.75f * px_s, R * 0.765f + 0.75f * px_s, 96, 0.0f, 0.0f, 0.0f, 0.62f);
+
+	/* Fine full-diameter crosshair lines intersecting cleanly at exact center */
+	CL_KPX_DrawLineRGBA (cx - R, cy, cx + R, cy, thin_hw, 0.0f, 0.0f, 0.0f, 0.90f);
+	CL_KPX_DrawLineRGBA (cx, cy - R, cx, cy + R, thin_hw, 0.0f, 0.0f, 0.0f, 0.90f);
+
+	/* Heavy outer stadia posts along all 4 axes (from rim inward to 0.42 * R) */
+	CL_KPX_DrawLineRGBA (cx - R, cy, cx - R * 0.42f, cy, thick_hw, 0.0f, 0.0f, 0.0f, 0.96f);
+	CL_KPX_DrawLineRGBA (cx + R * 0.42f, cy, cx + R, cy, thick_hw, 0.0f, 0.0f, 0.0f, 0.96f);
+	CL_KPX_DrawLineRGBA (cx, cy - R, cx, cy - R * 0.42f, thick_hw, 0.0f, 0.0f, 0.0f, 0.96f);
+	CL_KPX_DrawLineRGBA (cx, cy + R * 0.42f, cx, cy + R, thick_hw, 0.0f, 0.0f, 0.0f, 0.96f);
+
+	/* Graduated perpendicular rangefinder cross-bars matching classic Crash scope */
+	for (i = 0; i < 3; i++)
+	{
+		float d = R * outer_pos[i];
+		float h = R * outer_len[i];
+		CL_KPX_DrawLineRGBA (cx - d, cy - h, cx - d, cy + h, tick_hw, 0.0f, 0.0f, 0.0f, 0.88f);
+		CL_KPX_DrawLineRGBA (cx + d, cy - h, cx + d, cy + h, tick_hw, 0.0f, 0.0f, 0.0f, 0.88f);
+		CL_KPX_DrawLineRGBA (cx - h, cy - d, cx + h, cy - d, tick_hw, 0.0f, 0.0f, 0.0f, 0.88f);
+		CL_KPX_DrawLineRGBA (cx - h, cy + d, cx + h, cy + d, tick_hw, 0.0f, 0.0f, 0.0f, 0.88f);
+	}
+
+	/* Fine inner mil-dot range ticks near center */
+	for (i = 0; i < 3; i++)
+	{
+		float d = R * inner_pos[i];
+		float h = inner_len[i] * px_s;
+		float mhw = (0.75f * px_s < 0.6f) ? 0.6f : (0.75f * px_s);
+		CL_KPX_DrawLineRGBA (cx - d, cy - h, cx - d, cy + h, mhw, 0.0f, 0.0f, 0.0f, 0.82f);
+		CL_KPX_DrawLineRGBA (cx + d, cy - h, cx + d, cy + h, mhw, 0.0f, 0.0f, 0.0f, 0.82f);
+		CL_KPX_DrawLineRGBA (cx - h, cy - d, cx + h, cy - d, mhw, 0.0f, 0.0f, 0.0f, 0.82f);
+		CL_KPX_DrawLineRGBA (cx - h, cy + d, cx + h, cy + d, mhw, 0.0f, 0.0f, 0.0f, 0.82f);
+	}
 }
 
 static void CL_KPX_FormatDollars (int amount, char *out, size_t out_sz)
@@ -3430,10 +4349,548 @@ static void CL_KPX_DrawBagmanBannerInner (void)
 	}
 }
 
+static void CL_KPX_DrawVertGradRectRGBA (float x, float y, float w, float h,
+	float r0, float g0, float b0, float a0,
+	float r1, float g1, float b1, float a1)
+{
+	if (w <= 0.0f || h <= 0.0f)
+		return;
+	if (re.DrawQuadRGBA)
+	{
+		float	xy[8];
+		float	rgba[16];
+
+		xy[0] = x;     xy[1] = y;
+		xy[2] = x + w; xy[3] = y;
+		xy[4] = x + w; xy[5] = y + h;
+		xy[6] = x;     xy[7] = y + h;
+
+		rgba[0]  = r0; rgba[1]  = g0; rgba[2]  = b0; rgba[3]  = a0;
+		rgba[4]  = r0; rgba[5]  = g0; rgba[6]  = b0; rgba[7]  = a0;
+		rgba[8]  = r1; rgba[9]  = g1; rgba[10] = b1; rgba[11] = a1;
+		rgba[12] = r1; rgba[13] = g1; rgba[14] = b1; rgba[15] = a1;
+		re.DrawQuadRGBA (xy, rgba);
+	}
+	else
+	{
+		CL_KPX_DrawRectRGBA (x, y, w, h,
+			(r0 + r1) * 0.5f, (g0 + g1) * 0.5f, (b0 + b1) * 0.5f, (a0 + a1) * 0.5f);
+	}
+}
+
+typedef struct
+{
+	char		gamedir[64];
+	char		pic[64];
+	int			w, h;
+	float		bx0, by0, bx1, by1;
+	qboolean	valid;
+} kpx_icon_bounds_t;
+
+static kpx_icon_bounds_t	s_autobal_icon_cache[4];
+
+static void CL_KPX_GetPicOpaqueBounds (const char *pic_name, int fallback_w, int fallback_h,
+	float *out_bx0, float *out_by0, float *out_bx1, float *out_by1)
+{
+	const char			*gd = FS_Gamedir ();
+	const char			*rel;
+	byte				*buf = NULL;
+	int					flen, i, slot = 0;
+	kpx_icon_bounds_t	*c = NULL;
+
+	if (!gd) gd = "";
+	for (i = 0; i < 4; i++)
+	{
+		if (s_autobal_icon_cache[i].valid
+			&& !Q_stricmp (s_autobal_icon_cache[i].gamedir, (char *)gd)
+			&& !Q_stricmp (s_autobal_icon_cache[i].pic, (char *)pic_name))
+		{
+			c = &s_autobal_icon_cache[i];
+			break;
+		}
+		if (!s_autobal_icon_cache[i].valid)
+			slot = i;
+	}
+
+	if (!c)
+	{
+		c = &s_autobal_icon_cache[slot];
+		memset (c, 0, sizeof(*c));
+		Com_sprintf (c->gamedir, sizeof(c->gamedir), "%s", gd);
+		Com_sprintf (c->pic, sizeof(c->pic), "%s", pic_name);
+		c->w = fallback_w;
+		c->h = fallback_h;
+		c->bx0 = 0.0f;
+		c->by0 = 0.0f;
+		c->bx1 = (float)fallback_w;
+		c->by1 = (float)fallback_h;
+		c->valid = true;
+
+		rel = (pic_name[0] == '/' || pic_name[0] == '\\') ? (pic_name + 1) : pic_name;
+		flen = FS_LoadFile ((char *)rel, (void **)&buf);
+		if (flen >= 18 && buf)
+		{
+			int		idlen = buf[0];
+			int		cmap  = buf[1];
+			int		itype = buf[2];
+			int		w     = buf[12] | (buf[13] << 8);
+			int		h     = buf[14] | (buf[15] << 8);
+			int		bpp   = buf[16];
+			int		desc  = buf[17];
+			int		topdown = (desc & 0x20) ? 1 : 0;
+			int		bytes_pp = bpp / 8;
+
+			if (cmap == 0 && (itype == 2 || itype == 10) && (bpp == 24 || bpp == 32)
+				&& w > 0 && h > 0 && w <= 512 && h <= 512)
+			{
+				const byte	*p = buf + 18 + idlen;
+				const byte	*end = buf + flen;
+				int			minx = w, miny = h, maxx = -1, maxy = -1;
+				int			pix_idx = 0, total = w * h;
+
+				if (itype == 2)
+				{
+					while (pix_idx < total && p + bytes_pp <= end)
+					{
+						int opaque = (bpp == 32) ? (p[3] > 16) : ((p[0] | p[1] | p[2]) > 8);
+						if (opaque)
+						{
+							int px = pix_idx % w;
+							int raw_y = pix_idx / w;
+							int py = topdown ? raw_y : (h - 1 - raw_y);
+							if (px < minx) minx = px;
+							if (px > maxx) maxx = px;
+							if (py < miny) miny = py;
+							if (py > maxy) maxy = py;
+						}
+						p += bytes_pp;
+						pix_idx++;
+					}
+				}
+				else /* type 10 RLE */
+				{
+					while (pix_idx < total && p < end)
+					{
+						byte	hdr = *p++;
+						int		cnt = (hdr & 0x7F) + 1;
+						if (hdr & 0x80)
+						{
+							int opaque;
+							if (p + bytes_pp > end)
+								break;
+							opaque = (bpp == 32) ? (p[3] > 16) : ((p[0] | p[1] | p[2]) > 8);
+							p += bytes_pp;
+							while (cnt-- > 0 && pix_idx < total)
+							{
+								if (opaque)
+								{
+									int px = pix_idx % w;
+									int raw_y = pix_idx / w;
+									int py = topdown ? raw_y : (h - 1 - raw_y);
+									if (px < minx) minx = px;
+									if (px > maxx) maxx = px;
+									if (py < miny) miny = py;
+									if (py > maxy) maxy = py;
+								}
+								pix_idx++;
+							}
+						}
+						else
+						{
+							while (cnt-- > 0 && pix_idx < total && p + bytes_pp <= end)
+							{
+								int opaque = (bpp == 32) ? (p[3] > 16) : ((p[0] | p[1] | p[2]) > 8);
+								if (opaque)
+								{
+									int px = pix_idx % w;
+									int raw_y = pix_idx / w;
+									int py = topdown ? raw_y : (h - 1 - raw_y);
+									if (px < minx) minx = px;
+									if (px > maxx) maxx = px;
+									if (py < miny) miny = py;
+									if (py > maxy) maxy = py;
+								}
+								p += bytes_pp;
+								pix_idx++;
+							}
+						}
+					}
+				}
+
+				if (maxx >= minx && maxy >= miny)
+				{
+					/* Map bounds cleanly into DrawGetPicSize space (in case of hires override) */
+					float sx = (fallback_w > 0) ? ((float)fallback_w / (float)w) : 1.0f;
+					float sy = (fallback_h > 0) ? ((float)fallback_h / (float)h) : 1.0f;
+					c->bx0 = (float)minx * sx;
+					c->by0 = (float)miny * sy;
+					c->bx1 = (float)(maxx + 1) * sx;
+					c->by1 = (float)(maxy + 1) * sy;
+				}
+			}
+			FS_FreeFile (buf);
+		}
+	}
+
+	*out_bx0 = c->bx0;
+	*out_by0 = c->by0;
+	*out_bx1 = c->bx1;
+	*out_by1 = c->by1;
+}
+
+static void CL_KPX_DrawAutoBalanceBanner (void)
+{
+	static const char	hdr_text[] = "TEAMS AUTO-BALANCED";
+	static const char	body1_text[] = "Teams have been auto-balanced.";
+	static const char	body2_prefix[] = "You are now on ";
+	char				body2_team[80];
+	char				body2_full[112];
+	int					elapsed, dur;
+	float				alpha, slide_y;
+	float				vw, vh, u;
+	float				hdr_scale, body_scale;
+	int					w_hdr, w_b1, w_b2, w_b2_pre, text_w;
+	float				card_w, card_h, card_x, card_y;
+	float				well_x, well_y, well_w, well_h;
+	float				text_x, text_right, y_hdr, hdr_draw_w, hdr_draw_h, y_div, y_b1, y_b2;
+	qboolean			is_crash, has_card_art, has_hdr_art;
+	int					color_mode;		/* 0=red (Dragons/Mafia), 1=gold (Nikki's Boyz), 2=blue (Crash Squad) */
+	const char			*card_pic;
+	const char			*hdr_pic = "/pics/kpx_autobal_hdr.tga";
+	const char			*icon_pic;
+	float				top_r, top_g, top_b;
+	float				bot_r, bot_g, bot_b;
+	float				brd_r, brd_g, brd_b;
+	float				div_acc_r, div_acc_g, div_acc_b;
+	float				hdr_col[3], body_col[3], team_col[3], sh_col[3], out_col[3];
+	int					pw = 0, ph = 0, cw = 0, ch = 0, hw = 0, hh = 0;
+
+	if (!cl_autobal_banner.active)
+		return;
+	if (!cl_autobal_banner.is_test && !KP_OptEnabled ("sv_auto_balance"))
+	{
+		cl_autobal_banner.active = false;
+		return;
+	}
+	if (cls.state != ca_active || !cl.frame.valid)
+		return;
+
+	elapsed = cls.realtime - cl_autobal_banner.start_rt;
+	dur = cl_autobal_banner.dur_ms;
+	if (elapsed < 0)
+		elapsed = 0;
+	if (elapsed >= dur)
+	{
+		cl_autobal_banner.active = false;
+		return;
+	}
+
+	alpha = 1.0f;
+	slide_y = 0.0f;
+	if (elapsed < KPX_AUTOBAL_FADEIN_MS)
+	{
+		float t = (float)elapsed / (float)KPX_AUTOBAL_FADEIN_MS;
+		float ease = 1.0f - (1.0f - t) * (1.0f - t);
+		alpha = ease;
+		slide_y = -10.0f * (1.0f - ease);
+	}
+	else if (elapsed > dur - KPX_AUTOBAL_FADEOUT_MS)
+	{
+		float rem = (float)(dur - elapsed) / (float)KPX_AUTOBAL_FADEOUT_MS;
+		if (rem < 0.0f) rem = 0.0f;
+		alpha = rem * rem;
+	}
+	if (alpha <= 0.01f)
+		return;
+
+	vw = (float)viddef.width;
+	vh = (float)viddef.height;
+	if (vw < 320.0f || vh < 200.0f)
+		return;
+
+	u = vh / 1080.0f;
+	if (u < 0.50f) u = 0.50f;
+	else if (u > 2.40f) u = 2.40f;
+
+	is_crash = CL_KPX_IsCrashMode ()
+		|| CL_KPX_StrContainsI (cl_autobal_banner.team_name_upper, "CRASH")
+		|| CL_KPX_StrContainsI (cl_autobal_banner.team_name_upper, "MAFIA");
+
+	if (is_crash)
+		color_mode = (cl_autobal_banner.team == 1) ? 2 : 0;
+	else
+		color_mode = (cl_autobal_banner.team == 2) ? 1 : 0;
+
+	out_col[0] = 0.04f; out_col[1] = 0.015f; out_col[2] = 0.01f;
+	if (color_mode == 2)
+	{
+		/* Crash Squad: Weathered Tactical Navy */
+		card_pic = "/pics/kpx_autobal_blue.tga";
+		top_r = 0.14f; top_g = 0.29f; top_b = 0.50f;
+		bot_r = 0.07f; bot_g = 0.16f; bot_b = 0.31f;
+		brd_r = 0.05f; brd_g = 0.08f; brd_b = 0.14f;
+		div_acc_r = 0.88f; div_acc_g = 0.78f; div_acc_b = 0.44f;
+		hdr_col[0]  = 0.99f; hdr_col[1]  = 0.96f; hdr_col[2]  = 0.88f;
+		body_col[0] = 0.96f; body_col[1] = 0.94f; body_col[2] = 0.89f;
+		team_col[0] = 0.99f; team_col[1] = 0.84f; team_col[2] = 0.36f;
+		sh_col[0]   = 0.02f; sh_col[1]   = 0.04f; sh_col[2]   = 0.08f;
+		out_col[0]  = 0.015f; out_col[1] = 0.03f; out_col[2]  = 0.06f;
+	}
+	else if (color_mode == 1)
+	{
+		/* Nikki's Boyz: Weathered Antique Gold */
+		card_pic = "/pics/kpx_autobal_gold.tga";
+		top_r = 0.57f; top_g = 0.40f; top_b = 0.08f;
+		bot_r = 0.35f; bot_g = 0.24f; bot_b = 0.04f;
+		brd_r = 0.10f; brd_g = 0.06f; brd_b = 0.02f;
+		div_acc_r = 0.96f; div_acc_g = 0.84f; div_acc_b = 0.46f;
+		hdr_col[0]  = 0.99f; hdr_col[1]  = 0.96f; hdr_col[2]  = 0.88f;
+		body_col[0] = 0.98f; body_col[1] = 0.95f; body_col[2] = 0.87f;
+		team_col[0] = 1.00f; team_col[1] = 0.94f; team_col[2] = 0.56f;
+		sh_col[0]   = 0.07f; sh_col[1]   = 0.04f; sh_col[2]   = 0.01f;
+	}
+	else
+	{
+		/* Dragons / Crenshaw Mafia: Weathered Crimson Cardstock */
+		card_pic = "/pics/kpx_autobal_red.tga";
+		top_r = 0.56f; top_g = 0.12f; top_b = 0.10f;
+		bot_r = 0.32f; bot_g = 0.06f; bot_b = 0.05f;
+		brd_r = 0.09f; brd_g = 0.03f; brd_b = 0.03f;
+		div_acc_r = 0.89f; div_acc_g = 0.73f; div_acc_b = 0.38f;
+		hdr_col[0]  = 0.99f; hdr_col[1]  = 0.95f; hdr_col[2]  = 0.87f;
+		body_col[0] = 0.97f; body_col[1] = 0.93f; body_col[2] = 0.86f;
+		team_col[0] = 0.99f; team_col[1] = 0.78f; team_col[2] = 0.28f;
+		sh_col[0]   = 0.05f; sh_col[1]   = 0.02f; sh_col[2]   = 0.01f;
+	}
+
+	Com_sprintf (body2_team, sizeof(body2_team), "%s.", cl_autobal_banner.team_name_upper);
+	Com_sprintf (body2_full, sizeof(body2_full), "%s%s", body2_prefix, body2_team);
+
+	/* Keep header & body font sizes comfortable while giving the card more room around them */
+	hdr_scale = 1.36f * u;
+	body_scale = 1.05f * u;
+
+	if (re.DrawCharScoreboard)
+	{
+		w_hdr = CL_KPX_MeasureScoreText (hdr_text, hdr_scale, false, false, false) + (int)(8.0f * hdr_scale);
+		w_b1 = CL_KPX_MeasureScoreText (body1_text, body_scale, false, false, false) + (int)(8.0f * body_scale);
+		w_b2_pre = CL_KPX_MeasureScoreText (body2_prefix, body_scale, false, false, false);
+		w_b2 = CL_KPX_MeasureScoreText (body2_full, body_scale, false, false, false) + (int)(10.0f * body_scale);
+	}
+	else
+	{
+		w_hdr = (int)strlen (hdr_text) * 8;
+		w_b1 = (int)strlen (body1_text) * 8;
+		w_b2_pre = (int)strlen (body2_prefix) * 8;
+		w_b2 = (int)strlen (body2_full) * 8;
+	}
+
+	text_w = w_b1;
+	if (w_b2 > text_w) text_w = w_b2;
+	if (text_w < (int)(336.0f * u))
+		text_w = (int)(336.0f * u);
+
+	has_card_art = false;
+	has_hdr_art = false;
+	if (re.DrawGetPicSize && re.DrawStretchPicAlpha)
+	{
+		re.DrawGetPicSize (&cw, &ch, (char *)card_pic);
+		has_card_art = (cw > 0 && ch > 0);
+		re.DrawGetPicSize (&hw, &hh, (char *)hdr_pic);
+		has_hdr_art = (hw > 0 && hh > 0);
+	}
+	if (!has_hdr_art && w_hdr > text_w)
+		text_w = w_hdr;
+
+	/* Slightly taller, slightly narrower card (556x168 at 1080p) with unchanged font sizes and balanced margins */
+	card_h = 168.0f * u;
+	card_w = 556.0f * u;
+	{
+		float min_w = ((float)text_w + 88.0f * u) / (1.0f - (116.0f / 512.0f));
+		if (min_w > card_w)
+			card_w = min_w;
+		if (card_w > vw * 0.86f)
+			card_w = vw * 0.86f;
+	}
+
+	/* Midway between top (0) and vertical center (vh * 0.5) => vh * 0.25, horizontally centered */
+	card_x = floorf ((vw - card_w) * 0.5f + 0.5f);
+	card_y = floorf (vh * 0.25f - card_h * 0.5f + slide_y * u + 0.5f);
+
+	/* Emblem well matches baked weathered cardstock recess (x=28..116/512, y=21..107/128) */
+	well_x = card_x + card_w * (28.0f / 512.0f);
+	well_w = card_w * ((116.0f - 28.0f) / 512.0f);
+	well_y = card_y + card_h * (21.0f / 128.0f);
+	well_h = card_h * ((107.0f - 21.0f) / 128.0f);
+
+	/* 1. Rivet-free Weathered Alley Notice cardstock (with graceful fallback for stock ref_gl) */
+	if (has_card_art)
+	{
+		re.DrawStretchPicAlpha ((int)card_x, (int)card_y, (int)(card_w + 0.5f), (int)(card_h + 0.5f),
+			(char *)card_pic, 0.99f * alpha);
+	}
+	else
+	{
+		float bw = (u >= 0.85f) ? 2.0f : 1.0f;
+		CL_KPX_DrawRectRGBA (card_x + 4.0f * u, card_y + 5.0f * u, card_w, card_h,
+			0.0f, 0.0f, 0.0f, 0.48f * alpha);
+		CL_KPX_DrawVertGradRectRGBA (card_x, card_y, card_w, card_h,
+			top_r, top_g, top_b, 0.93f * alpha,
+			bot_r, bot_g, bot_b, 0.96f * alpha);
+		CL_KPX_DrawRectRGBA (card_x + 6.0f * u, card_y + 6.0f * u, card_w - 12.0f * u, bw, brd_r, brd_g, brd_b, 0.90f * alpha);
+		CL_KPX_DrawRectRGBA (card_x + 6.0f * u, card_y + card_h - 6.0f * u - bw, card_w - 12.0f * u, bw, brd_r, brd_g, brd_b, 0.90f * alpha);
+		CL_KPX_DrawRectRGBA (card_x + 6.0f * u, card_y + 6.0f * u, bw, card_h - 12.0f * u, brd_r, brd_g, brd_b, 0.90f * alpha);
+		CL_KPX_DrawRectRGBA (card_x + card_w - 6.0f * u - bw, card_y + 6.0f * u, bw, card_h - 12.0f * u, brd_r, brd_g, brd_b, 0.90f * alpha);
+		CL_KPX_DrawVertGradRectRGBA (well_x, well_y, well_w, well_h,
+			0.03f, 0.02f, 0.02f, 0.58f * alpha,
+			0.01f, 0.01f, 0.01f, 0.68f * alpha);
+	}
+
+	/* 2. Aspect-preserved team icon scaled by its opaque artwork bounds and centered H+V in the emblem box */
+	icon_pic = (cl_autobal_banner.team == 2) ? "/pics/team2_icon.tga" : "/pics/team1_icon.tga";
+	if (re.DrawGetPicSize && re.DrawStretchPicAlpha)
+	{
+		re.DrawGetPicSize (&pw, &ph, (char *)icon_pic);
+		if (pw > 0 && ph > 0)
+		{
+			float bx0, by0, bx1, by1, art_w, art_h, art_cx, art_cy;
+			float max_iw = well_w - 20.0f * u;
+			float max_ih = well_h - 22.0f * u;
+			float sx, sy, sc;
+			int draw_w, draw_h, draw_x, draw_y;
+
+			CL_KPX_GetPicOpaqueBounds (icon_pic, pw, ph, &bx0, &by0, &bx1, &by1);
+			art_w = bx1 - bx0;
+			art_h = by1 - by0;
+			if (art_w < 1.0f) art_w = (float)pw;
+			if (art_h < 1.0f) art_h = (float)ph;
+			art_cx = (bx0 + bx1) * 0.5f;
+			art_cy = (by0 + by1) * 0.5f;
+
+			sx = max_iw / art_w;
+			sy = max_ih / art_h;
+			sc = (sx < sy) ? sx : sy;
+
+			draw_w = (int)floorf ((float)pw * sc + 0.5f);
+			draw_h = (int)floorf ((float)ph * sc + 0.5f);
+			draw_x = (int)floorf (well_x + well_w * 0.5f - art_cx * sc + 0.5f);
+			draw_y = (int)floorf (well_y + well_h * 0.5f - art_cy * sc + 0.5f);
+
+			re.DrawStretchPicAlpha (draw_x, draw_y, draw_w, draw_h, (char *)icon_pic, 0.98f * alpha);
+		}
+	}
+
+	/* 3. Radio City Art Deco header, weathered ink+gold divider, and native Kingpin subtext */
+	text_x = well_x + well_w + 44.0f * u;
+	text_right = card_x + card_w - 48.0f * u;
+	y_hdr = card_y + 26.0f * u;
+
+	hdr_draw_h = 45.0f * u;
+	hdr_draw_w = hdr_draw_h * 8.0f;		/* 512x64 = 8:1 aspect ratio (unchanged font size) */
+	{
+		/* Active glyph extent inside 512px header atlas is 436px; fit cleanly to text column */
+		float max_active_w = text_right - text_x;
+		float active_w = hdr_draw_w * (436.0f / 512.0f);
+		if (active_w > max_active_w && max_active_w > 32.0f)
+		{
+			float sc_h = max_active_w / active_w;
+			hdr_draw_w *= sc_h;
+			hdr_draw_h *= sc_h;
+		}
+	}
+
+	if (has_hdr_art)
+	{
+		re.DrawStretchPicAlpha ((int)(text_x - 2.0f * u + 0.5f), (int)(y_hdr + 0.5f),
+			(int)(hdr_draw_w + 0.5f), (int)(hdr_draw_h + 0.5f), (char *)hdr_pic, 0.99f * alpha);
+		y_div = y_hdr + hdr_draw_h + 1.0f * u;
+	}
+	else
+	{
+		float hdr_h = 22.0f * hdr_scale;
+		if (re.DrawCharScoreboard)
+		{
+			int sh_off = (u >= 0.85f) ? 2 : 1;
+			int tx = (int)(text_x + 0.5f);
+			CL_KPX_DrawScoreText (tx + sh_off, (int)(y_hdr + 4.0f * u + 0.5f) + sh_off, hdr_text,
+				sh_col, hdr_scale, 0.82f * alpha, false, false, false);
+			CL_KPX_DrawScoreText (tx, (int)(y_hdr + 4.0f * u + 0.5f), hdr_text,
+				hdr_col, hdr_scale, 0.99f * alpha, false, false, false);
+		}
+		else if (re.DrawCharColor)
+		{
+			CL_KPX_DrawConText ((int)text_x, (int)(y_hdr + 4.0f * u), hdr_text, (int)strlen (hdr_text),
+				8, 0, hdr_col, alpha, false, false);
+		}
+		y_div = y_hdr + 4.0f * u + hdr_h + 6.0f * u;
+	}
+
+	/* Weathered charcoal ink + subtle antique-gold accent divider rule */
+	{
+		float div_w = text_right - text_x;
+		float div_h = (u >= 0.85f) ? 2.0f : 1.0f;
+		if (div_w > 8.0f)
+		{
+			CL_KPX_DrawRectRGBA (text_x, y_div, div_w, div_h,
+				0.07f, 0.03f, 0.02f, 0.72f * alpha);
+			CL_KPX_DrawRectRGBA (text_x, y_div + div_h, div_w, 1.0f,
+				div_acc_r, div_acc_g, div_acc_b, 0.40f * alpha);
+		}
+	}
+
+	y_b1 = y_div + 11.0f * u;
+	y_b2 = y_b1 + 27.0f * u;
+
+	if (re.DrawCharScoreboard)
+	{
+		int tx = (int)(text_x + 0.5f);
+		int iy1 = (int)(y_b1 + 0.5f);
+		int iy2 = (int)(y_b2 + 0.5f);
+		int team_x = tx + w_b2_pre;
+		static const int outline_ofs[9][2] = {
+			{-1,-1}, {0,-1}, {1,-1},
+			{-1, 0},         {2, 0},
+			{-1, 1}, {0, 1}, {1, 1},
+			{ 2, 2}
+		};
+		int k;
+
+		/* Body line 1: "Teams have been auto-balanced." (native Kingpin scoreboard font) */
+		CL_KPX_DrawScoreText (tx + 1, iy1 + 1, body1_text,
+			sh_col, body_scale, 0.68f * alpha, false, false, false);
+		CL_KPX_DrawScoreText (tx, iy1, body1_text,
+			body_col, body_scale, 0.97f * alpha, false, false, false);
+
+		/* Body line 2: "You are now on " + chunky dark-outlined bold native Kingpin "{TEAM}." */
+		CL_KPX_DrawScoreText (tx + 1, iy2 + 1, body2_prefix,
+			sh_col, body_scale, 0.68f * alpha, false, false, false);
+		CL_KPX_DrawScoreText (tx, iy2, body2_prefix,
+			body_col, body_scale, 0.97f * alpha, false, false, false);
+
+		for (k = 0; k < 9; k++)
+		{
+			CL_KPX_DrawScoreText (team_x + outline_ofs[k][0], iy2 + outline_ofs[k][1], body2_team,
+				out_col, body_scale, 0.78f * alpha, false, false, false);
+		}
+		CL_KPX_DrawScoreText (team_x, iy2, body2_team,
+			team_col, body_scale, 1.00f * alpha, false, false, false);
+		CL_KPX_DrawScoreText (team_x + 1, iy2, body2_team,
+			team_col, body_scale, 0.88f * alpha, false, false, false);
+	}
+	else if (re.DrawCharColor)
+	{
+		int step = 8;
+		int tx = (int)(text_x + 0.5f);
+		CL_KPX_DrawConText (tx, (int)y_b1, body1_text, (int)strlen (body1_text), step, 0, body_col, alpha, false, false);
+		CL_KPX_DrawConText (tx, (int)y_b2, body2_full, (int)strlen (body2_full), step, 0, team_col, alpha, false, false);
+	}
+}
+
 void CL_KPX_DrawBagmanBanner (void)
 {
 	CL_KPX_DrawCrashRadar ();
 	CL_KPX_DrawBagmanBannerInner ();
+	CL_KPX_DrawAutoBalanceBanner ();
 }
 
 /* ============================================================================
@@ -3521,7 +4978,10 @@ void CL_KPX_ApplyBombLowerView (entity_t *gun, const player_state_t *ps)
 	{
 		int			stars = 0;
 		qboolean	hud_active = CL_KPX_ParseBombActivationLayout (&stars);
-		qboolean	in_fire = (ps->gunframe >= 13 && ps->gunframe <= 16) ? true : false;
+		qboolean	hypov8_c4 = FS_CrashHypov8Active ();
+		qboolean	in_fire = hypov8_c4
+			? ((ps->gunframe >= 5 && ps->gunframe <= 44) ? true : false)
+			: ((ps->gunframe >= 13 && ps->gunframe <= 16) ? true : false);
 		qboolean	crouched = (ps->pmove.pm_flags & PMF_DUCKED) ? true : false;
 		qboolean	holding_btn = ((in_attack.state & 3) != 0
 			|| ((in_activate.state & 3) != 0 && KP_OptEnabled ("crash_easy_bomb"))) ? true : false;
@@ -3573,12 +5033,16 @@ void CL_KPX_ApplyBombLowerView (entity_t *gun, const player_state_t *ps)
 			trace_t	tr;
 			float	floor_dist, max_drop, lower_z;
 
-			/* Keep the bomb in Deploy1 pose (frame 13) so it stays on-screen while smoothly
-			 * lowering toward the floor and raising back up on retract instead of plunging
-			 * off-screen in 0.3s on frames 14..16. */
-			gun->frame = 13;
-			gun->oldframe = 13;
-			gun->backlerp = 0.0f;
+			/* Keep the classic 21-frame bomb in Deploy1 pose (frame 13) so it stays on-screen
+			 * while smoothly lowering toward the floor and raising back up on retract instead of
+			 * plunging off-screen in 0.3s on frames 14..16. Hypov8's 63-frame C4 already plays
+			 * a full 40-frame planting animation across frames 5..44 so preserve its animated frames. */
+			if (!hypov8_c4)
+			{
+				gun->frame = 13;
+				gun->oldframe = 13;
+				gun->backlerp = 0.0f;
+			}
 
 			VectorCopy (cl.predicted_origin, start);
 			VectorCopy (start, end);
@@ -4335,7 +5799,21 @@ void CL_KPX_FormatCenterPrint (const char *raw, char *out_buf, size_t out_sz, in
 
 	CL_KPX_CopyStr (out_buf, raw, out_sz);
 
-	if (CL_KPX_GetTeamplayContext (&is_crash, t1, sizeof(t1), t2, sizeof(t2)))
+	/* Suppress duplicate legacy "Auto-balanced to ..." centerprint line while KPX banner is showing */
+	if (cl_autobal_banner.active && Q_strncasecmp (out_buf, "Auto-balanced to ", 17) == 0)
+	{
+		const char *nl = strchr (out_buf, '\n');
+		if (nl && nl[1])
+			memmove (out_buf, nl + 1, strlen (nl + 1) + 1);
+		else
+		{
+			out_buf[0] = 0;
+			return;
+		}
+	}
+
+	if (KP_OptEnabled ("cl_server_feed")
+		&& CL_KPX_GetTeamplayContext (&is_crash, t1, sizeof(t1), t2, sizeof(t2)))
 	{
 		/* Append live "<TeamName>: $<total>" on single-line Bagman deposit centerprints */
 		if (!is_crash && CL_KPX_IsBagmanActive ()
@@ -4473,7 +5951,8 @@ int CL_KPX_ClassifyServerLineTeam (const char *line)
 		|| CL_KPX_FindSubstrCI (clean, "have voted")
 		|| CL_KPX_FindSubstrCI (clean, "requested a map")
 		|| CL_KPX_FindSubstrCI (clean, "requested admin")
-		|| CL_KPX_FindSubstrCI (clean, "became a spectator"))
+		|| CL_KPX_FindSubstrCI (clean, "became a spectator")
+		|| CL_IsServerConnectMessage (clean))
 	{
 		return KPX_TEAMCOLOR_NONE;
 	}
@@ -4580,6 +6059,42 @@ int CL_KPX_ClassifyServerLineTeam (const char *line)
 	/* 8. Final fallback: line uniquely references one team's name (never both) */
 	team = CL_KPX_MatchTeamNameInSubstr (clean, is_crash, t1, t2);
 	return CL_KPX_TeamToColor (team, is_crash);
+}
+
+int CL_KPX_ResolveDeathNameSpans (const char *line, int line_len,
+	const char *local_player_name, cl_obit_span_t out_spans[2])
+{
+	qboolean			is_crash = false;
+	cl_obit_player_t	plist[KPX_CLIENT_CACHE_MAX];
+	int					i, count = 0;
+
+	if (!line || line_len <= 0 || !out_spans)
+		return 0;
+
+	if (!CL_KPX_GetTeamplayContext (&is_crash, NULL, 0, NULL, 0))
+		return 0;
+
+	/* Force fresh scan so same-frame CS_PLAYERSKINS / RF2_TEAM updates are visible */
+	cl_kpx_client_scan_frame = -1;
+	CL_KPX_RefreshClientCache ();
+
+	for (i = 0; i < cl_kpx_client_count && count < KPX_CLIENT_CACHE_MAX; i++)
+	{
+		const cl_kpx_client_entry_t *e = &cl_kpx_clients[i];
+		int team;
+
+		if (!e->name[0])
+			continue;
+		team = e->team_live ? e->team_live : e->team_skin;
+		plist[count].name = e->name;
+		plist[count].team_color = CL_KPX_TeamToColor (team, is_crash);
+		count++;
+	}
+
+	if (count <= 0)
+		return 0;
+
+	return CL_ObitResolveNameSpans (line, line_len, local_player_name, plist, count, out_spans);
 }
 
 /* ---- Bot Robot Icon Replacement (cl_bot_icon) ---- */

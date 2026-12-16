@@ -193,7 +193,16 @@ static void gmock_configstring (int num, char *str)
 	if (num >= 0 && num < 128 && str)
 		strncpy(s_fake_cs[num], str, 63);
 }
-static void gmock_error (char *fmt, ...) { (void)fmt; g_fails++; }
+static void gmock_error (char *fmt, ...)
+{
+	va_list ap;
+	va_start(ap, fmt);
+	fprintf(stderr, "GMOCK_ERROR: ");
+	vfprintf(stderr, fmt, ap);
+	fprintf(stderr, "\n");
+	va_end(ap);
+	g_fails++;
+}
 static int  gmock_idx (char *name) { (void)name; return 1; }
 static int  gmock_skinidx (int mi, char *name) { (void)mi; (void)name; return 1; }
 static void gmock_setmodel (edict_t *e, char *name) { (void)e; (void)name; }
@@ -239,8 +248,9 @@ static void gmock_freetags (int tag) { (void)tag; }
 static void gmock_void (void) {}
 static void gmock_getob (char *f, model_part_t *mp) { (void)f; (void)mp; }
 
-static cvar_t g_mock_cvars[128];
-static char g_mock_cvar_strs[128][128];
+#define MAX_MOCK_CVARS 256
+static cvar_t g_mock_cvars[MAX_MOCK_CVARS];
+static char g_mock_cvar_strs[MAX_MOCK_CVARS][128];
 static int g_num_mock_cvars = 0;
 static cvar_t *gmock_cvar (char *name, char *val, int flags)
 {
@@ -249,7 +259,7 @@ static cvar_t *gmock_cvar (char *name, char *val, int flags)
 	for (i = 0; i < g_num_mock_cvars; i++)
 		if (!strcmp(g_mock_cvars[i].name, name))
 			return &g_mock_cvars[i];
-	if (g_num_mock_cvars < 128)
+	if (g_num_mock_cvars < MAX_MOCK_CVARS)
 	{
 		cvar_t *cv = &g_mock_cvars[g_num_mock_cvars];
 		strncpy(g_mock_cvar_strs[g_num_mock_cvars], val ? val : "", 127);
@@ -260,7 +270,7 @@ static cvar_t *gmock_cvar (char *name, char *val, int flags)
 		g_num_mock_cvars++;
 		return cv;
 	}
-	return &g_mock_cvars[127];
+	return &g_mock_cvars[MAX_MOCK_CVARS - 1];
 }
 static cvar_t *gmock_cvar_set (char *name, char *val)
 {
@@ -772,10 +782,24 @@ static void verify_dual_abi_dll (const char *dll_path, const char *label, int ch
 	CHECK(pGetGameAPI != NULL, "GetGameAPI exported");
 	CHECK(pGetGameAPIEx != NULL, "GetGameAPIEx exported");
 
+	if (!check_ragdoll_api)
+	{
+		FILE *cf;
+		CreateDirectoryA("build-opt\\kpxnettest\\mm_mock_game", NULL);
+		cf = fopen("build-opt\\kpxnettest\\mm_mock_game\\comp.ini", "wb");
+		if (cf)
+		{
+			fputs("default_map kpdm1\n", cf);
+			fclose(cf);
+		}
+	}
+
 	if (pGetGameAPI)
 	{
 		g_num_mock_cvars = 0;
 		init_mock_import(&imp);
+		if (!check_ragdoll_api)
+			gmock_cvar_set("game", "build-opt\\kpxnettest\\mm_mock_game");
 		ge = pGetGameAPI(&imp);
 		CHECK(ge != NULL, "GetGameAPI returned non-NULL");
 		if (ge)
@@ -793,6 +817,8 @@ static void verify_dual_abi_dll (const char *dll_path, const char *label, int ch
 	{
 		g_num_mock_cvars = 0;
 		init_mock_import(&imp);
+		if (!check_ragdoll_api)
+			gmock_cvar_set("game", "build-opt\\kpxnettest\\mm_mock_game");
 		KPX_CapsInitExtended(&caps);
 		memset(&imp_ex, 0, sizeof(imp_ex));
 		imp_ex.apiversion = GAME_API_VERSION_KPX;

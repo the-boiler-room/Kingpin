@@ -117,9 +117,35 @@ int CL_ParseKillerStats (const char *msg, cl_kill_stats_t *out);
    upper-left kill feed, or 0 if it is a non-death server message for the feed above chat. */
 int CL_IsDeathMessage (const char *msg, int is_print_medium);
 
+/* Returns 1 if a PRINT_CHAT server line is actually a player connection-status message
+   (e.g. "<name> connected", "<name> connected from <country>", "<name> disconnected")
+   that should route to the system message feed with its dark pill rather than chat. */
+int CL_IsServerConnectMessage (const char *msg);
+
 /* Classifies a PRINT_MEDIUM obituary line against the local player's name.
    Returns CL_NOTIFY_KILLER, CL_NOTIFY_VICTIM, or CL_NOTIFY_NORMAL. */
 int CL_ObitClassify (const char *msg, const char *player_name);
+
+typedef struct
+{
+	const char	*name;
+	int			team_color;		/* KPX_TEAMCOLOR_NONE / RED / BLUE / YELLOW */
+} cl_obit_player_t;
+
+typedef struct
+{
+	int			start;
+	int			len;
+	int			team_color;
+} cl_obit_span_t;
+
+/* Resolves up to 2 player-name spans (victim, killer) in a teamplay death message
+   for team-colored rendering. Returns 0 if local_player_name is involved as either
+   victim or killer, or if no player names have a team color. */
+int CL_ObitResolveNameSpans (const char *line, int line_len,
+	const char *local_player_name,
+	const cl_obit_player_t *players, int num_players,
+	cl_obit_span_t out_spans[2]);
 
 typedef struct
 {

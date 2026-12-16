@@ -88,6 +88,59 @@ int main (int argc, char **argv)
         }
     }
 
+    /* 1c. Beta branch detection & strict auto-updater exclusion */
+    {
+        kpx_manifest_t stable_m = m;
+        kpx_manifest_t beta_m;
+        char berr[256];
+        int beta_upd = 0;
+
+        check(KPX_IsBetaVersion("0.4.26-beta.1") == 1, "KPX_IsBetaVersion detects -beta.1");
+        check(KPX_IsBetaVersion("0.4.26-rc1") == 1, "KPX_IsBetaVersion detects -rc1");
+        check(KPX_IsBetaVersion("0.4.25") == 0, "KPX_IsBetaVersion treats clean semver as stable");
+
+        check(KPX_IsBetaManifest(&stable_m) == 0, "stable manifest is not beta");
+        check(KPX_ShouldAutoUpdate(KPX_CHANNEL_STABLE, 1, &stable_m) == 1,
+              "newer stable manifest on Stable channel allows auto-update");
+        check(KPX_ShouldAutoUpdate(KPX_CHANNEL_STABLE, 0, &stable_m) == 0,
+              "auto-update disabled blocks stable auto-update");
+        check(KPX_ShouldAutoUpdate(KPX_CHANNEL_BETA, 1, &stable_m) == 0,
+              "Beta branch strictly excludes auto-update even for plain semver");
+
+        check(KPX_ParseManifestJSON(
+                  "{\"version\":\"0.4.26-beta.1\",\"channel\":\"beta\","
+                  "\"package_url\":\"http://127.0.0.1/beta.zip\","
+                  "\"package_sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\","
+                  "\"package_bytes\":1234}",
+                  &beta_m, berr, sizeof(berr)) == 1,
+              "beta manifest JSON parses cleanly");
+        check(KPX_IsBetaManifest(&beta_m) == 1, "parsed beta manifest flagged as beta");
+        check(KPX_ShouldAutoUpdate(KPX_CHANNEL_STABLE, 1, &beta_m) == 0,
+              "beta manifest excluded from auto-update even on Stable channel");
+        check(KPX_ShouldAutoUpdate(KPX_CHANNEL_BETA, 1, &beta_m) == 0,
+              "beta manifest excluded from auto-update on Beta channel");
+
+        /* Optional live mock HTTP beta manifest check when KPX_BETA_MANIFEST_URL is set */
+        if (getenv("KPX_BETA_MANIFEST_URL") && getenv("KPX_BETA_MANIFEST_URL")[0])
+        {
+            kpx_manifest_t live_b;
+            check(KPX_CheckForUpdateChannel(KPX_CHANNEL_BETA, NULL, NULL, NULL, 0, NULL,
+                                            &live_b, &beta_upd, berr, sizeof(berr)) == 1,
+                  "live beta manifest check succeeds");
+            check(beta_upd == 1 && KPX_IsBetaManifest(&live_b) == 1,
+                  "fresh beta check flags beta update available");
+            check(KPX_ShouldAutoUpdate(KPX_CHANNEL_BETA, 1, &live_b) == 0,
+                  "live beta build excluded from auto-update");
+            check(KPX_CheckForUpdateChannel(KPX_CHANNEL_BETA, live_b.package_sha256, NULL, NULL, 0, NULL,
+                                            &live_b, &beta_upd, berr, sizeof(berr)) == 1 && beta_upd == 0,
+                  "matching installed_beta_sha reports Beta up to date");
+            check(KPX_CheckForUpdateChannel(KPX_CHANNEL_BETA,
+                                            "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+                                            NULL, NULL, 0, NULL, &live_b, &beta_upd, berr, sizeof(berr)) == 1 && beta_upd == 1,
+                  "different installed_beta_sha detects new Beta build");
+        }
+    }
+
     /* 2. Prepare dummy install directory */
     GetTempPathA(sizeof(temp_base), temp_base);
     _snprintf(sandbox, sizeof(sandbox), "%skpx_updtest_%lu", temp_base, (unsigned long)GetCurrentProcessId());

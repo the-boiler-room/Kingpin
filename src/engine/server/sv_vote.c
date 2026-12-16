@@ -13,8 +13,9 @@ of the License, or (at your option) any later version.
  *   - Controlled by sv_allow_vote (default 1).
  *   - Only 1 vote may be active at a time.
  *   - Yes = +1, No = -1, Abstain = 0.
- *   - Threshold to pass = majority of active (non-spectator) players: floor(active/2) + 1.
- *   - Spectators may vote (affecting score), but are NOT counted in the majority threshold.
+ *   - Threshold to pass = strict >50% majority of participating players: floor(pool/2) + 1,
+ *     where pool = active players + any spectators who cast a Yes/No vote (disregarding
+ *     non-voting/abstaining spectators; when 0 active players exist, all spectators form the pool).
  *   - Vote ends immediately on pass (score >= needed) or mathematical impossibility
  *     (score + remaining_unvoted < needed), executing the voted action immediately on pass.
  */
@@ -68,6 +69,139 @@ static int				sv_vote_scan_dm = -1;
 static int				sv_vote_scan_tp = -1;
 static char				sv_vote_scan_gamedir[MAX_OSPATH];
 static char				sv_vote_scan_maplist[256];
+
+/* Persistent per-gamedir map play counts for "Popular" sort in the F4 map voting menu */
+typedef struct
+{
+	char	bsp[KP_VOTE_BSP_LEN];
+	int		plays;
+} sv_vote_play_t;
+
+static sv_vote_play_t	sv_vote_plays[KP_VOTE_MAX_MAPS];
+static int				sv_vote_play_count = 0;
+static char				sv_vote_plays_gamedir[MAX_OSPATH];
+static qboolean			sv_vote_plays_loaded = false;
+static qboolean			sv_vote_map_counted = false;
+
+static void SV_Vote_LoadMapPlays (void)
+{
+	const char	*gdir = FS_Gamedir ();
+	char		path[MAX_OSPATH];
+	FILE		*f;
+	char		line[160];
+
+	if (!gdir || !gdir[0])
+		return;
+	if (sv_vote_plays_loaded && strcmp (sv_vote_plays_gamedir, gdir) == 0)
+		return;
+
+	sv_vote_play_count = 0;
+	strncpy (sv_vote_plays_gamedir, gdir, sizeof(sv_vote_plays_gamedir) - 1);
+	sv_vote_plays_gamedir[sizeof(sv_vote_plays_gamedir) - 1] = 0;
+	sv_vote_plays_loaded = true;
+
+	Com_sprintf (path, sizeof(path), "%s/kpx_mapplays.dat", gdir);
+	f = FS_fopen (path, "r");
+	if (!f)
+		return;
+
+	while (fgets (line, sizeof(line), f) && sv_vote_play_count < KP_VOTE_MAX_MAPS)
+	{
+		char	bsp[KP_VOTE_BSP_LEN];
+		int		cnt = 0;
+		int		i;
+		qboolean found = false;
+
+		if (sscanf (line, "%63s %d", bsp, &cnt) != 2 || cnt <= 0)
+			continue;
+		for (i = 0; i < sv_vote_play_count; i++)
+		{
+			if (Q_stricmp (sv_vote_plays[i].bsp, bsp) == 0)
+			{
+				if (cnt > sv_vote_plays[i].plays)
+					sv_vote_plays[i].plays = cnt;
+				found = true;
+				break;
+			}
+		}
+		if (!found)
+		{
+			strncpy (sv_vote_plays[sv_vote_play_count].bsp, bsp, KP_VOTE_BSP_LEN - 1);
+			sv_vote_plays[sv_vote_play_count].bsp[KP_VOTE_BSP_LEN - 1] = 0;
+			sv_vote_plays[sv_vote_play_count].plays = cnt;
+			sv_vote_play_count++;
+		}
+	}
+	fclose (f);
+}
+
+static void SV_Vote_SaveMapPlays (void)
+{
+	char	path[MAX_OSPATH];
+	FILE	*f;
+	int		i;
+
+	if (!sv_vote_plays_loaded || !sv_vote_plays_gamedir[0])
+		return;
+	Com_sprintf (path, sizeof(path), "%s/kpx_mapplays.dat", sv_vote_plays_gamedir);
+	FS_CreatePath (path);
+	f = FS_fopen (path, "w");
+	if (!f)
+		return;
+	for (i = 0; i < sv_vote_play_count; i++)
+	{
+		if (sv_vote_plays[i].bsp[0] && sv_vote_plays[i].plays > 0)
+			fprintf (f, "%s %d\n", sv_vote_plays[i].bsp, sv_vote_plays[i].plays);
+	}
+	fclose (f);
+}
+
+static int SV_Vote_GetTotalMapPlays (const char *bsp)
+{
+	int base = KP_Vote_BaselineMapPlays (bsp);
+	int live = 0;
+	int i;
+
+	if (!bsp || !bsp[0])
+		return 0;
+	for (i = 0; i < sv_vote_play_count; i++)
+	{
+		if (Q_stricmp (sv_vote_plays[i].bsp, bsp) == 0)
+		{
+			live = sv_vote_plays[i].plays;
+			break;
+		}
+	}
+	return base + live;
+}
+
+static qboolean SV_Vote_MapNameSafe (const char *name);
+
+static void SV_Vote_RecordMapPlay (const char *mapname)
+{
+	int	i;
+
+	if (!mapname || !mapname[0] || !SV_Vote_MapNameSafe (mapname))
+		return;
+	SV_Vote_LoadMapPlays ();
+	for (i = 0; i < sv_vote_play_count; i++)
+	{
+		if (Q_stricmp (sv_vote_plays[i].bsp, mapname) == 0)
+		{
+			sv_vote_plays[i].plays++;
+			SV_Vote_SaveMapPlays ();
+			return;
+		}
+	}
+	if (sv_vote_play_count < KP_VOTE_MAX_MAPS)
+	{
+		strncpy (sv_vote_plays[sv_vote_play_count].bsp, mapname, KP_VOTE_BSP_LEN - 1);
+		sv_vote_plays[sv_vote_play_count].bsp[KP_VOTE_BSP_LEN - 1] = 0;
+		sv_vote_plays[sv_vote_play_count].plays = 1;
+		sv_vote_play_count++;
+		SV_Vote_SaveMapPlays ();
+	}
+}
 
 static void VoteStrCpy (char *dst, const char *src, size_t dst_size)
 {
@@ -125,13 +259,14 @@ static int SV_Vote_IsSpectator (const client_t *cl)
 
 	if (cl->edict && cl->edict->client)
 	{
-		if (dm_on && cl->edict->client->ps.pmove.pm_type == PM_SPECTATOR)
-			return 1;
 		if (tp_on && (svs.game_features & GMF_CLIENTTEAM))
 		{
-			if (SV_GCLIENT_EXT (cl->edict)->team == 0)
-				return 1;
+			/* Team assignment is authoritative in teamplay mods (e.g. dead teammates
+			 * chasing in Crash have PM_SPECTATOR while still active on team 1 or 2). */
+			return (SV_GCLIENT_EXT (cl->edict)->team == 0) ? 1 : 0;
 		}
+		if (dm_on && cl->edict->client->ps.pmove.pm_type == PM_SPECTATOR)
+			return 1;
 	}
 	return 0;
 }
@@ -187,7 +322,7 @@ static void SV_Vote_AddMapEntry (const char *bsp)
 	m = &sv_vote_maps[sv_vote_map_count];
 	memset (m, 0, sizeof(*m));
 	VoteStrCpy (m->bsp, bsp, sizeof(m->bsp));
-	if (!FS_ReadBspMeta (m->bsp, m->title, sizeof(m->title), &m->flags))
+	if (!FS_ReadBspMetaEx (m->bsp, m->title, sizeof(m->title), &m->flags, &m->mtime))
 		return;
 	SV_Vote_SanitizeTitle (m->title);
 	sv_vote_map_count++;
@@ -270,17 +405,9 @@ static qboolean SV_Vote_ScanMatches (int dm, int tp, const char *gdir, const cha
 		&& strcmp (sv_vote_scan_maplist, ml_cvar) == 0) ? true : false;
 }
 
-static qboolean SV_Vote_MapMatchesMode (const kp_vote_map_t *m, int dm, int tp)
+static qboolean SV_Vote_MapMatchesMode (const kp_vote_map_t *m, int dm, int tp, const char *gdir)
 {
-	if (dm == 0)
-		return true;
-	if (tp == 1)
-	{
-		return ((m->flags & KP_MAPFLAG_BAGMAN)
-			|| Q_strncasecmp (m->bsp, "team_", 5) == 0
-			|| Q_strncasecmp (m->bsp, "bm_", 3) == 0) ? true : false;
-	}
-	return (m->flags & KP_MAPFLAG_DM) ? true : false;
+	return KP_Vote_MapMatchesMode (m, dm, tp, gdir) ? true : false;
 }
 
 static void SV_Vote_FinalizeAutoScan (void)
@@ -290,7 +417,7 @@ static void SV_Vote_FinalizeAutoScan (void)
 	sv_vote_map_count = 0;
 	for (i = 0; i < sv_vote_scan_all_count && sv_vote_map_count < KP_VOTE_MAX_MAPS; i++)
 	{
-		if (SV_Vote_MapMatchesMode (&sv_vote_scan_all[i], sv_vote_scan_dm, sv_vote_scan_tp))
+		if (SV_Vote_MapMatchesMode (&sv_vote_scan_all[i], sv_vote_scan_dm, sv_vote_scan_tp, sv_vote_scan_gamedir))
 			sv_vote_maps[sv_vote_map_count++] = sv_vote_scan_all[i];
 	}
 
@@ -448,8 +575,9 @@ static void SV_Vote_StepMapScan (void)
 
 		memset (&sv_vote_scan_all[sv_vote_scan_all_count], 0, sizeof(sv_vote_scan_all[sv_vote_scan_all_count]));
 		VoteStrCpy (sv_vote_scan_all[sv_vote_scan_all_count].bsp, bsp, sizeof(sv_vote_scan_all[sv_vote_scan_all_count].bsp));
-		if (FS_ReadBspMeta (bsp, sv_vote_scan_all[sv_vote_scan_all_count].title,
-			sizeof(sv_vote_scan_all[sv_vote_scan_all_count].title), &sv_vote_scan_all[sv_vote_scan_all_count].flags))
+		if (FS_ReadBspMetaEx (bsp, sv_vote_scan_all[sv_vote_scan_all_count].title,
+			sizeof(sv_vote_scan_all[sv_vote_scan_all_count].title), &sv_vote_scan_all[sv_vote_scan_all_count].flags,
+			&sv_vote_scan_all[sv_vote_scan_all_count].mtime))
 		{
 			SV_Vote_SanitizeTitle (sv_vote_scan_all[sv_vote_scan_all_count].title);
 			sv_vote_scan_all_count++;
@@ -510,10 +638,10 @@ static const kp_vote_map_t *SV_Vote_FindAllowedMap (const char *bsp)
 	/* Auto-discovery mode before full scan: validate just this single BSP without scanning all maps */
 	memset (&direct_map, 0, sizeof(direct_map));
 	VoteStrCpy (direct_map.bsp, bsp, sizeof(direct_map.bsp));
-	if (!FS_ReadBspMeta (bsp, direct_map.title, sizeof(direct_map.title), &direct_map.flags))
+	if (!FS_ReadBspMetaEx (bsp, direct_map.title, sizeof(direct_map.title), &direct_map.flags, &direct_map.mtime))
 		return NULL;
 	SV_Vote_SanitizeTitle (direct_map.title);
-	if (!SV_Vote_MapMatchesMode (&direct_map, dm, tp))
+	if (!SV_Vote_MapMatchesMode (&direct_map, dm, tp, gdir))
 		return NULL;
 	return &direct_map;
 }
@@ -537,6 +665,7 @@ static void SV_Vote_PumpMapList (client_t *cl)
 	SV_Vote_StartMapCache ();
 	if (sv_vote_scan_active || !sv_vote_cache_valid)
 		return;
+	SV_Vote_LoadMapPlays ();
 
 	/* Keep generous packet headroom (>1000 bytes) so snapshots & demo keyframes always fit */
 	limit = 320;
@@ -583,7 +712,57 @@ static void SV_Vote_PumpMapList (client_t *cl)
 			break;
 	}
 
-	if (cl->vote_map_cursor >= sv_vote_map_count)
+	/* Phase 2: stream map play counts (demo baseline + live) and BSP timestamps
+	   ("\x7fp vmp bsp=plays[,mtime]|...") for Popular and Date sorts (backwards-compatible with older clients). */
+	while (cl->vote_map_cursor >= sv_vote_map_count
+		&& cl->vote_map_cursor < sv_vote_map_count * 2
+		&& batches < 1 && cl->netchan.message.cursize + 280 < limit)
+	{
+		char	batch[280];
+		int		len;
+		int		sent = 0;
+
+		Com_sprintf (batch, sizeof(batch), "\x7fp vmp ");
+		len = (int)strlen (batch);
+		while (cl->vote_map_cursor < sv_vote_map_count * 2 && sent < 16)
+		{
+			const kp_vote_map_t *m = &sv_vote_maps[cl->vote_map_cursor - sv_vote_map_count];
+			int total_plays = SV_Vote_GetTotalMapPlays (m->bsp);
+			char item[KP_VOTE_BSP_LEN + 32];
+			int ilen;
+
+			if (!m->bsp[0] || (total_plays <= 0 && m->mtime == 0u))
+			{
+				cl->vote_map_cursor++;
+				continue;
+			}
+			if (m->mtime > 0u)
+				Com_sprintf (item, sizeof(item), "%s%s=%d,%u", sent ? "|" : "", m->bsp, total_plays, m->mtime);
+			else
+				Com_sprintf (item, sizeof(item), "%s%s=%d", sent ? "|" : "", m->bsp, total_plays);
+			ilen = (int)strlen (item);
+
+			if (len + ilen + 2 >= (int)sizeof(batch))
+				break;
+			memcpy (batch + len, item, (size_t)ilen);
+			len += ilen;
+			batch[len] = 0;
+			cl->vote_map_cursor++;
+			sent++;
+		}
+
+		if (sent > 0)
+		{
+			batch[len++] = '\n';
+			batch[len] = 0;
+			SV_Vote_Stuff (cl, batch);
+			batches++;
+		}
+		else
+			break;
+	}
+
+	if (cl->vote_map_cursor >= sv_vote_map_count * 2)
 	{
 		SV_Vote_Stuff (cl, "\x7fp vml1\n");
 		cl->vote_map_cursor = -1;
@@ -717,15 +896,44 @@ static void SV_Vote_ExecuteAction (void)
 		if (KP_Vote_IsSafeServerCvar (sv_vote.arg, sv_vote.arg2))
 		{
 			cvar_t *cv = Cvar_FindVar (sv_vote.arg);
-			if (cv && (cv->flags & (CVAR_NOSET | CVAR_LATCH)))
+			qboolean allow_latch = (Q_stricmp (sv_vote.arg, "dm_realmode") == 0) ? true : false;
+			if (cv && ((cv->flags & CVAR_NOSET) || ((cv->flags & CVAR_LATCH) && !allow_latch)))
 				break;
 			Cvar_Set (sv_vote.arg, sv_vote.arg2);
 			if (Q_stricmp (sv_vote.arg, "sv_reload_cancel") == 0)
 				Cvar_Set ("g_weapon_cancel", sv_vote.arg2);
 			else if (Q_stricmp (sv_vote.arg, "g_weapon_cancel") == 0)
 				Cvar_Set ("sv_reload_cancel", sv_vote.arg2);
-			SV_BroadcastPrintf (PRINT_HIGH, "Server setting updated by vote: %s = %s\n",
-				sv_vote.arg, sv_vote.arg2);
+			if (Q_stricmp (sv_vote.arg, "sv_auto_balance") == 0)
+			{
+				int abm = atoi (sv_vote.arg2);
+				const char *mname = (abm <= 0) ? "OFF" : ((abm >= 2) ? "PER ROUND" : "PER MAP");
+				SV_BroadcastPrintf (PRINT_HIGH, "Server setting updated by vote: Auto-Balance Teams = %s (sv_auto_balance %s)\n",
+					mname, sv_vote.arg2);
+			}
+			else if (Q_stricmp (sv_vote.arg, "crash_pointblank_2x") == 0)
+			{
+				int pbm = KP_Vote_PointBlankModeFromInt (atoi (sv_vote.arg2));
+				SV_BroadcastPrintf (PRINT_HIGH, "Server setting updated by vote: 2x Point Blank Damage = %s (crash_pointblank_2x %s)\n",
+					KP_Vote_PointBlankModeLabel (pbm), sv_vote.arg2);
+			}
+			else if (Q_stricmp (sv_vote.arg, "crash_melee_50") == 0)
+			{
+				int on = (atoi (sv_vote.arg2) != 0);
+				SV_BroadcastPrintf (PRINT_HIGH, "Server setting updated by vote: Increased Melee Damage = %s (crash_melee_50 %s)\n",
+					on ? "ON" : "OFF", sv_vote.arg2);
+			}
+			else if (Q_stricmp (sv_vote.arg, "crash_backstab") == 0)
+			{
+				int on = (atoi (sv_vote.arg2) != 0);
+				SV_BroadcastPrintf (PRINT_HIGH, "Server setting updated by vote: Backstab = %s (crash_backstab %s)\n",
+					on ? "ON" : "OFF", sv_vote.arg2);
+			}
+			else
+			{
+				SV_BroadcastPrintf (PRINT_HIGH, "Server setting updated by vote: %s = %s%s\n",
+					sv_vote.arg, sv_vote.arg2, (cv && (cv->flags & CVAR_LATCH)) ? " (takes effect next map)" : "");
+			}
 		}
 		break;
 	}
@@ -742,7 +950,8 @@ static void SV_Vote_BuildVoters (kp_vote_voter_t *voters, int max_ci)
 	for (i = 0; i < max_ci; i++)
 	{
 		client_t *cl = &svs.clients[i];
-		if (cl->state == cs_spawned || cl->state == cs_connected)
+		if ((cl->state == cs_spawned || cl->state == cs_connected)
+			&& (cl->name[0] & 0x7f) != '+')
 		{
 			voters[i].connected = 1;
 			voters[i].is_spec = SV_Vote_IsSpectator (cl);
@@ -1008,14 +1217,61 @@ static void SV_Vote_Call (client_t *caller, int kind, const char *arg, const cha
 			return;
 		}
 		cv = Cvar_FindVar ((char *)arg);
-		if (cv && (cv->flags & (CVAR_NOSET | CVAR_LATCH)))
+		if (cv && ((cv->flags & CVAR_NOSET) || ((cv->flags & CVAR_LATCH) && Q_stricmp (arg, "dm_realmode") != 0)))
 		{
 			SV_ClientPrintf (caller, PRINT_HIGH, "Server setting '%s' is locked on this server.\n", arg);
 			return;
 		}
-		VoteStrCpy (sv_vote.arg, arg, sizeof(sv_vote.arg));
-		VoteStrCpy (sv_vote.arg2, label, sizeof(sv_vote.arg2));
-		Com_sprintf (sv_vote.desc, sizeof(sv_vote.desc), "Set %s = %s", sv_vote.arg, sv_vote.arg2);
+		if (Q_stricmp (arg, "sv_auto_balance") == 0)
+		{
+			int mode = KP_Vote_ParseAutoBalValue (label);
+			if (mode < 0)
+			{
+				SV_ClientPrintf (caller, PRINT_HIGH, "Invalid sv_auto_balance mode '%s' (use 0=Off, 1=Per Map, 2=Per Round).\n", label);
+				return;
+			}
+			VoteStrCpy (sv_vote.arg, arg, sizeof(sv_vote.arg));
+			VoteStrCpy (sv_vote.arg2, KP_Vote_AutoBalModeArg (mode), sizeof(sv_vote.arg2));
+			Com_sprintf (sv_vote.desc, sizeof(sv_vote.desc), "Auto-Balance Teams: %s",
+				(mode == 0) ? "OFF" : ((mode == 1) ? "PER MAP" : "PER ROUND"));
+		}
+		else if (Q_stricmp (arg, "crash_pointblank_2x") == 0)
+		{
+			int mode = KP_Vote_ParsePointBlankValue (label);
+			if (mode < 0)
+			{
+				SV_ClientPrintf (caller, PRINT_HIGH, "Invalid crash_pointblank_2x mode '%s' (use 0=Off, 1=Shotgun, 2=All).\n", label);
+				return;
+			}
+			VoteStrCpy (sv_vote.arg, arg, sizeof(sv_vote.arg));
+			VoteStrCpy (sv_vote.arg2, KP_Vote_PointBlankModeArg (mode), sizeof(sv_vote.arg2));
+			Com_sprintf (sv_vote.desc, sizeof(sv_vote.desc), "2x Point Blank Damage: %s",
+				KP_Vote_PointBlankModeLabel (mode));
+		}
+		else if (Q_stricmp (arg, "crash_melee_50") == 0 || Q_stricmp (arg, "crash_backstab") == 0)
+		{
+			int on = -1;
+			if (Q_stricmp (label, "0") == 0 || Q_stricmp (label, "off") == 0)
+				on = 0;
+			else if (Q_stricmp (label, "1") == 0 || Q_stricmp (label, "on") == 0)
+				on = 1;
+			if (on < 0)
+			{
+				SV_ClientPrintf (caller, PRINT_HIGH, "Invalid %s value '%s' (use 0=Off, 1=On).\n", arg, label);
+				return;
+			}
+			VoteStrCpy (sv_vote.arg, arg, sizeof(sv_vote.arg));
+			VoteStrCpy (sv_vote.arg2, on ? "1" : "0", sizeof(sv_vote.arg2));
+			Com_sprintf (sv_vote.desc, sizeof(sv_vote.desc), "%s: %s",
+				(Q_stricmp (arg, "crash_melee_50") == 0) ? "Increased Melee Damage" : "Backstab",
+				on ? "ON" : "OFF");
+		}
+		else
+		{
+			VoteStrCpy (sv_vote.arg, arg, sizeof(sv_vote.arg));
+			VoteStrCpy (sv_vote.arg2, label, sizeof(sv_vote.arg2));
+			Com_sprintf (sv_vote.desc, sizeof(sv_vote.desc), "Set %s = %s", sv_vote.arg, sv_vote.arg2);
+		}
 	}
 	else
 	{
@@ -1067,8 +1323,8 @@ static void SV_Vote_Cast (client_t *voter, int choice)
 
 void SV_Vote_Init (void)
 {
-	sv_allow_vote = Cvar_Get ("sv_allow_vote", "1", CVAR_SERVERINFO | CVAR_ARCHIVE);
-	sv_allow_vote_server = Cvar_Get ("sv_allow_vote_server", "1", CVAR_SERVERINFO | CVAR_ARCHIVE);
+	sv_allow_vote = Cvar_Get ("sv_allow_vote", "1", CVAR_ARCHIVE);
+	sv_allow_vote_server = Cvar_Get ("sv_allow_vote_server", "1", CVAR_ARCHIVE);
 	sv_vote_duration = Cvar_Get ("sv_vote_duration", "30", CVAR_ARCHIVE);
 	sv_vote_maplist = Cvar_Get ("sv_vote_maplist", "", CVAR_ARCHIVE);
 	SV_Vote_Reset ();
@@ -1077,6 +1333,7 @@ void SV_Vote_Init (void)
 void SV_Vote_Reset (void)
 {
 	memset (&sv_vote, 0, sizeof(sv_vote));
+	sv_vote_map_counted = false;
 	/* Abort any partial scan on map change/shutdown, but keep an already-built map cache
 	 * intact across map changes (SV_Vote_CacheMatches invalidates automatically if dm/tp/gamedir/maplist changes). */
 	if (sv_vote_scan_active)
@@ -1137,6 +1394,22 @@ void SV_Vote_Frame (void)
 	SV_Vote_StepMapScan ();
 
 	max_ci = (int)maxclients->value;
+
+	/* Count this map load once when at least one human (non-'+'-bot) player is spawned */
+	if (!sv_vote_map_counted && sv.state == ss_game && sv.name[0])
+	{
+		for (i = 0; i < max_ci; i++)
+		{
+			const client_t *c = &svs.clients[i];
+			if (c->state == cs_spawned && !(c->name[0] == '+' && c->name[1] != 0))
+			{
+				sv_vote_map_counted = true;
+				SV_Vote_RecordMapPlay (sv.name);
+				break;
+			}
+		}
+	}
+
 	for (i = 0; i < max_ci; i++)
 	{
 		if (svs.clients[i].vote_map_cursor >= 0)
@@ -1179,7 +1452,8 @@ void SV_Vote_Frame (void)
 		int act = 0, spec = 0;
 		for (i = 0; i < max_ci; i++)
 		{
-			if (svs.clients[i].state == cs_spawned || svs.clients[i].state == cs_connected)
+			if ((svs.clients[i].state == cs_spawned || svs.clients[i].state == cs_connected)
+				&& (svs.clients[i].name[0] & 0x7f) != '+')
 			{
 				if (SV_Vote_IsSpectator (&svs.clients[i]))
 					spec++;

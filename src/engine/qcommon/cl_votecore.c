@@ -10,9 +10,11 @@ of the License, or (at your option) any later version.
  * cl_votecore.c: Pure core voting logic, map filtering, BSP entity parsing, and legacy fallback parsing.
  */
 #include "cl_votecore.h"
+#include "kp_vote_baseline.h"
 
 #include <ctype.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #ifndef _WIN32
@@ -22,6 +24,9 @@ of the License, or (at your option) any later version.
 void KP_Vote_ComputeTally (const kp_vote_voter_t *voters, int max_voters, kp_vote_tally_t *out)
 {
 	int i;
+	int spec_yes = 0, spec_no = 0, spec_abstain = 0, spec_unvoted = 0;
+	int spec_voted = 0;
+	int pool;
 
 	if (!out)
 		return;
@@ -34,30 +39,51 @@ void KP_Vote_ComputeTally (const kp_vote_voter_t *voters, int max_voters, kp_vot
 			if (!voters[i].connected)
 				continue;
 			if (voters[i].is_spec)
-				out->spec_players++;
-			else
-				out->active_players++;
-
-			switch (voters[i].choice)
 			{
-			case KP_VOTE_YES:
-				out->yes_count++;
-				break;
-			case KP_VOTE_NO:
-				out->no_count++;
-				break;
-			case KP_VOTE_ABSTAIN:
-				out->abstain_count++;
-				break;
-			default:
-				out->unvoted_count++;
-				break;
+				out->spec_players++;
+				switch (voters[i].choice)
+				{
+				case KP_VOTE_YES:     spec_yes++;     spec_voted++; break;
+				case KP_VOTE_NO:      spec_no++;      spec_voted++; break;
+				case KP_VOTE_ABSTAIN: spec_abstain++; break;
+				default:              spec_unvoted++; break;
+				}
+			}
+			else
+			{
+				out->active_players++;
+				switch (voters[i].choice)
+				{
+				case KP_VOTE_YES:     out->yes_count++;     break;
+				case KP_VOTE_NO:      out->no_count++;      break;
+				case KP_VOTE_ABSTAIN: out->abstain_count++; break;
+				default:              out->unvoted_count++; break;
+				}
 			}
 		}
 	}
 
-	/* Majority of active (non-spectator) players currently in the game (minimum 1). */
-	out->needed = (out->active_players > 0) ? ((out->active_players / 2) + 1) : 1;
+	/* Participating pool = all active players + any spectators who actively cast
+	 * a Yes/No vote (disregarding spectators who haven't voted or abstained).
+	 * When no active players exist (pregame / intermission / spectator-only),
+	 * all connected spectators form the voter pool.
+	 * Strict >50% majority: floor(pool/2) + 1. */
+	if (out->active_players > 0)
+	{
+		pool = out->active_players + spec_voted;
+		out->yes_count += spec_yes;
+		out->no_count += spec_no;
+	}
+	else
+	{
+		pool = out->spec_players;
+		out->yes_count = spec_yes;
+		out->no_count = spec_no;
+		out->abstain_count = spec_abstain;
+		out->unvoted_count = spec_unvoted;
+	}
+
+	out->needed = (pool > 0) ? ((pool / 2) + 1) : 1;
 	out->score = out->yes_count - out->no_count;
 	out->yes_more_needed = (out->score < out->needed) ? (out->needed - out->score) : 0;
 	out->yes_total_needed = out->needed + out->no_count;
@@ -126,6 +152,81 @@ static int EqCI (const char *a, const char *b)
 		b++;
 	}
 	return (*a == 0 && *b == 0);
+}
+
+static int EqCILen (const char *a, const char *b, size_t n)
+{
+	size_t i;
+	for (i = 0; i < n; i++)
+	{
+		if (!a[i] || !b[i])
+			return 0;
+		if (tolower ((unsigned char)a[i]) != tolower ((unsigned char)b[i]))
+			return 0;
+	}
+	return 1;
+}
+
+static int StartsWithCI (const char *s, const char *prefix)
+{
+	size_t plen;
+	if (!s || !prefix)
+		return 0;
+	plen = strlen (prefix);
+	return EqCILen (s, prefix, plen);
+}
+
+int KP_Vote_IsCrashGamedir (const char *gdir)
+{
+	const char *end, *seg;
+	size_t len;
+
+	if (!gdir || !gdir[0])
+		return 0;
+
+	end = gdir + strlen (gdir);
+	while (end > gdir && (end[-1] == '/' || end[-1] == '\\'))
+		end--;
+	if (end == gdir)
+		return 0;
+
+	seg = end;
+	while (seg > gdir && seg[-1] != '/' && seg[-1] != '\\')
+		seg--;
+	len = (size_t)(end - seg);
+
+	if (len == 5 && EqCILen (seg, "crash", 5))
+		return 1;
+	if (len > 6 && EqCILen (seg, "crash_", 6))
+		return 1;
+	if (len > 6 && EqCILen (end - 6, "_crash", 6))
+		return 1;
+	return 0;
+}
+
+int KP_Vote_MapMatchesMode (const kp_vote_map_t *m, int dm, int tp, const char *gdir)
+{
+	if (!m)
+		return 0;
+	if (dm == 0)
+		return 1;
+	if (KP_Vote_IsCrashGamedir (gdir))
+	{
+		return ((m->flags & KP_MAPFLAG_CRASH)
+			|| StartsWithCI (m->bsp, "bom_")
+			|| StartsWithCI (m->bsp, "vip_")
+			|| StartsWithCI (m->bsp, "xmas_bom_")
+			|| StartsWithCI (m->bsp, "xmas_vip_")
+			|| StartsWithCI (m->bsp, "crash_")
+			|| StrContainsI (m->bsp, "_vip")) ? 1 : 0;
+	}
+	if (tp == 1)
+	{
+		return ((m->flags & KP_MAPFLAG_BAGMAN)
+			|| StartsWithCI (m->bsp, "team_")
+			|| StartsWithCI (m->bsp, "bm_")) ? 1 : 0;
+	}
+	return (m->flags & KP_MAPFLAG_DM) ? 1 : 0;
 }
 
 int KP_Vote_ServerAddrSafe (const char *addr)
@@ -277,6 +378,42 @@ int KP_Vote_FilterServers (const kp_vote_server_t *servers, int count, const cha
 	return n;
 }
 
+int KP_Vote_BotMatchesFilter (const kp_vote_bot_t *b, const char *filter)
+{
+	if (!b)
+		return 0;
+	if (!filter || !filter[0])
+		return 1;
+	return StrContainsI (b->name, filter)
+		|| StrContainsI (b->slug, filter)
+		|| StrContainsI (b->info, filter);
+}
+
+int KP_Vote_FilterBots (const kp_vote_bot_t *bots, int count, const char *filter, int *out_indices, int max_out)
+{
+	int i, n = 0;
+
+	if (!bots || !out_indices || count <= 0 || max_out <= 0)
+		return 0;
+
+	for (i = 0; i < count && n < max_out; i++)
+	{
+		if (KP_Vote_BotMatchesFilter (&bots[i], filter))
+			out_indices[n++] = i;
+	}
+	return n;
+}
+
+int KP_Vote_ShouldIgnoreClick (int now_ms, int last_click_ms, int debounce_ms)
+{
+	int dt;
+
+	if (debounce_ms <= 0 || last_click_ms <= 0)
+		return 0;
+	dt = now_ms - last_click_ms;
+	return (dt >= 0 && dt < debounce_ms) ? 1 : 0;
+}
+
 static const char *ParseQuotedToken (const char *p, const char *end, char *out, int out_size)
 {
 	int n = 0;
@@ -365,6 +502,8 @@ void KP_Vote_ParseEntLump (const char *ents, int len, char *out_title, int title
 	int ent_index = -1;
 	int is_worldspawn = 0;
 	int flags = 0;
+	int has_crash_start = 0;
+	int has_gang_start = 0;
 	char pending_msg[KP_VOTE_TITLE_LEN];
 
 	if (out_title && title_size > 0)
@@ -417,6 +556,13 @@ void KP_Vote_ParseEntLump (const char *ents, int len, char *out_title, int title
 			else if (strcmp (val, "dm_safebag") == 0 || strcmp (val, "team_cash_spawner") == 0
 				|| strcmp (val, "dm_cashspawn") == 0)
 				flags |= KP_MAPFLAG_BAGMAN | KP_MAPFLAG_DM;
+			else if (strcmp (val, "trigger_bomb") == 0 || strcmp (val, "trigger_vip") == 0
+				|| strcmp (val, "info_vip_start") == 0)
+				flags |= KP_MAPFLAG_CRASH;
+			else if (strcmp (val, "info_crash_start") == 0)
+				has_crash_start = 1;
+			else if (strcmp (val, "info_gang_start") == 0)
+				has_gang_start = 1;
 			else if (strcmp (val, "info_player_start") == 0)
 				flags |= KP_MAPFLAG_SP;
 		}
@@ -426,6 +572,9 @@ void KP_Vote_ParseEntLump (const char *ents, int len, char *out_title, int title
 			pending_msg[sizeof(pending_msg) - 1] = 0;
 		}
 	}
+
+	if (has_crash_start && has_gang_start)
+		flags |= KP_MAPFLAG_CRASH;
 
 	if (out_flags)
 		*out_flags = flags;
@@ -525,6 +674,31 @@ int KP_Vote_ParseLegacyPrint (const char *msg, char *out_desc, int desc_size, in
 		while (astart[alen] && astart[alen] != '.' && alen + 1 < sizeof(act))
 			act[alen++] = astart[alen];
 		while (alen > 0 && act[alen - 1] == ' ')
+			alen--;
+		act[alen] = 0;
+		if (act[0])
+		{
+			if (out_desc && desc_size > 0)
+			{
+				act[0] = (char)toupper ((unsigned char)act[0]);
+				strncpy (out_desc, act, (size_t)(desc_size - 1));
+				out_desc[desc_size - 1] = 0;
+			}
+			return KP_VLEG_START_MAP;
+		}
+	}
+
+	/* General JoyBots vote announcement: "<player> has requested <action>. Please vote YES or NO" */
+	p = strstr (clean, " has requested ");
+	if (p && strstr (p, "Please vote YES or NO"))
+	{
+		const char *astart = p + strlen (" has requested ");
+		const char *endp = strstr (astart, ". Please vote");
+		char act[KP_VOTE_DESC_LEN];
+		size_t alen = 0;
+		while (astart[alen] && (!endp || astart + alen < endp) && alen + 1 < sizeof(act))
+			act[alen++] = astart[alen];
+		while (alen > 0 && (act[alen - 1] == ' ' || act[alen - 1] == '.'))
 			alen--;
 		act[alen] = 0;
 		if (act[0])
@@ -888,12 +1062,18 @@ int KP_Vote_IsSafeServerCvar (const char *name, const char *value)
 		NULL
 	};
 	static const char *const allowed_exact[] = {
-		"timelimit", "cashlimit", "fraglimit", "dmflags",
+		"timelimit", "map_timelimit", "cashlimit", "fraglimit", "dmflags",
 		"sv_gravity", "sv_maxvelocity", "sv_airaccelerate",
 		"sv_reload_cancel", "g_weapon_cancel",
 		"sv_easy_ladders", "sv_stealth_doors", "sv_pull_doors",
 		"sv_auto_balance", "sv_no_weapon_rng", "sv_melee_balance",
+		"sv_melee_cone", "sv_flame_hit", "sv_item_timers",
 		"sv_activate_range", "sv_fast_respawn",
+		"sv_fall_impact", "sv_magmod_drop_invuln", "sv_persist_pistol_mods",
+		"sv_team_outline",
+		"sv_respawn_time", "sv_respawn_armor", "sv_respawn_health",
+		"sv_respawn_mods", "sv_respawn_weapons", "sv_respawn_ammo",
+		"sv_respawn_powerups",
 		"g_cashspawndelay", "g_select_empty",
 		"teamplay", "anti_spawncamp", "no_spec", "realmode",
 		"idle_client", "antilag", "weapon_spawn_delay",
@@ -945,11 +1125,16 @@ int KP_Vote_IsSafeServerCvar (const char *name, const char *value)
 	for (i = 0; blocked_substrings[i]; i++)
 	{
 		const char *blk = blocked_substrings[i];
-		/* Allow known safe exact gameplay names containing "kill" (sv_killer_*, botskill) or "ver" */
+		/* Allow known safe exact gameplay names containing "kill" (sv_killer_*, botskill) or "kick" (crash_kick) */
 		if (strcmp (blk, "kill") == 0)
 		{
 			if (VoteEqCI (name, "sv_killer_health") || VoteEqCI (name, "sv_killer_armor")
 				|| VotePrefixCI (name, "jb_") || VotePrefixCI (name, "bot_"))
+				continue;
+		}
+		if (strcmp (blk, "kick") == 0)
+		{
+			if (VoteEqCI (name, "crash_kick"))
 				continue;
 		}
 		if (strcmp (blk, "ip") == 0)
@@ -1018,4 +1203,483 @@ int KP_Vote_ParseBotDbgCmd (const char *s, int *out_allowed, unsigned int *out_m
 	if (out_hud)
 		*out_hud = (n >= 3 && hud != 0) ? 1 : 0;
 	return 1;
+}
+
+const char *KP_Vote_ToggleOppositeValue (int cur_on)
+{
+	return cur_on ? "0" : "1";
+}
+
+int KP_Vote_ValidateNumericInput (const char *buf, int min_v, int max_v, int allow_zero, int *out_val)
+{
+	const char *p;
+	int val = 0;
+	int digits = 0;
+
+	if (out_val)
+		*out_val = 0;
+	if (!buf)
+		return 0;
+
+	p = buf;
+	while (*p == ' ' || *p == '\t')
+		p++;
+	if (!*p)
+		return 0;
+
+	while (*p >= '0' && *p <= '9')
+	{
+		digits++;
+		if (digits > 7)
+			return 0;
+		val = val * 10 + (*p - '0');
+		p++;
+	}
+	while (*p == ' ' || *p == '\t')
+		p++;
+	if (*p != 0 || digits == 0)
+		return 0;
+
+	if (val == 0)
+	{
+		if (!allow_zero && min_v > 0)
+			return 0;
+		if (out_val)
+			*out_val = 0;
+		return 1;
+	}
+
+	if (val < min_v || val > max_v)
+		return 0;
+
+	if (out_val)
+		*out_val = val;
+	return 1;
+}
+
+int KP_Vote_BotSkillTierFromFloat (float skill)
+{
+	if (skill < 0.75f)
+		return 0;	/* Easy (0.65) */
+	if (skill < 0.925f)
+		return 1;	/* Casual (0.85) */
+	if (skill < 1.125f)
+		return 2;	/* Normal (1.00) */
+	if (skill < 1.375f)
+		return 3;	/* Hard (1.25) */
+	return 4;		/* Brutal (1.50) */
+}
+
+const char *KP_Vote_BotSkillTierLabel (int tier)
+{
+	static const char *const labels[KP_VOTE_BOTSKILL_COUNT] = {
+		"Easy", "Casual", "Normal", "Hard", "Brutal"
+	};
+	if (tier < 0)
+		tier = 0;
+	if (tier >= KP_VOTE_BOTSKILL_COUNT)
+		tier = KP_VOTE_BOTSKILL_COUNT - 1;
+	return labels[tier];
+}
+
+const char *KP_Vote_BotSkillTierArg (int tier)
+{
+	static const char *const args[KP_VOTE_BOTSKILL_COUNT] = {
+		"easy", "casual", "normal", "hard", "brutal"
+	};
+	if (tier < 0)
+		tier = 0;
+	if (tier >= KP_VOTE_BOTSKILL_COUNT)
+		tier = KP_VOTE_BOTSKILL_COUNT - 1;
+	return args[tier];
+}
+
+int KP_Vote_ParseBotStateCmd (const char *s, int *out_mode,
+	float *out_skill, int *out_has_skill, int *out_chat, int *out_has_chat)
+{
+	const char *w;
+	int mode = 0, chat = 1;
+	float skill = 1.0f;
+	int n;
+
+	if (out_has_skill)
+		*out_has_skill = 0;
+	if (out_has_chat)
+		*out_has_chat = 0;
+	if (!s || (unsigned char)s[0] != 0x7f || s[1] != 'p' || s[2] != ' ')
+		return 0;
+	w = s + 3;
+	while (*w == ' ')
+		w++;
+	if (strncmp (w, "vbots", 5) != 0 || (w[5] != ' ' && w[5] != '\t'))
+		return 0;
+	w += 5;
+	n = sscanf (w, "%d %f %d", &mode, &skill, &chat);
+	if (n < 1)
+		return 0;
+	if (out_mode)
+		*out_mode = (mode == 1 || mode == 2) ? mode : 0;
+	if (n >= 2 && skill >= 0.1f && skill <= 5.0f)
+	{
+		if (out_skill)
+			*out_skill = skill;
+		if (out_has_skill)
+			*out_has_skill = 1;
+	}
+	if (n >= 3)
+	{
+		if (out_chat)
+			*out_chat = (chat != 0) ? 1 : 0;
+		if (out_has_chat)
+			*out_has_chat = 1;
+	}
+	return 1;
+}
+
+float KP_Vote_ComputeMenuScale (int vid_w, int vid_h, float menusize_val, float hudsize_val, int can_scale_2d)
+{
+	float s, cap;
+
+	if (!can_scale_2d || vid_w <= 0 || vid_h <= 600)
+		return 1.0f;
+
+	if (menusize_val >= 1.0f)
+	{
+		s = menusize_val;
+	}
+	else if (hudsize_val >= 0.0f)
+	{
+		float n = hudsize_val > 10.0f ? 10.0f : hudsize_val;
+		float vh = (float)vid_h - ((float)vid_h - 600.0f) * n * 0.1f;
+		s = (vh > 1.0f) ? ((float)vid_h / vh) : 1.0f;
+	}
+	else
+	{
+		s = (float)vid_h * (1.0f / 600.0f);
+	}
+
+	cap = (float)vid_w * (1.0f / 640.0f);
+	if ((float)vid_h * (1.0f / 480.0f) < cap)
+		cap = (float)vid_h * (1.0f / 480.0f);
+	if (s > cap)
+		s = cap;
+	if (s < 1.0f)
+		s = 1.0f;
+	return s;
+}
+
+float KP_Vote_ComputeHudPanelScale (int vid_w, int vid_h, float gui_scale, int panel_w, int panel_h, int can_scale_2d)
+{
+	float s, cap_w, cap_h;
+
+	if (!can_scale_2d || vid_w <= 0 || vid_h <= 0)
+		return 1.0f;
+
+	if (gui_scale < 1.0f)
+		gui_scale = 1.0f;
+
+	s = gui_scale * 1.50f;
+	if (panel_w > 0)
+	{
+		cap_w = ((float)vid_w * 0.44f) / (float)panel_w;
+		if (s > cap_w)
+			s = cap_w;
+	}
+	if (panel_h > 0)
+	{
+		cap_h = ((float)vid_h * 0.22f) / (float)panel_h;
+		if (s > cap_h)
+			s = cap_h;
+	}
+	if (s < 1.0f)
+		s = 1.0f;
+	return s;
+}
+
+static int CmpCI (const char *a, const char *b)
+{
+	while (*a && *b)
+	{
+		int ca = tolower ((unsigned char)*a);
+		int cb = tolower ((unsigned char)*b);
+		if (ca != cb)
+			return ca - cb;
+		a++;
+		b++;
+	}
+	return tolower ((unsigned char)*a) - tolower ((unsigned char)*b);
+}
+
+static int VoteMapCmpAlpha (const void *a, const void *b)
+{
+	const kp_vote_map_t *ma = (const kp_vote_map_t *)a;
+	const kp_vote_map_t *mb = (const kp_vote_map_t *)b;
+	return CmpCI (ma->bsp, mb->bsp);
+}
+
+static int VoteMapCmpPopular (const void *a, const void *b)
+{
+	const kp_vote_map_t *ma = (const kp_vote_map_t *)a;
+	const kp_vote_map_t *mb = (const kp_vote_map_t *)b;
+	if (ma->plays != mb->plays)
+		return (mb->plays > ma->plays) ? 1 : -1;
+	return CmpCI (ma->bsp, mb->bsp);
+}
+
+static int VoteMapCmpDate (const void *a, const void *b)
+{
+	const kp_vote_map_t *ma = (const kp_vote_map_t *)a;
+	const kp_vote_map_t *mb = (const kp_vote_map_t *)b;
+	if (ma->mtime != mb->mtime)
+		return (mb->mtime > ma->mtime) ? 1 : -1;
+	return CmpCI (ma->bsp, mb->bsp);
+}
+
+void KP_Vote_SortMaps (kp_vote_map_t *maps, int count, int sort_mode)
+{
+	if (!maps || count <= 1)
+		return;
+	if (sort_mode == KP_MAPSORT_DATE)
+		qsort (maps, (size_t)count, sizeof(maps[0]), VoteMapCmpDate);
+	else if (sort_mode == KP_MAPSORT_POPULAR)
+		qsort (maps, (size_t)count, sizeof(maps[0]), VoteMapCmpPopular);
+	else
+		qsort (maps, (size_t)count, sizeof(maps[0]), VoteMapCmpAlpha);
+}
+
+const char *KP_Vote_MapSortLabel (int sort_mode)
+{
+	switch (sort_mode)
+	{
+	case KP_MAPSORT_POPULAR: return "Popular";
+	case KP_MAPSORT_DATE:    return "Date";
+	default:                 return "A - Z";
+	}
+}
+
+int KP_Vote_NextMapSortMode (int sort_mode)
+{
+	if (sort_mode < 0 || sort_mode >= KP_MAPSORT_COUNT)
+		return KP_MAPSORT_POPULAR;
+	return (sort_mode + 1) % KP_MAPSORT_COUNT;
+}
+
+int KP_Vote_BaselineMapPlays (const char *bsp)
+{
+	int lo = 0;
+	int hi = KP_VOTE_BASELINE_COUNT - 1;
+
+	if (!bsp || !bsp[0])
+		return 0;
+
+	while (lo <= hi)
+	{
+		int mid = lo + (hi - lo) / 2;
+		int cmp = CmpCI (bsp, kp_vote_baseline_maps[mid].bsp);
+		if (cmp == 0)
+			return kp_vote_baseline_maps[mid].plays;
+		if (cmp < 0)
+			hi = mid - 1;
+		else
+			lo = mid + 1;
+	}
+	return 0;
+}
+
+void KP_Vote_FormatMapDate (unsigned int mtime, char *out, int out_size)
+{
+	unsigned int z, era, doe, yoe, doy, mp, d, m;
+	int y;
+
+	if (!out || out_size <= 0)
+		return;
+	out[0] = 0;
+	if (mtime == 0u)
+		return;
+
+	/* Convert Unix epoch seconds to UTC YYYY-MM-DD (Howard Hinnant civil_from_days). */
+	z = (mtime / 86400u) + 719468u;
+	era = z / 146097u;
+	doe = z - era * 146097u;
+	yoe = (doe - doe / 1460u + doe / 36524u - doe / 146096u) / 365u;
+	y = (int)(yoe + era * 400u);
+	doy = doe - (365u * yoe + yoe / 4u - yoe / 100u);
+	mp = (5u * doy + 2u) / 153u;
+	d = doy - (153u * mp + 2u) / 5u + 1u;
+	m = (mp < 10u) ? (mp + 3u) : (mp - 9u);
+	if (m <= 2u)
+		y++;
+	_snprintf (out, (size_t)out_size, "%04d-%02u-%02u", y, m, d);
+	out[out_size - 1] = 0;
+}
+
+int KP_Vote_AutoBalModeFromInt (int raw_val)
+{
+	if (raw_val <= 0)
+		return 0;
+	if (raw_val >= 2)
+		return 2;
+	return 1;
+}
+
+const char *KP_Vote_AutoBalModeLabel (int mode)
+{
+	switch (KP_Vote_AutoBalModeFromInt (mode))
+	{
+	case 0:  return "Off";
+	case 2:  return "Per Round";
+	default: return "Per Map";
+	}
+}
+
+const char *KP_Vote_AutoBalModeArg (int mode)
+{
+	switch (KP_Vote_AutoBalModeFromInt (mode))
+	{
+	case 0:  return "0";
+	case 2:  return "2";
+	default: return "1";
+	}
+}
+
+int KP_Vote_ParseAutoBalValue (const char *s)
+{
+	if (!s || !s[0])
+		return -1;
+	if (EqCI (s, "0") || EqCI (s, "off"))
+		return 0;
+	if (EqCI (s, "1") || EqCI (s, "map") || EqCI (s, "permap") || EqCI (s, "per_map"))
+		return 1;
+	if (EqCI (s, "2") || EqCI (s, "round") || EqCI (s, "perround") || EqCI (s, "per_round"))
+		return 2;
+	return -1;
+}
+
+int KP_Vote_PointBlankModeFromInt (int raw_val)
+{
+	if (raw_val <= 0)
+		return 0;
+	if (raw_val >= 2)
+		return 2;
+	return 1;
+}
+
+const char *KP_Vote_PointBlankModeLabel (int mode)
+{
+	switch (KP_Vote_PointBlankModeFromInt (mode))
+	{
+	case 0:  return "Off";
+	case 2:  return "All";
+	default: return "Shotgun";
+	}
+}
+
+const char *KP_Vote_PointBlankModeArg (int mode)
+{
+	switch (KP_Vote_PointBlankModeFromInt (mode))
+	{
+	case 0:  return "0";
+	case 2:  return "2";
+	default: return "1";
+	}
+}
+
+int KP_Vote_ParsePointBlankValue (const char *s)
+{
+	if (!s || !s[0])
+		return -1;
+	if (EqCI (s, "0") || EqCI (s, "off"))
+		return 0;
+	if (EqCI (s, "1") || EqCI (s, "shotgun"))
+		return 1;
+	if (EqCI (s, "2") || EqCI (s, "all"))
+		return 2;
+	return -1;
+}
+
+int KP_Vote_ApplyMapPlaysBatch (kp_vote_map_t *maps, int count, const char *payload)
+{
+	const char *p = payload;
+	int updated = 0;
+
+	if (!maps || count <= 0 || !payload || !payload[0])
+		return 0;
+
+	while (*p && *p != '\n' && *p != '\r')
+	{
+		char bsp[KP_VOTE_BSP_LEN];
+		int bn = 0;
+		int val = 0;
+		int has_digits = 0;
+		unsigned int mtime_val = 0u;
+		int has_mtime = 0;
+		int i;
+
+		while (*p == ' ' || *p == '\t' || *p == '|')
+			p++;
+		if (!*p || *p == '\n' || *p == '\r')
+			break;
+
+		while (*p && *p != '=' && *p != '|' && *p != '\n' && *p != '\r')
+		{
+			if (bn + 1 < (int)sizeof(bsp))
+				bsp[bn++] = *p;
+			p++;
+		}
+		bsp[bn] = 0;
+
+		if (*p == '=')
+		{
+			p++;
+			while (*p >= '0' && *p <= '9')
+			{
+				if (val < 100000000)
+					val = val * 10 + (*p - '0');
+				has_digits = 1;
+				p++;
+			}
+			if (*p == ',')
+			{
+				p++;
+				while (*p >= '0' && *p <= '9')
+				{
+					unsigned int d = (unsigned int)(*p - '0');
+					if (mtime_val < 429496729u || (mtime_val == 429496729u && d <= 5u))
+						mtime_val = mtime_val * 10u + d;
+					has_mtime = 1;
+					p++;
+				}
+			}
+		}
+		while (*p && *p != '|' && *p != '\n' && *p != '\r')
+			p++;
+		if (*p == '|')
+			p++;
+
+		if (bsp[0] && (has_digits || has_mtime))
+		{
+			for (i = 0; i < count; i++)
+			{
+				if (EqCI (maps[i].bsp, bsp))
+				{
+					int touched = 0;
+					if (has_digits && val >= 0)
+					{
+						if (val > maps[i].plays)
+							maps[i].plays = val;
+						touched = 1;
+					}
+					if (has_mtime && mtime_val > 0u)
+					{
+						maps[i].mtime = mtime_val;
+						touched = 1;
+					}
+					if (touched)
+						updated++;
+					break;
+				}
+			}
+		}
+	}
+	return updated;
 }

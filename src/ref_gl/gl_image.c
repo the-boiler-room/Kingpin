@@ -79,8 +79,11 @@ typedef enum
 
 static lightclass_t gl_upload_lightclass;	// the image being uploaded; GL_LightClass
 
-// the console fonts and the console background, uploaded as they are
-static const char *const unscaled_pics[] = {"pics/conchars.tga", "pics/conchars3.tga", "pics/conchars_high_11x11.tga", "pics/conback.tga"};
+// the console fonts, console background, and KPX embedded banner art, uploaded as they are
+static const char *const unscaled_pics[] = {
+	"pics/conchars.tga", "pics/conchars3.tga", "pics/conchars_high_11x11.tga", "pics/conback.tga",
+	"pics/kpx_autobal_red.tga", "pics/kpx_autobal_gold.tga", "pics/kpx_autobal_blue.tga", "pics/kpx_autobal_hdr.tga"
+};
 static int gl_upload_maxsize;	// defined with GL_LightScaleTexture
 
 static lightclass_t GL_LightClass (const image_t *image)
@@ -134,7 +137,8 @@ static int GL_BeginUpload (image_t *image, int width, int height)
 	imagetype_t	type = image->type;
 
 	gl_upload_lightclass = GL_LightClass (image);
-	gl_upload_modern = gl_upload_decoded || gl_upload_hires || type != it_pic;	// stock images above 256 / NPOT at full size too (patch parity)
+	gl_upload_modern = gl_upload_decoded || gl_upload_hires || type != it_pic
+		|| (image && Q_strncasecmp (image->name, "pics/kpx_autobal_", 17) == 0);	// stock images above 256 / NPOT at full size too (patch parity)
 	if (gl_upload_modern && !gl_upload_maxsize && !gl_upload_decoded)
 		gl_upload_cap = GL_DecodedCap ();		// GL_LoadDecoded sets the cap of a decoded image itself
 	gl_upload_npot = gl_upload_modern && gl_pow2 && !gl_pow2->value && glcaps.version_major >= 2;
@@ -2664,9 +2668,17 @@ image_t *GL_GetPainSkin (image_t *base, int level)
 	const char	*dot;
 	size_t		prefix_len;
 	image_t		*pain;
+	float		painVal;
 
 	if (!base || (level != 1 && level != 2) || !base->name[0])
 		return base;
+	/* Observe the Visuals menu pain skins slider (r_painskins):
+	 * 0 = off (never show pain skins), 1 = heavier pain skin (p2), 2 = both (p1 and p2). */
+	painVal = r_painskins ? r_painskins->value : 1.0f;
+	if (!(painVal > 0.0f))
+		return base;
+	if (painVal < 2.0f && level == 1)
+		level = 2;
 	if (base->pain_probed[level - 1])
 	{
 		pain = base->pain_skins[level - 1];

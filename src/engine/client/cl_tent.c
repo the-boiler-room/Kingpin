@@ -78,6 +78,7 @@ typedef struct
 
 #define	MAX_EXPLOSIONS	256
 explosion_t	cl_explosions[MAX_EXPLOSIONS];
+static int	cl_gib_blood_time[MAX_EXPLOSIONS];	/* cl.time of last CL_BloodImpact emitted by ex_gib[i] */
 
 
 #define	MAX_BEAMS	32
@@ -234,6 +235,7 @@ void CL_ClearTEnts (void)
 {
 	memset (cl_beams, 0, sizeof(cl_beams));
 	memset (cl_explosions, 0, sizeof(cl_explosions));
+	memset (cl_gib_blood_time, 0, sizeof(cl_gib_blood_time));
 	memset (cl_lasers, 0, sizeof(cl_lasers));
 	memset (cl_rails, 0, sizeof(cl_rails));
 }
@@ -273,6 +275,7 @@ explosion_t *CL_AllocExplosion (void)
 		if (cl_explosions[i].type == ex_free)
 		{
 			memset (&cl_explosions[i], 0, sizeof (cl_explosions[i]));
+			cl_gib_blood_time[i] = 0;
 			return &cl_explosions[i];
 		}
 	}
@@ -292,6 +295,7 @@ explosion_t *CL_AllocExplosion (void)
 		next_evict = (index + 1) % MAX_EXPLOSIONS;
 	}
 	memset (&cl_explosions[index], 0, sizeof (cl_explosions[index]));
+	cl_gib_blood_time[index] = 0;
 	cl_explosions[index].lightpaint_frame = -1;
 	return &cl_explosions[index];
 }
@@ -1597,23 +1601,32 @@ void CL_AddExplosions (void)
 				break;
 			}
 			f = 0;
-			frac = (cl.time - ex->lasttime) * 0.001;
-			if (ex->velocity[0] || ex->velocity[1] || ex->velocity[2])
+			frac = (cl.time - ex->lasttime) * 0.001f;
+			if (frac < 0.0f)
+				frac = 0.0f;
+			if (frac > 0.1f)
+				frac = 0.1f;
+			if (frac > 0.0f && (ex->velocity[0] || ex->velocity[1] || ex->velocity[2]))
 			{
+				qboolean	can_bleed = (cl_gib_blood_time[i] == 0
+					|| cl.time - cl_gib_blood_time[i] >= 33
+					|| cl.time < cl_gib_blood_time[i]) ? true : false;
+
 				VectorMA (ent->origin, frac, ex->velocity, ent->origin);
-				ex->velocity[2] -= frac * 400.0;
+				ex->velocity[2] -= frac * 400.0f;
 				tr = CL_PMTrace (ex->ent.oldorigin, gib_mins, gib_maxs, ent->origin);
 				if (tr.fraction < 1.0f)
 				{
-					bounce = DotProduct (ex->velocity, tr.plane.normal) * 1.4;
+					float	impact_speed = -DotProduct (ex->velocity, tr.plane.normal);
+					bounce = DotProduct (ex->velocity, tr.plane.normal) * 1.4f;
 					if (last_gib_sound < cls.frametime - 0.5 || last_gib_sound > cls.frametime)
 					{
-						speed = VectorLength (ex->velocity) * 0.0125;
+						speed = VectorLength (ex->velocity) * 0.0125f;
 						if (speed > 1.0f)
 							speed = 1.0f;
-						if (speed < 0.2)
+						if (speed < 0.2f)
 							speed = 0;
-						if (speed > 0.2)
+						if (speed > 0.2f)
 						{
 							S_StartSound (tr.endpos, 0, 0, cl_sfx_jibs, speed, 1.0, 0.85);
 							last_gib_sound = cls.frametime;
@@ -1622,26 +1635,39 @@ void CL_AddExplosions (void)
 					for (j=0 ; j<3 ; j++)
 					{
 						ex->velocity[j] -= bounce * tr.plane.normal[j];
-						if (ex->velocity[j] > -0.1 && ex->velocity[j] < 0.1)
+						ex->velocity[j] *= 0.85f;
+						if (ex->velocity[j] > -0.1f && ex->velocity[j] < 0.1f)
 							ex->velocity[j] = 0;
 					}
 					VectorAdd (tr.endpos, tr.plane.normal, ent->origin);	// one unit off the surface
-					if (tr.plane.normal[2] > 0.7 && fabs (ex->velocity[2]) < 120)
-					{	// at rest: also clear the angles
+					if ((tr.plane.normal[2] > 0.7f && fabs (ex->velocity[2]) < 120.0f)
+						|| (tr.plane.normal[2] > 0.35f && VectorLength (ex->velocity) < 30.0f)
+						|| (tr.fraction == 0.0f && impact_speed < 40.0f))
+					{	// at rest: stop bouncing/sliding and clear angles
 						VectorClear (ex->velocity);
 						VectorClear (ex->avelocity);
 						VectorClear (ent->angles);
 					}
-					CL_BloodImpact (ex->ent.oldorigin, vec3_origin, 7, 10);
+					if (can_bleed && impact_speed > 80.0f)
+					{
+						CL_BloodImpact (ex->ent.oldorigin, vec3_origin, 7, 6);
+						cl_gib_blood_time[i] = cl.time;
+						can_bleed = false;
+					}
 				}
 				else if (tr.startsolid || tr.allsolid)
 				{
 					ex->type = ex_free;
 					break;
 				}
-				CL_BloodImpact (ex->ent.oldorigin, vec3_origin, 7, 1);
+				if (can_bleed && VectorLength (ex->velocity) > 50.0f)
+				{
+					CL_BloodImpact (ex->ent.oldorigin, vec3_origin, 7, 1);
+					cl_gib_blood_time[i] = cl.time;
+				}
 				VectorMA (ent->angles, frac, ex->avelocity, ent->angles);
 			}
+			ex->lasttime = cl.time;
 			break;
 		case ex_mflash:
 			if (f >= ex->frames-1)

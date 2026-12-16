@@ -16,6 +16,7 @@
 #define CL_KPX_FX_H
 
 /* Callers must include "client.h" before this header (matching cl_vote.h). */
+#include "cl_hudcore.h"
 
 void        CL_KPX_FX_Init (void);
 void        CL_KPX_FX_Clear (void);
@@ -52,11 +53,42 @@ void        CL_KPX_ApplyBombLowerView (entity_t *gun, const player_state_t *ps);
 void        CL_KPX_ApplyBombLowerWorld (const entity_state_t *s1, entity_t *ent);
 int         CL_KPX_CrashLocalTeamBit (void);
 qboolean    CL_KPX_IsCrashMode (void);
+qboolean    CL_KPX_CrashScopeActive (void);
+void        CL_KPX_DrawCrashScope (void);
 
 /* Crash melee kick (crash_kick): 1st-person kicking leg and 3rd-person kick animation state. */
+typedef struct
+{
+	qboolean	whole_body;		/* true for 1-subobject models (stock & G-Man male_vip) -> cohesive jumping drop-kick */
+	float		kick_deg;		/* right-leg pitch swing (-16..+84 deg) */
+	float		lean_deg;		/* upper-body counterbalance lean (-2..+11 deg) */
+	unsigned	leg_mask;		/* right-leg subobject bitmask when !whole_body */
+	int			pose_frame;		/* straight forward-facing leg pose frame for isolated kicking leg */
+	vec3_t		pose_hip;		/* right-thigh hip seam centroid at pose_frame */
+	vec3_t		live_hip;		/* live right-hip seam centroid on pelvis obj 0 at current legs frame */
+	vec3_t		live_waist;		/* live waist centroid on pelvis obj 0 at current body frame */
+	float		jump_pitch;		/* whole-body flying kick backward pitch (deg) */
+	float		jump_lift_z;	/* whole-body vertical jump arc (units) */
+	float		jump_fwd;		/* whole-body forward lunge (units) */
+	vec3_t		body_pivot;		/* local-space pivot for whole-body kick rotation */
+	qboolean	use_jump_pose;	/* true during aerial phase of whole-body kick */
+	int			jump_frame;		/* kung-fu stride pose frame for whole-body kick */
+	float		jump_blend;		/* 0..1 blend from saved_frame into jump_frame */
+} cl_kpx_kick3p_t;
+
 void        CL_KPX_OnCrashKick (int entnum, int dur_ms, int hit_kind);
 qboolean    CL_KPX_GetKickAnim (int entnum, float *out_kick_deg, float *out_lean_deg);
 qboolean    CL_KPX_GetPlayerKickLegSpec (int pslot, unsigned *out_leg_mask, vec3_t out_hip);
+qboolean    CL_KPX_EvalKick3P (int entnum, int pslot,
+				int legs_frame, int legs_oldframe, float legs_backlerp,
+				int body_frame, int body_oldframe, float body_backlerp,
+				cl_kpx_kick3p_t *out);
+void        CL_KPX_SolveEntityOriginForPivot (
+				const vec3_t target_local, const vec3_t target_origin, const vec3_t target_angles,
+				float target_scale, int target_rf2,
+				const vec3_t src_local, const vec3_t src_angles,
+				float src_scale, int src_rf2,
+				vec3_t out_src_origin);
 void        CL_KPX_AddViewKickLeg (const player_state_t *ps, const player_state_t *ops);
 void        CL_KPX_ApplyKickViewWeapon (entity_t *gun);
 
@@ -69,6 +101,8 @@ void        CL_KPX_ApplyKickViewWeapon (entity_t *gun);
 int         CL_KPX_ClassifyServerLineTeam (const char *line);
 void        CL_KPX_ObserveServerLine (const char *line);
 qboolean    CL_KPX_IsTeamStatusMessage (const char *msg);
+int         CL_KPX_ResolveDeathNameSpans (const char *line, int line_len,
+                const char *local_player_name, cl_obit_span_t out_spans[2]);
 void        CL_KPX_OnCenterPrint (const char *str);
 void        CL_KPX_FormatCenterPrint (const char *raw, char *out_buf, size_t out_sz, int *out_team_color);
 

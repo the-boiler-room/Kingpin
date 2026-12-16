@@ -4,12 +4,20 @@
  * Resolution rules for KP_OptGetFloat(cvar, stock_default):
  *   1. Offline / main menu / hosting (not connected to a remote server):
  *        returns local cvar float value (or stock_default if unset).
- *   2. Connected to a remote KPX server:
- *        if the server sent an override for cvar, returns that float value.
- *        otherwise falls through to rule 3.
- *   3. Connected to a remote server (non-KPX or key not sent):
- *        if feature is KP_SYNC_SERVER_OPT -> returns stock_default.
- *        otherwise (KP_SYNC_CLIENT)       -> returns local cvar value (or stock_default).
+ *   2. Connected to a remote server:
+ *        a) For KP_SYNC_SERVER_OPT features (all KPX-only synced server options):
+ *           - If kp_client_kpx_opts is explicitly "0" (Vanilla or Patched preset):
+ *               ALWAYS returns stock_default (never enables KPX options in Vanilla/Patched).
+ *           - If the server is a remote KPX server and sent an override for cvar:
+ *               Defers to the server setting, EXCEPT if this is a Full-KPX toggleable
+ *               feature that the user has explicitly turned OFF locally (local == stock_default)
+ *               while the server has it ON (remote != stock_default), in which case
+ *               stock_default is returned (never force a KPX feature back ON for a user
+ *               who turned it OFF).
+ *           - Otherwise (vanilla server or key not sent):
+ *               returns stock_default.
+ *        b) For KP_SYNC_CLIENT features:
+ *           - Always obeys local cvar value (or stock_default if unset).
  */
 #include "kp_svopts.h"
 #include "kp_features.h"
@@ -221,7 +229,7 @@ int KP_OptGetRemote (const char *cvar, char *out, int out_size)
 
 float KP_OptGetFloat (const char *cvar, float stock_default)
 {
-    char buf[64];
+    char buf[64], loc_buf[64];
     int idx;
     const kp_feature_t *f;
 
@@ -235,14 +243,42 @@ float KP_OptGetFloat (const char *cvar, float stock_default)
         return stock_default;
     }
 
-    /* Connected to a remote server */
-    if (g_remote_kpx && KP_OptGetRemote(cvar, buf, sizeof(buf)))
-        return (float)atof(buf);
-
     idx = KP_FeatureFind(cvar);
     f = (idx >= 0) ? KP_FeatureGet(idx) : NULL;
+
+    /* Connected to a remote server */
     if (f && f->sync == KP_SYNC_SERVER_OPT)
+    {
+        /* Vanilla / Patched presets (kp_client_kpx_opts=0) never enable KPX server options */
+        if (kp_opt_read_local_cvar("kp_client_kpx_opts", loc_buf, sizeof(loc_buf)) && atof(loc_buf) == 0.0)
+            return stock_default;
+
+        if (g_remote_kpx && KP_OptGetRemote(cvar, buf, sizeof(buf)))
+        {
+            float rem_val = (float)atof(buf);
+            /* Defer to server, BUT if the user explicitly turned a Full-KPX feature OFF
+             * locally, never force it back ON when the server has it ON. */
+            if ((f->preset_on_mask & (1u << KP_PRESET_EXT_FULL)) != 0u
+                && kp_opt_read_local_cvar(cvar, loc_buf, sizeof(loc_buf)))
+            {
+                float loc_val = (float)atof(loc_buf);
+                float off_val = (f->val_off && f->val_off[0]) ? (float)atof(f->val_off) : stock_default;
+                int has_distinct_off = (f->kind != KP_FEAT_FLOAT)
+                    || (f->val_default && f->val_default[0] && kp_opt_stricmp(f->val_off ? f->val_off : "0", f->val_default) != 0);
+                if (has_distinct_off && loc_val == off_val && rem_val != off_val)
+                    return off_val;
+            }
+            return rem_val;
+        }
         return stock_default;
+    }
+
+    if (g_remote_kpx && KP_OptGetRemote(cvar, buf, sizeof(buf)))
+    {
+        if (kp_opt_read_local_cvar("kp_client_kpx_opts", loc_buf, sizeof(loc_buf)) && atof(loc_buf) == 0.0)
+            return stock_default;
+        return (float)atof(buf);
+    }
 
     /* Client-only feature: always obey local setting even on vanilla servers */
     if (kp_opt_read_local_cvar(cvar, buf, sizeof(buf)))

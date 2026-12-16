@@ -11,6 +11,7 @@
 
 #define KPX_VERSION_STR         "0.4.25"
 #define KPX_UPDATE_MANIFEST_URL "https://theboilerroom.party/downloads/kpx/manifest.json"
+#define KPX_BETA_MANIFEST_URL   "https://theboilerroom.party/downloads/kpx/manifest-beta.json"
 #define KPX_UPDATE_SITE_URL     "https://theboilerroom.party/"
 
 /* Parse "[v]M.m[.p][...]" into integer components. Returns 1 if valid, 0 otherwise. */

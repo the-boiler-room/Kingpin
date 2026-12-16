@@ -737,6 +737,14 @@ void Key_SetBinding (int keynum, char *binding)
 	}
 }
 
+void Key_SetBindingTransient (int keynum, char *binding)
+{
+	qboolean prev = key_restoring_startup;
+	key_restoring_startup = true;
+	Key_SetBinding (keynum, binding);
+	key_restoring_startup = prev;
+}
+
 /*
 ===================
 Key_AddBindingText

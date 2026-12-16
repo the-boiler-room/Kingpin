@@ -462,6 +462,22 @@ void CL_PrepRefresh (void)
 	warn0 = KPLog_Count (LL_WARN);
 	err0 = KPLog_Count (LL_ERROR);
 	nmodels = nimages = nclients = 0;
+	// KPX: auto-sync Crash 0.6d hypov8 weapons pack before registering models.
+	// Legacy Crash 0.6 servers only precache v_molotov/molotov.mdx (without v_molotov.mdx),
+	// so unmount kpx_crash_hypov8.pak automatically on those servers/demos to avoid frame mismatch.
+	{
+		qboolean has_06 = false, has_06d = false;
+		for (i = 1; i < max_models && cl.configstrings[cs_models + i][0]; i++)
+		{
+			const char *ms = cl.configstrings[cs_models + i];
+			if (!Q_strcasecmp ((char *)ms, "models/weapons/v_molotov/v_molotov.mdx"))
+				has_06d = true;
+			else if (!Q_strcasecmp ((char *)ms, "models/weapons/v_molotov/molotov.mdx"))
+				has_06 = true;
+		}
+		FS_SyncCrashHypov8Pack ((has_06 && !has_06d) ? false : true);
+	}
+
 	Con_SetStatus (va ("Map: %s", mapname));
 	SCR_UpdateScreen ();
 	re.BeginRegistration (mapname);
@@ -1038,6 +1054,9 @@ SCR_DrawCrosshair
 void SCR_DrawCrosshair (void)
 {
 	if (!crosshair->value || cl.frame.playerstate.stats[STAT_HIDE_HUD] || (scr_shot_flags & 4))
+		return;
+
+	if (CL_KPX_CrashScopeActive ())
 		return;
 
 	// hide crosshair in free spectator mode (keep when chasing/eyecam or viewing a gun)

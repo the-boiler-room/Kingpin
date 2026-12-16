@@ -32,6 +32,20 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #ifdef KP_OPTIONAL_RAGDOLL
 #include "rd_engine_joy.h"
 extern int r_numentities;
+
+/* Non-chasecam PM_DEAD mods (e.g. Crash) do not set PMF_CHASECAM on death.
+ * When the ragdoll plugin is active and cl_ragdoll != 0, enable the 3rd-person
+ * ragdoll death camera so local corpses ragdoll cleanly instead of tilting in 1P. */
+static qboolean CL_RagdollDeathCamActive (const player_state_t *ps)
+{
+	if (!ps || !rd_joy_plugin_loaded ())
+		return false;
+	if (Cvar_VariableValue ("cl_ragdoll") == 0.0f)
+		return false;
+	if (ps->pmove.pm_type != PM_DEAD || ps->stats[STAT_HEALTH] > 0)
+		return false;
+	return true;
+}
 #endif
 
 /* Data of this file */
@@ -48,6 +62,123 @@ vec3_t	flame_junc_maxs = {16, 16, 16};
 #define CL_CLOCK_EXTRAP	20.0f
 float	cl_lerp_move;
 static int	cl_parsed_msec = 100;	// cls.frame_msec at the last frame parsed (CL_ParseFrame)
+
+/* High-sv_fps (>10 Hz) animation frame interpolator:
+ * Kingpin / MonkeyMod advance model animations at 10 Hz (100 ms) even when sv_fps is 20/30/40+,
+ * holding s.frame / ps.gunframe constant across intermediate snapshots. Track each entity's
+ * frame transitions in servertime so backlerp interpolates smoothly over the full 100 ms span
+ * instead of snapping in 25 ms and freezing for 75 ms. */
+typedef struct
+{
+	int		valid;
+	int		oldframe;
+	int		frame;
+	int		start_time;
+	int		last_dt;
+	float	period_ms;
+	int		last_sframe;
+} cl_anim_lerp_t;
+
+static cl_anim_lerp_t	*cl_ent_anim_lerp = NULL;
+static int				cl_ent_anim_lerp_cap = 0;
+static cl_anim_lerp_t	cl_vwep_anim_lerp;
+static int				cl_vwep_anim_gunindex = -1;
+
+void CL_AnimLerpReset (void)
+{
+	if (cl_ent_anim_lerp && cl_ent_anim_lerp_cap > 0)
+		memset (cl_ent_anim_lerp, 0, sizeof(cl_anim_lerp_t) * (size_t)cl_ent_anim_lerp_cap);
+	memset (&cl_vwep_anim_lerp, 0, sizeof(cl_vwep_anim_lerp));
+	cl_vwep_anim_gunindex = -1;
+}
+
+void CL_AnimLerpResize (int max_edicts)
+{
+	if (max_edicts <= 0)
+	{
+		free (cl_ent_anim_lerp);
+		cl_ent_anim_lerp = NULL;
+		cl_ent_anim_lerp_cap = 0;
+		CL_AnimLerpReset ();
+		return;
+	}
+	if (cl_ent_anim_lerp && cl_ent_anim_lerp_cap == max_edicts)
+	{
+		CL_AnimLerpReset ();
+		return;
+	}
+	free (cl_ent_anim_lerp);
+	cl_ent_anim_lerp = (cl_anim_lerp_t *)calloc ((size_t)max_edicts, sizeof(cl_anim_lerp_t));
+	if (!cl_ent_anim_lerp)
+		Com_Error (ERR_FATAL, "CL_AnimLerpResize: out of memory (%i)", max_edicts);
+	cl_ent_anim_lerp_cap = max_edicts;
+	memset (&cl_vwep_anim_lerp, 0, sizeof(cl_vwep_anim_lerp));
+	cl_vwep_anim_gunindex = -1;
+}
+
+static void CL_AnimLerp_Update (cl_anim_lerp_t *st, int new_frame, int reset,
+	int serverframe, int servertime, int frame_msec)
+{
+	if (!st)
+		return;
+	if (frame_msec < 1)
+		frame_msec = 100;
+	if (reset || !st->valid || st->last_sframe > serverframe || servertime < st->start_time)
+	{
+		st->valid = 1;
+		st->oldframe = new_frame;
+		st->frame = new_frame;
+		st->start_time = servertime - 100;
+		st->last_dt = 100;
+		st->period_ms = 100.0f;
+		st->last_sframe = serverframe;
+		return;
+	}
+	if (st->last_sframe == serverframe)
+		return;
+	st->last_sframe = serverframe;
+
+	if (new_frame != st->frame)
+	{
+		int	new_start = servertime - frame_msec;
+		int	dt = new_start - st->start_time;
+
+		if (frame_msec >= 100)
+			st->period_ms = (float)frame_msec;
+		else if (dt >= frame_msec && dt < 100 && st->last_dt >= frame_msec && st->last_dt < 100)
+			st->period_ms = (float)dt;
+		else
+			st->period_ms = 100.0f;
+
+		st->oldframe = st->frame;
+		st->frame = new_frame;
+		st->last_dt = (dt > 0) ? dt : 100;
+		st->start_time = new_start;
+	}
+}
+
+static void CL_AnimLerp_Eval (const cl_anim_lerp_t *st, int cur_frame, float now_ms,
+	int *out_oldframe, float *out_backlerp)
+{
+	float	period, frac;
+
+	if (!st || !st->valid || st->frame != cur_frame)
+		return;
+	if (st->oldframe == st->frame)
+	{
+		*out_oldframe = cur_frame;
+		*out_backlerp = 0.0f;
+		return;
+	}
+	period = (st->period_ms >= 1.0f) ? st->period_ms : 100.0f;
+	frac = (now_ms - (float)st->start_time) / period;
+	if (frac < 0.0f)
+		frac = 0.0f;
+	else if (frac > 1.0f)
+		frac = 1.0f;
+	*out_oldframe = st->oldframe;
+	*out_backlerp = 1.0f - frac;
+}
 
 int		wobble_kick_time = -999;
 int		bfg_lightramp[6] = {300, 400, 600, 300, 150, 75};
@@ -625,6 +756,9 @@ void CL_DeltaEntity (frame_t *frame, int newnum, entity_state_t *old, int bits)
 			cl.frame.deltaframe > 0 && ent->serverframe == cl.frame.deltaframe)
 		{	// lost packet between deltaframe and current frame: lerp from last received state instead of stale old_origin
 			ent->prev = ent->current;
+			if (cl.frame.valid && cl_ent_anim_lerp && newnum >= 0 && newnum < cl_ent_anim_lerp_cap)
+				CL_AnimLerp_Update (&cl_ent_anim_lerp[newnum], state->frame, 0,
+					cl.frame.serverframe, cl.frame.servertime, cls.frame_msec);
 		}
 		else
 		{
@@ -641,11 +775,17 @@ void CL_DeltaEntity (frame_t *frame, int newnum, entity_state_t *old, int bits)
 				VectorCopy (state->old_origin, ent->prev.origin);
 				VectorCopy (state->old_origin, ent->lerp_origin);
 			}
+			if (cl.frame.valid && cl_ent_anim_lerp && newnum >= 0 && newnum < cl_ent_anim_lerp_cap)
+				CL_AnimLerp_Update (&cl_ent_anim_lerp[newnum], state->frame, 1,
+					cl.frame.serverframe, cl.frame.servertime, cls.frame_msec);
 		}
 	}
 	else
 	{	// shuffle the last state to previous
 		ent->prev = ent->current;
+		if (cl.frame.valid && cl_ent_anim_lerp && newnum >= 0 && newnum < cl_ent_anim_lerp_cap)
+			CL_AnimLerp_Update (&cl_ent_anim_lerp[newnum], state->frame, 0,
+				cl.frame.serverframe, cl.frame.servertime, cls.frame_msec);
 	}
 
 	ent->serverframe = cl.frame.serverframe;
@@ -1053,6 +1193,7 @@ void CL_ParseFrame (void)
 		cl_time_frac = 0;
 		cl_clock_err = 0;
 		cl_clock_new = 0;
+		CL_AnimLerpReset ();
 	}
 	else if (cl_clock_smooth && cls.state == ca_active)
 	{	// cl_async: the clock is not set to the snapshot, the distance is measured and taken out slowly (cl_main.c). The
@@ -1085,6 +1226,17 @@ void CL_ParseFrame (void)
 		Com_Error (ERR_DROP, "CL_ParseFrame: not playerinfo");
 	SHOWNET(svc_strings[cmd]);
 	CL_ParsePlayerstate (old, &cl.frame);
+	if (cl.frame.valid)
+	{
+		const player_state_t *ps = &cl.frame.playerstate;
+		int vw_reset = (!cl_vwep_anim_lerp.valid
+			|| ps->gunindex != cl_vwep_anim_gunindex
+			|| ps->gunframe == 0
+			|| (ps->rdflags & RDF_NOLERP) != 0) ? 1 : 0;
+		cl_vwep_anim_gunindex = ps->gunindex;
+		CL_AnimLerp_Update (&cl_vwep_anim_lerp, ps->gunframe, vw_reset,
+			cl.frame.serverframe, cl.frame.servertime, cls.frame_msec);
+	}
 
 	// read packet entities
 	cmd = MSG_ReadByte (&net_message);
@@ -3697,16 +3849,22 @@ void CL_AddPacketEntities (frame_t *frame)
 		ent.invisible_objects = 0;
 
 		// set frame
-		if (effects & EF_ANIM01)
-			ent.frame = autoanim & 1;
-		else if (effects & EF_ANIM23)
-			ent.frame = 2 + (autoanim & 1);
-		else if (effects & EF_ANIM_ALL)
-			ent.frame = autoanim;
-		else if ((EF_ANIM_ALLFAST|EF_ANIM_ALLFAST_NEW) & effects)
-			ent.frame = cl.time / 100;
-		else
-			ent.frame = s1->frame;
+		{
+			qboolean	auto_frame = true;
+
+			if (effects & EF_ANIM01)
+				ent.frame = autoanim & 1;
+			else if (effects & EF_ANIM23)
+				ent.frame = 2 + (autoanim & 1);
+			else if (effects & EF_ANIM_ALL)
+				ent.frame = autoanim;
+			else if ((EF_ANIM_ALLFAST|EF_ANIM_ALLFAST_NEW) & effects)
+				ent.frame = cl.time / 100;
+			else
+			{
+				ent.frame = s1->frame;
+				auto_frame = false;
+			}
 
 		// quad and pent can do different things on client
 		if (effects & EF_PENT)
@@ -3726,6 +3884,14 @@ void CL_AddPacketEntities (frame_t *frame)
 //======
 		ent.oldframe = cent->prev.frame;
 		ent.backlerp = 1.0 - cl.lerpfrac;
+		if (!auto_frame && cls.frame_msec < 100 && cl_ent_anim_lerp
+			&& s1->number >= 0 && s1->number < cl_ent_anim_lerp_cap)
+		{
+			float now_ms = (float)cl.frame.servertime - (1.0f - cl.lerpfrac) * (float)cls.frame_msec;
+			CL_AnimLerp_Eval (&cl_ent_anim_lerp[s1->number], ent.frame, now_ms,
+				&ent.oldframe, &ent.backlerp);
+		}
+		}
 		ent.scale = CL_KPX_ResolveScale (s1->number, s1->scale);
 
 		if (renderfx & (RF_FRAMELERP|RF_BEAM))
@@ -4024,7 +4190,11 @@ void CL_AddPacketEntities (frame_t *frame)
 				VectorCopy (ent.angles, view_weapon_angles);
 			}
 
-			if (!(cl.frame.playerstate.pmove.pm_flags & PMF_CHASECAM))
+			if (!(cl.frame.playerstate.pmove.pm_flags & PMF_CHASECAM)
+#ifdef KP_OPTIONAL_RAGDOLL
+				&& !CL_RagdollDeathCamActive (&cl.frame.playerstate)
+#endif
+			   )
 			{
 				ent.flags |= RF_VIEWERMODEL;	// only draw from mirrors
 				// FIXME: still pass to refresh
@@ -4136,16 +4306,18 @@ void CL_AddPacketEntities (frame_t *frame)
 				{
 					cl_reload_upper_t rel_upper;
 					cl_taunt_legs_out_t taunt_legs;
-					float kick_deg = 0.0f, kick_lean = 0.0f;
-					unsigned kick_leg_mask = 0;
-					vec3_t kick_hip = { 0.0f, 0.0f, 0.0f };
+					cl_kpx_kick3p_t kick3p;
 					qboolean kick_active = false;
-					qboolean kick_has_spec = false;
+					vec3_t kick_vip_origin, kick_vip_angles;
 					int saved_frame = ent.frame;
 					int saved_oldframe = ent.oldframe;
 					float saved_backlerp = ent.backlerp;
 					vec3_t saved_origin, saved_oldorigin, saved_angles;
 					int rel_wpn_idx = s1->skinnum >> 8;
+
+					memset (&kick3p, 0, sizeof(kick3p));
+					VectorClear (kick_vip_origin);
+					VectorClear (kick_vip_angles);
 
 					if (!cl_vwep->value || rel_wpn_idx > 15)
 						rel_wpn_idx = 0;
@@ -4184,10 +4356,30 @@ void CL_AddPacketEntities (frame_t *frame)
 				CL_Taunt_ComputeLegs (s1, cent, &ent, s1->skinnum & 0xff, &taunt_legs);
 				if (s1->number >= 1 && s1->number <= CL_MAX_CLIENTS () && s1->solid != 0
 					&& !((s1->frame >= 231 && s1->frame <= 306) || s1->frame >= 374)
-					&& CL_KPX_GetKickAnim (s1->number, &kick_deg, &kick_lean))
+					&& CL_KPX_EvalKick3P (s1->number, s1->skinnum & 0xff,
+						taunt_legs.active ? taunt_legs.frame : saved_frame,
+						taunt_legs.active ? taunt_legs.oldframe : saved_oldframe,
+						taunt_legs.active ? taunt_legs.backlerp : saved_backlerp,
+						saved_frame, saved_oldframe, saved_backlerp, &kick3p))
 				{
 					kick_active = true;
-					kick_has_spec = CL_KPX_GetPlayerKickLegSpec (s1->skinnum & 0xff, &kick_leg_mask, kick_hip);
+					if (kick3p.whole_body)
+					{
+						vec3_t	kf, ku, base_org;
+						float	sc = 1.0f + ent.scale;
+						if (sc < 0.01f)
+							sc = 0.01f;
+						AngleVectors (saved_angles, kf, NULL, ku);
+						VectorCopy (saved_origin, base_org);
+						VectorMA (base_org, kick3p.jump_fwd * sc, kf, base_org);
+						VectorMA (base_org, kick3p.jump_lift_z * sc, ku, base_org);
+						VectorCopy (saved_angles, kick_vip_angles);
+						kick_vip_angles[PITCH] -= kick3p.jump_pitch;
+						CL_KPX_SolveEntityOriginForPivot (
+							kick3p.body_pivot, base_org, saved_angles, ent.scale, saved_rf2,
+							kick3p.body_pivot, kick_vip_angles, ent.scale, saved_rf2,
+							kick_vip_origin);
+					}
 				}
 
 				j = 0;
@@ -4326,48 +4518,60 @@ void CL_AddPacketEntities (frame_t *frame)
 						}
 					}
 
-					/* Crash kick (3rd-person): pivot isolated right leg forward around hip socket
-					 * while keeping left leg + pelvis planted, and lean upper body back slightly. */
+					/* Crash kick (3rd-person): either pivot isolated right leg cleanly around exact live
+					 * hip socket while keeping left leg + pelvis planted (and leaning upper body around
+					 * waist), or perform a cohesive whole-body jumping drop-kick for 1-subobject models
+					 * such as stock & G-Man male_vip. */
 					if (kick_active)
 					{
-						if (j == 1)
+						if (kick3p.whole_body)
 						{
-							if (kick_has_spec && !cl_parental_lock->value)
+							if (kick3p.use_jump_pose && !(rel_upper.active && rel_upper.use_actor && j != 1) && !(taunt_legs.active && j == 1))
 							{
-								unsigned base_inv = (unsigned)ent.invisible_objects;
-								entity_t kleg = ent;
-								float rad = -kick_deg * (3.14159265f / 180.0f);
-								float cs = cosf (rad), sn = sinf (rad);
-								float dx = kick_hip[0] - (kick_hip[0] * cs + kick_hip[2] * sn);
-								float dz = kick_hip[2] - (-kick_hip[0] * sn + kick_hip[2] * cs);
-								float sc = 1.0f + kleg.scale;
-								vec3_t kf, ku;
-
-								/* Hide kicking leg on planted legs entity */
-								ent.invisible_objects = (int)(base_inv | kick_leg_mask);
-
-								/* Emit hip-pivoted kicking right leg */
-								kleg.frame = 0;
-								kleg.oldframe = 0;
-								kleg.backlerp = 0.0f;
-								kleg.anim = 0;
-								kleg.invisible_objects = (int)((0x7Fu & ~kick_leg_mask) | (base_inv & kick_leg_mask));
-								kleg.renderfx2 |= RF2_KPX_EXACT_INVIS;
-								kleg.angles[PITCH] -= kick_deg;
-								AngleVectors (saved_angles, kf, NULL, ku);
-								VectorMA (kleg.origin, dx * sc, kf, kleg.origin);
-								VectorMA (kleg.origin, dz * sc, ku, kleg.origin);
-								VectorCopy (kleg.origin, kleg.oldorigin);
-								V_AddEntity (&kleg);
+								ent.oldframe = saved_frame;
+								ent.frame = kick3p.jump_frame;
+								ent.backlerp = 1.0f - kick3p.jump_blend;
+								ent.anim = 0;
+								use_rel_actor = true;
 							}
-							else
-							{
-								ent.angles[PITCH] -= kick_deg * 0.28f;
-							}
+							VectorCopy (kick_vip_angles, ent.angles);
+							VectorCopy (kick_vip_origin, ent.origin);
+							VectorCopy (kick_vip_origin, ent.oldorigin);
+						}
+						else if (j == 1)
+						{
+							unsigned	base_inv = (unsigned)ent.invisible_objects;
+							entity_t	kleg = ent;
+
+							/* Hide kicking leg on planted legs entity */
+							ent.invisible_objects = (int)(base_inv | kick3p.leg_mask);
+
+							/* Emit kicking right leg anchored to exact live pelvis hip socket */
+							kleg.frame = kick3p.pose_frame;
+							kleg.oldframe = kick3p.pose_frame;
+							kleg.backlerp = 0.0f;
+							kleg.anim = 0;
+							kleg.invisible_objects = (int)((0x7Fu & ~kick3p.leg_mask) | (base_inv & kick3p.leg_mask));
+							kleg.renderfx2 |= RF2_KPX_EXACT_INVIS;
+							kleg.angles[PITCH] -= kick3p.kick_deg;
+							CL_KPX_SolveEntityOriginForPivot (
+								kick3p.live_hip, saved_origin, saved_angles, ent.scale, ent.renderfx2,
+								kick3p.pose_hip, kleg.angles, kleg.scale, kleg.renderfx2,
+								kleg.origin);
+							VectorCopy (kleg.origin, kleg.oldorigin);
+							V_AddEntity (&kleg);
 						}
 						else
 						{
-							ent.angles[PITCH] -= kick_lean;
+							ent.angles[PITCH] -= kick3p.lean_deg;
+							if (!(rel_upper.active && rel_upper.use_actor))
+							{
+								CL_KPX_SolveEntityOriginForPivot (
+									kick3p.live_waist, saved_origin, saved_angles, ent.scale, ent.renderfx2,
+									kick3p.live_waist, ent.angles, ent.scale, ent.renderfx2,
+									ent.origin);
+								VectorCopy (ent.origin, ent.oldorigin);
+							}
 						}
 					}
 
@@ -4443,7 +4647,34 @@ void CL_AddPacketEntities (frame_t *frame)
 						}
 					}
 					if (kick_active)
-						ent.angles[PITCH] -= kick_lean;
+					{
+						if (kick3p.whole_body)
+						{
+							if (kick3p.use_jump_pose && !use_rel_wpn)
+							{
+								ent.oldframe = saved_frame;
+								ent.frame = kick3p.jump_frame;
+								ent.backlerp = 1.0f - kick3p.jump_blend;
+								ent.anim = 0;
+								use_rel_wpn = true;
+							}
+							VectorCopy (kick_vip_angles, ent.angles);
+							VectorCopy (kick_vip_origin, ent.origin);
+							VectorCopy (kick_vip_origin, ent.oldorigin);
+						}
+						else
+						{
+							ent.angles[PITCH] -= kick3p.lean_deg;
+							if (!use_rel_wpn)
+							{
+								CL_KPX_SolveEntityOriginForPivot (
+									kick3p.live_waist, saved_origin, saved_angles, ent.scale, ent.renderfx2,
+									kick3p.live_waist, ent.angles, ent.scale, ent.renderfx2,
+									ent.origin);
+								VectorCopy (ent.origin, ent.oldorigin);
+							}
+						}
+					}
 					if (use_rel_wpn)
 						V_AddEntity (&ent);
 					else
@@ -4635,24 +4866,11 @@ void CL_AddPacketEntities (frame_t *frame)
 			}
 			else if (effects & EF_GRENADE)
 			{
-				if (KP_OptEnabled ("bm_team_grenades") && (s1->renderfx2 & (RF2_TEAM1 | RF2_TEAM2)))
+				if (KP_OptEnabled ("bm_team_grenades") && !CL_KPX_IsCrashMode ()
+					&& (s1->renderfx2 & (RF2_TEAM1 | RF2_TEAM2)))
 				{
 					vec3_t		gtint;
-					qboolean	is_crash_mod = (Q_stricmp (Cvar_VariableString ("game"), "crash") == 0) ? true : false;
-					if (is_crash_mod)
-					{
-						if (s1->renderfx2 & RF2_TEAM1)
-						{
-							VectorSet (gtint, 0.24f, 0.56f, 1.0f);
-							V_AddLight (ent.origin, 110.0f, 0.18f, 0.48f, 1.0f);
-						}
-						else
-						{
-							VectorSet (gtint, 1.0f, 0.22f, 0.16f);
-							V_AddLight (ent.origin, 110.0f, 1.0f, 0.18f, 0.14f);
-						}
-					}
-					else if (s1->renderfx2 & RF2_TEAM1)
+					if (s1->renderfx2 & RF2_TEAM1)
 					{
 						VectorSet (gtint, 1.0f, 0.22f, 0.16f);
 						V_AddLight (ent.origin, 110.0f, 1.0f, 0.18f, 0.14f);
@@ -4754,8 +4972,8 @@ void CL_AddViewWeapon (player_state_t *ps, player_state_t *ops)
 	if (!cl_gunalpha)
 		cl_gunalpha = Cvar_Get ("cl_gunalpha", "1", CVAR_ARCHIVE);
 
-	// allow the gun to be completely removed
-	if (!cl_gun->value)
+	// allow the gun to be completely removed (or hidden while looking through Crash sniper scope)
+	if (!cl_gun->value || CL_KPX_CrashScopeActive ())
 		return;
 
 	// don't draw gun if in wide angle view (the gun has its own projection, cl_gunanyfov)
@@ -4807,6 +5025,11 @@ void CL_AddViewWeapon (player_state_t *ps, player_state_t *ops)
 	if (ps->rdflags & RDF_NOLERP)
 		gun.renderfx2 |= RF2_8;
 	gun.backlerp = 1.0 - cl.lerpfrac;
+	if (!gun_frame && !(ps->rdflags & RDF_NOLERP) && cls.frame_msec < 100)
+	{
+		float now_ms = (float)cl.frame.servertime - (1.0f - cl.lerpfrac) * (float)cls.frame_msec;
+		CL_AnimLerp_Eval (&cl_vwep_anim_lerp, gun.frame, now_ms, &gun.oldframe, &gun.backlerp);
+	}
 	VectorCopy (gun.origin, gun.oldorigin);	// don't lerp at all
 	CL_KPX_ApplyBombLowerView (&gun, ps);
 	CL_KPX_ApplyKickViewWeapon (&gun);
@@ -4829,7 +5052,7 @@ void CL_AddViewWeapon (player_state_t *ps, player_state_t *ops)
 			&& Cvar_VariableValue ("coop") == 0.0f
 			&& Cvar_VariableValue ("maxclients") <= 1.0f);
 
-		if (!is_sp && cl_mp_hands->value != 0.0f && re.BuildHandSkin
+		if (!is_sp && !FS_CrashTeamArmsActive () && cl_mp_hands->value != 0.0f && re.BuildHandSkin
 			&& cl.clientinfo && cl.playernum >= 0 && cl.playernum < CL_MAX_CLIENTS ())
 		{
 			const clientinfo_t *lci = &cl.clientinfo[cl.playernum];
@@ -4877,6 +5100,76 @@ void CL_AddViewWeapon (player_state_t *ps, player_state_t *ops)
 				gun.anim = (unsigned short)CL_AnimPartHandle (anim_handle, gun.model);
 				memcpy (gun.skinnum_parts, ps->model_parts[i].skinnum, MAX_MODELPART_OBJECTS);
 				gun.has_parts = 1;
+
+				/* External Crash 0.6/0.6d server fallback: if kpx_crash_arms.pak or kpx_crash_stock_arms.pak's
+				 * multi-subobject Thug/Bitch/Runt arm viewmodels are loaded but the remote server left
+				 * invisible_objects==0 and skinnum[0..3]==0, select local model & team/VIP arm subobject. */
+				if (CL_KPX_IsCrashMode () && gun.invisible_objects == 0
+					&& gun.skinnum_parts[0] == 0 && gun.skinnum_parts[1] == 0
+					&& gun.skinnum_parts[2] == 0 && gun.skinnum_parts[3] == 0
+					&& FS_CrashTeamArmsActive ())
+				{
+					int hyp_grp = 0; /* 1=Group A (sub0..2=arms), 2=Group B (sub0=gun, sub1..3=arms) */
+					if (!Q_stricmp (mname, "models/weapons/blakjak/hand.mdx")
+						|| !Q_stricmp (mname, "models/weapons/crowbar/hand.mdx")
+						|| !Q_stricmp (mname, "models/weapons/v_colt/handr.mdx")
+						|| (!Q_stricmp (mname, "models/weapons/v_colt/handl.mdx") && !FS_CrashHypov8Active ())
+						|| !Q_stricmp (mname, "models/weapons/shotgun/hand.mdx")
+						|| !Q_stricmp (mname, "models/weapons/v_de/hands.mdx")
+						|| !Q_stricmp (mname, "models/weapons/v_msg90/hands.mdx"))
+						hyp_grp = 1;
+					else if (!Q_stricmp (mname, "models/weapons/v_molotov/hand.mdx")
+						|| !Q_stricmp (mname, "models/weapons/v_molotov/molotov.mdx")
+						|| !Q_stricmp (mname, "models/weapons/v_awp/v_awp.mdx")
+						|| !Q_stricmp (mname, "models/weapons/v_c4/v_c4.mdx")
+						|| !Q_stricmp (mname, "models/weapons/v_deactivator/pliers.mdx")
+						|| !Q_stricmp (mname, "models/weapons/v_dragunov/v_dragunov.mdx")
+						|| !Q_stricmp (mname, "models/weapons/v_grenade/v_grenade.mdx")
+						|| !Q_stricmp (mname, "models/weapons/v_m4/v_m4.mdx")
+						|| !Q_stricmp (mname, "models/weapons/v_mp5/mp5.mdx")
+						|| !Q_stricmp (mname, "models/weapons/v_uzi/uzi.mdx"))
+						hyp_grp = 2;
+
+					if (hyp_grp && cl.configstrings && cl.playernum >= 0 && cl.playernum < CL_MAX_CLIENTS ())
+					{
+						const char *pinfo = cl.configstrings[CL_CS_PLAYERSKINS () + cl.playernum];
+						const char *bs = pinfo ? strchr (pinfo, '\\') : NULL;
+						const char *sval = bs ? (bs + 1) : "";
+						int btype = 0, askin = 1;
+
+						if (!Q_strncasecmp (sval, "male_vip", 8))
+						{
+							btype = 0;
+							askin = (FS_CrashGmanActive () || strstr (sval, "gm1") || strstr (sval, "GM1")) ? 8 : 7;
+						}
+						else
+						{
+							const char *sp = strchr (sval, ' ');
+							qboolean is_mafia = (sp && strncmp (sp + 1, "031", 3) == 0) ? true : false;
+							if (!Q_strncasecmp (sval, "female_chick", 12))
+								btype = 1;
+							else if (!Q_strncasecmp (sval, "male_runt", 9))
+								btype = 2;
+							askin = is_mafia
+								? (btype == 1 ? 4 : (btype == 2 ? 6 : 2))
+								: (btype == 1 ? 3 : (btype == 2 ? 5 : 1));
+						}
+
+						if (hyp_grp == 1)
+						{
+							gun.invisible_objects = (byte)((0x07) & ~(1 << btype));
+							gun.skinnum_parts[btype] = (byte)askin;
+						}
+						else
+						{
+							int sub = 1 + btype;
+							gun.invisible_objects = (byte)((0x0E) & ~(1 << sub));
+							gun.skinnum_parts[0] = 0;
+							gun.skinnum_parts[sub] = (byte)askin;
+						}
+					}
+				}
+
 				if (cl_gunalpha->value > 0)		// 0 and below: the weapon is not drawn
 					V_AddEntity (&gun);
 			}
@@ -5097,7 +5390,13 @@ void CL_CalcViewValues (void)
 			CL_FlameThrowerEffects2 (cl_player_entity_ptr, view_flame_ent, 1);
 	}
 
+#ifdef KP_OPTIONAL_RAGDOLL
+	{
+		qboolean rd_death_cam = (!(ps->pmove.pm_flags & PMF_CHASECAM) && CL_RagdollDeathCamActive (ps)) ? true : false;
+		if ((ps->pmove.pm_flags & PMF_CHASECAM) || rd_death_cam)
+#else
 	if (ps->pmove.pm_flags & PMF_CHASECAM)
+#endif
 	{	// Kingpin: third person chase camera
 		float	dist = cam_dist->value;
 
@@ -5109,6 +5408,16 @@ void CL_CalcViewValues (void)
 			VectorCopy (view_weapon_angles, angs);
 			AngleVectors (angs, fwd, NULL, up);
 		}
+#ifdef KP_OPTIONAL_RAGDOLL
+		else if (rd_death_cam)
+		{
+			/* Clear 1P death roll/ceiling-pitch (e.g. Crash) and frame the ragdoll from slightly above */
+			angs[PITCH] = 20.0f;
+			angs[YAW] = cl.refdef.viewangles[YAW];
+			angs[ROLL] = 0.0f;
+			AngleVectors (angs, fwd, NULL, up);
+		}
+#endif
 		else
 		{
 			VectorCopy (cl.v_forward, fwd);
@@ -5197,17 +5506,24 @@ void CL_CalcViewValues (void)
 			else
 			{
 				VectorMA (cl.refdef.vieworg, dist, dir, endpt);
-				endpt[2] += cam_zofs->value + -12.0;
+				endpt[2] += cam_zofs->value + (rd_death_cam ? 4.0f : -12.0f);
 
 				pm_trace_clip_ents = 0;
 				trace = CL_PMTrace (cl.refdef.vieworg, cam_hull_mins, cam_hull_maxs, endpt);
 				pm_trace_clip_ents = 1;
 
-				VectorMA (cl.refdef.vieworg, 64, fwd, target);
-				VectorMA (target, -12, up, target);
-				VectorSubtract (target, trace.endpos, diff);
-				VectorNormalize (diff);
-				vectoangles (diff, cl.refdef.viewangles);
+				if (rd_death_cam)
+				{
+					VectorSubtract (cl.refdef.vieworg, trace.endpos, diff);
+				}
+				else
+				{
+					VectorMA (cl.refdef.vieworg, 64, fwd, target);
+					VectorMA (target, -12, up, target);
+					VectorSubtract (target, trace.endpos, diff);
+				}
+				if (VectorNormalize (diff) > 1e-4f)
+					vectoangles (diff, cl.refdef.viewangles);
 				if (cl.refdef.viewangles[PITCH] < -180)
 					cl.refdef.viewangles[PITCH] += 360;
 				if (CL_ViewDragging ())
@@ -5258,6 +5574,9 @@ void CL_CalcViewValues (void)
 			VectorMA (cl.refdef.vieworg, ps->viewoffset[2], cl.v_up, cl.refdef.vieworg);
 		}
 	}
+#ifdef KP_OPTIONAL_RAGDOLL
+	}
+#endif
 
 	// interpolate field of view
 	if (cl_clock_smooth)
@@ -5271,7 +5590,11 @@ void CL_CalcViewValues (void)
 		cl.refdef.blend[i] = ps->blend[i];
 
 	// add the weapon
-	if (!(ps->pmove.pm_flags & PMF_CHASECAM) && !CL_ViewDragging ())
+	if (!(ps->pmove.pm_flags & PMF_CHASECAM) && !CL_ViewDragging ()
+#ifdef KP_OPTIONAL_RAGDOLL
+		&& !CL_RagdollDeathCamActive (ps)
+#endif
+	   )
 	{
 		CL_AddViewWeapon (ps, ops);
 		CL_KPX_AddViewBag (ps, ops);

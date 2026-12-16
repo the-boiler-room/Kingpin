@@ -808,7 +808,19 @@ void	FS_AddPackDirs (void);
 qboolean	FS_ModDirSafe (const char *dir);
 const char	*FS_Basedir (void);
 const char	*FS_WriteBasedir (void);
+const char	*FS_DownloadBasedir (void);
+const char	*FS_DownloadBaseGamedir (void);
+const char	*FS_DownloadGamedir (void);
+void	FS_MountDownloadedPak (const char *packfile);
 void	FS_SetServerModStack (const char *stack_list);
+qboolean	FS_CrashHypov8PackAvailable (void);
+qboolean	FS_CrashHypov8Active (void);
+qboolean	FS_CrashTeamArmsPackAvailable (void);
+qboolean	FS_CrashTeamArmsActive (void);
+qboolean	FS_CrashGmanPackAvailable (void);
+qboolean	FS_CrashGmanActive (void);
+void	FS_SetCrashHypov8Compat (qboolean allow);
+void	FS_SyncCrashHypov8Pack (qboolean allow_06d);
 const char	*FS_GamedirProblem (const char *dir);	// why dir cannot be the game directory (a path, control characters, a leading dot or trailing dot or space, a Windows device name, too long), NULL when it can
 char	*FS_Gamedir (void);
 const char	*FS_ReadGamedir (void);
@@ -825,6 +837,7 @@ char	*FS_NextPath (char *prevpath);
 char	**FS_ListSubdirs (const char *relpath, int *numdirs);
 char	**FS_ListFilesAll (const char *reldir, const char *prefix, const char *ext, int *numfiles);
 qboolean FS_ReadBspMeta (const char *bspname, char *out_title, int title_size, int *out_flags);
+qboolean FS_ReadBspMetaEx (const char *bspname, char *out_title, int title_size, int *out_flags, unsigned int *out_mtime);
 void	FS_ExecAutoexec (void);
 extern	cvar_t	*fs_basedir;	// the folder the game directories are in
 extern	int		file_from_pak;	// the last file FS_FOpenFile found was in a PAK

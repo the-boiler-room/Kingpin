@@ -163,6 +163,14 @@ static const kp_feature_t kp_feature_table[] = {
         KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
     },
     {
+        "cl_kill_teamcolor", "Team-Colored Names in Kill Feed", "HUD & UI",
+        "Colors player names by their team in teamplay death messages (skipped for death messages involving you).",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
         "cl_kill_stats", "Inline Killer Health & Armor in Kill Feed", "HUD & UI",
         "Shows your killer's remaining health and light/heavy armor inline with icons on the death message instead of a separate line.",
         "Joyeuse",
@@ -262,7 +270,8 @@ static const kp_feature_t kp_feature_table[] = {
         "Allows switching away to cancel reloads (keeping pre-reload clip ammo) and weapon-readying animations, while preserving post-fire recoil locks.",
         "Joyeuse",
         KP_SCOPE_BOTH, KP_APPLY_LIVE, COMPAT_ALL,
-        "0", "1", PM_EXTFULL, NULL, NULL
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_SERVER_OPT, NULL, 0.0f, 1.0f, 1.0f
     },
     {
         "dm_lightramp", "Multiplayer Dynamic Lightramps (target_lightramp)", "Gameplay",
@@ -836,12 +845,12 @@ static const kp_feature_t kp_feature_table[] = {
         KP_FEAT_BOOL, KP_SYNC_SERVER_OPT, NULL, 0.0f, 1.0f, 1.0f
     },
     {
-        "sv_auto_balance", "Auto-Balance Teams Between Rounds", "Multiplayer",
-        "Automatically rebalances teams between rounds and matches using persistent historical skill ratings blended with last-round performance.",
+        "sv_auto_balance", "Auto-Balance Teams (0=Off, 1=Per Map, 2=Per Round)", "Multiplayer",
+        "Rebalances teams using persistent historical skill + recent performance: 0 = Off, 1 = Per Map (default), 2 = Per Round.",
         "Joyeuse",
         KP_SCOPE_BOTH, KP_APPLY_LIVE, COMPAT_ALL,
         "0", "1", PM_EXTFULL, NULL, NULL,
-        KP_FEAT_BOOL, KP_SYNC_SERVER_OPT, NULL, 0.0f, 1.0f, 1.0f
+        KP_FEAT_FLOAT, KP_SYNC_SERVER_OPT, "1", 0.0f, 2.0f, 1.0f
     },
 
     /* Crash */
@@ -940,6 +949,38 @@ static const kp_feature_t kp_feature_table[] = {
         KP_SCOPE_BOTH, KP_APPLY_LIVE, COMPAT_ALL,
         "0", "1", PM_EXTFULL, NULL, NULL,
         KP_FEAT_BOOL, KP_SYNC_SERVER_OPT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "cl_crash_hypov8_weapons", "Crash Remastered Weapons Pack (by hypov8)", "Crash",
+        "Enables hypov8's Crash 0.6d remastered weapon models, unified animations, updated sounds, and matching Crash/Mafia team outfits (credit: hypov8). Automatically adapts to legacy Crash 0.6 servers.",
+        "hypov8",
+        KP_SCOPE_CLIENT, KP_APPLY_MAP, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "cl_crash_team_arms", "Crash Team & Model Arms", "Crash",
+        "Swaps 1st-person weapon arms to match your player model (Thug, Bitch, Runt, or VIP) and Crash/Mafia/VIP team skins (credit: Joyeuse). Works whether hypov8's Crash weapons pack is enabled or disabled.",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_MAP, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "cl_crash_gman_vip", "Crash HD G-Man VIP Model (by hypov8)", "Crash",
+        "Replaces the Crash VIP player model with hypov8's HD G-Man / VIP suit model and radio backpack, paired automatically with its ragdoll rig (credit: hypov8). Disabled by default even in Full KPX.",
+        "hypov8",
+        KP_SCOPE_CLIENT, KP_APPLY_MAP, COMPAT_ALL,
+        "0", "1", 0u, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "cl_crash_controls", "Crash Weapon Controls", "Crash",
+        "Adds Sniper Scope, Kick, and Quicknade weapon binds to Options -> Customize Controls in Crash mode, with Crash defaults Q (Kick), Z (Scope), and G (Quicknade).",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
     }
 };
 
@@ -1094,6 +1135,24 @@ static float kp_clamp_feature_float (const kp_feature_t *f, float v)
     return v;
 }
 
+static float kp_feature_preset_float (const kp_feature_t *f, int enabled)
+{
+    if (!f)
+        return 0.0f;
+    if (!enabled && f->val_off && f->val_off[0])
+        return (float)atof(f->val_off);
+    return kp_feature_default_float(f);
+}
+
+static const char *kp_feature_preset_str (const kp_feature_t *f, int enabled)
+{
+    if (!f)
+        return "0";
+    if (!enabled && f->val_off && f->val_off[0])
+        return f->val_off;
+    return f->val_default ? f->val_default : f->val_off;
+}
+
 float KP_ProfileGetFloat (const kp_profile_t *prof, int idx)
 {
     const kp_feature_t *f = KP_FeatureGet(idx);
@@ -1103,7 +1162,7 @@ float KP_ProfileGetFloat (const kp_profile_t *prof, int idx)
     {
         if (prof && prof->has_custom[idx] && prof->custom_val[idx][0])
             return kp_clamp_feature_float(f, (float)atof(prof->custom_val[idx]));
-        return kp_feature_default_float(f);
+        return kp_feature_preset_float(f, prof ? (prof->enabled[idx] ? 1 : 0) : 1);
     }
     if (!prof)
         return (float)atof(f->val_off);
@@ -1123,7 +1182,7 @@ void KP_ProfileGetValue (const kp_profile_t *prof, int idx, char *out, int out_s
         if (prof && prof->has_custom[idx] && prof->custom_val[idx][0])
             kp_copy_str(out, out_size, prof->custom_val[idx]);
         else
-            kp_copy_str(out, out_size, f->val_default ? f->val_default : f->val_off);
+            kp_copy_str(out, out_size, kp_feature_preset_str(f, prof ? (prof->enabled[idx] ? 1 : 0) : 1));
         return;
     }
     kp_copy_str(out, out_size, (prof && prof->enabled[idx]) ? f->val_on : f->val_off);
@@ -1132,7 +1191,8 @@ void KP_ProfileGetValue (const kp_profile_t *prof, int idx, char *out, int out_s
 void KP_ProfileSetFloat (kp_profile_t *prof, int idx, float v)
 {
     const kp_feature_t *f = KP_FeatureGet(idx);
-    float defv;
+    float defv, offv;
+    int has_distinct_off;
 
     if (!prof || !f)
         return;
@@ -1145,8 +1205,18 @@ void KP_ProfileSetFloat (kp_profile_t *prof, int idx, float v)
     }
     v = kp_clamp_feature_float(f, v);
     defv = kp_feature_default_float(f);
-    if (fabs((double)(v - defv)) < 0.0005)
+    offv = (f->val_off && f->val_off[0]) ? (float)atof(f->val_off) : defv;
+    has_distinct_off = (fabs((double)(offv - defv)) >= 0.0005) ? 1 : 0;
+    if (has_distinct_off && fabs((double)(v - offv)) < 0.0005)
     {
+        prof->enabled[idx] = 0;
+        prof->has_custom[idx] = 0;
+        prof->custom_val[idx][0] = 0;
+    }
+    else if (fabs((double)(v - defv)) < 0.0005)
+    {
+        if (has_distinct_off)
+            prof->enabled[idx] = 1;
         prof->has_custom[idx] = 0;
         prof->custom_val[idx][0] = 0;
     }
@@ -1345,13 +1415,11 @@ int KP_ProfileMatchesPreset (const kp_profile_t *prof, kp_preset_t preset)
         const kp_feature_t *f = &kp_feature_table[i];
         if (f->kind == KP_FEAT_FLOAT)
         {
-            if (prof->has_custom[i] && prof->custom_val[i][0])
-            {
-                float cur = (float)atof(prof->custom_val[i]);
-                float defv = kp_feature_default_float(f);
-                if (fabs((double)(cur - defv)) >= 0.0005)
-                    return 0;
-            }
+            unsigned char want = (f->preset_on_mask & bit) ? 1 : 0;
+            float cur = KP_ProfileGetFloat(prof, i);
+            float expected = kp_feature_preset_float(f, want);
+            if (fabs((double)(cur - expected)) >= 0.0005)
+                return 0;
             continue;
         }
         {
@@ -1458,6 +1526,12 @@ int KP_ProfileSave (const kp_profile_t *prof, const char *path)
     }
     fprintf(f, "\n");
     fprintf(f, "set kp_packdirs \"%s\"\n", packbuf);
+    if (prof->target == KP_TARGET_CLIENT || prof->target == KP_TARGET_LISTEN)
+    {
+        kp_preset_t detected = KP_ProfileDetectPreset(prof);
+        int allow_kpx = (detected == KP_PRESET_VANILLA || detected == KP_PRESET_MODERN_ONLINE) ? 0 : 1;
+        fprintf(f, "set kp_client_kpx_opts \"%d\"\n", allow_kpx);
+    }
 
     count = KP_FeatureCount();
     for (i = 0; i < count; i++)
@@ -1703,6 +1777,8 @@ int KP_ProfileLoad (kp_profile_t *prof, const char *path)
             {
                 if (feat_seen[i] && feat_has_fval[i])
                     KP_ProfileSetFloat(prof, i, (float)atof(feat_fval[i]));
+                else if (feat_seen[i])
+                    prof->enabled[i] = feat_val[i];
             }
             else if (feat_seen[i])
             {

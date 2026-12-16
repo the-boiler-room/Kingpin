@@ -607,6 +607,76 @@ int CL_IsDeathMessage (const char *msg, int is_print_medium)
 	return 1;
 }
 
+static int EndsWithCI (const char *s, size_t len, const char *suffix)
+{
+	size_t slen = strlen (suffix);
+	size_t i;
+
+	if (len <= slen)
+		return 0;
+	for (i = 0; i < slen; i++)
+	{
+		if (tolower ((unsigned char)s[len - slen + i]) != tolower ((unsigned char)suffix[i]))
+			return 0;
+	}
+	return 1;
+}
+
+int CL_IsServerConnectMessage (const char *msg)
+{
+	char		clean[512];
+	const char	*raw = msg;
+	const char	*p;
+	size_t		len;
+
+	if (!msg || !msg[0])
+		return 0;
+
+	/* Inspect raw prefix before trimming spaces so MonkeyMod/Crash chat prefixes stay distinct */
+	while (*raw == '\r' || *raw == '\n')
+		raw++;
+	if (*raw == '>' || *raw == '(')
+		return 0;
+	if (*raw == ':' && strstr (raw + 1, ": ") != NULL)
+		return 0;
+
+	/* Reject multi-line fragments */
+	{
+		const char *nl = strchr (raw, '\n');
+		if (nl && nl[1] != '\0' && !(nl[1] == '\r' && nl[2] == '\0'))
+			return 0;
+	}
+
+	CleanLine (msg, clean, sizeof(clean));
+	len = strlen (clean);
+	if (len < 11)
+		return 0;
+
+	/* Reject player chat / radio lines ("name: ...", "(name):RADIO: ...") */
+	if (strstr (clean, ": ") != NULL || strstr (clean, "):RADIO:") != NULL
+		|| strncmp (clean, "RADIO:", 6) == 0)
+		return 0;
+
+	/* Connection lifecycle suffixes sent over PRINT_CHAT */
+	if (EndsWithCI (clean, len, " connected")
+		|| EndsWithCI (clean, len, " is connecting")
+		|| EndsWithCI (clean, len, " is connecting...")
+		|| EndsWithCI (clean, len, " is reconnecting")
+		|| EndsWithCI (clean, len, " cancelled connecting")
+		|| EndsWithCI (clean, len, " checked out")
+		|| EndsWithCI (clean, len, " disconnected")
+		|| EndsWithCI (clean, len, " entered the game")
+		|| EndsWithCI (clean, len, " left the game"))
+		return 1;
+
+	/* "<name> connected from <country>" / "<name> (<ip>) connected from <country>" */
+	p = strstr (clean, " connected from ");
+	if (p && p > clean && p[16] != '\0')
+		return 1;
+
+	return 0;
+}
+
 int CL_ObitClassify (const char *msg, const char *player_name)
 {
 	char	clean[512];
@@ -645,6 +715,264 @@ int CL_ObitClassify (const char *msg, const char *player_name)
 	}
 
 	return CL_NOTIFY_NORMAL;
+}
+
+static int ObitCharEqCI (char raw_a, char raw_b)
+{
+	unsigned char a = (unsigned char)(raw_a & 0x7f);
+	unsigned char b = (unsigned char)(raw_b & 0x7f);
+	if (a >= 'A' && a <= 'Z') a = (unsigned char)(a + ('a' - 'A'));
+	if (b >= 'A' && b <= 'Z') b = (unsigned char)(b + ('a' - 'A'));
+	return a == b;
+}
+
+static int ObitStrEqCI (const char *a, const char *b)
+{
+	if (!a || !b)
+		return 0;
+	while (*a && *b)
+	{
+		if (!ObitCharEqCI (*a, *b))
+			return 0;
+		a++;
+		b++;
+	}
+	return (*a == 0 && *b == 0);
+}
+
+static int ObitMatchAtCI (const char *line, int line_len, int pos, const char *name, int nlen)
+{
+	int k;
+	if (pos < 0 || nlen <= 0 || pos + nlen > line_len)
+		return 0;
+	for (k = 0; k < nlen; k++)
+	{
+		if (!ObitCharEqCI (line[pos + k], name[k]))
+			return 0;
+	}
+	return 1;
+}
+
+static int ObitIsPossessiveAfter (const char *line, int line_len, int end_pos)
+{
+	unsigned char c0, c1, c2;
+	if (end_pos + 1 >= line_len)
+		return 0;
+	c0 = (unsigned char)(line[end_pos] & 0x7f);
+	c1 = (unsigned char)(line[end_pos + 1] & 0x7f);
+	if (c0 != '\'' || (c1 != 's' && c1 != 'S'))
+		return 0;
+	if (end_pos + 2 == line_len)
+		return 1;
+	c2 = (unsigned char)(line[end_pos + 2] & 0x7f);
+	return (c2 == ' ' || c2 == '.' || c2 == '!' || c2 == ',' || c2 == '?');
+}
+
+static int ObitIsEndOfLineAfter (const char *line, int line_len, int end_pos)
+{
+	int k;
+	for (k = end_pos; k < line_len; k++)
+	{
+		unsigned char c = (unsigned char)(line[k] & 0x7f);
+		if (c != ' ' && c != '.' && c != '!' && c != '\r' && c != '\n')
+			return 0;
+	}
+	return 1;
+}
+
+static int ObitHasKillerPrepBefore (const char *line, int pos)
+{
+	static const char *const preps[] = { " by ", " to ", " with ", " from ", " of " };
+	int i;
+
+	for (i = 0; i < (int)(sizeof(preps) / sizeof(preps[0])); i++)
+	{
+		int plen = (int)strlen (preps[i]);
+		if (pos >= plen && ObitMatchAtCI (line, pos, pos - plen, preps[i], plen))
+			return 1;
+	}
+	return 0;
+}
+
+int CL_ObitResolveNameSpans (const char *line, int line_len,
+	const char *local_player_name,
+	const cl_obit_player_t *players, int num_players,
+	cl_obit_span_t out_spans[2])
+{
+	char	clean_line[512];
+	char	clean_local[128];
+	int		i, start0, pos, k_search;
+	int		v_idx = -1, v_len = 0;
+	int		k_idx = -1, k_pos = -1, k_len = 0, k_prio = 0;
+	int		span_count = 0;
+
+	if (!line || line_len <= 0 || !players || num_players <= 0 || !out_spans)
+		return 0;
+
+	if (line_len > 511)
+		line_len = 511;
+	for (i = 0; i < line_len; i++)
+		clean_line[i] = (char)(line[i] & 0x7f);
+	clean_line[line_len] = 0;
+
+	/* Belt-and-suspenders: clean local player name for self-involvement exclusion */
+	clean_local[0] = 0;
+	if (local_player_name && local_player_name[0])
+		CleanLine (local_player_name, clean_local, sizeof(clean_local));
+
+	start0 = 0;
+	while (start0 < line_len && (unsigned char)(line[start0] & 0x7f) == ' ')
+		start0++;
+	if (start0 >= line_len)
+		return 0;
+
+	/* 1. Victim at start of line: longest matching player name on a clean boundary */
+	for (i = 0; i < num_players; i++)
+	{
+		int nlen;
+		if (!players[i].name || !players[i].name[0])
+			continue;
+		nlen = (int)strlen (players[i].name);
+		if (nlen <= v_len || start0 + nlen > line_len)
+			continue;
+		if (!ObitMatchAtCI (line, line_len, start0, players[i].name, nlen))
+			continue;
+		if (start0 + nlen == line_len
+			|| (unsigned char)(line[start0 + nlen] & 0x7f) == ' '
+			|| ObitIsPossessiveAfter (line, line_len, start0 + nlen))
+		{
+			v_idx = i;
+			v_len = nlen;
+		}
+	}
+
+	/* Check local player as victim using same longest-match rule (even if not in players[]) */
+	if (clean_local[0])
+	{
+		int llen = (int)strlen (clean_local);
+		if (v_idx >= 0 && ObitStrEqCI (players[v_idx].name, clean_local))
+			return 0;
+		if (llen > v_len && ObitMatchAtCI (line, line_len, start0, clean_local, llen)
+			&& (start0 + llen == line_len
+				|| (unsigned char)(line[start0 + llen] & 0x7f) == ' '
+				|| ObitIsPossessiveAfter (line, line_len, start0 + llen)))
+		{
+			return 0;
+		}
+	}
+
+	/* Advance past victim (+ optional 's possessive) + at least one verb/noun token before searching for killer */
+	if (v_idx >= 0)
+	{
+		k_search = start0 + v_len;
+		if (ObitIsPossessiveAfter (line, line_len, k_search))
+			k_search += 2;
+		while (k_search < line_len && (unsigned char)(line[k_search] & 0x7f) == ' ')
+			k_search++;
+		while (k_search < line_len && (unsigned char)(line[k_search] & 0x7f) != ' ')
+			k_search++;
+		while (k_search < line_len && (unsigned char)(line[k_search] & 0x7f) == ' ')
+			k_search++;
+	}
+	else
+	{
+		k_search = start0;
+		while (k_search < line_len && (unsigned char)(line[k_search] & 0x7f) != ' ')
+			k_search++;
+		while (k_search < line_len && (unsigned char)(line[k_search] & 0x7f) == ' ')
+			k_search++;
+	}
+
+	/* 2. Killer after victim + verb: prefer possessive ('s), then end-of-line, then prep fallback */
+	for (pos = k_search; pos < line_len; pos++)
+	{
+		if (pos <= 0 || (unsigned char)(line[pos - 1] & 0x7f) != ' ')
+			continue;
+
+		/* Include local player in the same (prio, len, pos) tournament so a shorter
+		   local name like "Bob" doesn't falsely veto a longer killer like "Bob Jr". */
+		if (clean_local[0])
+		{
+			int llen = (int)strlen (clean_local);
+			if (llen > 0 && ObitMatchAtCI (line, line_len, pos, clean_local, llen))
+			{
+				int lprio = 0;
+				if (ObitIsPossessiveAfter (line, line_len, pos + llen))
+					lprio = 3;
+				else if (ObitIsEndOfLineAfter (line, line_len, pos + llen))
+					lprio = 2;
+				else if ((pos + llen < line_len && (unsigned char)(line[pos + llen] & 0x7f) == ' ')
+					&& ObitHasKillerPrepBefore (line, pos))
+					lprio = 1;
+				if (lprio > 0 && (lprio > k_prio
+					|| (lprio == k_prio && llen > k_len)
+					|| (lprio == k_prio && llen == k_len && pos > k_pos)))
+				{
+					k_prio = lprio;
+					k_idx = -2;
+					k_pos = pos;
+					k_len = llen;
+				}
+			}
+		}
+
+		for (i = 0; i < num_players; i++)
+		{
+			int nlen, prio = 0;
+			if (!players[i].name || !players[i].name[0])
+				continue;
+			nlen = (int)strlen (players[i].name);
+			if (nlen <= 0 || pos + nlen > line_len)
+				continue;
+			if (!ObitMatchAtCI (line, line_len, pos, players[i].name, nlen))
+				continue;
+
+			if (ObitIsPossessiveAfter (line, line_len, pos + nlen))
+				prio = 3;
+			else if (ObitIsEndOfLineAfter (line, line_len, pos + nlen))
+				prio = 2;
+			else if ((pos + nlen < line_len && (unsigned char)(line[pos + nlen] & 0x7f) == ' ')
+				&& ObitHasKillerPrepBefore (line, pos))
+				prio = 1;
+
+			if (prio == 0)
+				continue;
+
+			if (prio > k_prio
+				|| (prio == k_prio && nlen > k_len)
+				|| (prio == k_prio && nlen == k_len && pos > k_pos))
+			{
+				k_prio = prio;
+				k_idx = i;
+				k_pos = pos;
+				k_len = nlen;
+			}
+		}
+	}
+
+	if (k_idx == -2 || (k_idx >= 0 && clean_local[0] && ObitStrEqCI (players[k_idx].name, clean_local)))
+		return 0;
+
+	/* Final fallback against CL_ObitClassify when neither victim nor killer matched a longer player */
+	if (v_idx < 0 && k_idx < 0 && clean_local[0] && CL_ObitClassify (clean_line, clean_local) != CL_NOTIFY_NORMAL)
+		return 0;
+
+	if (v_idx >= 0 && players[v_idx].team_color != 0)
+	{
+		out_spans[span_count].start = start0;
+		out_spans[span_count].len = v_len;
+		out_spans[span_count].team_color = players[v_idx].team_color;
+		span_count++;
+	}
+	if (k_idx >= 0 && players[k_idx].team_color != 0)
+	{
+		out_spans[span_count].start = k_pos;
+		out_spans[span_count].len = k_len;
+		out_spans[span_count].team_color = players[k_idx].team_color;
+		span_count++;
+	}
+
+	return span_count;
 }
 
 int CL_NotifySelectLines (const cl_notify_cand_t *cands, int count, int max_visible,

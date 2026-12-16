@@ -24,12 +24,16 @@ extern "C" {
 #define KP_VOTE_MAX_VOTERS		256
 #define KP_VOTE_MAX_MAPS		4096
 #define KP_VOTE_MAX_SERVERS		256
+#define KP_VOTE_MAX_BOTS		128
 #define KP_VOTE_BSP_LEN			64
 #define KP_VOTE_TITLE_LEN		96
 #define KP_VOTE_ADDR_LEN		64
 #define KP_VOTE_SERVER_NAME_LEN	64
+#define KP_VOTE_BOT_NAME_LEN	32
+#define KP_VOTE_BOT_INFO_LEN	48
 #define KP_VOTE_DESC_LEN		160
 #define KP_VOTE_MOVE_DELAY_MS	3000
+#define KP_VOTE_CLICK_DEBOUNCE_MS	250
 
 /* Per-voter choice */
 #define KP_VOTE_NONE			0
@@ -56,6 +60,7 @@ extern "C" {
 #define KP_MAPFLAG_SP			1
 #define KP_MAPFLAG_DM			2
 #define KP_MAPFLAG_BAGMAN		4
+#define KP_MAPFLAG_CRASH		8
 
 typedef struct
 {
@@ -82,12 +87,37 @@ typedef struct
 /* Evaluates current voter states under exact KPX net-score voting rules. */
 void KP_Vote_ComputeTally (const kp_vote_voter_t *voters, int max_voters, kp_vote_tally_t *out);
 
+/* Map voting list sort modes (cycles A - Z -> Popular -> Date -> A - Z) */
+#define KP_MAPSORT_ALPHA		0
+#define KP_MAPSORT_POPULAR		1
+#define KP_MAPSORT_DATE			2
+#define KP_MAPSORT_COUNT		3
+
 typedef struct
 {
-	char	bsp[KP_VOTE_BSP_LEN];
-	char	title[KP_VOTE_TITLE_LEN];
-	int		flags;				/* KP_MAPFLAG_* */
+	char			bsp[KP_VOTE_BSP_LEN];
+	char			title[KP_VOTE_TITLE_LEN];
+	int				flags;			/* KP_MAPFLAG_* */
+	int				plays;			/* recorded play count (server-authoritative when available, else baseline + local) */
+	unsigned int	mtime;			/* map release/file timestamp (Unix epoch seconds, 0 = unknown) */
 } kp_vote_map_t;
+
+/* Sorts maps in-place: KP_MAPSORT_ALPHA (0) A-Z by bsp; KP_MAPSORT_POPULAR (1) plays desc, ties A-Z;
+   KP_MAPSORT_DATE (2) mtime desc (unknown last), ties A-Z. */
+void KP_Vote_SortMaps (kp_vote_map_t *maps, int count, int sort_mode);
+
+/* Display label ("A - Z", "Popular", "Date") and next-mode cycler for the map sort button. */
+const char *KP_Vote_MapSortLabel (int sort_mode);
+int KP_Vote_NextMapSortMode (int sort_mode);
+
+/* Demo-derived baseline play count for bsp (case-insensitive binary search; 0 if unknown). */
+int KP_Vote_BaselineMapPlays (const char *bsp);
+
+/* Formats a Unix epoch timestamp into UTC "YYYY-MM-DD" (writes "" when mtime == 0). */
+void KP_Vote_FormatMapDate (unsigned int mtime, char *out, int out_size);
+
+/* Applies a "\x7fp vmp bsp=plays[,mtime]|..." payload to matching maps[]. Returns number of maps updated. */
+int KP_Vote_ApplyMapPlaysBatch (kp_vote_map_t *maps, int count, const char *payload);
 
 /* Returns 1 if filter is empty or matches substring of m->bsp or m->title (case-insensitive). */
 int KP_Vote_MapMatchesFilter (const kp_vote_map_t *m, const char *filter);
@@ -126,8 +156,30 @@ int KP_Vote_ServerMatchesFilter (const kp_vote_server_t *s, const char *filter);
 /* Populates out_indices with indices into servers[] matching filter. Returns count written. */
 int KP_Vote_FilterServers (const kp_vote_server_t *servers, int count, const char *filter, int *out_indices, int max_out);
 
+typedef struct
+{
+	char	slug[KP_VOTE_BOT_NAME_LEN];		/* canonical persona slug passed to "vote addbot <slug>" */
+	char	name[KP_VOTE_BOT_NAME_LEN];		/* display name */
+	char	info[KP_VOTE_BOT_INFO_LEN];		/* optional server metadata (e.g. "Skill 1.43 (Manual)") */
+} kp_vote_bot_t;
+
+/* Returns 1 if filter is empty or matches substring of bot slug, name, or info (case-insensitive). */
+int KP_Vote_BotMatchesFilter (const kp_vote_bot_t *b, const char *filter);
+
+/* Populates out_indices with indices into bots[] matching filter. Returns count written. */
+int KP_Vote_FilterBots (const kp_vote_bot_t *bots, int count, const char *filter, int *out_indices, int max_out);
+
+/* Returns 1 if a mouse click at now_ms should be ignored because it arrived within debounce_ms of last_click_ms. */
+int KP_Vote_ShouldIgnoreClick (int now_ms, int last_click_ms, int debounce_ms);
+
 /* Parses a BSP entity lump string to extract worldspawn's "message" and gamemode spawn flags. */
 void KP_Vote_ParseEntLump (const char *ents, int len, char *out_title, int title_size, int *out_flags);
+
+/* Returns 1 if gdir refers to a Crash mod gamedir (last path segment is "crash", "crash_*", or "*_crash"). */
+int KP_Vote_IsCrashGamedir (const char *gdir);
+
+/* Returns 1 if map m is allowed for the server's active gamemode (deathmatch, teamplay, gamedir). */
+int KP_Vote_MapMatchesMode (const kp_vote_map_t *m, int dm, int tp, const char *gdir);
 
 /* Legacy MonkeyMod print events for fallback HUD support */
 #define KP_VLEG_NONE			0
@@ -174,6 +226,48 @@ int KP_Vote_RemainingSeconds (int msec_left, int elapsed_ms);
    - Passed / Failed / Timeout: slides back in for result_hold_ms, then slides out (0) */
 int KP_Vote_HudWantVisible (int status, int my_vote, int now_ms, int cast_ms, int cast_hold_ms,
 	int end_ms, int result_hold_ms);
+
+/* Toggle vote helper: returns the opposite cvar value ("0" when currently on, "1" when off). */
+const char *KP_Vote_ToggleOppositeValue (int cur_on);
+
+/* Validates user-typed integer numeric vote input against [min_v, max_v] (with optional 0 for Unlimited/Auto).
+   Returns 1 and writes *out_val when valid, 0 otherwise. */
+int KP_Vote_ValidateNumericInput (const char *buf, int min_v, int max_v, int allow_zero, int *out_val);
+
+/* Bot difficulty tiers matching JoyBots (easy=0.65, casual=0.85, normal=1.00, hard=1.25, brutal=1.50). */
+#define KP_VOTE_BOTSKILL_COUNT	5
+int KP_Vote_BotSkillTierFromFloat (float skill);
+const char *KP_Vote_BotSkillTierLabel (int tier);
+const char *KP_Vote_BotSkillTierArg (int tier);
+
+/* Auto-balance modes: 0=Off, 1=Per Map (default), 2=Per Round. */
+#define KP_VOTE_AUTOBAL_COUNT	3
+int KP_Vote_AutoBalModeFromInt (int raw_val);
+const char *KP_Vote_AutoBalModeLabel (int mode);
+const char *KP_Vote_AutoBalModeArg (int mode);
+int KP_Vote_ParseAutoBalValue (const char *s);
+
+/* Crash 2x point-blank damage modes: 0=Off, 1=Shotgun (default), 2=All. */
+#define KP_VOTE_POINTBLANK_COUNT	3
+int KP_Vote_PointBlankModeFromInt (int raw_val);
+const char *KP_Vote_PointBlankModeLabel (int mode);
+const char *KP_Vote_PointBlankModeArg (int mode);
+int KP_Vote_ParsePointBlankValue (const char *s);
+
+/* Parses "\x7fp vbots <mode> [skill] [chat]" sideband bot state message.
+   Returns 1 on valid vbots command, 0 otherwise. */
+int KP_Vote_ParseBotStateCmd (const char *s, int *out_mode,
+	float *out_skill, int *out_has_skill, int *out_chat, int *out_has_chat);
+
+/* Computes the F4 vote menu 2D scale multiplier matching Kingpin's active UI scale
+   (menusize when >= 1, else hudsize 0..10 linear scale, else height/600), clamped to keep
+   virtual screen >= 640x480 and >= 1.0. */
+float KP_Vote_ComputeMenuScale (int vid_w, int vid_h, float menusize_val, float hudsize_val, int can_scale_2d);
+
+/* Computes the lower-left active vote HUD panel 2D scale from the active GUI scale so its
+   text scales to the same degree as chat messages, clamped so panel_w x panel_h stays within
+   44% of screen width and 22% of screen height. */
+float KP_Vote_ComputeHudPanelScale (int vid_w, int vid_h, float gui_scale, int panel_w, int panel_h, int can_scale_2d);
 
 #ifdef __cplusplus
 }

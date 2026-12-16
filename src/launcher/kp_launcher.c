@@ -44,6 +44,8 @@
 #define ID_CHK_CLOSE_LAUNCH 124
 #define ID_STC_OPT_TITLE    130
 #define IDM_AUTO_UPDATE     4001
+#define IDM_BRANCH_STABLE   4002
+#define IDM_BRANCH_BETA     4003
 #define ID_STC_OPT_MAP      131
 #define ID_STC_OPT_MAXC     132
 #define ID_STC_OPT_PORT     133
@@ -82,7 +84,9 @@ static kpx_manifest_t g_upd_manifest;
 static int g_upd_available = 0;
 static int g_upd_busy = 0;
 static int g_upd_manual_check = 0;
-static int g_auto_update = 1;            /* default ON; persisted as auto_update=0|1 in kpx_launcher.ini */
+static int g_auto_update = 1;            /* default ON (Stable only); persisted as auto_update=0|1 in kpx_launcher.ini */
+static int g_beta_branch = 0;            /* default OFF (Stable); persisted as beta_branch=0|1 in kpx_launcher.ini */
+static char g_installed_beta_sha[65];    /* SHA-256 of last installed beta package (empty when on Stable) */
 static int g_close_after_launch = 1;     /* default ON; persisted as close_after_launch=0|1 in kpx_launcher.ini */
 static char g_upd_etag[128];             /* HTTP ETag from last manifest fetch for 304 checks */
 static DWORD g_last_upd_check_tick = 0;  /* GetTickCount() of last manifest check */
@@ -215,6 +219,9 @@ static void SaveLauncherGameRoot (void)
         if (g_latest_ver[0])
             fprintf(f, "latest_version=%s\n", g_latest_ver);
         fprintf(f, "auto_update=%d\n", g_auto_update ? 1 : 0);
+        fprintf(f, "beta_branch=%d\n", g_beta_branch ? 1 : 0);
+        if (g_installed_beta_sha[0])
+            fprintf(f, "installed_beta_sha=%s\n", g_installed_beta_sha);
         fprintf(f, "close_after_launch=%d\n", g_close_after_launch ? 1 : 0);
         fclose(f);
     }
@@ -253,6 +260,10 @@ static int LoadLauncherGameRoot (char *out, int out_size)
             lstrcpynA(g_latest_ver, line2 + 15, sizeof(g_latest_ver));
         else if (_strnicmp(line2, "auto_update=", 12) == 0)
             g_auto_update = (atoi(line2 + 12) != 0) ? 1 : 0;
+        else if (_strnicmp(line2, "beta_branch=", 12) == 0)
+            g_beta_branch = (atoi(line2 + 12) != 0) ? 1 : 0;
+        else if (_strnicmp(line2, "installed_beta_sha=", 19) == 0 && strlen(line2 + 19) == 64)
+            lstrcpynA(g_installed_beta_sha, line2 + 19, sizeof(g_installed_beta_sha));
         else if (_strnicmp(line2, "close_after_launch=", 19) == 0)
             g_close_after_launch = (atoi(line2 + 19) != 0) ? 1 : 0;
     }
@@ -1196,7 +1207,17 @@ static void FormatFeatureValueCell (int idx, char *out, int out_size)
     if (KP_FeatureIsNumeric(f))
     {
         KP_ProfileGetValue(&g_prof, idx, val, sizeof(val));
-        if (!g_prof.has_custom[idx])
+        if (_stricmp(f->cvar, "sv_auto_balance") == 0)
+        {
+            int m = atoi(val);
+            if (m <= 0)
+                _snprintf(out, out_size, "Off");
+            else if (m >= 2)
+                _snprintf(out, out_size, "Per Round");
+            else
+                _snprintf(out, out_size, g_prof.has_custom[idx] ? "Per Map" : "Per Map (Def)");
+        }
+        else if (!g_prof.has_custom[idx])
         {
             if (strcmp(val, "-1") == 0)
                 _snprintf(out, out_size, "-1 (Stock)");
@@ -1695,11 +1716,14 @@ static void LoadProfileDialog (void)
 }
 
 typedef struct {
+    int  channel;
+    char installed_beta_sha[65];
     char if_none_match[128];
 } upd_check_req_t;
 
 typedef struct {
     int ok;
+    int channel;
     int not_modified;
     int has_update;
     char etag[128];
@@ -1709,7 +1733,9 @@ typedef struct {
 
 typedef struct {
     int ok;
+    int is_beta;
     char version[32];
+    char sha256[65];
     char err[256];
 } upd_apply_res_t;
 
@@ -1734,13 +1760,23 @@ static DWORD WINAPI CheckUpdateThreadProc (LPVOID param)
 {
     upd_check_req_t *req = (upd_check_req_t *)param;
     upd_check_res_t *res = (upd_check_res_t *)calloc(1, sizeof(upd_check_res_t));
+    int channel = req ? req->channel : KPX_CHANNEL_STABLE;
+    char beta_sha[65];
     const char *if_none_match = (req && req->if_none_match[0]) ? req->if_none_match : NULL;
-    free(req);
+    beta_sha[0] = 0;
+    if (req && req->installed_beta_sha[0])
+        lstrcpynA(beta_sha, req->installed_beta_sha, sizeof(beta_sha));
     if (!res)
+    {
+        free(req);
         return 1;
-    res->ok = KPX_CheckForUpdateConditional(if_none_match, res->etag, sizeof(res->etag),
-                                            &res->not_modified, &res->manifest,
-                                            &res->has_update, res->err, sizeof(res->err));
+    }
+    res->channel = channel;
+    res->ok = KPX_CheckForUpdateChannel(channel, beta_sha[0] ? beta_sha : NULL,
+                                        if_none_match, res->etag, sizeof(res->etag),
+                                        &res->not_modified, &res->manifest,
+                                        &res->has_update, res->err, sizeof(res->err));
+    free(req);
     if (g_hwnd)
         PostMessageA(g_hwnd, WM_KPX_UPDATE_CHECK_DONE, 0, (LPARAM)res);
     else
@@ -1778,6 +1814,8 @@ static DWORD WINAPI ApplyUpdateThreadProc (LPVOID param)
         return 1;
 
     lstrcpynA(res->version, g_upd_manifest.version, sizeof(res->version));
+    lstrcpynA(res->sha256, g_upd_manifest.package_sha256, sizeof(res->sha256));
+    res->is_beta = (g_beta_branch || KPX_IsBetaManifest(&g_upd_manifest)) ? 1 : 0;
     ResolveUpdateInstallDir(install_dir, sizeof(install_dir));
     GetModuleFileNameA(NULL, self_exe, sizeof(self_exe));
     self_exe[sizeof(self_exe) - 1] = 0;
@@ -1801,6 +1839,9 @@ static void StartUpdateCheck (int manual)
     req = (upd_check_req_t *)calloc(1, sizeof(upd_check_req_t));
     if (!req)
         return;
+    req->channel = g_beta_branch ? KPX_CHANNEL_BETA : KPX_CHANNEL_STABLE;
+    if (g_installed_beta_sha[0])
+        lstrcpynA(req->installed_beta_sha, g_installed_beta_sha, sizeof(req->installed_beta_sha));
     if (manual)
     {
         g_auto_attempted_ver[0] = 0;
@@ -1836,6 +1877,12 @@ static void StartUpdateInstall (int auto_triggered)
     HANDLE th;
 
     if (g_upd_busy || !g_upd_available)
+        return;
+
+    /* Beta builds are strictly excluded from automatic updates (manual click only). */
+    if (auto_triggered &&
+        !KPX_ShouldAutoUpdate(g_beta_branch ? KPX_CHANNEL_BETA : KPX_CHANNEL_STABLE,
+                              g_auto_update, &g_upd_manifest))
         return;
 
     if (auto_triggered)
@@ -1911,6 +1958,31 @@ static void HandleUpdateButton (void)
     StartUpdateInstall(0);
 }
 
+static void FormatUpdateButtonText (char *out, int out_size)
+{
+    if (g_beta_branch)
+    {
+        if (g_upd_available)
+            _snprintf(out, (size_t)out_size, "%s Beta (v%s)",
+                      g_installed_beta_sha[0] ? "Update" : "Install",
+                      g_upd_manifest.version);
+        else
+            _snprintf(out, (size_t)out_size, "Beta up to date");
+    }
+    else if (g_upd_available)
+    {
+        if (g_installed_beta_sha[0] && KPX_CompareSemVer(KPX_VERSION_STR, g_upd_manifest.version) >= 0)
+            _snprintf(out, (size_t)out_size, "Stable v%s", g_upd_manifest.version);
+        else
+            _snprintf(out, (size_t)out_size, "Update to v%s", g_upd_manifest.version);
+    }
+    else
+    {
+        _snprintf(out, (size_t)out_size, "Up to date (v" KPX_VERSION_STR ")");
+    }
+    out[out_size - 1] = 0;
+}
+
 static void ShowUpdateOptionsMenu (void)
 {
     RECT rc;
@@ -1924,7 +1996,13 @@ static void ShowUpdateOptionsMenu (void)
     hm = CreatePopupMenu();
     if (!hm)
         return;
-    AppendMenuA(hm, MF_STRING | (g_auto_update ? MF_CHECKED : MF_UNCHECKED), IDM_AUTO_UPDATE, "Auto-update");
+    AppendMenuA(hm, MF_STRING | (g_auto_update ? MF_CHECKED : MF_UNCHECKED),
+                IDM_AUTO_UPDATE, "Auto-update (Stable only)");
+    AppendMenuA(hm, MF_SEPARATOR, 0, NULL);
+    AppendMenuA(hm, MF_STRING | (!g_beta_branch ? MF_CHECKED : MF_UNCHECKED),
+                IDM_BRANCH_STABLE, "Stable branch");
+    AppendMenuA(hm, MF_STRING | (g_beta_branch ? MF_CHECKED : MF_UNCHECKED),
+                IDM_BRANCH_BETA, "Beta branch (manual)");
     cmd = (int)TrackPopupMenu(hm, TPM_RIGHTALIGN | TPM_TOPALIGN | TPM_RETURNCMD | TPM_LEFTBUTTON,
                               rc.right, rc.bottom, 0, g_hwnd, NULL);
     DestroyMenu(hm);
@@ -1934,12 +2012,35 @@ static void ShowUpdateOptionsMenu (void)
         SaveLauncherGameRoot();
         SetDlgItemTextA(g_hwnd, ID_EDIT_DESC,
                         g_auto_update
-                            ? "Auto-update enabled: KPX will automatically install updates when available."
+                            ? (g_beta_branch
+                                   ? "Auto-update enabled for Stable releases (Beta builds remain manual-only)."
+                                   : "Auto-update enabled: KPX will automatically install Stable updates when available.")
                             : "Auto-update disabled: KPX will notify you when updates are available.");
-        if (g_auto_update && g_upd_available && !g_upd_busy)
+        if (!g_upd_busy && g_upd_available &&
+            KPX_ShouldAutoUpdate(g_beta_branch ? KPX_CHANNEL_BETA : KPX_CHANNEL_STABLE,
+                                 g_auto_update, &g_upd_manifest))
         {
             g_auto_attempted_ver[0] = 0;
             StartUpdateInstall(1);
+        }
+    }
+    else if (cmd == IDM_BRANCH_STABLE || cmd == IDM_BRANCH_BETA)
+    {
+        int want_beta = (cmd == IDM_BRANCH_BETA) ? 1 : 0;
+        if (want_beta != g_beta_branch)
+        {
+            g_beta_branch = want_beta;
+            g_upd_etag[0] = 0;
+            g_upd_available = 0;
+            g_upd_deferred_busy = 0;
+            g_auto_attempted_ver[0] = 0;
+            SaveLauncherGameRoot();
+            SetDlgItemTextA(g_hwnd, ID_EDIT_DESC,
+                            g_beta_branch
+                                ? "Switched to Beta branch (manual updates only; excluded from auto-updater). Checking for beta builds..."
+                                : "Switched to Stable branch. Checking for Stable releases...");
+            if (!g_upd_busy)
+                StartUpdateCheck(1);
         }
     }
 }
@@ -2286,7 +2387,11 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
                     int checked = ((pnm->uNewState & LVIS_STATEIMAGEMASK) >> 12) == 2;
                     if (KP_FeatureIsNumeric(f))
                     {
-                        if (!checked)
+                        if (_stricmp(f->cvar, "sv_auto_balance") == 0)
+                        {
+                            KP_ProfileSetFloat(&g_prof, pnm->iItem, checked ? 1.0f : 0.0f);
+                        }
+                        else if (!checked)
                             KP_ProfileResetFeature(&g_prof, pnm->iItem);
                         else
                             g_prof.enabled[pnm->iItem] = 1;
@@ -2483,7 +2588,9 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
             g_game_running--;
         if (g_game_running == 0)
         {
-            if (g_upd_deferred_busy && g_upd_available && g_auto_update && !g_upd_busy)
+            if (g_upd_deferred_busy && g_upd_available && !g_upd_busy &&
+                KPX_ShouldAutoUpdate(g_beta_branch ? KPX_CHANNEL_BETA : KPX_CHANNEL_STABLE,
+                                     g_auto_update, &g_upd_manifest))
             {
                 g_upd_deferred_busy = 0;
                 g_auto_attempted_ver[0] = 0;
@@ -2500,25 +2607,26 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
     {
         upd_check_res_t *res = (upd_check_res_t *)lparam;
         HWND btn = GetDlgItem(g_hwnd, ID_BTN_UPDATE);
+        int cur_channel = g_beta_branch ? KPX_CHANNEL_BETA : KPX_CHANNEL_STABLE;
         g_upd_busy = 0;
         EnableWindow(btn, TRUE);
+        if (res && res->channel != cur_channel)
+        {
+            /* User switched Stable/Beta branch while check was in-flight; re-check active branch. */
+            free(res);
+            StartUpdateCheck(1);
+            return 0;
+        }
         if (res && res->ok && res->not_modified)
         {
-            if (g_upd_available)
-            {
-                char btxt[64];
-                _snprintf(btxt, sizeof(btxt), "Update to v%s", g_upd_manifest.version);
-                btxt[sizeof(btxt) - 1] = 0;
-                SendMessageA(btn, WM_SETFONT, (WPARAM)g_font_bold, TRUE);
-                SetWindowTextA(btn, btxt);
-                if (g_auto_update && strcmp(g_auto_attempted_ver, g_upd_manifest.version) != 0)
-                    StartUpdateInstall(1);
-            }
-            else
-            {
-                SendMessageA(btn, WM_SETFONT, (WPARAM)g_font, TRUE);
-                SetWindowTextA(btn, "Up to date (v" KPX_VERSION_STR ")");
-            }
+            char btxt[64];
+            FormatUpdateButtonText(btxt, sizeof(btxt));
+            SendMessageA(btn, WM_SETFONT, (WPARAM)(g_upd_available ? g_font_bold : g_font), TRUE);
+            SetWindowTextA(btn, btxt);
+            if (g_upd_available &&
+                KPX_ShouldAutoUpdate(cur_channel, g_auto_update, &g_upd_manifest) &&
+                strcmp(g_auto_attempted_ver, g_upd_manifest.version) != 0)
+                StartUpdateInstall(1);
         }
         else if (res && res->ok)
         {
@@ -2526,7 +2634,8 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
                 lstrcpynA(g_upd_etag, res->etag, sizeof(g_upd_etag));
             g_upd_manifest = res->manifest;
             g_upd_available = res->has_update;
-            if (KPX_ParseSemVer(res->manifest.version, NULL, NULL, NULL))
+            if (cur_channel == KPX_CHANNEL_STABLE && !KPX_IsBetaManifest(&res->manifest) &&
+                KPX_ParseSemVer(res->manifest.version, NULL, NULL, NULL))
             {
                 lstrcpynA(g_latest_ver, res->manifest.version, sizeof(g_latest_ver));
                 SaveLauncherGameRoot();
@@ -2534,28 +2643,45 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
             if (res->has_update)
             {
                 char btxt[64], dtxt[640];
-                _snprintf(btxt, sizeof(btxt), "Update to v%s", res->manifest.version);
-                btxt[sizeof(btxt) - 1] = 0;
+                int allow_auto = KPX_ShouldAutoUpdate(cur_channel, g_auto_update, &res->manifest);
+                FormatUpdateButtonText(btxt, sizeof(btxt));
                 SendMessageA(btn, WM_SETFONT, (WPARAM)g_font_bold, TRUE);
                 SetWindowTextA(btn, btxt);
-                _snprintf(dtxt, sizeof(dtxt),
-                          "Update available: KPX v%s%s%s (%s)",
-                          res->manifest.version,
-                          res->manifest.notes[0] ? " - " : "",
-                          res->manifest.notes,
-                          g_auto_update ? "Auto-updating..." : "Click 'Update to v...' above to install.");
+                if (cur_channel == KPX_CHANNEL_BETA || KPX_IsBetaManifest(&res->manifest))
+                {
+                    _snprintf(dtxt, sizeof(dtxt),
+                              "Beta available: KPX v%s%s%s (Auto-update is disabled for beta builds; click '%s' above to install.)",
+                              res->manifest.version,
+                              res->manifest.notes[0] ? " - " : "",
+                              res->manifest.notes,
+                              btxt);
+                }
+                else
+                {
+                    _snprintf(dtxt, sizeof(dtxt),
+                              "Update available: KPX v%s%s%s (%s)",
+                              res->manifest.version,
+                              res->manifest.notes[0] ? " - " : "",
+                              res->manifest.notes,
+                              allow_auto ? "Auto-updating..." : "Click the update button above to install.");
+                }
                 dtxt[sizeof(dtxt) - 1] = 0;
                 SetDlgItemTextA(g_hwnd, ID_EDIT_DESC, dtxt);
-                if (g_auto_update && strcmp(g_auto_attempted_ver, res->manifest.version) != 0)
+                if (allow_auto && strcmp(g_auto_attempted_ver, res->manifest.version) != 0)
                     StartUpdateInstall(1);
             }
             else
             {
+                char btxt[64];
                 g_upd_deferred_busy = 0;
+                FormatUpdateButtonText(btxt, sizeof(btxt));
                 SendMessageA(btn, WM_SETFONT, (WPARAM)g_font, TRUE);
-                SetWindowTextA(btn, "Up to date (v" KPX_VERSION_STR ")");
+                SetWindowTextA(btn, btxt);
                 if (g_upd_manual_check)
-                    SetDlgItemTextA(g_hwnd, ID_EDIT_DESC, "You are running the latest KPX release (v" KPX_VERSION_STR ").");
+                    SetDlgItemTextA(g_hwnd, ID_EDIT_DESC,
+                                    g_beta_branch
+                                        ? "You are running the latest KPX Beta build."
+                                        : "You are running the latest KPX release (v" KPX_VERSION_STR ").");
             }
         }
         else
@@ -2564,20 +2690,20 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
             {
                 g_upd_available = 0;
                 SendMessageA(btn, WM_SETFONT, (WPARAM)g_font, TRUE);
-                SetWindowTextA(btn, "Check Updates");
+                SetWindowTextA(btn, g_beta_branch ? "Check Beta" : "Check Updates");
             }
             else
             {
                 char btxt[64];
-                _snprintf(btxt, sizeof(btxt), "Update to v%s", g_upd_manifest.version);
-                btxt[sizeof(btxt) - 1] = 0;
+                FormatUpdateButtonText(btxt, sizeof(btxt));
                 SendMessageA(btn, WM_SETFONT, (WPARAM)g_font_bold, TRUE);
                 SetWindowTextA(btn, btxt);
             }
             if (g_upd_manual_check)
             {
                 char msg[320];
-                _snprintf(msg, sizeof(msg), "Could not check for updates: %s",
+                _snprintf(msg, sizeof(msg), "Could not check for %s updates: %s",
+                          g_beta_branch ? "Beta" : "Stable",
                           (res && res->err[0]) ? res->err : "Unknown error");
                 msg[sizeof(msg) - 1] = 0;
                 SetDlgItemTextA(g_hwnd, ID_EDIT_DESC, msg);
@@ -2614,9 +2740,16 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
             STARTUPINFOA si;
             PROCESS_INFORMATION pi;
 
+            if (res->is_beta && res->sha256[0])
+                lstrcpynA(g_installed_beta_sha, res->sha256, sizeof(g_installed_beta_sha));
+            else
+                g_installed_beta_sha[0] = 0;
+            SaveLauncherGameRoot();
+
             if (!was_auto)
             {
-                _snprintf(msg, sizeof(msg), "KPX has been updated to v%s!\nThe launcher will now restart.", res->version);
+                _snprintf(msg, sizeof(msg), "KPX has been updated to %sv%s!\nThe launcher will now restart.",
+                          res->is_beta ? "Beta " : "", res->version);
                 msg[sizeof(msg) - 1] = 0;
                 MessageBoxA(g_hwnd, msg, "Kingpin KPX Update", MB_OK | MB_ICONINFORMATION);
             }

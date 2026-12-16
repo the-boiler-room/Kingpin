@@ -288,10 +288,50 @@ qboolean SV_ClientAcceptsKPXPatch (const client_t *cl)
 	return (cl->kpx_opts_proto || cl->vote_proto || cl->kpx_capable) ? true : false;
 }
 
+static const char *const s_extra_vote_sync_cvars[] = {
+	"timelimit",
+	"map_timelimit",
+	"cashlimit",
+	"fraglimit",
+	"sv_gravity",
+	"sv_reload_cancel",
+	"g_weapon_cancel",
+	"crash_easy_bomb",
+	"crash_extra_models",
+	"crash_pointblank_2x",
+	"crash_melee_50",
+	"crash_backstab",
+	"dm_ragdoll_corpses",
+	"dm_realmode",
+	"dm_props",
+	"anti_spawncamp",
+	"jb_skill",
+	"jb_chat",
+	"jb_min_players"
+};
+#define KPX_EXTRA_SYNC_COUNT ((int)(sizeof(s_extra_vote_sync_cvars) / sizeof(s_extra_vote_sync_cvars[0])))
+
+static void SV_SanitizeKPXVal (const char *src, char *out, int out_size)
+{
+	int n = 0;
+	if (!out || out_size <= 0)
+		return;
+	out[0] = 0;
+	if (!src)
+		return;
+	while (*src && n < out_size - 1)
+	{
+		unsigned char c = (unsigned char)*src++;
+		if (c == ';' || c == '\n' || c == '\r' || c == ' ' || c == '\t' || c == '"')
+			continue;
+		out[n++] = (char)c;
+	}
+	out[n] = 0;
+}
+
 static void SV_GetKPXOptionValue (const kp_feature_t *f, cvar_t *v, char *out, int out_size)
 {
 	const char	*src;
-	int			n = 0;
 
 	if (!out || out_size <= 0)
 		return;
@@ -303,14 +343,7 @@ static void SV_GetKPXOptionValue (const kp_feature_t *f, cvar_t *v, char *out, i
 		src = f->val_off;
 	if (!src)
 		src = "0";
-	while (*src && n < out_size - 1)
-	{
-		unsigned char c = (unsigned char)*src++;
-		if (c == ';' || c == '\n' || c == '\r' || c == ' ' || c == '\t' || c == '"')
-			continue;
-		out[n++] = (char)c;
-	}
-	out[n] = 0;
+	SV_SanitizeKPXVal (src, out, out_size);
 }
 
 static void SV_WriteKPXOptsChunk (client_t *cl, const char *line)
@@ -363,6 +396,33 @@ void SV_SendKPXOptionsToClient (client_t *cl)
 		memcpy (line + len, pair, (size_t)plen + 1);
 		len += plen;
 	}
+	for (i = 0; i < KPX_EXTRA_SYNC_COUNT; i++)
+	{
+		cvar_t	*v = Cvar_FindVar ((char *)s_extra_vote_sync_cvars[i]);
+		char	val[32], pair[96];
+		int		plen, fidx;
+
+		if (!v || !v->string || !v->string[0])
+			continue;
+		fidx = KP_FeatureFind (s_extra_vote_sync_cvars[i]);
+		if (fidx >= 0 && KP_FeatureIsServerOpt (KP_FeatureGet (fidx)))
+			continue;
+		SV_SanitizeKPXVal (v->string, val, sizeof(val));
+		if (!val[0])
+			continue;
+		Com_sprintf (pair, sizeof(pair), "%s=%s;", s_extra_vote_sync_cvars[i], val);
+		plen = (int)strlen (pair);
+		if (len + plen + 2 >= (int)sizeof(line))
+		{
+			line[len++] = '\n';
+			line[len] = 0;
+			SV_WriteKPXOptsChunk (cl, line);
+			strcpy (line, "\x7fp opts ");
+			len = (int)strlen (line);
+		}
+		memcpy (line + len, pair, (size_t)plen + 1);
+		len += plen;
+	}
 	if (len > 8)
 	{
 		line[len++] = '\n';
@@ -376,6 +436,8 @@ void SV_CheckKPXOptionsSync (void)
 {
 	static char		s_last_vals[KP_MAX_FEATURES][32];
 	static cvar_t	*s_opt_cvars[KP_MAX_FEATURES];
+	static char		s_extra_last_vals[KPX_EXTRA_SYNC_COUNT][32];
+	static cvar_t	*s_extra_cvars[KPX_EXTRA_SYNC_COUNT];
 	static int		s_last_spawncount = -1;
 	int				i, j, count;
 	char			line[280];
@@ -401,9 +463,16 @@ void SV_CheckKPXOptionsSync (void)
 				s_last_vals[i][0] = 0;
 				continue;
 			}
-			if (!s_opt_cvars[i])
-				s_opt_cvars[i] = Cvar_FindVar ((char *)f->cvar);
+			s_opt_cvars[i] = Cvar_FindVar ((char *)f->cvar);
 			SV_GetKPXOptionValue (f, s_opt_cvars[i], s_last_vals[i], sizeof(s_last_vals[i]));
+		}
+		for (i = 0; i < KPX_EXTRA_SYNC_COUNT; i++)
+		{
+			s_extra_cvars[i] = Cvar_FindVar ((char *)s_extra_vote_sync_cvars[i]);
+			if (s_extra_cvars[i] && s_extra_cvars[i]->string)
+				SV_SanitizeKPXVal (s_extra_cvars[i]->string, s_extra_last_vals[i], sizeof(s_extra_last_vals[i]));
+			else
+				s_extra_last_vals[i][0] = 0;
 		}
 		return;
 	}
@@ -440,6 +509,48 @@ void SV_CheckKPXOptionsSync (void)
 			continue;
 
 		Com_sprintf (pair, sizeof(pair), "%s=%s;", f->cvar, val);
+		plen = (int)strlen (pair);
+		if (len + plen + 2 >= (int)sizeof(line))
+		{
+			line[len++] = '\n';
+			line[len] = 0;
+			for (j = 0; j < maxclients->value; j++)
+			{
+				if (svs.clients[j].state == cs_spawned && svs.clients[j].kpx_opts_proto)
+					SV_WriteKPXOptsChunk (&svs.clients[j], line);
+			}
+			strcpy (line, "\x7fp opts ");
+			len = (int)strlen (line);
+		}
+		memcpy (line + len, pair, (size_t)plen + 1);
+		len += plen;
+	}
+
+	for (i = 0; i < KPX_EXTRA_SYNC_COUNT; i++)
+	{
+		char	val[32], pair[96];
+		int		plen, fidx;
+
+		fidx = KP_FeatureFind (s_extra_vote_sync_cvars[i]);
+		if (fidx >= 0 && KP_FeatureIsServerOpt (KP_FeatureGet (fidx)))
+			continue;
+		if (!s_extra_cvars[i])
+			s_extra_cvars[i] = Cvar_FindVar ((char *)s_extra_vote_sync_cvars[i]);
+		if (s_extra_cvars[i] && s_extra_cvars[i]->string)
+			SV_SanitizeKPXVal (s_extra_cvars[i]->string, val, sizeof(val));
+		else
+			val[0] = 0;
+		if (strcmp (val, s_extra_last_vals[i]) == 0)
+			continue;
+
+		strcpy (s_extra_last_vals[i], val);
+		if (!val[0])
+			continue;
+		any_changed = true;
+		if (!have_kpx_client)
+			continue;
+
+		Com_sprintf (pair, sizeof(pair), "%s=%s;", s_extra_vote_sync_cvars[i], val);
 		plen = (int)strlen (pair);
 		if (len + plen + 2 >= (int)sizeof(line))
 		{

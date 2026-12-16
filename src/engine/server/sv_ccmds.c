@@ -1359,20 +1359,42 @@ static void SV_ServerRecordStart (const char *demoname, qboolean is_auto)
 	fwrite (buf.data, buf.cursize, 1, svs.demofile);
 }
 
-void SV_AutoRecordOnMapStart (void)
+static int SV_CountHumanClients (void)
+{
+	int i, count = 0;
+	int maxc = (maxclients && maxclients->value > 0) ? (int)maxclients->value : 0;
+
+	if (!svs.clients || maxc <= 0)
+		return 0;
+	for (i = 0; i < maxc; i++)
+	{
+		client_t *cl = &svs.clients[i];
+		if (cl->state != cs_connected && cl->state != cs_spawned)
+			continue;
+		if (cl->name[0] && (((unsigned char)cl->name[0] & 0x7f) == '+'))
+			continue;
+		count++;
+	}
+	return count;
+}
+
+void SV_AutoRecordCheckHumans (void)
 {
 	time_t now;
 	struct tm *tmv;
 	char mapclean[64], dname[128];
 	int i, o = 0;
+	int humans = SV_CountHumanClients ();
 
-	if (svs.demofile && sv_autorecord_active)
+	if (svs.demofile && sv_autorecord_active && humans <= 0)
 	{
 		fclose (svs.demofile);
 		svs.demofile = NULL;
 		sv_autorecord_active = false;
+		Com_Printf ("Auto-serverrecord stopped (no humans connected).\n");
+		return;
 	}
-	if (sv.state != ss_game || svs.demofile)
+	if (humans <= 0 || sv.state != ss_game || svs.demofile)
 		return;
 	if (!(dedicated && dedicated->value) && (!maxclients || maxclients->value <= 1))
 		return;
@@ -1394,6 +1416,17 @@ void SV_AutoRecordOnMapStart (void)
 	else
 		Com_sprintf (dname, sizeof(dname), "svauto_%s", mapclean[0] ? mapclean : "map");
 	SV_ServerRecordStart (dname, true);
+}
+
+void SV_AutoRecordOnMapStart (void)
+{
+	if (svs.demofile && sv_autorecord_active)
+	{
+		fclose (svs.demofile);
+		svs.demofile = NULL;
+		sv_autorecord_active = false;
+	}
+	SV_AutoRecordCheckHumans ();
 }
 
 void SV_ServerRecord_f (void)

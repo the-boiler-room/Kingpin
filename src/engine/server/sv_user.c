@@ -401,6 +401,7 @@ void SV_Begin_f (void)
 		}
 	}
 	sv_client->state = cs_spawned;
+	SV_AutoRecordCheckHumans ();
 
 	// call the game begin function
 	ge->ClientBegin (sv_player);

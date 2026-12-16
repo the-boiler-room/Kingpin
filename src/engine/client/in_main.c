@@ -53,7 +53,7 @@ void IN_Init (void)
 {
 	// mouse variables
 	m_interpolate			= Cvar_Get ("m_interpolate",			"1",		0);
-	in_mouse				= Cvar_Get ("in_mouse",					"1",		CVAR_ARCHIVE);
+	in_mouse				= Cvar_Get ("in_mouse",					"2",		CVAR_ARCHIVE);
 	in_statsframes			= Cvar_Get ("in_statsframes",			"0",		0);
 	cl_zoom_sens			= Cvar_Get ("cl_zoom_sens",				"1",		CVAR_ARCHIVE);	// KPX client feature (kp_features.c)
 

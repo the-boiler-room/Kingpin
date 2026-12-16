@@ -668,7 +668,6 @@ char *bindnames[][2] =
 {"invnext", "next notebook page"},
 {"cmd help", "notebook"},
 {"+activate", "activate"},
-{"+kick", "kick (crash)"},
 {"holster", "holster"},
 {"flashlight", "flashlight"},
 {"hud", "hud"},
@@ -697,17 +696,61 @@ char *bindnames[][2] =
 
 #define NUM_BINDNAMES	( sizeof( bindnames ) / sizeof( bindnames[0] ) - 1 )
 
+/* Crash-only weapon binds shown in Options -> Customize Controls when cl_crash_controls is enabled */
+static const char *const crash_bindnames[][2] =
+{
+	{"scope", "sniper scope"},
+	{"+kick", "kick"},
+	{"quicknade", "quicknade"},
+	{ NULL, NULL }
+};
+#define NUM_CRASH_BINDNAMES	( sizeof( crash_bindnames ) / sizeof( crash_bindnames[0] ) - 1 )
+#define MAX_ACTIVE_BINDNAMES	( NUM_BINDNAMES + NUM_CRASH_BINDNAMES )
+
 int				keys_cursor;
 static int		bind_grab;
 static int		keys_pitch = 10;		// line pitch: 10 as the community patch, 9 (the original) when the screen is too low for 10
 
+static const char		*s_keys_active[MAX_ACTIVE_BINDNAMES][2];
+static int				s_keys_active_count;
 static menuframework_s	s_keys_menu;
-static menuaction_s		s_keys_actions[NUM_BINDNAMES];
-static menuseparator_s	s_keys_blanklines[NUM_BINDNAMES];
+static menuaction_s		s_keys_actions[MAX_ACTIVE_BINDNAMES];
+static menuseparator_s	s_keys_blanklines[MAX_ACTIVE_BINDNAMES];
 
 static void Keys_MenuInit( void )
 {
-	int i;
+	int i, j;
+	qboolean show_crash_binds = CL_CrashControlsEnabled();
+
+	if ( show_crash_binds )
+		CL_ApplyCrashDefaultBinds( false );
+
+	s_keys_active_count = 0;
+	for ( i = 0; i < (int)NUM_BINDNAMES; i++ )
+	{
+		if ( show_crash_binds && !Q_stricmp( bindnames[i][0], "demo_nextmap" ) )
+		{
+			for ( j = 0; j < (int)NUM_CRASH_BINDNAMES; j++ )
+			{
+				s_keys_active[s_keys_active_count][0] = crash_bindnames[j][0];
+				s_keys_active[s_keys_active_count][1] = crash_bindnames[j][1];
+				s_keys_active_count++;
+			}
+			show_crash_binds = false;
+		}
+		s_keys_active[s_keys_active_count][0] = bindnames[i][0];
+		s_keys_active[s_keys_active_count][1] = bindnames[i][1];
+		s_keys_active_count++;
+	}
+	if ( show_crash_binds )
+	{
+		for ( j = 0; j < (int)NUM_CRASH_BINDNAMES; j++ )
+		{
+			s_keys_active[s_keys_active_count][0] = crash_bindnames[j][0];
+			s_keys_active[s_keys_active_count][1] = crash_bindnames[j][1];
+			s_keys_active_count++;
+		}
+	}
 
 	keys_pitch = M_VH() >= 560 ? 10 : 9;
 
@@ -717,9 +760,9 @@ static void Keys_MenuInit( void )
 	s_keys_menu.xoffset = 10;
 	s_keys_menu.yoffset = -30;
 
-	for ( i = 0; i < (int)NUM_BINDNAMES; i++ )
+	for ( i = 0; i < s_keys_active_count; i++ )
 	{
-		if ( !bindnames[i][0][0] )
+		if ( !s_keys_active[i][0][0] )
 		{
 			memset( &s_keys_blanklines[i], 0, sizeof( s_keys_blanklines[i] ) );
 			s_keys_blanklines[i].generic.type = MTYPE_SEPARATOR;
@@ -733,9 +776,11 @@ static void Keys_MenuInit( void )
 		s_keys_actions[i].generic.y		= i * keys_pitch;
 		s_keys_actions[i].generic.ownerdraw = DrawKeyBindingFunc;
 		s_keys_actions[i].generic.localdata[0] = i;
-		s_keys_actions[i].generic.name	= bindnames[i][1];
+		s_keys_actions[i].generic.name	= s_keys_active[i][1];
 		Menu_AddItem( &s_keys_menu, ( void * ) &s_keys_actions[i] );
 	}
+	if ( s_keys_menu.cursor >= s_keys_menu.nitems )
+		s_keys_menu.cursor = 0;
 
 	Menu_SetStatusBar( &s_keys_menu, "enter to change, backspace to clear" );
 	Menu_Center( &s_keys_menu );
@@ -753,8 +798,12 @@ static void DrawKeyBindingFunc( void *self )
 {
 	int keys[2];
 	menuaction_s *a = ( menuaction_s * ) self;
+	int bidx = a->generic.localdata[0];
 
-	M_FindKeysForCommand( bindnames[a->generic.localdata[0]][0], keys);
+	if ( bidx < 0 || bidx >= s_keys_active_count )
+		return;
+
+	M_FindKeysForCommand( (char *)s_keys_active[bidx][0], keys);
 		
 	if (keys[0] == -1)
 	{
@@ -815,14 +864,18 @@ static const char *Keys_MenuKey( int key )
 
 	if ( bind_grab )
 	{	
-		if ( key != K_ESCAPE && key != '`' )
+		if ( key != K_ESCAPE && key != '`' && item )
 		{
-			char cmd[1024];
+			int bidx = item->generic.localdata[0];
+			if ( bidx >= 0 && bidx < s_keys_active_count )
+			{
+				char cmd[1024];
 
-			// the new key replaces the command's old keys (as in MonkeyHarris's community patch)
-			M_UnbindCommand( bindnames[item->generic.localdata[0]][0] );
-			Com_sprintf (cmd, sizeof(cmd), "bind \"%s\" \"%s\"\n", Key_KeynumToString(key), bindnames[item->generic.localdata[0]][0]);
-			Cbuf_InsertText (cmd);
+				// the new key replaces the command's old keys (as in MonkeyHarris's community patch)
+				M_UnbindCommand( (char *)s_keys_active[bidx][0] );
+				Com_sprintf (cmd, sizeof(cmd), "bind \"%s\" \"%s\"\n", Key_KeynumToString(key), s_keys_active[bidx][0]);
+				Cbuf_InsertText (cmd);
+			}
 		}
 		
 		Menu_SetStatusBar( &s_keys_menu, "enter to change, backspace to clear" );
@@ -842,7 +895,12 @@ static const char *Keys_MenuKey( int key )
 	case K_BACKSPACE:		// delete bindings
 	case K_DEL:				// delete bindings
 	case K_KP_DEL:
-		M_UnbindCommand( bindnames[item->generic.localdata[0]][0] );
+		if ( item )
+		{
+			int bidx = item->generic.localdata[0];
+			if ( bidx >= 0 && bidx < s_keys_active_count )
+				M_UnbindCommand( (char *)s_keys_active[bidx][0] );
+		}
 		return menu_out_sound;
 	default:
 		return Default_MenuKey( &s_keys_menu, key );
@@ -1269,7 +1327,7 @@ static void ControlsSetMenuItemValues( void )
 	Cvar_SetValue( "cl_run", ClampCvar( 0, 1, cl_run->value ) );
 	s_options_alwaysrun_box.curvalue		= cl_run->value;
 
-	s_options_rawmouse_box.curvalue			= ( Cvar_Get( "in_mouse", "1", CVAR_ARCHIVE )->value >= 2 ) ? 1 : 0;
+	s_options_rawmouse_box.curvalue			= ( Cvar_Get( "in_mouse", "2", CVAR_ARCHIVE )->value >= 2 ) ? 1 : 0;
 
 	Cvar_SetValue( "in_joystick", ClampCvar( 0, 1, in_joystick->value ) );
 	s_options_joystick_box.curvalue		= in_joystick->value;

@@ -378,6 +378,8 @@ void SV_ExecuteClientMessage (client_t *cl);
 void SV_ReadLevelFile (void);
 void SV_Status_f (void);
 void SV_KickBan_f (void);	// "kickban"
+void SV_AutoRecordOnMapStart (void);
+void SV_AutoRecordCheckHumans (void);
 
 //
 // sv_ents.c

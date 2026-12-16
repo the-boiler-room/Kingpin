@@ -219,6 +219,8 @@ static __inline int CL_CS_GENERAL (void) { return cl.kpx_caps.cs_general ? cl.kp
 void CL_AllocStatePools (const kpx_caps_t *caps);
 void CL_FreeStatePools (void);
 void CL_AnimResize (int max_edicts);
+void CL_AnimLerpResize (int max_edicts);
+void CL_AnimLerpReset (void);
 
 /*
 ==================================================================
@@ -627,6 +629,9 @@ void CL_MarkStuffedQueued (void);
 void CL_ExecuteCbuf (void);
 void CL_MarkServerExtended (void);
 void CL_Vote_ObserveServerInfo (const char *info);
+qboolean CL_IsCrashGamedir (void);
+qboolean CL_CrashControlsEnabled (void);
+void CL_ApplyCrashDefaultBinds (qboolean reset_defaults);
 
 void CL_Quit_f (void);
 

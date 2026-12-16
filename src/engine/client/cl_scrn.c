@@ -88,6 +88,7 @@ int			crosshair_width, crosshair_height;
 void SCR_TimeRefresh_f (void);
 void SCR_Loading_f (void);
 float SCR_ConScale (void);
+float SCR_GuiScale (void);
 
 
 /*
@@ -300,22 +301,47 @@ void SCR_DrawCenterString (void)
 		fg_col = col_cp_yellow;
 
 	/* Variant C: exact same hi-res console font & tight letter spacing as system messages,
-	 * scaled to 1.45x system font size with crisp drop shadow and no colored background box. */
+	 * driven by the active GUI scale (hudsize / menusize) so center-screen messages match
+	 * chat & HUD proportions at every resolution, with automatic width/height fit clamping. */
+	step = (Cvar_VariableValue ("r_conchar_high") != 0.0f) ? 5 : 8;
 	if (re.Set2DScale)
 	{
-		c_scale = SCR_ConScale () * 1.45f;
+		float max_line_w = 0.0f;
+		const char *scan = start;
+		while (*scan)
+		{
+			int sl = 0;
+			int lw;
+			while (sl < 64 && scan[sl] && scan[sl] != '\n')
+				sl++;
+			if (sl > 0)
+			{
+				lw = CL_KPX_MeasureConText (scan, sl, step, false, true);
+				if ((float)lw > max_line_w)
+					max_line_w = (float)lw;
+			}
+			while (*scan && *scan != '\n')
+				scan++;
+			if (*scan == '\n')
+				scan++;
+		}
+
+		c_scale = SCR_GuiScale () * 1.55f;
+		if (max_line_w > 1.0f && max_line_w * c_scale > (float)viddef.width * 0.90f)
+			c_scale = ((float)viddef.width * 0.90f) / max_line_w;
+		if (lines > 0 && (float)(lines * 10) * c_scale > (float)viddef.height * 0.78f)
+			c_scale = ((float)viddef.height * 0.78f) / (float)(lines * 10);
 		if (c_scale < 1.0f)
 			c_scale = 1.0f;
 		re.Set2DScale (c_scale);
 	}
 	vw = (int)((float)viddef.width / c_scale);
 	vh = (int)((float)viddef.height / c_scale);
-	step = (Cvar_VariableValue ("r_conchar_high") != 0.0f) ? 5 : 8;
 
 	if (lines <= 4)
 		y = (int)(vh * 0.34f);
 	else
-		y = 40;
+		y = (int)(vh * 0.10f);
 
 	do
 	{
@@ -657,8 +683,8 @@ void SCR_DrawConsole (void)
 {
 	Con_CheckResize ();
 	
-	if (cls.state == ca_disconnected || cls.state == ca_connecting)
-	{	// forced full screen console
+	if (cls.state == ca_disconnected || cls.state == ca_connecting || CL_DownloadActive ())
+	{	// forced full screen console (keeps download progress visible on connect & map change)
 		Con_DrawConsole (1.0);
 		return;
 	}
@@ -714,6 +740,7 @@ void SCR_EndLoadingPlaque (void)
 {
 	cls.disable_screen = 0;
 	scr_stoprender = 0;
+	scr_draw_loading = 0;
 	Con_ClearNotifyKeepChat ();
 }
 
@@ -1529,6 +1556,26 @@ float SCR_ConScale (void)
 	return SCR_ConAdvance () * (1.0f/8);
 }
 
+/* Unified GUI scale driven by hudsize (0..10) or menusize (>= 1), falling back to SCR_ConScale() in classic hudsize -1 */
+float SCR_GuiScale (void)
+{
+	float	s;
+
+	if (!menusize)
+		menusize = Cvar_Get ("menusize", "0", CVAR_ARCHIVE);
+	if (!hudsize)
+		hudsize = Cvar_Get ("hudsize", "5", CVAR_ARCHIVE);
+	if (!re.Set2DScale)
+		return 1.0f;
+	if (menusize && menusize->value >= 1.0f)
+		s = SCR_Clamp2DScale (menusize->value);
+	else if (hudsize && hudsize->value >= 0.0f)
+		s = SCR_HudScale ();
+	else
+		s = SCR_ConScale ();
+	return (s < 1.0f) ? 1.0f : s;
+}
+
 /* the scale of the HUD layer being drawn (1 outside SCR_HudBegin/End) */
 static float	hud_scale_active = 1;
 float SCR_Active2DScale (void)
@@ -2097,6 +2144,10 @@ void SCR_ExecuteLayoutString (char *s, int hud)
 		if (!strcmp(token, "picn"))
 		{	// draw a pic from a name
 			token = COM_Parse (&s);
+			/* Skip legacy 4:3 Crash scope tiles (0a..5l) when our clean resolution-independent scope is active */
+			if (CL_KPX_CrashScopeActive () && token[0] >= '0' && token[0] <= '5'
+				&& token[1] >= 'a' && token[1] <= 'l' && token[2] == 0)
+				continue;
 			SCR_AddDirtyPoint (x, y);
 			SCR_AddDirtyPoint (x+23, y+23);
 			re.DrawPicAlpha (x, y, token, picalpha);
@@ -3074,31 +3125,43 @@ void SCR_DrawCrosshairName (void)
 	}
 
 	// crosshairnames (MH Community Patch v12 exact parity): 0 = off, 1 = bottom, 2 = below (default), 3 = above.
+	// Scaled by SCR_GuiScale() so player target labels follow the player's GUI size multiplier.
 	{
 		qboolean		is_bot = CL_KPX_IsBotPlayerName (buf);
 		int				w_name = CL_KPX_MeasureScoreText (buf, 1.0f, is_bot, false, false);
 		int				total_w = 20 + w_name + 20;
-		int				where, half, sx_draw, sy_draw;
+		float			n_scale = re.Set2DScale ? SCR_GuiScale () : 1.0f;
+		int				vw, vh, where, half, sx_draw, sy_draw;
 
 		where = (int)crosshairnames->value;
 		if (where <= 0)
 			return;
+		if (total_w > 0 && (float)total_w * n_scale > (float)viddef.width * 0.90f)
+			n_scale = ((float)viddef.width * 0.90f) / (float)total_w;
+		if (n_scale < 1.0f)
+			n_scale = 1.0f;
+		if (re.Set2DScale && n_scale > 1.0f)
+			re.Set2DScale (n_scale);
+		vw = (int)((float)viddef.width / n_scale);
+		vh = (int)((float)viddef.height / n_scale);
 		if (where == 1)
 		{
-			sx_draw = viddef.width / 2 - total_w / 2;
-			sy_draw = viddef.height - 32;
+			sx_draw = vw / 2 - total_w / 2;
+			sy_draw = vh - 32;
 		}
 		else
 		{
-			half = (int)(crosshair_height * SCR_CrosshairSize ()) / 2;
+			half = (int)(((float)(crosshair_height * SCR_CrosshairSize ()) * 0.5f) / n_scale);
 			if (half < 4)
 				half = 4;
-			sx_draw = scr_vrect.x + scr_vrect.width / 2 - total_w / 2;
-			sy_draw = scr_vrect.y + scr_vrect.height / 2 + (where == 3 ? -half - 8 - 12 : half + 8);
+			sx_draw = (int)((float)(scr_vrect.x + scr_vrect.width * 0.5f) / n_scale) - total_w / 2;
+			sy_draw = (int)((float)(scr_vrect.y + scr_vrect.height * 0.5f) / n_scale) + (where == 3 ? -half - 8 - 12 : half + 8);
 		}
 		CL_KPX_DrawScoreText (sx_draw, sy_draw, "( ", dir, 1.0f, 1.0f, false, false, false);
 		CL_KPX_DrawScoreText (sx_draw + 20, sy_draw, buf, dir, 1.0f, 1.0f, is_bot, false, false);
 		CL_KPX_DrawScoreText (sx_draw + 20 + w_name, sy_draw, " )", dir, 1.0f, 1.0f, false, false, false);
+		if (re.Set2DScale && n_scale > 1.0f)
+			re.Set2DScale (1.0f);
 	}
 }
 
@@ -3120,15 +3183,22 @@ void SCR_UpdateScreen (void)
 	float separation[2] = { 0, 0 };
 
 	// if the screen is disabled (loading plaque is up, or vid mode changing)
-	// do nothing at all
+	// do nothing at all — except when actively downloading files so the console stays visible
 	if (cls.disable_screen)
 	{
-		if (Sys_Milliseconds() - cls.disable_screen > 120000)
+		if (CL_DownloadActive ())
 		{
-			cls.disable_screen = 0;
-			Com_Printf ("Loading plaque timed out.\n");
+			SCR_EndLoadingPlaque ();
 		}
-		return;
+		else
+		{
+			if (Sys_Milliseconds() - cls.disable_screen > 120000)
+			{
+				cls.disable_screen = 0;
+				Com_Printf ("Loading plaque timed out.\n");
+			}
+			return;
+		}
 	}
 
 	if (scr_stoprender)
@@ -3234,6 +3304,7 @@ void SCR_UpdateScreen (void)
 
 			if (!(scr_shot_flags & 2))
 			{
+				CL_KPX_DrawCrashScope ();
 				CL_Hurt_Draw ();
 				SCR_DrawStats ();
 				if (cl.frame.playerstate.stats[STAT_LAYOUTS] & 1)

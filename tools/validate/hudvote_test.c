@@ -295,6 +295,182 @@ static void Test_KillNotifications (void)
 		CHECK (CL_IsDeathMessage ("Rossi had 90 health\n", 1) == 0, "killer health line is not death message");
 		CHECK (CL_IsDeathMessage ("Rossi had + 90  LH 100  HB 10  HL 50\n", 1) == 0, "killer armor line is not death message");
 	}
+
+	/* Team-colored player names in teamplay death messages (skipped when local player is involved) */
+	{
+		cl_obit_player_t plist[] = {
+			{ "Joyeuse",     1 }, /* Red (Dragons) */
+			{ "Blunt",       1 }, /* Red */
+			{ "Rossi",       3 }, /* Yellow (Nikki's) */
+			{ "+Killa",      1 }, /* Red bot */
+			{ "+willdeharp", 3 }, /* Yellow bot */
+			{ "Tom",         3 }, /* Yellow */
+			{ "Bob",         1 }, /* Red */
+			{ "Bob Jr",      2 }, /* Blue (Crash) */
+			{ "Mr Big",      2 }, /* Blue */
+			{ "The Boss",    1 }, /* Red */
+			{ "in",          3 }, /* False-positive trap */
+			{ "the",         1 }, /* False-positive trap */
+			{ "load",        3 }  /* Weapon-word trap */
+		};
+		int np = (int)(sizeof(plist) / sizeof(plist[0]));
+		cl_obit_span_t sp[2];
+		int n;
+
+		/* Standard Bagman possessive kill between two other players */
+		{
+			const char *s = "Blunt bows to Rossi's Tommygun";
+			n = CL_ObitResolveNameSpans (s, (int)strlen (s), "Joyeuse", plist, np, sp);
+			CHECK (n == 2 && sp[0].start == 0 && sp[0].len == 5 && sp[0].team_color == 1
+				&& sp[1].start == 14 && sp[1].len == 5 && sp[1].team_color == 3,
+				"Bagman PvP colors victim Red and killer Yellow (not 's): n=%d", n);
+		}
+
+		/* Bot vs bot kill */
+		{
+			const char *s = "+Killa was maimed by +willdeharp's H.M.G.";
+			n = CL_ObitResolveNameSpans (s, (int)strlen (s), "Joyeuse", plist, np, sp);
+			CHECK (n == 2 && sp[0].start == 0 && sp[0].len == 6 && sp[0].team_color == 1
+				&& sp[1].start == 21 && sp[1].len == 11 && sp[1].team_color == 3,
+				"bot PvP colors +Killa and +willdeharp spans");
+		}
+
+		/* Non-possessive melee / telefrag kill (killer at end of line) */
+		{
+			const char *s = "Blunt couldn't co-exist with Rossi";
+			n = CL_ObitResolveNameSpans (s, (int)strlen (s), "Joyeuse", plist, np, sp);
+			CHECK (n == 2 && sp[0].start == 0 && sp[0].len == 5 && sp[0].team_color == 1
+				&& sp[1].start == 29 && sp[1].len == 5 && sp[1].team_color == 3,
+				"non-possessive telefrag colors victim and killer at EOL");
+		}
+
+		/* Self-death / world death of another player (1 span only) */
+		{
+			const char *s = "Rossi cratered.";
+			n = CL_ObitResolveNameSpans (s, (int)strlen (s), "Joyeuse", plist, np, sp);
+			CHECK (n == 1 && sp[0].start == 0 && sp[0].len == 5 && sp[0].team_color == 3,
+				"other player suicide colors only victim");
+		}
+
+		/* Multi-word player names in Crash (Blue vs Red) */
+		{
+			const char *s = "Mr Big was sniped by The Boss's Arctic Warfare Super Magnum";
+			n = CL_ObitResolveNameSpans (s, (int)strlen (s), "Joyeuse", plist, np, sp);
+			CHECK (n == 2 && sp[0].start == 0 && sp[0].len == 6 && sp[0].team_color == 2
+				&& sp[1].start == 21 && sp[1].len == 8 && sp[1].team_color == 1,
+				"Crash multi-word names colored Blue vs Red");
+		}
+
+		/* Self-exclusion: local player as victim -> 0 spans */
+		{
+			const char *s = "Joyeuse was maimed by Rossi's H.M.G.";
+			n = CL_ObitResolveNameSpans (s, (int)strlen (s), "Joyeuse", plist, np, sp);
+			CHECK (n == 0, "local player as victim skips team coloring");
+		}
+
+		/* Self-exclusion: local player as killer -> 0 spans */
+		{
+			const char *s = "Blunt bows to Joyeuse's Tommygun";
+			n = CL_ObitResolveNameSpans (s, (int)strlen (s), "Joyeuse", plist, np, sp);
+			CHECK (n == 0, "local player as killer skips team coloring");
+		}
+
+		/* Self-exclusion: local player suicide -> 0 spans */
+		{
+			const char *s = "Joyeuse blew herself up";
+			n = CL_ObitResolveNameSpans (s, (int)strlen (s), "Joyeuse", plist, np, sp);
+			CHECK (n == 0, "local player suicide skips team coloring");
+		}
+
+		/* Self-exclusion: case-insensitive match still excluded */
+		{
+			const char *s = "Blunt bows to joyeuse's Tommygun";
+			n = CL_ObitResolveNameSpans (s, (int)strlen (s), "Joyeuse", plist, np, sp);
+			CHECK (n == 0, "case-insensitive local killer skips team coloring");
+		}
+
+		/* Prefix collision: local "Joy" does NOT block coloring "Joyeuse", and "Bob" does NOT block "Bob Jr" */
+		{
+			const char *s = "Joyeuse bows to Bob Jr's Tommygun";
+			n = CL_ObitResolveNameSpans (s, (int)strlen (s), "Joy", plist, np, sp);
+			CHECK (n == 2 && sp[0].start == 0 && sp[0].len == 7 && sp[0].team_color == 1
+				&& sp[1].start == 16 && sp[1].len == 6 && sp[1].team_color == 2,
+				"prefix local name 'Joy' does not block 'Joyeuse' or 'Bob Jr'");
+			n = CL_ObitResolveNameSpans (s, (int)strlen (s), "Bob", plist, np, sp);
+			CHECK (n == 2 && sp[1].start == 16 && sp[1].len == 6 && sp[1].team_color == 2,
+				"shorter local name 'Bob' does not falsely veto 'Bob Jr' killer");
+		}
+
+		/* Weapon-word & prose traps: 'Tom' != 'Tommygun', 'in'/'the' not matched, 'Rossi' beats 'load' */
+		{
+			const char *s1 = "Blunt bows to Tom's Tommygun";
+			const char *s2 = "Blunt was in the wrong place";
+			const char *s3 = "Blunt accepted Rossi's load";
+			n = CL_ObitResolveNameSpans (s1, (int)strlen (s1), "Joyeuse", plist, np, sp);
+			CHECK (n == 2 && sp[1].start == 14 && sp[1].len == 3 && sp[1].team_color == 3,
+				"Tom matched before 's and not inside Tommygun");
+			n = CL_ObitResolveNameSpans (s2, (int)strlen (s2), "Joyeuse", plist, np, sp);
+			CHECK (n == 1 && sp[0].start == 0 && sp[0].len == 5,
+				"prose words 'in'/'the' do not false-match as killer");
+			n = CL_ObitResolveNameSpans (s3, (int)strlen (s3), "Joyeuse", plist, np, sp);
+			CHECK (n == 2 && sp[1].start == 15 && sp[1].len == 5 && sp[1].team_color == 3,
+				"possessive Rossi beats EOL weapon-word trap 'load'");
+		}
+
+		/* Crash sniper headshot obituary: "{victim}'s head blown smoove off by {killer}" */
+		{
+			const char *s1 = "Mr Big's head blown smoove off by The Boss";
+			const char *s2 = "Joyeuse's head blown smoove off by Rossi";
+			const char *s3 = "Blunt's head blown smoove off by Joyeuse";
+			CHECK (CL_IsDeathMessage (s1, 1) == 1, "headshot obit is death message");
+			CHECK (CL_ObitClassify (s2, "Joyeuse") == CL_NOTIFY_VICTIM, "possessive headshot victim classified");
+			CHECK (CL_ObitClassify (s3, "Joyeuse") == CL_NOTIFY_KILLER, "possessive headshot killer classified");
+			n = CL_ObitResolveNameSpans (s1, (int)strlen (s1), "Joyeuse", plist, np, sp);
+			CHECK (n == 2 && sp[0].start == 0 && sp[0].len == 6 && sp[0].team_color == 2
+				&& sp[1].start == 34 && sp[1].len == 8 && sp[1].team_color == 1,
+				"Crash headshot obit colors both victim and killer cleanly: n=%d", n);
+			n = CL_ObitResolveNameSpans (s2, (int)strlen (s2), "Joyeuse", plist, np, sp);
+			CHECK (n == 0, "Crash headshot obit skips team coloring when local player is victim");
+			n = CL_ObitResolveNameSpans (s3, (int)strlen (s3), "Joyeuse", plist, np, sp);
+			CHECK (n == 0, "Crash headshot obit skips team coloring when local player is killer");
+		}
+
+		/* Crash melee backstab obituary: "{victim} was assassinated by {killer}" */
+		{
+			const char *s1 = "Mr Big was assassinated by The Boss\n";
+			const char *s2 = "Joyeuse was assassinated by Rossi\n";
+			const char *s3 = "Blunt was assassinated by Joyeuse\n";
+			const char *s4 = "Blunt was assassinated by Bob Jr\n";
+			CHECK (CL_IsDeathMessage (s1, 1) == 1, "backstab obit is death message");
+			CHECK (CL_ObitClassify (s1, "Joyeuse") == CL_NOTIFY_NORMAL, "other-vs-other backstab classified normal");
+			CHECK (CL_ObitClassify (s2, "Joyeuse") == CL_NOTIFY_VICTIM, "backstab victim classified");
+			CHECK (CL_ObitClassify (s3, "Joyeuse") == CL_NOTIFY_KILLER, "backstab killer classified");
+			n = CL_ObitResolveNameSpans (s1, (int)strlen (s1), "Joyeuse", plist, np, sp);
+			CHECK (n == 2 && sp[0].start == 0 && sp[0].len == 6 && sp[0].team_color == 2
+				&& sp[1].start == 27 && sp[1].len == 8 && sp[1].team_color == 1,
+				"Crash backstab obit colors both victim and killer cleanly: n=%d", n);
+			n = CL_ObitResolveNameSpans (s2, (int)strlen (s2), "Joyeuse", plist, np, sp);
+			CHECK (n == 0, "Crash backstab obit skips team coloring when local player is victim");
+			n = CL_ObitResolveNameSpans (s3, (int)strlen (s3), "Joyeuse", plist, np, sp);
+			CHECK (n == 0, "Crash backstab obit skips team coloring when local player is killer");
+			n = CL_ObitResolveNameSpans (s4, (int)strlen (s4), "Bob", plist, np, sp);
+			CHECK (n == 2 && sp[0].start == 0 && sp[0].len == 5 && sp[1].start == 26 && sp[1].len == 6 && sp[1].team_color == 2,
+				"Crash backstab obit shorter local prefix 'Bob' does not block 'Bob Jr'");
+		}
+
+		/* High-bit console chars match cleanly without offset drift */
+		{
+			char hi[64];
+			int k, len;
+			strcpy (hi, "Blunt bows to Rossi's Tommygun");
+			len = (int)strlen (hi);
+			for (k = 0; k < len; k++)
+				hi[k] = (char)(hi[k] | 0x80);
+			n = CL_ObitResolveNameSpans (hi, len, "Joyeuse", plist, np, sp);
+			CHECK (n == 2 && sp[0].start == 0 && sp[0].len == 5 && sp[1].start == 14 && sp[1].len == 5,
+				"high-bit masked console line resolves exact spans");
+		}
+	}
 }
 
 static void Test_Voting (void)
@@ -337,19 +513,126 @@ static void Test_Voting (void)
 	KP_Vote_ComputeTally (voters, 10, &t);
 	CHECK (t.status == KP_VSTAT_FAILED, "10p 3N immediately impossible");
 
-	/* Spectators CAN vote (+1/-1) but are NOT counted in majority threshold!
-	   10 active + 2 specs => needed is STILL 6; with 3 No, 2 specs voting Yes leaves max = -3 + 9 = 6 -> STILL POSSIBLE! */
-	voters[10].connected = 1; voters[10].is_spec = 1;
-	voters[11].connected = 1; voters[11].is_spec = 1;
+	/* Voting spectators join the voter pool (both count and needed threshold);
+	   non-voting spectators are disregarded.
+	   10 active + 2 voting specs (2 active No + 2 spec Yes) => pool=12, needed=7, score=0, unvoted=8, ACTIVE */
+	memset (voters, 0, sizeof(voters));
+	for (i = 0; i < 10; i++)
+		voters[i].connected = 1;
+	voters[0].choice = KP_VOTE_NO;
+	voters[1].choice = KP_VOTE_NO;
+	voters[10].connected = 1; voters[10].is_spec = 1; voters[10].choice = KP_VOTE_YES;
+	voters[11].connected = 1; voters[11].is_spec = 1; voters[11].choice = KP_VOTE_YES;
 	KP_Vote_ComputeTally (voters, 12, &t);
-	CHECK (t.active_players == 10 && t.spec_players == 2 && t.needed == 6 && t.status == KP_VSTAT_ACTIVE,
-		"specs excluded from threshold (needed=6) but can vote to keep vote alive");
+	CHECK (t.active_players == 10 && t.spec_players == 2 && t.yes_count == 2 && t.no_count == 2
+		&& t.needed == 7 && t.score == 0 && t.unvoted_count == 8 && t.status == KP_VSTAT_ACTIVE,
+		"10 active + 2 voting specs: pool=12 needed=%d score=%d status=%d",
+		t.needed, t.score, t.status);
 
-	/* Abstain counts as 0 and locks voter out -> if 1 spec abstains, max = -3 + 8 = 5 < 6 -> FAILS IMMEDIATELY */
-	voters[10].choice = KP_VOTE_ABSTAIN;
+	/* 3rd No from active => score=-1, max = -1 + 7 = 6 < 7 => FAILS IMMEDIATELY */
+	voters[2].choice = KP_VOTE_NO;
 	KP_Vote_ComputeTally (voters, 12, &t);
-	CHECK (t.abstain_count == 1 && t.score == -3 && t.status == KP_VSTAT_FAILED,
+	CHECK (t.needed == 7 && t.score == -1 && t.status == KP_VSTAT_FAILED,
+		"10 active (3N) + 2 spec (2Y): max=6 < needed=7 fails immediately");
+
+	/* User example: 4 active players + 4 voting specs (+ 2 non-voting specs disregarded) => pool=8, need 5 */
+	memset (voters, 0, sizeof(voters));
+	for (i = 0; i < 4; i++)
+		voters[i].connected = 1;
+	for (i = 4; i < 10; i++)
+	{
+		voters[i].connected = 1;
+		voters[i].is_spec = 1;
+	}
+	for (i = 4; i < 8; i++)
+		voters[i].choice = KP_VOTE_YES;
+	voters[8].choice = KP_VOTE_NONE;
+	voters[9].choice = KP_VOTE_ABSTAIN;
+	KP_Vote_ComputeTally (voters, 10, &t);
+	CHECK (t.active_players == 4 && t.spec_players == 6 && t.yes_count == 4 && t.no_count == 0
+		&& t.needed == 5 && t.score == 4 && t.unvoted_count == 4 && t.status == KP_VSTAT_ACTIVE,
+		"4 active + 4 voting specs (+2 non-voting/abstain specs): needed=%d score=%d status=%d",
+		t.needed, t.score, t.status);
+	voters[0].choice = KP_VOTE_YES;
+	KP_Vote_ComputeTally (voters, 10, &t);
+	CHECK (t.needed == 5 && t.yes_count == 5 && t.score == 5 && t.status == KP_VSTAT_PASSED,
+		"4 active + 4 voting specs: 5th Yes passes");
+
+	/* Abstain reduces remaining unvoted: 10 active, 2 No + 1 Abstain => max = -2 + 7 = 5 < 6 -> FAILS */
+	memset (voters, 0, sizeof(voters));
+	for (i = 0; i < 10; i++)
+		voters[i].connected = 1;
+	voters[0].choice = KP_VOTE_NO;
+	voters[1].choice = KP_VOTE_NO;
+	voters[2].choice = KP_VOTE_ABSTAIN;
+	KP_Vote_ComputeTally (voters, 10, &t);
+	CHECK (t.abstain_count == 1 && t.score == -2 && t.status == KP_VSTAT_FAILED,
 		"abstain reduces remaining unvoted and triggers immediate impossibility");
+
+	/* Strict >50% with 2 active players: 1 Yes is NOT enough (need 2/2) */
+	memset (voters, 0, sizeof(voters));
+	voters[0].connected = 1; voters[0].choice = KP_VOTE_YES;
+	voters[1].connected = 1; voters[1].choice = KP_VOTE_NONE;
+	KP_Vote_ComputeTally (voters, 2, &t);
+	CHECK (t.needed == 2 && t.score == 1 && t.status == KP_VSTAT_ACTIVE,
+		"2 active players: 1 Yes stays ACTIVE (need 2/2)");
+	voters[1].choice = KP_VOTE_YES;
+	KP_Vote_ComputeTally (voters, 2, &t);
+	CHECK (t.needed == 2 && t.score == 2 && t.status == KP_VSTAT_PASSED,
+		"2 active players: 2 Yes PASSES");
+	voters[1].choice = KP_VOTE_NO;
+	KP_Vote_ComputeTally (voters, 2, &t);
+	CHECK (t.needed == 2 && t.score == 0 && t.status == KP_VSTAT_FAILED,
+		"2 active players: 1 Yes + 1 No FAILS");
+
+	/* 1 active + 1 spectator:
+	   - If spectator calls vote (votes Yes): pool=2, needed=2, score=1 => ACTIVE (waits for active player)
+	   - When active player votes Yes: score=2 >= 2 => PASSES
+	   - When active player votes No: score=0 < 2 => FAILS */
+	memset (voters, 0, sizeof(voters));
+	voters[0].connected = 1; voters[0].is_spec = 0; voters[0].choice = KP_VOTE_NONE;
+	voters[1].connected = 1; voters[1].is_spec = 1; voters[1].choice = KP_VOTE_YES;
+	KP_Vote_ComputeTally (voters, 2, &t);
+	CHECK (t.needed == 2 && t.yes_count == 1 && t.score == 1 && t.unvoted_count == 1 && t.status == KP_VSTAT_ACTIVE,
+		"1 active + 1 calling spec: pool=2 needed=2 waits for active player");
+	voters[0].choice = KP_VOTE_YES;
+	KP_Vote_ComputeTally (voters, 2, &t);
+	CHECK (t.needed == 2 && t.yes_count == 2 && t.score == 2 && t.status == KP_VSTAT_PASSED,
+		"1 active + 1 calling spec: both Yes passes");
+	voters[0].choice = KP_VOTE_NO;
+	KP_Vote_ComputeTally (voters, 2, &t);
+	CHECK (t.needed == 2 && t.yes_count == 1 && t.no_count == 1 && t.score == 0 && t.status == KP_VSTAT_FAILED,
+		"1 active + 1 calling spec: active No fails immediately");
+
+	/* 1 active + 1 non-voting spectator: active calls vote (Yes) => non-voting spec disregarded, passes 1/1 */
+	memset (voters, 0, sizeof(voters));
+	voters[0].connected = 1; voters[0].is_spec = 0; voters[0].choice = KP_VOTE_YES;
+	voters[1].connected = 1; voters[1].is_spec = 1; voters[1].choice = KP_VOTE_NONE;
+	KP_Vote_ComputeTally (voters, 2, &t);
+	CHECK (t.needed == 1 && t.yes_count == 1 && t.score == 1 && t.status == KP_VSTAT_PASSED,
+		"1 active + 1 non-voting spec: non-voting spec disregarded, passes 1/1");
+
+	/* 0 active + 2 spectators: strict >50% of spectators => need 2/2 */
+	memset (voters, 0, sizeof(voters));
+	voters[0].connected = 1; voters[0].is_spec = 1; voters[0].choice = KP_VOTE_YES;
+	voters[1].connected = 1; voters[1].is_spec = 1; voters[1].choice = KP_VOTE_NONE;
+	KP_Vote_ComputeTally (voters, 2, &t);
+	CHECK (t.needed == 2 && t.score == 1 && t.status == KP_VSTAT_ACTIVE,
+		"2 spectators only: 1 Yes stays ACTIVE (need 2/2)");
+	voters[1].choice = KP_VOTE_YES;
+	KP_Vote_ComputeTally (voters, 2, &t);
+	CHECK (t.needed == 2 && t.score == 2 && t.status == KP_VSTAT_PASSED,
+		"2 spectators only: 2 Yes PASSES");
+
+	/* 2 active + 2 non-voting/abstaining spectators: specs disregarded, pool=2 needed=2 */
+	memset (voters, 0, sizeof(voters));
+	voters[0].connected = 1; voters[0].is_spec = 0; voters[0].choice = KP_VOTE_YES;
+	voters[1].connected = 1; voters[1].is_spec = 0; voters[1].choice = KP_VOTE_NONE;
+	voters[2].connected = 1; voters[2].is_spec = 1; voters[2].choice = KP_VOTE_NONE;
+	voters[3].connected = 1; voters[3].is_spec = 1; voters[3].choice = KP_VOTE_ABSTAIN;
+	KP_Vote_ComputeTally (voters, 4, &t);
+	CHECK (t.needed == 2 && t.yes_count == 1 && t.score == 1 && t.unvoted_count == 1 && t.status == KP_VSTAT_ACTIVE,
+		"2 active + 2 non-voting/abstaining specs: specs disregarded");
 
 	/* 1 active player -> needed = 1, caller votes Yes -> passes immediately */
 	memset (voters, 0, sizeof(voters));
@@ -675,6 +958,37 @@ static void Test_Voting (void)
 		CHECK (KP_Vote_IsSafeServerCvar ("timelimit", "20\nquit") == 0, "newline injection in val blocked");
 		CHECK (KP_Vote_IsSafeServerCvar ("timelimit", "\"20\"") == 0, "quote injection in val blocked");
 		CHECK (KP_Vote_IsSafeServerCvar ("timelimit", "$rcon_password") == 0, "macro expansion in val blocked");
+
+		/* Every Crash / Bagman / DM voteable gameplay setting MUST pass allowlist, while dangerous kick/ban cvars stay blocked */
+		{
+			const char *voteable_cvars[] = {
+				"map_timelimit", "timelimit", "cashlimit", "fraglimit", "sv_gravity",
+				"sv_auto_balance", "sv_reload_cancel", "g_weapon_cancel",
+				"crash_sniper_hs", "crash_kick", "crash_pointblank_2x", "crash_melee_50", "crash_backstab",
+				"crash_quick_nade", "crash_fast_equip",
+				"crash_nade_sync", "crash_easy_bomb", "crash_bomb_retract",
+				"crash_team_outline", "crash_extra_models",
+				"bm_cash_transfer", "bm_team_grenades", "bm_cash_particles",
+				"bm_bag_return_near", "bm_bag_return_auto", "bm_team_softcoll",
+				"sv_team_outline", "sv_easy_ladders", "sv_stealth_doors", "sv_pull_doors",
+				"sv_no_weapon_rng", "sv_melee_balance", "sv_melee_cone", "sv_flame_hit",
+				"sv_activate_range", "sv_item_timers", "sv_killer_armor", "sv_killer_health",
+				"sv_fall_impact", "sv_magmod_drop_invuln", "sv_persist_pistol_mods",
+				"dm_realmode", "dm_props", "anti_spawncamp", "dm_ragdoll_corpses"
+			};
+			int vi;
+			for (vi = 0; vi < (int)(sizeof(voteable_cvars) / sizeof(voteable_cvars[0])); vi++)
+				CHECK (KP_Vote_IsSafeServerCvar (voteable_cvars[vi], "1") == 1,
+					"voteable server setting allowed: %s", voteable_cvars[vi]);
+			CHECK (KP_Vote_IsSafeServerCvar ("crash_pointblank_2x", "0") == 1
+				&& KP_Vote_IsSafeServerCvar ("crash_pointblank_2x", "2") == 1
+				&& KP_Vote_IsSafeServerCvar ("crash_pointblank_2x", "off") == 1
+				&& KP_Vote_IsSafeServerCvar ("crash_pointblank_2x", "shotgun") == 1
+				&& KP_Vote_IsSafeServerCvar ("crash_pointblank_2x", "all") == 1,
+				"crash_pointblank_2x accepts numeric and friendly values");
+			CHECK (KP_Vote_IsSafeServerCvar ("kick_flamehack", "0") == 0, "kick_flamehack remains blocked");
+			CHECK (KP_Vote_IsSafeServerCvar ("sv_kick_idle", "0") == 0, "sv_kick_idle remains blocked");
+		}
 	}
 
 	/* General JoyBots legacy vote broadcast parsing */
@@ -707,6 +1021,368 @@ static void Test_Voting (void)
 			"unrelated patch cmd ignored by vbotdbg parser");
 		CHECK (KP_Vote_ParseBotDbgCmd ("vbotdbg 1 0fff 1\n", &allowed, &mask, &hud) == 0,
 			"missing \\x7fp prefix rejected");
+	}
+
+	/* Toggle opposite helper */
+	{
+		CHECK (strcmp (KP_Vote_ToggleOppositeValue (1), "0") == 0, "toggle ON -> opposite 0");
+		CHECK (strcmp (KP_Vote_ToggleOppositeValue (0), "1") == 0, "toggle OFF -> opposite 1");
+		CHECK (strcmp (KP_Vote_ToggleOppositeValue (2), "0") == 0, "toggle non-zero -> opposite 0");
+	}
+
+	/* Numeric setting input validation */
+	{
+		int val = -1;
+		CHECK (KP_Vote_ValidateNumericInput ("25", 1, 180, 1, &val) == 1 && val == 25, "valid timelimit 25");
+		CHECK (KP_Vote_ValidateNumericInput (" 0 ", 1, 180, 1, &val) == 1 && val == 0, "valid timelimit 0 (unlimited)");
+		CHECK (KP_Vote_ValidateNumericInput ("180", 1, 180, 1, &val) == 1 && val == 180, "valid max timelimit 180");
+		CHECK (KP_Vote_ValidateNumericInput ("181", 1, 180, 1, &val) == 0, "timelimit 181 rejected");
+		CHECK (KP_Vote_ValidateNumericInput ("800", 50, 2000, 0, &val) == 1 && val == 800, "valid gravity 800");
+		CHECK (KP_Vote_ValidateNumericInput ("0", 50, 2000, 0, &val) == 0, "gravity 0 rejected when allow_zero=0");
+		CHECK (KP_Vote_ValidateNumericInput ("49", 50, 2000, 0, &val) == 0, "gravity 49 rejected");
+		CHECK (KP_Vote_ValidateNumericInput ("2001", 50, 2000, 0, &val) == 0, "gravity 2001 rejected");
+		CHECK (KP_Vote_ValidateNumericInput ("0", 2, 24, 1, &val) == 1 && val == 0, "botcount 0 (auto) accepted");
+		CHECK (KP_Vote_ValidateNumericInput ("1", 2, 24, 1, &val) == 0, "botcount 1 rejected");
+		CHECK (KP_Vote_ValidateNumericInput ("6", 2, 24, 1, &val) == 1 && val == 6, "botcount 6 accepted");
+		CHECK (KP_Vote_ValidateNumericInput ("", 0, 100, 1, &val) == 0, "empty input rejected");
+		CHECK (KP_Vote_ValidateNumericInput ("-10", 0, 100, 1, &val) == 0, "negative rejected");
+		CHECK (KP_Vote_ValidateNumericInput ("12a", 0, 100, 1, &val) == 0, "alphanumeric rejected");
+		CHECK (KP_Vote_ValidateNumericInput ("12.5", 0, 100, 1, &val) == 0, "decimal rejected");
+		CHECK (KP_Vote_ValidateNumericInput ("12345678", 0, 99999999, 1, &val) == 0, "overlong digits rejected");
+	}
+
+	/* Bot skill tier mapping (Easy / Casual / Normal / Hard / Brutal) & vbots parser */
+	{
+		int mode = -1, chat = -1, hs = 0, hc = 0;
+		float skill = 0.0f;
+
+		CHECK (KP_Vote_BotSkillTierFromFloat (0.65f) == 0
+			&& strcmp (KP_Vote_BotSkillTierLabel (0), "Easy") == 0
+			&& strcmp (KP_Vote_BotSkillTierArg (0), "easy") == 0, "0.65 -> Easy");
+		CHECK (KP_Vote_BotSkillTierFromFloat (0.85f) == 1
+			&& strcmp (KP_Vote_BotSkillTierLabel (1), "Casual") == 0
+			&& strcmp (KP_Vote_BotSkillTierArg (1), "casual") == 0, "0.85 -> Casual");
+		CHECK (KP_Vote_BotSkillTierFromFloat (1.00f) == 2
+			&& strcmp (KP_Vote_BotSkillTierLabel (2), "Normal") == 0
+			&& strcmp (KP_Vote_BotSkillTierArg (2), "normal") == 0, "1.00 -> Normal");
+		CHECK (KP_Vote_BotSkillTierFromFloat (1.25f) == 3
+			&& strcmp (KP_Vote_BotSkillTierLabel (3), "Hard") == 0
+			&& strcmp (KP_Vote_BotSkillTierArg (3), "hard") == 0, "1.25 -> Hard");
+		CHECK (KP_Vote_BotSkillTierFromFloat (1.50f) == 4
+			&& strcmp (KP_Vote_BotSkillTierLabel (4), "Brutal") == 0
+			&& strcmp (KP_Vote_BotSkillTierArg (4), "brutal") == 0, "1.50 -> Brutal");
+
+		CHECK (KP_Vote_ParseBotStateCmd ("\x7fp vbots 2\n", &mode, &skill, &hs, &chat, &hc) == 1
+			&& mode == 2 && hs == 0 && hc == 0, "legacy 1-arg vbots parsed");
+		CHECK (KP_Vote_ParseBotStateCmd ("\x7fp vbots 0 1.25 0\n", &mode, &skill, &hs, &chat, &hc) == 1
+			&& mode == 0 && hs == 1 && NearF (skill, 1.25f, 0.001f) && hc == 1 && chat == 0,
+			"extended 3-arg vbots parsed");
+		CHECK (KP_Vote_ParseBotStateCmd ("\x7fp vbotdbg 1 0fff 1\n", &mode, &skill, &hs, &chat, &hc) == 0,
+			"unrelated command rejected by vbots parser");
+	}
+
+	/* Vote menu UI scale multiplier (menusize / hudsize / clamping) */
+	{
+		CHECK (NearF (KP_Vote_ComputeMenuScale (1920, 1080, 0.0f, 10.0f, 1), 1.8f, 0.001f),
+			"1080p hudsize 10 -> 1.8x");
+		CHECK (NearF (KP_Vote_ComputeMenuScale (2560, 1440, 0.0f, 10.0f, 1), 2.4f, 0.001f),
+			"1440p hudsize 10 -> 2.4x");
+		CHECK (NearF (KP_Vote_ComputeMenuScale (3840, 2160, 0.0f, 10.0f, 1), 3.6f, 0.001f),
+			"4K hudsize 10 -> 3.6x");
+		CHECK (NearF (KP_Vote_ComputeMenuScale (1920, 1080, 0.0f, 5.0f, 1), 1080.0f / 840.0f, 0.001f),
+			"1080p hudsize 5 -> 1.286x");
+		CHECK (NearF (KP_Vote_ComputeMenuScale (1920, 1080, 0.0f, 0.0f, 1), 1.0f, 0.001f),
+			"1080p hudsize 0 -> 1.0x");
+		CHECK (NearF (KP_Vote_ComputeMenuScale (1920, 1080, 0.0f, -1.0f, 1), 1.8f, 0.001f),
+			"1080p classic hudsize -1 -> menu scale 1.8x");
+		CHECK (NearF (KP_Vote_ComputeMenuScale (1920, 1080, 2.0f, 5.0f, 1), 2.0f, 0.001f),
+			"1080p explicit menusize 2.0 overrides hudsize");
+		CHECK (NearF (KP_Vote_ComputeMenuScale (1920, 1080, 4.0f, 5.0f, 1), 2.25f, 0.001f),
+			"1080p menusize 4.0 clamped to 2.25x (>=640x480)");
+		CHECK (NearF (KP_Vote_ComputeMenuScale (640, 480, 2.0f, 10.0f, 1), 1.0f, 0.001f),
+			"640x480 stays 1.0x");
+		CHECK (NearF (KP_Vote_ComputeMenuScale (1920, 1080, 0.0f, 10.0f, 0), 1.0f, 0.001f),
+			"legacy renderer without Set2DScale stays 1.0x");
+	}
+
+	/* Map voting Popular vs A-Z sort & server play-count batch parsing */
+	{
+		kp_vote_map_t mlist[5];
+		int updated;
+
+		memset (mlist, 0, sizeof(mlist));
+		strcpy (mlist[0].bsp, "team_sr");          strcpy (mlist[0].title, "Skid Row");
+		strcpy (mlist[1].bsp, "team_arabian");     strcpy (mlist[1].title, "Arabian Nights");
+		strcpy (mlist[2].bsp, "team_rc");          strcpy (mlist[2].title, "Radio City");
+		strcpy (mlist[3].bsp, "team_fucked_2018"); strcpy (mlist[3].title, "Team Fucked 2018");
+		strcpy (mlist[4].bsp, "team_pv");          strcpy (mlist[4].title, "Poisonville");
+
+		updated = KP_Vote_ApplyMapPlaysBatch (mlist, 5,
+			"team_rc=42|TEAM_FUCKED_2018=42|team_sr=12|unknown_map=99|team_pv=7");
+		CHECK (updated == 4, "vmp batch updates 4 known maps (case-insensitive, ignores unknown)");
+		CHECK (mlist[2].plays == 42 && mlist[3].plays == 42 && mlist[0].plays == 12 && mlist[4].plays == 7 && mlist[1].plays == 0,
+			"vmp batch assigns exact play counts");
+
+		/* Popular mode: descending by plays, tie-break A-Z */
+		KP_Vote_SortMaps (mlist, 5, 1);
+		CHECK (strcmp (mlist[0].bsp, "team_fucked_2018") == 0, "popular #1: team_fucked_2018 (42, A-Z tie-break before team_rc)");
+		CHECK (strcmp (mlist[1].bsp, "team_rc") == 0, "popular #2: team_rc (42)");
+		CHECK (strcmp (mlist[2].bsp, "team_sr") == 0, "popular #3: team_sr (12)");
+		CHECK (strcmp (mlist[3].bsp, "team_pv") == 0, "popular #4: team_pv (7)");
+		CHECK (strcmp (mlist[4].bsp, "team_arabian") == 0, "popular #5: team_arabian (0)");
+
+		/* A - Z mode: alphabetical A -> Z */
+		KP_Vote_SortMaps (mlist, 5, KP_MAPSORT_ALPHA);
+		CHECK (strcmp (mlist[0].bsp, "team_arabian") == 0, "A-Z #1: team_arabian");
+		CHECK (strcmp (mlist[1].bsp, "team_fucked_2018") == 0, "A-Z #2: team_fucked_2018");
+		CHECK (strcmp (mlist[2].bsp, "team_pv") == 0, "A-Z #3: team_pv");
+		CHECK (strcmp (mlist[3].bsp, "team_rc") == 0, "A-Z #4: team_rc");
+		CHECK (strcmp (mlist[4].bsp, "team_sr") == 0, "A-Z #5: team_sr");
+
+		/* Extended vmp batch with ",mtime" timestamps + non-clobbering baseline plays + Date descending sort */
+		{
+			char dbuf[16];
+			int u2 = KP_Vote_ApplyMapPlaysBatch (mlist, 5,
+				"team_arabian=0,1793923200|team_pv=2,1709164800|team_sr=15,930700800|team_rc=50,1793923200");
+			CHECK (u2 == 4, "vmp batch with ,mtime updates 4 maps");
+			CHECK (mlist[0].plays == 0 && mlist[0].mtime == 1793923200u, "unplayed map gets server mtime");
+			CHECK (mlist[2].plays == 7 && mlist[2].mtime == 1709164800u, "smaller old-server play count does not clobber existing plays");
+			CHECK (mlist[3].plays == 50 && mlist[3].mtime == 1793923200u, "higher server play count updates plays and mtime");
+			CHECK (mlist[4].plays == 15 && mlist[4].mtime == 930700800u, "stock map gets 1999 mtime and updated plays");
+
+			/* Date sort descending: newest first, tie-break A-Z, unknown (0) last */
+			KP_Vote_SortMaps (mlist, 5, KP_MAPSORT_DATE);
+			CHECK (strcmp (mlist[0].bsp, "team_arabian") == 0, "Date #1: team_arabian (2026-11-06, A-Z before team_rc)");
+			CHECK (strcmp (mlist[1].bsp, "team_rc") == 0, "Date #2: team_rc (2026-11-06)");
+			CHECK (strcmp (mlist[2].bsp, "team_pv") == 0, "Date #3: team_pv (2024-02-29)");
+			CHECK (strcmp (mlist[3].bsp, "team_sr") == 0, "Date #4: team_sr (1999-06-30)");
+			CHECK (strcmp (mlist[4].bsp, "team_fucked_2018") == 0, "Date #5: team_fucked_2018 (mtime=0 last)");
+
+			/* 3-way sort button cycle & labels */
+			CHECK (strcmp (KP_Vote_MapSortLabel (KP_MAPSORT_ALPHA), "A - Z") == 0, "sort label ALPHA == A - Z");
+			CHECK (strcmp (KP_Vote_MapSortLabel (KP_MAPSORT_POPULAR), "Popular") == 0, "sort label POPULAR == Popular");
+			CHECK (strcmp (KP_Vote_MapSortLabel (KP_MAPSORT_DATE), "Date") == 0, "sort label DATE == Date");
+			CHECK (KP_Vote_NextMapSortMode (KP_MAPSORT_ALPHA) == KP_MAPSORT_POPULAR, "next(ALPHA) == POPULAR");
+			CHECK (KP_Vote_NextMapSortMode (KP_MAPSORT_POPULAR) == KP_MAPSORT_DATE, "next(POPULAR) == DATE");
+			CHECK (KP_Vote_NextMapSortMode (KP_MAPSORT_DATE) == KP_MAPSORT_ALPHA, "next(DATE) == ALPHA");
+
+			/* UTC YYYY-MM-DD formatter */
+			KP_Vote_FormatMapDate (930700800u, dbuf, sizeof(dbuf));
+			CHECK (strcmp (dbuf, "1999-06-30") == 0, "FormatMapDate(930700800) == 1999-06-30");
+			KP_Vote_FormatMapDate (1709164800u, dbuf, sizeof(dbuf));
+			CHECK (strcmp (dbuf, "2024-02-29") == 0, "FormatMapDate(1709164800) == 2024-02-29 (leap day)");
+			KP_Vote_FormatMapDate (1793923200u, dbuf, sizeof(dbuf));
+			CHECK (strcmp (dbuf, "2026-11-06") == 0, "FormatMapDate(1793923200) == 2026-11-06");
+			KP_Vote_FormatMapDate (0u, dbuf, sizeof(dbuf));
+			CHECK (dbuf[0] == 0, "FormatMapDate(0) == empty string");
+
+			/* Demo-derived baseline map play counts (case-insensitive binary search) */
+			CHECK (KP_Vote_BaselineMapPlays ("team_terra_firma_b12") >= 100, "baseline plays: team_terra_firma_b12");
+			CHECK (KP_Vote_BaselineMapPlays ("TEAM_STACK") >= 90, "baseline plays: case-insensitive TEAM_STACK");
+			CHECK (KP_Vote_BaselineMapPlays ("bom_dukeburger_b56") >= 50, "baseline plays: Crash bom_dukeburger_b56");
+			CHECK (KP_Vote_BaselineMapPlays ("nonexistent_xyz_map_999") == 0, "baseline plays: unknown map == 0");
+		}
+	}
+
+	/* Vote menu click debounce, Add Specific Bot filter, and JoyBots "has requested" legacy print */
+	{
+		kp_vote_bot_t blist[3];
+		int bidx[3];
+		int bn;
+		char desc[KP_VOTE_DESC_LEN];
+		int yes = 0, tot = 0;
+
+		CHECK (KP_Vote_ShouldIgnoreClick (1000, 0, KP_VOTE_CLICK_DEBOUNCE_MS) == 0, "first click never debounced");
+		CHECK (KP_Vote_ShouldIgnoreClick (1000, 1000, KP_VOTE_CLICK_DEBOUNCE_MS) == 1, "0ms double-click ignored");
+		CHECK (KP_Vote_ShouldIgnoreClick (1249, 1000, KP_VOTE_CLICK_DEBOUNCE_MS) == 1, "249ms click ignored");
+		CHECK (KP_Vote_ShouldIgnoreClick (1250, 1000, KP_VOTE_CLICK_DEBOUNCE_MS) == 0, "250ms click accepted");
+		CHECK (KP_Vote_ShouldIgnoreClick (500, 1000, KP_VOTE_CLICK_DEBOUNCE_MS) == 0, "clock wrap does not stick");
+
+		memset (blist, 0, sizeof(blist));
+		strcpy (blist[0].slug, "socratez"); strcpy (blist[0].name, "socratez"); strcpy (blist[0].info, "Skill 1.43 (Manual)");
+		strcpy (blist[1].slug, "joyeuse");  strcpy (blist[1].name, "Joyeuse");  strcpy (blist[1].info, "Skill 1.45");
+		strcpy (blist[2].slug, "titan");    strcpy (blist[2].name, ")TPA(TITAN"); strcpy (blist[2].info, "Skill 1.30");
+
+		bn = KP_Vote_FilterBots (blist, 3, "", bidx, 3);
+		CHECK (bn == 3, "empty bot filter returns all 3");
+		bn = KP_Vote_FilterBots (blist, 3, "soc", bidx, 3);
+		CHECK (bn == 1 && bidx[0] == 0, "filter 'soc' matches socratez");
+		bn = KP_Vote_FilterBots (blist, 3, "manual", bidx, 3);
+		CHECK (bn == 1 && bidx[0] == 0, "filter 'manual' matches info tag");
+		bn = KP_Vote_FilterBots (blist, 3, "tpa", bidx, 3);
+		CHECK (bn == 1 && bidx[0] == 2, "filter 'tpa' matches clan-tagged display name");
+
+		CHECK (KP_Vote_ParseLegacyPrint ("Joyeuse has requested adding bot +socratez. Please vote YES or NO\n",
+			desc, sizeof(desc), &yes, &tot) == KP_VLEG_START_MAP
+			&& strcmp (desc, "Adding bot +socratez") == 0,
+			"JoyBots addbot request parsed cleanly: '%s'", desc);
+		CHECK (KP_Vote_ParseLegacyPrint ("Joyeuse has requested bot skill 1.25. Please vote YES or NO\n",
+			desc, sizeof(desc), &yes, &tot) == KP_VLEG_START_MAP
+			&& strcmp (desc, "Bot skill 1.25") == 0,
+			"JoyBots fractional skill request preserves decimal: '%s'", desc);
+	}
+
+	/* Auto-balance 3-mode helpers (0=Off, 1=Per Map [default], 2=Per Round) */
+	{
+		CHECK (KP_Vote_AutoBalModeFromInt (-2) == 0 && KP_Vote_AutoBalModeFromInt (0) == 0, "autobal <=0 maps to Off");
+		CHECK (KP_Vote_AutoBalModeFromInt (1) == 1, "autobal 1 maps to Per Map");
+		CHECK (KP_Vote_AutoBalModeFromInt (2) == 2 && KP_Vote_AutoBalModeFromInt (9) == 2, "autobal >=2 maps to Per Round");
+		CHECK (strcmp (KP_Vote_AutoBalModeLabel (0), "Off") == 0, "autobal label 0 = Off");
+		CHECK (strcmp (KP_Vote_AutoBalModeLabel (1), "Per Map") == 0, "autobal label 1 = Per Map");
+		CHECK (strcmp (KP_Vote_AutoBalModeLabel (2), "Per Round") == 0, "autobal label 2 = Per Round");
+		CHECK (strcmp (KP_Vote_AutoBalModeArg (0), "0") == 0
+			&& strcmp (KP_Vote_AutoBalModeArg (1), "1") == 0
+			&& strcmp (KP_Vote_AutoBalModeArg (2), "2") == 0, "autobal args 0/1/2");
+		CHECK (KP_Vote_ParseAutoBalValue ("0") == 0 && KP_Vote_ParseAutoBalValue ("off") == 0, "parse Off");
+		CHECK (KP_Vote_ParseAutoBalValue ("1") == 1 && KP_Vote_ParseAutoBalValue ("permap") == 1
+			&& KP_Vote_ParseAutoBalValue ("map") == 1 && KP_Vote_ParseAutoBalValue ("per_map") == 1, "parse Per Map");
+		CHECK (KP_Vote_ParseAutoBalValue ("2") == 2 && KP_Vote_ParseAutoBalValue ("perround") == 2
+			&& KP_Vote_ParseAutoBalValue ("round") == 2 && KP_Vote_ParseAutoBalValue ("per_round") == 2, "parse Per Round");
+		CHECK (KP_Vote_ParseAutoBalValue ("3") == -1 && KP_Vote_ParseAutoBalValue ("invalid") == -1
+			&& KP_Vote_ParseAutoBalValue ("") == -1, "invalid autobal mode rejected");
+	}
+
+	/* Crash 2x point-blank damage 3-mode helpers (0=Off, 1=Shotgun [default], 2=All) */
+	{
+		CHECK (KP_Vote_PointBlankModeFromInt (-2) == 0 && KP_Vote_PointBlankModeFromInt (0) == 0, "pointblank <=0 maps to Off");
+		CHECK (KP_Vote_PointBlankModeFromInt (1) == 1, "pointblank 1 maps to Shotgun");
+		CHECK (KP_Vote_PointBlankModeFromInt (2) == 2 && KP_Vote_PointBlankModeFromInt (9) == 2, "pointblank >=2 maps to All");
+		CHECK (strcmp (KP_Vote_PointBlankModeLabel (0), "Off") == 0, "pointblank label 0 = Off");
+		CHECK (strcmp (KP_Vote_PointBlankModeLabel (1), "Shotgun") == 0, "pointblank label 1 = Shotgun");
+		CHECK (strcmp (KP_Vote_PointBlankModeLabel (2), "All") == 0, "pointblank label 2 = All");
+		CHECK (strcmp (KP_Vote_PointBlankModeArg (0), "0") == 0
+			&& strcmp (KP_Vote_PointBlankModeArg (1), "1") == 0
+			&& strcmp (KP_Vote_PointBlankModeArg (2), "2") == 0, "pointblank args 0/1/2");
+		CHECK (KP_Vote_ParsePointBlankValue ("0") == 0 && KP_Vote_ParsePointBlankValue ("off") == 0
+			&& KP_Vote_ParsePointBlankValue ("OFF") == 0, "parse pointblank Off");
+		CHECK (KP_Vote_ParsePointBlankValue ("1") == 1 && KP_Vote_ParsePointBlankValue ("shotgun") == 1
+			&& KP_Vote_ParsePointBlankValue ("Shotgun") == 1, "parse pointblank Shotgun");
+		CHECK (KP_Vote_ParsePointBlankValue ("2") == 2 && KP_Vote_ParsePointBlankValue ("all") == 2
+			&& KP_Vote_ParsePointBlankValue ("ALL") == 2, "parse pointblank All");
+		CHECK (KP_Vote_ParsePointBlankValue ("3") == -1 && KP_Vote_ParsePointBlankValue ("melee") == -1
+			&& KP_Vote_ParsePointBlankValue ("") == -1 && KP_Vote_ParsePointBlankValue (NULL) == -1,
+			"invalid pointblank mode rejected");
+	}
+
+	/* Lower-left active vote HUD panel GUI scale (scales with hudsize/gui_scale to match chat text, clamped to viewport) */
+	{
+		float s0 = KP_Vote_ComputeHudPanelScale (1920, 1080, 1.0f, 236, 54, 1);
+		float s5 = KP_Vote_ComputeHudPanelScale (1920, 1080, 1080.0f / 840.0f, 236, 54, 1);
+		float s10 = KP_Vote_ComputeHudPanelScale (1920, 1080, 1.80f, 236, 54, 1);
+		float s43 = KP_Vote_ComputeHudPanelScale (1024, 768, 768.0f / 600.0f, 236, 54, 1);
+		float s1440 = KP_Vote_ComputeHudPanelScale (2560, 1440, 2.40f, 236, 54, 1);
+		float sno = KP_Vote_ComputeHudPanelScale (1920, 1080, 1.80f, 236, 54, 0);
+
+		CHECK (NearF (s0, 1.50f, 0.01f), "1080p hudsize 0 vote HUD scale: %f", s0);
+		CHECK (s5 > s0 && s10 > s5, "vote HUD scale grows monotonically with hudsize: %f < %f < %f", s0, s5, s10);
+		CHECK (NearF (s10, 2.70f, 0.01f), "1080p hudsize 10 vote HUD scale matches chat text: %f", s10);
+		CHECK (NearF (s1440, 3.60f, 0.01f), "1440p hudsize 10 vote HUD scale matches 1440p chat: %f", s1440);
+		CHECK (236.0f * s43 <= 1024.0f * 0.44f + 0.5f && 54.0f * s43 <= 768.0f * 0.22f + 0.5f,
+			"4:3 1024x768 vote HUD panel clamped safely inside viewport: %f", s43);
+		CHECK (NearF (sno, 1.0f, 0.001f), "no Set2DScale falls back to 1.0");
+	}
+	/* Server PRINT_CHAT connection-notice routing to system message feed */
+	{
+		CHECK (CL_IsServerConnectMessage ("Joyeuse connected\n") == 1, "plain connect routes to system feed");
+		CHECK (CL_IsServerConnectMessage ("Joyeuse connected from United States\n") == 1, "country connect routes to system feed");
+		CHECK (CL_IsServerConnectMessage ("Joyeuse (1.2.3.4) connected\n") == 1, "admin IP connect routes to system feed");
+		CHECK (CL_IsServerConnectMessage ("Joyeuse (1.2.3.4) connected from Australia\n") == 1, "admin IP+country connect routes to system feed");
+		CHECK (CL_IsServerConnectMessage ("+BLACKIC connected\n") == 1, "bot connect routes to system feed");
+		CHECK (CL_IsServerConnectMessage (" :colonname connected\n") == 1, "ChatName space-padded leading-colon name still routes to system feed");
+		CHECK (CL_IsServerConnectMessage ("MrDamage is connecting\n") == 1, "is connecting routes to system feed");
+		CHECK (CL_IsServerConnectMessage ("MrDamage cancelled connecting\n") == 1, "cancelled connecting routes to system feed");
+		CHECK (CL_IsServerConnectMessage ("MrDamage checked out\n") == 1, "checked out routes to system feed");
+		CHECK (CL_IsServerConnectMessage ("MrDamage disconnected\n") == 1, "disconnected routes to system feed");
+		CHECK (CL_IsServerConnectMessage ("MrDamage entered the game\n") == 1, "entered the game routes to system feed");
+
+		/* Player chat / team chat / radio MUST NOT misclassify as system connect notices */
+		CHECK (CL_IsServerConnectMessage (":Bob: Alice connected\n") == 0, "MonkeyMod say chat must stay in chat");
+		CHECK (CL_IsServerConnectMessage ("Bob: Alice connected from Mars\n") == 0, "stock say chat must stay in chat");
+		CHECK (CL_IsServerConnectMessage (">(Bob): Alice connected\n") == 0, "team chat must stay in chat");
+		CHECK (CL_IsServerConnectMessage ("(+Trickle):RADIO: I see them\n") == 0, "radio line must stay in chat");
+		CHECK (CL_IsServerConnectMessage ("> Joyeuse Dropped The Bomb!\n") == 0, "arrow status chat must stay in chat");
+		CHECK (CL_IsServerConnectMessage ("connected\n") == 0, "bare keyword without name rejected");
+		CHECK (CL_IsServerConnectMessage ("Joyeuse connected from \n") == 0, "empty country rejected");
+	}
+
+	/* Crash gamedir detection, BSP Crash entity flag parsing, and gamemode maplist filtering */
+	{
+		const char *bomb_lump =
+			"{\n\"classname\" \"worldspawn\"\n\"message\" \"550 Hope\"\n}\n"
+			"{\n\"classname\" \"info_crash_start\"\n}\n"
+			"{\n\"classname\" \"info_gang_start\"\n}\n"
+			"{\n\"classname\" \"trigger_bomb\"\n}\n";
+		const char *vip_lump =
+			"{\n\"classname\" \"worldspawn\"\n\"message\" \"No Mercy\"\n}\n"
+			"{\n\"classname\" \"info_crash_start\"\n}\n"
+			"{\n\"classname\" \"trigger_vip\"\n}\n";
+		const char *crash_dm_lump =
+			"{\n\"classname\" \"worldspawn\"\n\"message\" \"Iceworld\"\n}\n"
+			"{\n\"classname\" \"info_crash_start\"\n}\n"
+			"{\n\"classname\" \"info_gang_start\"\n}\n";
+		const char *stray_lump =
+			"{\n\"classname\" \"worldspawn\"\n\"message\" \"Bagman Stray\"\n}\n"
+			"{\n\"classname\" \"dm_safebag\"\n}\n"
+			"{\n\"classname\" \"info_crash_start\"\n}\n";
+		char title[96];
+		int flags = 0;
+
+		KP_Vote_ParseEntLump (bomb_lump, (int)strlen (bomb_lump), title, sizeof(title), &flags);
+		CHECK ((flags & KP_MAPFLAG_CRASH) != 0 && !(flags & KP_MAPFLAG_DM), "trigger_bomb sets KP_MAPFLAG_CRASH");
+		KP_Vote_ParseEntLump (vip_lump, (int)strlen (vip_lump), title, sizeof(title), &flags);
+		CHECK ((flags & KP_MAPFLAG_CRASH) != 0, "trigger_vip sets KP_MAPFLAG_CRASH");
+		KP_Vote_ParseEntLump (crash_dm_lump, (int)strlen (crash_dm_lump), title, sizeof(title), &flags);
+		CHECK ((flags & KP_MAPFLAG_CRASH) != 0, "info_crash_start + info_gang_start sets KP_MAPFLAG_CRASH");
+		KP_Vote_ParseEntLump (stray_lump, (int)strlen (stray_lump), title, sizeof(title), &flags);
+		CHECK ((flags & KP_MAPFLAG_BAGMAN) != 0 && !(flags & KP_MAPFLAG_CRASH),
+			"stray single info_crash_start without gang_start/trigger does not mark Bagman map as Crash");
+
+		CHECK (KP_Vote_IsCrashGamedir ("crash") == 1, "bare 'crash' detected");
+		CHECK (KP_Vote_IsCrashGamedir ("./crash") == 1, "'./crash' detected");
+		CHECK (KP_Vote_IsCrashGamedir ("C:\\Games\\kingpin2\\crash\\") == 1, "Windows crash path with trailing slash detected");
+		CHECK (KP_Vote_IsCrashGamedir ("/opt/kp/crash_xmas") == 1, "crash_xmas variant detected");
+		CHECK (KP_Vote_IsCrashGamedir ("./kpx_crash") == 1, "kpx_crash variant detected");
+		CHECK (KP_Vote_IsCrashGamedir ("./main") == 0, "main is not crash");
+		CHECK (KP_Vote_IsCrashGamedir ("./bagman") == 0, "bagman is not crash");
+		CHECK (KP_Vote_IsCrashGamedir ("./notcrash") == 0, "notcrash is not crash");
+		CHECK (KP_Vote_IsCrashGamedir ("") == 0, "empty gdir is not crash");
+
+		/* Crash server: deathmatch=1, teamplay=4, gamedir="./crash" */
+		{
+			kp_vote_map_t m_hope     = { "bom_550hope",         "550 Hope",    KP_MAPFLAG_CRASH | KP_MAPFLAG_SP };
+			kp_vote_map_t m_xmashope = { "xmas_bom_hope_b1",    "Xmas Hope",   KP_MAPFLAG_CRASH | KP_MAPFLAG_SP };
+			kp_vote_map_t m_felicity = { "vip_felicity_ext_b6", "Felicity",    KP_MAPFLAG_CRASH | KP_MAPFLAG_DM };
+			kp_vote_map_t m_office   = { "bom_office_cz_b13",   "Office",      KP_MAPFLAG_CRASH | KP_MAPFLAG_DM };
+			kp_vote_map_t m_nomercy  = { "vip_no_mercy",        "No Mercy",    KP_MAPFLAG_CRASH | KP_MAPFLAG_SP };
+			kp_vote_map_t m_prefix   = { "xmas_banmonorc_vip",  "Xmas VIP",    KP_MAPFLAG_SP };
+			kp_vote_map_t m_duke     = { "dukeburger_crash_b1", "Duke Crash",  KP_MAPFLAG_CRASH };
+			kp_vote_map_t m_3dmark   = { "3dmark_hw_b1",        "3DMark HW",   KP_MAPFLAG_DM | KP_MAPFLAG_BAGMAN };
+			kp_vote_map_t m_kpdm1    = { "kpdm1",               "The Alley",   KP_MAPFLAG_DM };
+			kp_vote_map_t m_teamc    = { "team_combat",         "Team Combat", KP_MAPFLAG_DM | KP_MAPFLAG_BAGMAN };
+			kp_vote_map_t m_dmbom    = { "dm_bom_warehouse",    "DM Bom",      KP_MAPFLAG_DM };
+			kp_vote_map_t m_teambom  = { "team_bomba",          "Team Bomba",  KP_MAPFLAG_DM | KP_MAPFLAG_BAGMAN };
+
+			CHECK (KP_Vote_MapMatchesMode (&m_hope,     1, 4, "./crash") == 1, "Crash accepts bom_550hope");
+			CHECK (KP_Vote_MapMatchesMode (&m_xmashope, 1, 4, "./crash") == 1, "Crash accepts xmas_bom_hope_b1");
+			CHECK (KP_Vote_MapMatchesMode (&m_felicity, 1, 4, "./crash") == 1, "Crash accepts vip_felicity_ext_b6");
+			CHECK (KP_Vote_MapMatchesMode (&m_office,   1, 4, "./crash") == 1, "Crash accepts bom_office_cz_b13");
+			CHECK (KP_Vote_MapMatchesMode (&m_nomercy,  1, 4, "./crash") == 1, "Crash accepts vip_no_mercy");
+			CHECK (KP_Vote_MapMatchesMode (&m_prefix,   1, 4, "./crash") == 1, "Crash accepts _vip prefix fallback");
+			CHECK (KP_Vote_MapMatchesMode (&m_duke,     1, 4, "./crash") == 1, "Crash accepts entity-flagged dukeburger_crash_b1");
+
+			CHECK (KP_Vote_MapMatchesMode (&m_3dmark,   1, 4, "./crash") == 0, "Crash rejects 3dmark_hw_b1");
+			CHECK (KP_Vote_MapMatchesMode (&m_kpdm1,    1, 4, "./crash") == 0, "Crash rejects kpdm1");
+			CHECK (KP_Vote_MapMatchesMode (&m_teamc,    1, 4, "./crash") == 0, "Crash rejects team_combat");
+			CHECK (KP_Vote_MapMatchesMode (&m_dmbom,    1, 4, "./crash") == 0, "Crash rejects dm_bom_warehouse");
+			CHECK (KP_Vote_MapMatchesMode (&m_teambom,  1, 4, "./crash") == 0, "Crash rejects team_bomba");
+
+			/* Regular DM & Bagman modes unaffected */
+			CHECK (KP_Vote_MapMatchesMode (&m_kpdm1,    1, 0, "./main") == 1, "DM accepts kpdm1");
+			CHECK (KP_Vote_MapMatchesMode (&m_3dmark,   1, 0, "./main") == 1, "DM accepts 3dmark_hw_b1");
+			CHECK (KP_Vote_MapMatchesMode (&m_hope,     1, 0, "./main") == 0, "DM rejects bom_550hope without DM spawns");
+			CHECK (KP_Vote_MapMatchesMode (&m_teamc,    1, 1, "./main") == 1, "Bagman accepts team_combat");
+			CHECK (KP_Vote_MapMatchesMode (&m_kpdm1,    1, 1, "./main") == 0, "Bagman rejects kpdm1");
+		}
 	}
 }
 

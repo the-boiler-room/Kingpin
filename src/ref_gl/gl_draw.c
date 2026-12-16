@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "gl_local.h"
 #include "gl_kpx_logo_data.h"
 #include "gl_bot_icon_data.h"
+#include "gl_kpx_autobal_data.h"
 
 // fonts
 image_t		*draw_chars;		// pics/conchars.tga: console text
@@ -395,6 +396,86 @@ image_t	*Draw_FindPic (char *name)
 				memcpy (tmp, kpx_logo_rgba, nbytes);
 				gl = GL_LoadPic ((char *)key, tmp, KPX_LOGO_WIDTH, KPX_LOGO_HEIGHT, it_pic, 32);
 				free (tmp);
+			}
+		}
+		else if (!Q_stricmp (base, "kpx_autobal_hdr.tga") || !Q_stricmp (base, "kpx_autobal_hdr"))
+		{
+			const char	*key = (name[0] == '/' || name[0] == '\\') ? (name + 1) : fullname;
+			size_t		nbytes = (size_t)KPX_AUTOBAL_HDR_W * KPX_AUTOBAL_HDR_H * 4;
+			byte		*tmp = (byte *)malloc (nbytes);
+
+			if (tmp)
+			{
+				memcpy (tmp, kpx_autobal_hdr_rgba, nbytes);
+				gl = GL_LoadPic ((char *)key, tmp, KPX_AUTOBAL_HDR_W, KPX_AUTOBAL_HDR_H, it_pic, 32);
+				free (tmp);
+				if (gl)
+				{
+					GL_Bind (gl->texnum);
+					qglTexParameterf (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP);
+					qglTexParameterf (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP);
+					qglTexParameterf (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+					qglTexParameterf (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+				}
+			}
+		}
+		else if (!Q_stricmp (base, "kpx_autobal_red.tga") || !Q_stricmp (base, "kpx_autobal_red")
+			|| !Q_stricmp (base, "kpx_autobal_gold.tga") || !Q_stricmp (base, "kpx_autobal_gold")
+			|| !Q_stricmp (base, "kpx_autobal_blue.tga") || !Q_stricmp (base, "kpx_autobal_blue"))
+		{
+			/* Synthesise team-tinted Weathered Alley Notice cardstock from shared LIA channels */
+			static const float pal_red[4][3]  = { {0.23f,0.04f,0.03f}, {0.56f,0.12f,0.10f}, {0.74f,0.21f,0.16f}, {0.06f,0.02f,0.02f} };
+			static const float pal_gold[4][3] = { {0.24f,0.15f,0.02f}, {0.57f,0.40f,0.08f}, {0.76f,0.57f,0.15f}, {0.07f,0.04f,0.01f} };
+			static const float pal_blue[4][3] = { {0.05f,0.11f,0.22f}, {0.14f,0.29f,0.50f}, {0.25f,0.44f,0.67f}, {0.02f,0.04f,0.07f} };
+			const float (*pal)[3] = pal_red;
+			const char	*key = (name[0] == '/' || name[0] == '\\') ? (name + 1) : fullname;
+			size_t		npix = (size_t)KPX_AUTOBAL_CARD_W * KPX_AUTOBAL_CARD_H;
+			byte		*tmp;
+
+			if (!Q_stricmp (base, "kpx_autobal_gold.tga") || !Q_stricmp (base, "kpx_autobal_gold"))
+				pal = pal_gold;
+			else if (!Q_stricmp (base, "kpx_autobal_blue.tga") || !Q_stricmp (base, "kpx_autobal_blue"))
+				pal = pal_blue;
+
+			tmp = (byte *)malloc (npix * 4);
+			if (tmp)
+			{
+				size_t	i;
+				for (i = 0; i < npix; i++)
+				{
+					float	l = (float)kpx_autobal_card_lia[i * 3 + 0] * (1.0f / 255.0f);
+					float	k = (float)kpx_autobal_card_lia[i * 3 + 1] * (1.0f / 255.0f);
+					int		c;
+					for (c = 0; c < 3; c++)
+					{
+						float	paper, val;
+						if (l < 0.5f)
+						{
+							float t = l * 2.0f;
+							paper = pal[0][c] * (1.0f - t) + pal[1][c] * t;
+						}
+						else
+						{
+							float t = (l - 0.5f) * 2.0f;
+							paper = pal[1][c] * (1.0f - t) + pal[2][c] * t;
+						}
+						val = paper * (1.0f - k) + pal[3][c] * k;
+						if (val < 0.0f) val = 0.0f;
+						else if (val > 1.0f) val = 1.0f;
+						tmp[i * 4 + c] = (byte)(val * 255.0f + 0.5f);
+					}
+					tmp[i * 4 + 3] = kpx_autobal_card_lia[i * 3 + 2];
+				}
+				gl = GL_LoadPic ((char *)key, tmp, KPX_AUTOBAL_CARD_W, KPX_AUTOBAL_CARD_H, it_pic, 32);
+				free (tmp);
+				if (gl)
+				{
+					GL_Bind (gl->texnum);
+					qglTexParameterf (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP);
+					qglTexParameterf (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP);
+					qglTexParameterf (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+					qglTexParameterf (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+				}
 			}
 		}
 		else

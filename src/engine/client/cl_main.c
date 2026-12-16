@@ -31,6 +31,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "cl_xdl.h"
 #include "cl_master.h"
 #include "cl_vote.h"
+#include "../qcommon/cl_votecore.h"
 #include "cl_kpx_fx.h"
 #include "../qcommon/kp_svopts.h"
 #include <errno.h>
@@ -207,6 +208,7 @@ void CL_FreeStatePools (void)
 	flame_juncs2 = NULL;
 
 	CL_AnimResize (0);
+	CL_AnimLerpResize (0);
 }
 
 void CL_AllocStatePools (const kpx_caps_t *caps_in)
@@ -252,6 +254,7 @@ void CL_AllocStatePools (const kpx_caps_t *caps_in)
 	}
 
 	CL_AnimResize ((int)caps.max_edicts);
+	CL_AnimLerpResize ((int)caps.max_edicts);
 	CL_EnsureParseEntities ();
 }
 
@@ -1063,6 +1066,12 @@ static cvar_t	*cl_zoom_sens_ui;			// KPX client feature, sent as userinfo key "c
 static cvar_t	*cl_clzs_userinfo;
 static cvar_t	*cl_crash_radar_ui;			// KPX client feature, sent as userinfo key "crdr" on KPX/mod servers
 static cvar_t	*cl_crdr_userinfo;
+static cvar_t	*cl_crash_hypov8_ui;		// KPX Crash 0.6d hypov8 weapons pack toggle, sent as userinfo key "chyp"
+static cvar_t	*cl_chyp_userinfo;
+static cvar_t	*cl_crash_team_arms_ui;		// KPX Crash team/model 1st-person arms toggle, sent as userinfo key "ctrm"
+static cvar_t	*cl_ctrm_userinfo;
+static cvar_t	*cl_crash_gman_ui;			// KPX Crash HD G-Man VIP toggle (default OFF), sent as userinfo key "cgmn"
+static cvar_t	*cl_cgmn_userinfo;
 
 static void CL_UserinfoAppendFit (char *info, const char *key, const char *val, size_t max_len)
 {
@@ -1120,7 +1129,8 @@ char *CL_Userinfo (void)
 			continue;
 		if (CL_UserinfoIsPriorityKey (var->name))
 			continue;
-		if (!strcmp (var->name, "pnas") || !strcmp (var->name, "clzs") || !strcmp (var->name, "crdr"))
+		if (!strcmp (var->name, "pnas") || !strcmp (var->name, "clzs") || !strcmp (var->name, "crdr")
+			|| !strcmp (var->name, "chyp") || !strcmp (var->name, "ctrm") || !strcmp (var->name, "cgmn"))
 			continue;
 		CL_UserinfoAppendFit (info, var->name, var->string, max_len);
 	}
@@ -1135,6 +1145,15 @@ char *CL_Userinfo (void)
 			CL_UserinfoAppendFit (info, "clzs", "1", max_len);
 		if (cl_crash_radar_ui && cl_crash_radar_ui->value)
 			CL_UserinfoAppendFit (info, "crdr", "1", max_len);
+		if (cl_crash_hypov8_ui && cl_crash_hypov8_ui->value
+			&& ((cls.state >= ca_active) ? FS_CrashHypov8Active () : FS_CrashHypov8PackAvailable ()))
+			CL_UserinfoAppendFit (info, "chyp", "1", max_len);
+		if (cl_crash_team_arms_ui && cl_crash_team_arms_ui->value
+			&& ((cls.state >= ca_active) ? FS_CrashTeamArmsActive () : FS_CrashTeamArmsPackAvailable ()))
+			CL_UserinfoAppendFit (info, "ctrm", "1", max_len);
+		if (cl_crash_gman_ui && cl_crash_gman_ui->value
+			&& ((cls.state >= ca_active) ? FS_CrashGmanActive () : FS_CrashGmanPackAvailable ()))
+			CL_UserinfoAppendFit (info, "cgmn", "1", max_len);
 	}
 
 	/* Report actual viewport dimensions in gl_mode (matching MH Patch's "<mode> (<W>x<H>)"
@@ -1180,13 +1199,24 @@ void CL_SendConnectPacket (void)
 	CL_DownloadNewConnection ();
 	// words after the userinfo tell a kpded2 server what this client takes (cl_xdl.h): " fps" a server update rate other than 10,
 	// " snp" positions rounded to the nearest eighth, " cmp=1" (fast-downloads) svc_cpacket and svc_xdownload. From the community
-	// patch's client; the 1999 server reads only the first four arguments of connect. " kpxopts=1" (every KPX client, any preset): the
-	// server may send "\x7Fp opts" synced server options and the other "\x7Fp" KPX visuals (kp_svopts.c, cl_kpx_fx.c).
-	Netchan_OutOfBandPrint (NS_CLIENT, adr, "connect %i %i %i \"%s\"%s%s%s%s modstack=1 vote=1 kpxopts=1\n",
-		PROTOCOL_VERSION, port, cls.challenge, CL_Userinfo(),
-		XDL_CONNECT_FPS, XDL_CONNECT_SNP,
-		net_compress && net_compress->value ? XDL_CONNECT_CAP : " cmp=0",
-		kp_extlimits_game && kp_extlimits_game->value ? " kpx=1" : "" );
+	// patch's client; the 1999 server reads only the first four arguments of connect.
+	// KPX protocol words ("modstack=1", "vote=1", "kpxopts=1") are omitted in Vanilla / Patched presets (kp_client_kpx_opts 0)
+	// so Patched connects identically to Monkey Harris's Community Patch 1.21.
+	{
+		cvar_t		*cv_kpx_opts = Cvar_FindVar ("kp_client_kpx_opts");
+		cvar_t		*cv_vote_menu = Cvar_FindVar ("cl_vote_menu");
+		qboolean	allow_kpx = (!cv_kpx_opts || cv_kpx_opts->value != 0.0f) ? true : false;
+		qboolean	allow_vote = (allow_kpx && (!cv_vote_menu || cv_vote_menu->value != 0.0f)) ? true : false;
+
+		Netchan_OutOfBandPrint (NS_CLIENT, adr, "connect %i %i %i \"%s\"%s%s%s%s%s%s%s\n",
+			PROTOCOL_VERSION, port, cls.challenge, CL_Userinfo(),
+			XDL_CONNECT_FPS, XDL_CONNECT_SNP,
+			net_compress && net_compress->value ? XDL_CONNECT_CAP : " cmp=0",
+			(allow_kpx && kp_extlimits_game && kp_extlimits_game->value) ? " kpx=1" : "",
+			allow_kpx ? " modstack=1" : "",
+			allow_vote ? " vote=1" : "",
+			allow_kpx ? " kpxopts=1" : "" );
+	}
 }
 
 // the connection's facts for its client.connect / client.disconnect events
@@ -1413,6 +1443,7 @@ void CL_ClearState (void)
 	if (cl_entities && cl_max_entities > 0)
 		memset (cl_entities, 0, sizeof(centity_t) * (size_t)cl_max_entities);
 	CL_AnimClear ();
+	CL_AnimLerpReset ();
 	CL_FlamesClear ();
 	CL_ViewEaseClear ();
 	CL_CasingsClear ();
@@ -1509,6 +1540,7 @@ void CL_Disconnect (void)
 	if (!Com_ServerState ())
 	{
 		FS_SetServerModStack (NULL);
+		FS_SetCrashHypov8Compat (true);
 		if (!cl_redl_reconnecting &&
 			(!cl_log_reconnect || (com_drop_reason && !strcmp (com_drop_reason, "user"))))
 		{
@@ -3120,12 +3152,31 @@ static int CL_RedlExists (void *ctx, const char *name)
 
 static int CL_RedlMove (const char *relname)
 {
-	char	path[MAX_OSPATH], bak[MAX_OSPATH + 8];
-	int		dirs, found = 0;
+	char		path[MAX_OSPATH], bak[MAX_OSPATH + 8];
+	const char	*cand[4];
+	int			dirs, j, found = 0;
 
-	for (dirs = 0; dirs < 2; dirs++)
+	cand[0] = FS_DownloadGamedir ();
+	cand[1] = FS_DownloadBaseGamedir ();
+	cand[2] = FS_Gamedir ();
+	cand[3] = FS_BaseGamedir ();
+
+	for (dirs = 0; dirs < 4; dirs++)
 	{
-		Com_sprintf (path, sizeof(path), "%s/%s", dirs ? FS_BaseGamedir () : FS_Gamedir (), relname);
+		qboolean dup = false;
+		if (!cand[dirs] || !cand[dirs][0])
+			continue;
+		for (j = 0; j < dirs; j++)
+		{
+			if (cand[j] && !Q_stricmp ((char *)cand[j], (char *)cand[dirs]))
+			{
+				dup = true;
+				break;
+			}
+		}
+		if (dup)
+			continue;
+		Com_sprintf (path, sizeof(path), "%s/%s", cand[dirs], relname);
 		if (!CL_RedlExists (NULL, path))
 			continue;
 		found = 1;
@@ -3319,6 +3370,7 @@ static void CL_DemoPause_f (void);
 static void CL_DemoRewind_f (void);
 static void CL_DemoFastForward_f (void);
 static void CL_DemoSpeed_f (void);
+static void CL_CrashDefaultBinds_f (void);
 
 void CL_InitLocal (void)
 {
@@ -3460,6 +3512,7 @@ void CL_InitLocal (void)
 	Cvar_Get ("win_f12quit", "0", CVAR_ARCHIVE);
 	Cvar_Get ("r_brightteam", "0", CVAR_ARCHIVE);
 	Cvar_Get ("cl_reload_anim", "1", CVAR_ARCHIVE);
+	Cvar_Get ("kp_client_kpx_opts", "1", 0);
 	Cvar_Get ("cl_flashlight_model", "1", CVAR_ARCHIVE);
 	Cvar_Get ("cl_flashlight_smooth", "1", CVAR_ARCHIVE);
 	Cvar_Get ("cl_mp_hands", "1", CVAR_ARCHIVE);
@@ -3473,6 +3526,13 @@ void CL_InitLocal (void)
 	cl_clzs_userinfo = Cvar_Get ("clzs", cl_zoom_sens_ui->value ? "1" : "", CVAR_NOSET);
 	cl_crash_radar_ui = Cvar_Get ("cl_crash_radar", "1", CVAR_ARCHIVE);
 	cl_crdr_userinfo = Cvar_Get ("crdr", cl_crash_radar_ui->value ? "1" : "", CVAR_NOSET);
+	cl_crash_hypov8_ui = Cvar_Get ("cl_crash_hypov8_weapons", "1", CVAR_ARCHIVE);
+	cl_chyp_userinfo = Cvar_Get ("chyp", (cl_crash_hypov8_ui->value && FS_CrashHypov8PackAvailable ()) ? "1" : "", CVAR_NOSET);
+	cl_crash_team_arms_ui = Cvar_Get ("cl_crash_team_arms", "1", CVAR_ARCHIVE);
+	cl_ctrm_userinfo = Cvar_Get ("ctrm", (cl_crash_team_arms_ui->value && FS_CrashTeamArmsPackAvailable ()) ? "1" : "", CVAR_NOSET);
+	cl_crash_gman_ui = Cvar_Get ("cl_crash_gman_vip", "0", CVAR_ARCHIVE);
+	cl_cgmn_userinfo = Cvar_Get ("cgmn", (cl_crash_gman_ui->value && FS_CrashGmanPackAvailable ()) ? "1" : "", CVAR_NOSET);
+	Cvar_Get ("cl_crash_controls", "1", CVAR_ARCHIVE);
 	CL_SyncKPXUserinfo ();
 	Cvar_SetArchiveHook (CL_OnArchiveCvarSet);
 	PM_SetEasyLaddersHook (CL_EasyLaddersHook);
@@ -3517,6 +3577,7 @@ void CL_InitLocal (void)
 
 	Cmd_AddCommand ("download", CL_Download_f);
 	Cmd_AddCommand ("redownload", CL_Redownload_f);
+	Cmd_AddCommand ("cl_crash_default_binds", CL_CrashDefaultBinds_f);
 
 	//
 	// forward to server commands
@@ -3558,6 +3619,137 @@ void CL_InitLocal (void)
 }
 
 
+
+/*
+===============
+CL_IsCrashGamedir / CL_CrashControlsEnabled / CL_ApplyCrashDefaultBinds
+
+Crash-only weapon control defaults (Q -> +kick, Z -> scope, G -> quicknade),
+gated by the KPX cl_crash_controls feature. Never modifies non-Crash configs
+and never overwrites existing user custom binds (except on explicit reset).
+===============
+*/
+qboolean CL_IsCrashGamedir (void)
+{
+	const char *gvar = Cvar_VariableString ("game");
+
+	if (KP_Vote_IsCrashGamedir (FS_Gamedir ()))
+		return true;
+	if (gvar && gvar[0] && KP_Vote_IsCrashGamedir (gvar))
+		return true;
+	if (cl.gamedir[0] && KP_Vote_IsCrashGamedir (cl.gamedir))
+		return true;
+	return false;
+}
+
+qboolean CL_CrashControlsEnabled (void)
+{
+	if (!CL_IsCrashGamedir ())
+		return false;
+	return KP_OptEnabled ("cl_crash_controls") ? true : false;
+}
+
+static qboolean CL_CrashBindMatchesAny (const char *binding, const char *const *cmds)
+{
+	int i;
+
+	if (!binding || !binding[0] || !cmds)
+		return false;
+	for (i = 0; cmds[i]; i++)
+	{
+		if (Q_stricmp ((char *)binding, (char *)cmds[i]) == 0)
+			return true;
+	}
+	return false;
+}
+
+static qboolean CL_CrashAnyKeyBoundTo (const char *const *cmds)
+{
+	int i;
+
+	for (i = 0; i < 256; i++)
+	{
+		if (keybindings[i] && CL_CrashBindMatchesAny (keybindings[i], cmds))
+			return true;
+	}
+	return false;
+}
+
+static qboolean s_crash_remote_seeded = false;
+
+void CL_ApplyCrashDefaultBinds (qboolean reset_defaults)
+{
+	static const char *const kick_cmds[]      = { "+kick", "legkick", "doorkick", "meleekick", NULL };
+	static const char *const scope_cmds[]     = { "scope", NULL };
+	static const char *const quicknade_cmds[] = { "quicknade", "+quicknade", "throwgrenade", NULL };
+	static const char *const q_stock[]        = { "key2", NULL };
+	static const char *const z_stock[]        = { NULL };
+	static const char *const g_stock[]        = { "holster", "use projectile", NULL };
+	struct {
+		int                 key;
+		const char          *cmd;
+		const char *const   *aliases;
+		const char *const   *stock_defaults;
+	} defaults[3] = {
+		{ 'q', "+kick",     kick_cmds,      q_stock },
+		{ 'z', "scope",     scope_cmds,     z_stock },
+		{ 'g', "quicknade", quicknade_cmds, g_stock }
+	};
+	qboolean persist;
+	int i;
+
+	if (!CL_CrashControlsEnabled ())
+		return;
+
+	persist = !cl_remote_gamedir_changed;
+	if (!reset_defaults)
+	{
+		if (persist)
+		{
+			cvar_t *seeded = Cvar_Get ("cl_crash_controls_init", "0", CVAR_ARCHIVE);
+			if (seeded && seeded->value != 0.0f)
+				return;
+		}
+		else if (s_crash_remote_seeded)
+		{
+			return;
+		}
+	}
+
+	for (i = 0; i < 3; i++)
+	{
+		int k = defaults[i].key;
+		const char *cur = keybindings[k];
+
+		if (!reset_defaults)
+		{
+			if (CL_CrashAnyKeyBoundTo (defaults[i].aliases))
+				continue;
+			if (cur && cur[0] && !CL_CrashBindMatchesAny (cur, defaults[i].stock_defaults))
+				continue;
+		}
+
+		if (persist)
+			Key_SetBinding (k, (char *)defaults[i].cmd);
+		else
+			Key_SetBindingTransient (k, (char *)defaults[i].cmd);
+	}
+
+	if (persist)
+	{
+		Cvar_Get ("cl_crash_controls_init", "0", CVAR_ARCHIVE);
+		Cvar_Set ("cl_crash_controls_init", "1");
+	}
+	else
+	{
+		s_crash_remote_seeded = true;
+	}
+}
+
+static void CL_CrashDefaultBinds_f (void)
+{
+	CL_ApplyCrashDefaultBinds (true);
+}
 
 /*
 ===============
@@ -3695,6 +3887,8 @@ void CL_GamedirChange (void)
 	if (cls.state == ca_uninitialized)
 		return;
 
+	s_crash_remote_seeded = false;
+
 	if (Key_HasStartupBindings ())
 	{
 		Key_RestoreStartupBindings (false);
@@ -3830,6 +4024,39 @@ static void CL_SyncKPXUserinfo (void)
 		if (strcmp (cl_crdr_userinfo->string, want))
 		{
 			Cvar_ForceSet ("crdr", (char *)want);
+			userinfo_modified = true;
+		}
+	}
+	if (cl_crash_hypov8_ui && cl_chyp_userinfo)
+	{
+		qboolean want_chyp = (cl_crash_hypov8_ui->value != 0.0f
+			&& ((cls.state >= ca_active) ? FS_CrashHypov8Active () : FS_CrashHypov8PackAvailable ())) ? true : false;
+		want = want_chyp ? "1" : "";
+		if (strcmp (cl_chyp_userinfo->string, want))
+		{
+			Cvar_ForceSet ("chyp", (char *)want);
+			userinfo_modified = true;
+		}
+	}
+	if (cl_crash_team_arms_ui && cl_ctrm_userinfo)
+	{
+		qboolean want_ctrm = (cl_crash_team_arms_ui->value != 0.0f
+			&& ((cls.state >= ca_active) ? FS_CrashTeamArmsActive () : FS_CrashTeamArmsPackAvailable ())) ? true : false;
+		want = want_ctrm ? "1" : "";
+		if (strcmp (cl_ctrm_userinfo->string, want))
+		{
+			Cvar_ForceSet ("ctrm", (char *)want);
+			userinfo_modified = true;
+		}
+	}
+	if (cl_crash_gman_ui && cl_cgmn_userinfo)
+	{
+		qboolean want_cgmn = (cl_crash_gman_ui->value != 0.0f
+			&& ((cls.state >= ca_active) ? FS_CrashGmanActive () : FS_CrashGmanPackAvailable ())) ? true : false;
+		want = want_cgmn ? "1" : "";
+		if (strcmp (cl_cgmn_userinfo->string, want))
+		{
+			Cvar_ForceSet ("cgmn", (char *)want);
 			userinfo_modified = true;
 		}
 	}
@@ -4917,6 +5144,7 @@ void CL_Init (void)
 	FS_ExecAutoexec ();
 	Cbuf_Execute ();
 
+	CL_ApplyCrashDefaultBinds (false);
 	cl_config_loaded = true;
 }
 

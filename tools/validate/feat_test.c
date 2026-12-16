@@ -134,7 +134,10 @@ static void test_presets_and_normalization (void)
             "sv_stealth_doors",
             "sv_pull_doors",
             "sv_auto_balance",
-            "crash_kick"
+            "crash_kick",
+            "cl_crash_hypov8_weapons",
+            "cl_crash_team_arms",
+            "cl_crash_controls"
         };
         const char *patched_mp_feats[] = {
             "dm_lightramp",
@@ -234,6 +237,59 @@ static void test_presets_and_normalization (void)
                 prof.enabled[i_kh] = 1;
                 KP_ProfileNormalize(&prof);
                 CHECK(prof.enabled[i_kh] == 1 && prof.preset == KP_PRESET_CUSTOM, "sv_killer_health individually toggleable");
+            }
+            /* Verify hypov8 & Joyeuse credits and default-OFF G-Man VIP */
+            {
+                int i_hv = KP_FeatureFind("cl_crash_hypov8_weapons");
+                const kp_feature_t *f_hv = KP_FeatureGet(i_hv);
+                int i_ta = KP_FeatureFind("cl_crash_team_arms");
+                const kp_feature_t *f_ta = KP_FeatureGet(i_ta);
+                int i_gm = KP_FeatureFind("cl_crash_gman_vip");
+                const kp_feature_t *f_gm = KP_FeatureGet(i_gm);
+                CHECK(i_hv >= 0 && f_hv != NULL, "cl_crash_hypov8_weapons registered");
+                if (f_hv)
+                {
+                    CHECK(_stricmp(f_hv->contributor, "hypov8") == 0, "cl_crash_hypov8_weapons credits hypov8");
+                    CHECK(strstr(f_hv->label, "hypov8") != NULL && strstr(f_hv->description, "hypov8") != NULL,
+                          "cl_crash_hypov8_weapons mentions hypov8 in label and description");
+                }
+                CHECK(i_ta >= 0 && f_ta != NULL, "cl_crash_team_arms registered");
+                if (f_ta)
+                {
+                    CHECK(_stricmp(f_ta->contributor, "Joyeuse") == 0, "cl_crash_team_arms credits Joyeuse");
+                    CHECK(strstr(f_ta->description, "hypov8") != NULL && strstr(f_ta->description, "team") != NULL,
+                          "cl_crash_team_arms explains model/team arms work with or without hypov8");
+                }
+                CHECK(i_gm >= 0 && f_gm != NULL, "cl_crash_gman_vip registered");
+                if (f_gm)
+                {
+                    CHECK(_stricmp(f_gm->contributor, "hypov8") == 0, "cl_crash_gman_vip credits hypov8");
+                    KP_ProfileInitPreset(&prof, KP_PRESET_VANILLA, KP_TARGET_CLIENT);
+                    CHECK(prof.enabled[i_gm] == 0, "vanilla keeps cl_crash_gman_vip OFF");
+                    KP_ProfileInitPreset(&prof, KP_PRESET_MODERN_ONLINE, KP_TARGET_CLIENT);
+                    CHECK(prof.enabled[i_gm] == 0, "patched keeps cl_crash_gman_vip OFF");
+                    KP_ProfileInitPreset(&prof, KP_PRESET_EXT_FULL, KP_TARGET_CLIENT);
+                    CHECK(prof.enabled[i_gm] == 0, "Full KPX keeps cl_crash_gman_vip OFF");
+                    prof.enabled[i_gm] = 1;
+                    KP_ProfileNormalize(&prof);
+                    CHECK(prof.enabled[i_gm] == 1 && prof.preset == KP_PRESET_CUSTOM,
+                          "cl_crash_gman_vip toggles ON independently");
+                }
+                {
+                    int i_cc = KP_FeatureFind("cl_crash_controls");
+                    const kp_feature_t *f_cc = KP_FeatureGet(i_cc);
+                    CHECK(i_cc >= 0 && f_cc != NULL, "cl_crash_controls registered");
+                    if (f_cc)
+                    {
+                        CHECK(f_cc->scope == KP_SCOPE_CLIENT, "cl_crash_controls is client-only");
+                        CHECK(f_cc->apply == KP_APPLY_LIVE, "cl_crash_controls applies live");
+                        CHECK(f_cc->sync == KP_SYNC_CLIENT, "cl_crash_controls is KP_SYNC_CLIENT");
+                        CHECK(_stricmp(f_cc->category, "Crash") == 0, "cl_crash_controls in Crash category");
+                        CHECK(strstr(f_cc->description, "Q") != NULL && strstr(f_cc->description, "Z") != NULL
+                              && strstr(f_cc->description, "G") != NULL,
+                              "cl_crash_controls documents default Q/Z/G keys");
+                    }
+                }
             }
         }
     }
@@ -673,6 +729,8 @@ static void test_v0422_features_and_numerics (void)
 
 static int g_mock_server_state = 1;
 static int mock_server_state (void) { return g_mock_server_state; }
+static int g_mock_kpx_opts = 1;
+static int g_mock_user_opt_out_timers = 0;
 
 static int mock_local_cvar (const char *cvar, char *out, int out_size)
 {
@@ -680,7 +738,12 @@ static int mock_local_cvar (const char *cvar, char *out, int out_size)
         { "sv_no_weapon_rng",  "1"    },
         { "sv_killer_armor",   "1"    },
         { "sv_item_timers",    "1"    },
+        { "bm_team_grenades",  "1"    },
+        { "bm_cash_particles", "1"    },
         { "bm_team_softcoll",  "1"    },
+        { "sv_easy_ladders",   "1"    },
+        { "sv_auto_balance",   "1"    },
+        { "sv_team_outline",   "0"    },
         { "sv_respawn_time",   "4.5"  },
         { "sv_respawn_armor",  "25"   },
         { "cl_armor_puff",     "1"    },
@@ -689,11 +752,34 @@ static int mock_local_cvar (const char *cvar, char *out, int out_size)
         { "s_ext_audio",       "1"    },
         { "cl_bag_view",       "0"    },
         { "crash_quick_nade",  "1"    },
+        { "crash_team_outline","1"    },
+        { "crash_kick",        "1"    },
         { "crash_sniper_hs",   "1"    },
         { "cl_crash_radar",    "1"    },
         { "cl_bot_icon",       "1"    }
     };
     int i;
+    if (_stricmp(cvar, "kp_client_kpx_opts") == 0)
+    {
+        if (out && out_size > 0)
+        {
+            strncpy(out, g_mock_kpx_opts ? "1" : "0", (size_t)out_size - 1);
+            out[out_size - 1] = 0;
+        }
+        return 1;
+    }
+    if (g_mock_user_opt_out_timers
+        && (_stricmp(cvar, "sv_item_timers") == 0
+            || _stricmp(cvar, "bm_team_grenades") == 0
+            || _stricmp(cvar, "sv_auto_balance") == 0))
+    {
+        if (out && out_size > 0)
+        {
+            strncpy(out, "0", (size_t)out_size - 1);
+            out[out_size - 1] = 0;
+        }
+        return 1;
+    }
     for (i = 0; i < (int)(sizeof(locals) / sizeof(locals[0])); i++)
     {
         if (_stricmp(cvar, locals[i].k) == 0)
@@ -707,6 +793,112 @@ static int mock_local_cvar (const char *cvar, char *out, int out_size)
         }
     }
     return 0;
+}
+
+static void test_patched_preset_purity (void)
+{
+    /* PERMANENT ALLOWLIST: Patched preset MUST ONLY contain stock + MH Community Patch +
+     * MonkeyMod 2.1 + kpded2 features — NEVER any KPX-exclusive feature. */
+    static const char *const patched_allowlist[] = {
+        /* Client: MH Community Patch */
+        "r_hires",
+        "cl_adjustfov",
+        "ogg_enable",
+        "cl_async",
+        "net_compress",
+        "sys_precisetiming",
+        /* Gameplay: MonkeyMod 2.1 map entities */
+        "dm_lightramp",
+        "dm_cast_bum",
+        "dm_jumppad_lock",
+        "dm_props",
+        "dm_modern_entities",
+        /* kpded2 dedicated server */
+        "sv_compress",
+        "sv_compress_downloads",
+        "sv_antilag",
+        "sv_antiwallhack",
+        "sv_autoidle",
+        "allow_download_paks",
+        "allow_download_pics",
+        /* MonkeyMod 2.1 server */
+        "antilag",
+        "props"
+    };
+    const int allow_n = (int)(sizeof(patched_allowlist) / sizeof(patched_allowlist[0]));
+    kp_profile_t van, pat, full, cust;
+    int i, j, count = KP_FeatureCount();
+    int van_on = 0, pat_on = 0;
+
+    KP_ProfileInitPreset(&van, KP_PRESET_VANILLA, KP_TARGET_CLIENT);
+    KP_ProfileInitPreset(&pat, KP_PRESET_MODERN_ONLINE, KP_TARGET_CLIENT);
+    KP_ProfileInitPreset(&full, KP_PRESET_EXT_FULL, KP_TARGET_CLIENT);
+
+    for (i = 0; i < count; i++)
+    {
+        const kp_feature_t *f = KP_FeatureGet(i);
+        if (van.enabled[i])
+        {
+            van_on++;
+            CHECK(_stricmp(f->cvar, "gl_pow2") == 0, "Vanilla preset must ONLY enable gl_pow2");
+        }
+        if (pat.enabled[i])
+        {
+            int allowed = 0;
+            pat_on++;
+            for (j = 0; j < allow_n; j++)
+            {
+                if (_stricmp(f->cvar, patched_allowlist[j]) == 0)
+                {
+                    allowed = 1;
+                    break;
+                }
+            }
+            if (!allowed)
+                fprintf(stderr, "  OFFENDING PATCHED FEATURE: %s (%s)\n", f->cvar, f->label);
+            CHECK(allowed == 1, "Patched preset must NEVER include any non-(stock + MH/MonkeyMod) feature");
+            CHECK(f->sync != KP_SYNC_SERVER_OPT, "Patched preset must NEVER enable a KPX server_opt feature");
+        }
+    }
+    CHECK(van_on == 1, "Vanilla preset has exactly 1 enabled feature (gl_pow2)");
+    CHECK(pat_on == allow_n, "Patched preset matches exact stock + MH/MonkeyMod allowlist count");
+
+    /* Verify KP_ProfileSave emits kp_client_kpx_opts "0" for Vanilla/Patched and "1" for Full KPX/Custom */
+    {
+        const char *p_van  = "build-opt\\feattest\\purity_van.cfg";
+        const char *p_pat  = "build-opt\\feattest\\purity_pat.cfg";
+        const char *p_full = "build-opt\\feattest\\purity_full.cfg";
+        const char *p_cust = "build-opt\\feattest\\purity_cust.cfg";
+        char buf[16384];
+        FILE *fp;
+        size_t n;
+
+        cust = pat;
+        cust.enabled[KP_FeatureFind("r_bloom")] = 1;
+        KP_ProfileNormalize(&cust);
+        CHECK(cust.preset == KP_PRESET_CUSTOM, "Patched + r_bloom becomes Custom");
+
+        CHECK(KP_ProfileSave(&van, p_van) == 1, "save vanilla cfg");
+        CHECK(KP_ProfileSave(&pat, p_pat) == 1, "save patched cfg");
+        CHECK(KP_ProfileSave(&full, p_full) == 1, "save full kpx cfg");
+        CHECK(KP_ProfileSave(&cust, p_cust) == 1, "save custom cfg");
+
+        fp = fopen(p_van, "r");
+        CHECK(fp != NULL, "read vanilla cfg");
+        if (fp) { n = fread(buf, 1, sizeof(buf) - 1, fp); buf[n] = 0; fclose(fp); CHECK(strstr(buf, "set kp_client_kpx_opts \"0\"") != NULL, "Vanilla emits kp_client_kpx_opts 0"); }
+
+        fp = fopen(p_pat, "r");
+        CHECK(fp != NULL, "read patched cfg");
+        if (fp) { n = fread(buf, 1, sizeof(buf) - 1, fp); buf[n] = 0; fclose(fp); CHECK(strstr(buf, "set kp_client_kpx_opts \"0\"") != NULL, "Patched emits kp_client_kpx_opts 0"); }
+
+        fp = fopen(p_full, "r");
+        CHECK(fp != NULL, "read full cfg");
+        if (fp) { n = fread(buf, 1, sizeof(buf) - 1, fp); buf[n] = 0; fclose(fp); CHECK(strstr(buf, "set kp_client_kpx_opts \"1\"") != NULL, "Full KPX emits kp_client_kpx_opts 1"); }
+
+        fp = fopen(p_cust, "r");
+        CHECK(fp != NULL, "read custom cfg");
+        if (fp) { n = fread(buf, 1, sizeof(buf) - 1, fp); buf[n] = 0; fclose(fp); CHECK(strstr(buf, "set kp_client_kpx_opts \"1\"") != NULL, "Custom emits kp_client_kpx_opts 1"); }
+    }
 }
 
 static void test_svopts_resolution (void)
@@ -766,10 +958,79 @@ static void test_svopts_resolution (void)
     CHECK(KP_OptEnabled("sv_killer_armor") == 1, "live opts update flips sv_killer_armor ON");
     CHECK(fabs((double)(KP_OptGetFloat("sv_respawn_time", 1.0f) - 0.5f)) < 0.001, "live opts update updates numeric");
 
+    /* 4b. Patched / Vanilla (kp_client_kpx_opts=0) MUST NEVER enable ANY remote KPX server opt */
+    KP_OptApplyLine("sv_item_timers=1;bm_team_grenades=1;bm_cash_particles=1;crash_team_outline=1;sv_team_outline=1;crash_kick=1;sv_auto_balance=2;sv_respawn_time=3.0;\n");
+    KP_OptMarkSynced();
+    g_mock_kpx_opts = 0;
+    g_mock_user_opt_out_timers = 0;
+    CHECK(KP_OptEnabled("sv_item_timers") == 0, "Patched blocks remote sv_item_timers=1");
+    CHECK(KP_OptEnabled("bm_team_grenades") == 0, "Patched blocks remote bm_team_grenades=1");
+    CHECK(KP_OptEnabled("bm_cash_particles") == 0, "Patched blocks remote bm_cash_particles=1");
+    CHECK(KP_OptEnabled("crash_team_outline") == 0, "Patched blocks remote crash_team_outline=1");
+    CHECK(KP_OptEnabled("sv_team_outline") == 0, "Patched blocks remote OFF-by-default sv_team_outline=1");
+    CHECK(KP_OptEnabled("crash_kick") == 0, "Patched blocks remote crash_kick=1");
+    CHECK(KP_OptGetFloat("sv_auto_balance", 0.0f) == 0.0f, "Patched blocks remote sv_auto_balance=2");
+    CHECK(fabs((double)(KP_OptGetFloat("sv_respawn_time", 1.0f) - 1.0f)) < 0.001, "Patched blocks remote numeric sv_respawn_time");
+
+    /* 4c. Full KPX / Custom user opt-out: defer to server, BUT never turn a KPX feature back ON if user has it OFF */
+    g_mock_kpx_opts = 1;
+    g_mock_user_opt_out_timers = 1;
+    CHECK(KP_OptEnabled("sv_item_timers") == 0, "User opt-out keeps sv_item_timers OFF even when server has it ON");
+    CHECK(KP_OptEnabled("bm_team_grenades") == 0, "User opt-out keeps bm_team_grenades OFF even when server has it ON");
+    CHECK(KP_OptGetFloat("sv_auto_balance", 0.0f) == 0.0f, "User opt-out keeps sv_auto_balance OFF even when server has it ON");
+    CHECK(KP_OptEnabled("bm_cash_particles") == 1, "Un-opted-out bm_cash_particles still obeys server ON");
+    CHECK(KP_OptEnabled("crash_team_outline") == 1, "Un-opted-out crash_team_outline still obeys server ON");
+    CHECK(KP_OptEnabled("sv_team_outline") == 1, "Full KPX still defers to server ON for OFF-by-default sv_team_outline");
+    g_mock_user_opt_out_timers = 0;
+    CHECK(KP_OptEnabled("sv_item_timers") == 1, "With local ON, sv_item_timers defers to server ON");
+    CHECK(KP_OptGetFloat("sv_auto_balance", 0.0f) == 2.0f, "With local ON, sv_auto_balance defers to server mode=2");
+
     KP_OptReset();
     CHECK(KP_OptIsRemoteKPX() == 0, "KP_OptReset clears remote KPX flag");
     CHECK(KP_OptGetRemote("sv_respawn_time", rem, sizeof(rem)) == 0, "KP_OptReset clears override table");
     CHECK(KP_OptEnabled("sv_no_weapon_rng") == 0, "after reset while disconnected from KPX, falls back to stock on remote");
+
+    /* 5. Auto-balance 3-mode (0=Off, 1=Per Map [default in Full KPX], 2=Per Round) profile preset + save/load round-trip */
+    {
+        kp_profile_t p, p2;
+        int idx_ab = KP_FeatureFind("sv_auto_balance");
+        char vbuf[32];
+        const char *tmp_path = "feat_test_autobal.cfg";
+
+        CHECK(idx_ab >= 0, "sv_auto_balance registered");
+        KP_ProfileInitPreset(&p, KP_PRESET_VANILLA, KP_TARGET_KPDED2_KPX);
+        KP_ProfileGetValue(&p, idx_ab, vbuf, sizeof(vbuf));
+        CHECK(strcmp(vbuf, "0") == 0 && p.enabled[idx_ab] == 0, "Vanilla sets sv_auto_balance=0 (Off)");
+
+        KP_ProfileInitPreset(&p, KP_PRESET_MODERN_ONLINE, KP_TARGET_KPDED2_KPX);
+        KP_ProfileGetValue(&p, idx_ab, vbuf, sizeof(vbuf));
+        CHECK(strcmp(vbuf, "0") == 0 && p.enabled[idx_ab] == 0, "Patched sets sv_auto_balance=0 (Off)");
+
+        KP_ProfileInitPreset(&p, KP_PRESET_EXT_FULL, KP_TARGET_KPDED2_KPX);
+        KP_ProfileGetValue(&p, idx_ab, vbuf, sizeof(vbuf));
+        CHECK(strcmp(vbuf, "1") == 0 && p.enabled[idx_ab] == 1 && KP_ProfileDetectPreset(&p) == KP_PRESET_EXT_FULL,
+              "Full KPX defaults sv_auto_balance=1 (Per Map)");
+
+        KP_ProfileSetFloat(&p, idx_ab, 2.0f);
+        KP_ProfileGetValue(&p, idx_ab, vbuf, sizeof(vbuf));
+        CHECK(strcmp(vbuf, "2") == 0 && p.enabled[idx_ab] == 1 && KP_ProfileDetectPreset(&p) == KP_PRESET_CUSTOM,
+              "Setting sv_auto_balance=2 (Per Round) marks Custom");
+
+        CHECK(KP_ProfileSave(&p, tmp_path) == 1, "save autobal=2 profile");
+        CHECK(KP_ProfileLoad(&p2, tmp_path) == 1, "load autobal=2 profile");
+        KP_ProfileGetValue(&p2, idx_ab, vbuf, sizeof(vbuf));
+        CHECK(strcmp(vbuf, "2") == 0 && p2.enabled[idx_ab] == 1, "round-trip preserves sv_auto_balance=2");
+        remove(tmp_path);
+
+        KP_ProfileSetFloat(&p, idx_ab, 0.0f);
+        KP_ProfileGetValue(&p, idx_ab, vbuf, sizeof(vbuf));
+        CHECK(strcmp(vbuf, "0") == 0 && p.enabled[idx_ab] == 0, "Setting sv_auto_balance=0 clears enabled");
+
+        KP_ProfileSetFloat(&p, idx_ab, 1.0f);
+        KP_ProfileGetValue(&p, idx_ab, vbuf, sizeof(vbuf));
+        CHECK(strcmp(vbuf, "1") == 0 && p.enabled[idx_ab] == 1 && KP_ProfileDetectPreset(&p) == KP_PRESET_EXT_FULL,
+              "Returning sv_auto_balance=1 restores Full KPX preset");
+    }
 
     KP_OptSetHooks(NULL, NULL);
 }
@@ -778,6 +1039,7 @@ int main (void)
 {
     test_registry_integrity();
     test_presets_and_normalization();
+    test_patched_preset_purity();
     test_roundtrip_and_cli();
     test_v0422_features_and_numerics();
     test_svopts_resolution();

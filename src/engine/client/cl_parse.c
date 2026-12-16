@@ -95,16 +95,16 @@ void CL_DownloadFileName(char *dest, int destlen, char *fn)
 		const char *relpath = NULL;
 		if (DLS_SplitModPath (fn, moddir, sizeof(moddir), &relpath))
 		{
-			Com_sprintf (dest, destlen, "%s/%s/%s", FS_WriteBasedir (), moddir, relpath);
+			Com_sprintf (dest, destlen, "%s/%s/%s", FS_DownloadBasedir (), moddir, relpath);
 			return;
 		}
 	}
 	if (!download_main)
 		download_main = Cvar_Get ("download_main", "1", CVAR_ARCHIVE);
 	if (CL_DownloadToMain (fn))
-		Com_sprintf (dest, destlen, "%s/%s", FS_BaseGamedir (), fn);
+		Com_sprintf (dest, destlen, "%s/%s", FS_DownloadBaseGamedir (), fn);
 	else
-		Com_sprintf (dest, destlen, "%s/%s", FS_Gamedir(), fn);
+		Com_sprintf (dest, destlen, "%s/%s", FS_DownloadGamedir (), fn);
 }
 
 /*
@@ -250,13 +250,29 @@ static qboolean CL_DownloadHaveFile (const char *filename)
 		{
 			char moddir[64];
 			const char *relpath = NULL;
-			if (Q_stricmp ((char *)FS_WriteBasedir (), (char *)FS_Basedir ()) != 0
-				&& DLS_SplitModPath (filename, moddir, sizeof(moddir), &relpath))
+			if (DLS_SplitModPath (filename, moddir, sizeof(moddir), &relpath))
 			{
-				Com_sprintf (path, sizeof(path), "%s/%s/%s", FS_Basedir (), moddir, relpath);
-				if (CL_FileExistsCtx (NULL, path))
-					in_readonly_base = true;
-				else
+				const char *dl_root = FS_DownloadBasedir ();
+				const char *alt_roots[2];
+				int ri;
+				qboolean found = false;
+
+				alt_roots[0] = FS_WriteBasedir ();
+				alt_roots[1] = FS_Basedir ();
+				for (ri = 0; ri < 2; ri++)
+				{
+					if (!alt_roots[ri] || !alt_roots[ri][0] || !Q_stricmp ((char *)alt_roots[ri], (char *)dl_root))
+						continue;
+					Com_sprintf (path, sizeof(path), "%s/%s/%s", alt_roots[ri], moddir, relpath);
+					if (CL_FileExistsCtx (NULL, path))
+					{
+						found = true;
+						if (ri == 1 && Q_stricmp ((char *)dl_root, (char *)FS_Basedir ()) != 0)
+							in_readonly_base = true;
+						break;
+					}
+				}
+				if (!found)
 					return false;
 			}
 			else
@@ -289,18 +305,30 @@ static qboolean CL_DownloadHaveFile (const char *filename)
 	// only the mod's own directory counts for PAKs and root files
 	{
 		qboolean in_readonly_base = false;
-		Com_sprintf (path, sizeof(path), "%s/%s", FS_Gamedir (), filename);
+		const char *dl_dir = FS_DownloadGamedir ();
+		Com_sprintf (path, sizeof(path), "%s/%s", dl_dir, filename);
 		if (!CL_FileExistsCtx (NULL, path))
 		{
-			if (Q_stricmp (FS_Gamedir (), (char *)FS_ReadGamedir ()) != 0)
+			const char *alt_dirs[2];
+			int di;
+			qboolean found = false;
+
+			alt_dirs[0] = FS_Gamedir ();
+			alt_dirs[1] = FS_ReadGamedir ();
+			for (di = 0; di < 2; di++)
 			{
-				Com_sprintf (path, sizeof(path), "%s/%s", FS_ReadGamedir (), filename);
+				if (!alt_dirs[di] || !alt_dirs[di][0] || !Q_stricmp ((char *)alt_dirs[di], (char *)dl_dir))
+					continue;
+				Com_sprintf (path, sizeof(path), "%s/%s", alt_dirs[di], filename);
 				if (CL_FileExistsCtx (NULL, path))
-					in_readonly_base = true;
-				else
-					return false;
+				{
+					found = true;
+					if (di == 1 && Q_stricmp ((char *)dl_dir, (char *)FS_ReadGamedir ()) != 0)
+						in_readonly_base = true;
+					break;
+				}
 			}
-			else
+			if (!found)
 				return false;
 		}
 		if (cl_redownload_active && pak)
@@ -350,6 +378,8 @@ static void CL_DownloadInstall (char *oldn, char *newn)
 	}
 	if (FS_rename (oldn, newn))
 		Com_Printf ("failed to rename.\n");
+	else if (DLS_IsPakName (newn))
+		FS_MountDownloadedPak (newn);
 }
 
 /* frees the chunk bookkeeping and the whole-file buffer of a 1 KB-chunk download */
@@ -480,6 +510,8 @@ qboolean	CL_CheckOrDownloadFile (char *filename)
 done:
 	cls.downloadnumber++;
 	CL_DownloadSetPending (true);	// the download loop (CL_DownloadPump) runs from the request on
+	if (cls.disable_screen)
+		SCR_EndLoadingPlaque ();	// reveal live download console on map-change downloads
 
 	return false;
 }
@@ -1555,6 +1587,7 @@ void CL_ParseServerData (void)
 			if (!Com_ServerState () && !cl.attractloop && returning_to_startup)
 				cl_remote_gamedir_changed = false;
 		}
+		CL_ApplyCrashDefaultBinds (false);
 	}
 
 	/* Push full KPX/mod userinfo (pnas/clzs/crdr/gl_mode) over the 512-byte clc_userinfo

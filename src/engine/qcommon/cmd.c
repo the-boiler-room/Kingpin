@@ -605,25 +605,33 @@ void Cmd_Exec_f (void)
 	Com_DPrintf ("execing %s\n",Cmd_Argv(1));
 	
 	// the file doesn't have a trailing 0 or newline, so append both
-	f2 = Z_Malloc(len+2);
-	memcpy (f2, f, len);
-	f2[len] = '\n';
-	f2[len+1] = 0;
+	{
+		const char *default_suffix = (!fromserver && cl_config_loaded && !Q_stricmp (arg, "default.cfg"))
+			? "cl_crash_default_binds\n" : "";
+		int suffix_len = (int)strlen (default_suffix);
 
-	if (cmd_text.cursize + len + 3 >= cmd_text.maxsize)
-	{
-		Com_Printf ("Cmd_Exec_f: %s (%d bytes) exceeds command buffer (%d bytes); not executed\n",
-			Cmd_Argv(1), len, cmd_text.maxsize);
-		if (is_main_cfg)
-			cl_config_exec_failed = true;
-	}
-	else if (fromserver)
-	{
-		Cbuf_InsertServerText (f2);		// a config file of a downloaded pak runs as the server's text
-	}
-	else
-	{
-		Cbuf_InsertText (f2);
+		f2 = Z_Malloc(len + 2 + suffix_len);
+		memcpy (f2, f, len);
+		f2[len] = '\n';
+		if (suffix_len > 0)
+			memcpy (f2 + len + 1, default_suffix, (size_t)suffix_len);
+		f2[len + 1 + suffix_len] = 0;
+
+		if (cmd_text.cursize + len + suffix_len + 3 >= cmd_text.maxsize)
+		{
+			Com_Printf ("Cmd_Exec_f: %s (%d bytes) exceeds command buffer (%d bytes); not executed\n",
+				Cmd_Argv(1), len, cmd_text.maxsize);
+			if (is_main_cfg)
+				cl_config_exec_failed = true;
+		}
+		else if (fromserver)
+		{
+			Cbuf_InsertServerText (f2);		// a config file of a downloaded pak runs as the server's text
+		}
+		else
+		{
+			Cbuf_InsertText (f2);
+		}
 	}
 
 	Z_Free (f2);

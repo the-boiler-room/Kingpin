@@ -111,6 +111,7 @@ void SV_DropClient (client_t *drop)
 	SV_Vote_ClientDrop (drop);
 	drop->state = cs_zombie;		// become free in a few seconds
 	drop->name[0] = 0;
+	SV_AutoRecordCheckHumans ();
 }
 
 

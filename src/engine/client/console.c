@@ -28,6 +28,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 float	con_notify_color[3] = {1, 1, 1};
 float	con_mul;
 int		con_chat_top_y = 0;
+extern float	SCR_GuiScale (void);
 
 
 #define CON_TIME(line)	con.times[(line) % con.totallines]	// modulo (the original indexed past the array)
@@ -57,6 +58,7 @@ cvar_t		*con_maxwidth;		// console line width in characters, 0 = full width (126
 cvar_t		*con_notifylines;	// notify lines at the top of the screen (4, Quake II's)
 cvar_t		*cl_chatlines;		// chat lines shown at once, wrapped lines counted (8, kingpin.exe's)
 cvar_t		*cl_kill_highlight;	// highlight local kills (yellow) and deaths (pink), pinned at top >= 3s
+cvar_t		*cl_kill_teamcolor;	// color player names by team in teamplay death messages (except ones involving you)
 cvar_t		*cl_kill_stats;		// fold killer health & light/heavy armor inline on death messages
 cvar_t		*cl_server_feed;	// route non-death server messages to a feed above chat
 
@@ -69,6 +71,67 @@ typedef struct
 
 static con_killstats_entry_t	con_killstats[CON_KILLSTATS_SLOTS];
 static int						con_killstats_head = 0;
+
+#define CON_OBITCOLOR_SLOTS	64
+typedef struct
+{
+	int				line;
+	int				count;
+	cl_obit_span_t	spans[2];
+} con_obitcolor_entry_t;
+
+static con_obitcolor_entry_t	con_obitcolors[CON_OBITCOLOR_SLOTS];
+static int						con_obitcolors_head = 0;
+
+static void Con_ClearObitColors (void)
+{
+	int i;
+	for (i = 0; i < CON_OBITCOLOR_SLOTS; i++)
+		con_obitcolors[i].line = -1;
+	con_obitcolors_head = 0;
+}
+
+static const con_obitcolor_entry_t *Con_FindObitColors (int line)
+{
+	int i;
+	if (line < 0)
+		return NULL;
+	for (i = 0; i < CON_OBITCOLOR_SLOTS; i++)
+	{
+		if (con_obitcolors[i].line == line && con_obitcolors[i].count > 0)
+			return &con_obitcolors[i];
+	}
+	return NULL;
+}
+
+static void Con_StoreObitColors (int line, const cl_obit_span_t spans[2], int count)
+{
+	if (line < 0 || !spans || count <= 0)
+		return;
+	if (count > 2)
+		count = 2;
+	con_obitcolors[con_obitcolors_head].line = line;
+	con_obitcolors[con_obitcolors_head].count = count;
+	con_obitcolors[con_obitcolors_head].spans[0] = spans[0];
+	if (count > 1)
+		con_obitcolors[con_obitcolors_head].spans[1] = spans[1];
+	con_obitcolors_head = (con_obitcolors_head + 1) % CON_OBITCOLOR_SLOTS;
+}
+
+static const float *Con_TeamSpanColor (int team_color, const float *fallback)
+{
+	static const float	col_team_red[3]    = { 1.00f, 0.46f, 0.40f };
+	static const float	col_team_blue[3]   = { 0.46f, 0.78f, 1.00f };
+	static const float	col_team_yellow[3] = { 1.00f, 0.88f, 0.28f };
+
+	if (team_color == KPX_TEAMCOLOR_RED)
+		return col_team_red;
+	if (team_color == KPX_TEAMCOLOR_BLUE)
+		return col_team_blue;
+	if (team_color == KPX_TEAMCOLOR_YELLOW)
+		return col_team_yellow;
+	return fallback;
+}
 
 static void Con_ClearKillerStats (void)
 {
@@ -262,8 +325,21 @@ static int Con_MeasureGlyphText (const char *s, int len, int advance, float scal
 	return w;
 }
 
-static int Con_DrawGlyphText (int x, int y, const char *s, int len, int advance, float scale,
-	const float *color, float alpha, qboolean capitals, qboolean detect_bots, qboolean absorb_pad)
+static const float *Con_ColorAtIndex (int pos, const float *base_color,
+	const cl_obit_span_t *spans, int span_count)
+{
+	int s;
+	for (s = 0; s < span_count; s++)
+	{
+		if (pos >= spans[s].start && pos < spans[s].start + spans[s].len)
+			return Con_TeamSpanColor (spans[s].team_color, base_color);
+	}
+	return base_color;
+}
+
+static int Con_DrawGlyphTextSpans (int x, int y, const char *s, int len, int advance, float scale,
+	const float *color, const cl_obit_span_t *spans, int span_count,
+	float alpha, qboolean capitals, qboolean detect_bots, qboolean absorb_pad)
 {
 	int			i, c, cx = x;
 	int			xo = 0, yo = 0, sz = 0, icon_adv = advance;
@@ -281,6 +357,7 @@ static int Con_DrawGlyphText (int x, int y, const char *s, int len, int advance,
 
 	for (i = 0; i < len && s[i]; i++)
 	{
+		const float *gcol;
 		c = s[i] & 127;
 		if (bot_on && c == '+' && CL_KPX_IsBotPlusInText (s, i, len))
 		{
@@ -307,10 +384,18 @@ static int Con_DrawGlyphText (int x, int y, const char *s, int len, int advance,
 		}
 		if (capitals && c >= 'a' && c <= 'z')
 			c -= 'a' - 'A';
-		Con_DrawGlyph (cx, y, c, color, scale, alpha);
+		gcol = (spans && span_count > 0) ? Con_ColorAtIndex (i, color, spans, span_count) : color;
+		Con_DrawGlyph (cx, y, c, gcol, scale, alpha);
 		cx += advance;
 	}
 	return cx - x;
+}
+
+static int Con_DrawGlyphText (int x, int y, const char *s, int len, int advance, float scale,
+	const float *color, float alpha, qboolean capitals, qboolean detect_bots, qboolean absorb_pad)
+{
+	return Con_DrawGlyphTextSpans (x, y, s, len, advance, scale, color, NULL, 0,
+		alpha, capitals, detect_bots, absorb_pad);
 }
 
 // up to len characters of s in the scoreboard font, one every advance pixels
@@ -326,6 +411,21 @@ void Con_DrawText (int x, int y, const char *s, int len, int advance, float scal
 		if (capitals && c >= 'a' && c <= 'z')
 			c -= 'a' - 'A';
 		Con_DrawGlyph (x, y, c, color, scale, 1.0f);
+	}
+}
+
+static void Con_DrawTextSpans (int x, int y, const char *s, int len, int advance, float scale,
+	const float *color, const cl_obit_span_t *spans, int span_count)
+{
+	int		i, c;
+
+	if (!s)
+		return;
+	for (i = 0 ; i < len && s[i] ; i++, x += advance)
+	{
+		const float *gcol = (spans && span_count > 0) ? Con_ColorAtIndex (i, color, spans, span_count) : color;
+		c = s[i] & 127;
+		Con_DrawGlyph (x, y, c, gcol, scale, 1.0f);
 	}
 }
 
@@ -1076,9 +1176,11 @@ void Con_Init (void)
 	con_notifylines = Cvar_Get ("con_notifylines", "4", CVAR_ARCHIVE);
 	cl_chatlines = Cvar_Get ("cl_chatlines", "8", CVAR_ARCHIVE);
 	cl_kill_highlight = Cvar_Get ("cl_kill_highlight", "1", CVAR_ARCHIVE);
+	cl_kill_teamcolor = Cvar_Get ("cl_kill_teamcolor", "1", CVAR_ARCHIVE);
 	cl_kill_stats = Cvar_Get ("cl_kill_stats", "1", CVAR_ARCHIVE);
 	cl_server_feed = Cvar_Get ("cl_server_feed", "1", CVAR_ARCHIVE);
 	Con_ClearKillerStats ();
+	Con_ClearObitColors ();
 	con_autosize = Cvar_Get ("con_autosize", "1", 0);
 	con_history = Cvar_Get ("con_history", "1", CVAR_ARCHIVE);
 
@@ -1270,11 +1372,19 @@ static void Con_EventPrefix (int area, int level, qboolean notify)
 static void Con_LogSink (int area, int level, int flags, const char *fragment, unsigned seq)
 {
 	qboolean	notify;
+	qboolean	is_other_death = false;
 	int			notify_kind = CL_NOTIFY_NORMAL;
 
 	if (!KPLog_ConsoleWants (area, level, flags))
 		return;
 	notify = Con_Notifies (area, level, flags);
+	/* Route PRINT_CHAT connection notices ("<name> connected [from <country>]") to the system feed with its dark pill */
+	if (notify && area == LA_GAME && (flags & LF_CHAT)
+		&& (!cl_server_feed || cl_server_feed->value != 0.0f)
+		&& CL_IsServerConnectMessage (fragment))
+	{
+		flags &= ~(LF_CHAT | LF_COLOR_MASK);
+	}
 	if (notify && area == LA_GAME && !(flags & LF_CHAT))
 	{
 		cl_kill_stats_t ks;
@@ -1289,7 +1399,11 @@ static void Con_LogSink (int area, int level, int flags, const char *fragment, u
 
 		if (CL_IsDeathMessage (fragment, (flags & LF_OBIT) != 0)
 			&& !CL_KPX_IsTeamStatusMessage (fragment))
+		{
 			notify_kind = CL_ObitClassify (fragment, Con_LocalPlayerName ());
+			if (notify_kind == CL_NOTIFY_NORMAL)
+				is_other_death = true;
+		}
 		else
 			notify_kind = CL_NOTIFY_SERVER;
 	}
@@ -1322,6 +1436,22 @@ static void Con_LogSink (int area, int level, int flags, const char *fragment, u
 	}
 
 	Con_PrintRaw (fragment, flags, level, notify, notify_kind, KPX_TEAMCOLOR_NONE);
+
+	/* Teamplay death messages that do NOT involve the local player: snapshot team-colored name spans */
+	if (is_other_death && notify && con.initialized && con.totallines > 0 && con.current >= 0)
+	{
+		int				line = con.current;
+		const char		*row_text = con.text + (line % con.totallines) * con.linewidth;
+		int				trim_len = con.linewidth;
+		cl_obit_span_t	spans[2];
+		int				scount;
+
+		while (trim_len > 0 && (row_text[trim_len - 1] & 0x7f) == ' ')
+			trim_len--;
+		scount = CL_KPX_ResolveDeathNameSpans (row_text, trim_len, Con_LocalPlayerName (), spans);
+		if (scount > 0)
+			Con_StoreObitColors (line, spans, scount);
+	}
 }
 
 /*
@@ -1347,6 +1477,7 @@ static void Con_Rebuild (void)
 	memset (con.notify_kind, CL_NOTIFY_NORMAL, sizeof(con.notify_kind));
 	memset (con_srv_team, KPX_TEAMCOLOR_NONE, sizeof(con_srv_team));
 	Con_ClearKillerStats ();
+	Con_ClearObitColors ();
 	con.current = con.totallines - 1;
 	con.display = con.current;
 	con.x = 0;
@@ -1857,6 +1988,7 @@ void Con_DrawNotify (void)
 		int				vis_lines[32];
 		int				vis_count, idx, min_line;
 		qboolean		use_hl = (!cl_kill_highlight || cl_kill_highlight->value != 0.0f);
+		qboolean		use_team_obit = (!cl_kill_teamcolor || cl_kill_teamcolor->value != 0.0f);
 		qboolean		use_kill_stats = (!cl_kill_stats || cl_kill_stats->value != 0.0f);
 		qboolean		use_server_feed = (!cl_server_feed || cl_server_feed->value != 0.0f);
 
@@ -1967,8 +2099,11 @@ void Con_DrawNotify (void)
 			}
 			else
 			{
-				int text_w = Con_DrawGlyphText (CON_ADVANCE, v, text, trim_len, CON_ADVANCE, CON_GLYPH_SCALE,
-					con_colors[CON_COLOR(line)], 1.0f, false, true, false);
+				const con_obitcolor_entry_t *oc = (use_team_obit && raw_kind == CL_NOTIFY_NORMAL)
+					? Con_FindObitColors (line) : NULL;
+				int text_w = Con_DrawGlyphTextSpans (CON_ADVANCE, v, text, trim_len, CON_ADVANCE, CON_GLYPH_SCALE,
+					con_colors[CON_COLOR(line)], oc ? oc->spans : NULL, oc ? oc->count : 0,
+					1.0f, false, true, false);
 				if (ks && stats_w > 0)
 					Con_DrawKillerStats (CON_ADVANCE + text_w + CON_ADVANCE, v, ks, CON_ADVANCE, 1.0f);
 				v += CON_ROW;
@@ -2028,13 +2163,25 @@ void Con_DrawNotify (void)
 
 		if (srv_count > 0)
 		{
-			int	feed_bottom_px = had_chat ? (con_chat_top_y - (int)(viddef.height * 0.012f)) : con_chat_top_y;
-			int	row_h = 15;
-			int	feed_bottom_v = (int)((float)feed_bottom_px / con_s);
-			int	min_top_v = (v + 4 > 52) ? (v + 4) : 52;
-			int	avail_rows = (feed_bottom_v - min_top_v) / row_h;
-			int	y_top_v;
-			int	k;
+			/* Scale system messages with GUI scale (hudsize / menusize) to match chat glyph sizing */
+			float	sys_s = re.Set2DScale ? (SCR_GuiScale () * 0.86f) : 1.0f;
+			int		sys_vw;
+			int		feed_bottom_px = had_chat ? (con_chat_top_y - (int)(viddef.height * 0.012f)) : con_chat_top_y;
+			int		row_h = 15;
+			int		feed_bottom_v;
+			int		kill_bot_v;
+			int		min_top_v;
+			int		avail_rows;
+			int		y_top_v;
+			int		k;
+
+			if (sys_s < 1.0f)
+				sys_s = 1.0f;
+			sys_vw = (int)((float)viddef.width / sys_s);
+			feed_bottom_v = (int)((float)feed_bottom_px / sys_s);
+			kill_bot_v = (int)(((float)v * con_s) / sys_s) + 4;
+			min_top_v = (kill_bot_v > 42) ? kill_bot_v : 42;
+			avail_rows = (feed_bottom_v - min_top_v) / row_h;
 
 			/* Never overlap the chat block below or the kill feed above, even at max cl_chatlines */
 			if (avail_rows < 0)
@@ -2045,8 +2192,8 @@ void Con_DrawNotify (void)
 
 			if (srv_count > 0)
 			{
-				if (con_s > 1.0f)
-					re.Set2DScale (con_s);
+				if (sys_s > 1.0f && re.Set2DScale)
+					re.Set2DScale (sys_s);
 
 				for (k = 0; k < srv_count; k++)
 				{
@@ -2054,7 +2201,7 @@ void Con_DrawNotify (void)
 					int			sy = y_top_v + k * row_h;
 					int			line_age = cls.realtime - (int)CON_TIME(line);
 					int			trim_len = con.linewidth;
-					int			max_chars = (ConVW () - 20) / CON_ADVANCE;
+					int			max_chars = (sys_vw - 20) / CON_ADVANCE;
 					float		fade = 1.0f;
 					const float	*col = col_srv_default;
 					/* Always uncolored neutral dark charcoal pill behind system messages;
@@ -2104,7 +2251,7 @@ void Con_DrawNotify (void)
 
 					text_w = Con_MeasureGlyphText (text, trim_len, CON_ADVANCE, CON_GLYPH_SCALE, true);
 					box_w = text_w + 10;
-					max_box_w = ConVW () - 8;
+					max_box_w = sys_vw - 8;
 					if (max_box_w > 24 && box_w > max_box_w)
 						box_w = max_box_w;
 
@@ -2115,10 +2262,10 @@ void Con_DrawNotify (void)
 						col, fade, false, true, false);
 				}
 
-				if (con_s > 1.0f)
+				if (sys_s > 1.0f && re.Set2DScale)
 					re.Set2DScale (1);
 
-				con_chat_top_y = (int)((float)y_top_v * con_s);
+				con_chat_top_y = (int)((float)y_top_v * sys_s);
 			}
 		}
 	}
@@ -2245,6 +2392,12 @@ void Con_DrawConsole (float frac)
 		y -= CON_ROW;
 		Con_DrawLine (y, dltext, CON_COLOR_ALT);
 	}
+	else if (CL_DownloadActive () && cls.downloadname[0])
+	{
+		Com_sprintf (dltext, sizeof(dltext), "Requesting %s...", cls.downloadname);
+		y -= CON_ROW;
+		Con_DrawLine (y, dltext, CON_COLOR_ALT);
+	}
 
 	if (con.display != con.current)
 	{
@@ -2262,8 +2415,14 @@ void Con_DrawConsole (float frac)
 
 	for (row = con.display ; y > 0 && row >= 0 && con.current - row < con.totallines ; row--)
 	{
+		const con_obitcolor_entry_t *oc = ((!cl_kill_teamcolor || cl_kill_teamcolor->value != 0.0f)
+			&& CON_KIND(row) == CL_NOTIFY_NORMAL) ? Con_FindObitColors (row) : NULL;
 		y -= CON_ROW;
-		Con_DrawLine (y, con.text + (row % con.totallines)*con.linewidth, con_colors[CON_COLOR(row)]);
+		if (oc)
+			Con_DrawTextSpans (CON_ADVANCE, y, con.text + (row % con.totallines)*con.linewidth,
+				con.linewidth, CON_ADVANCE, CON_GLYPH_SCALE, con_colors[CON_COLOR(row)], oc->spans, oc->count);
+		else
+			Con_DrawLine (y, con.text + (row % con.totallines)*con.linewidth, con_colors[CON_COLOR(row)]);
 	}
 
 // draw the input prompt, user text, and cursor if desired
