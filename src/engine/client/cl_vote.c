@@ -416,6 +416,21 @@ static void VoteDrawBox (int x, int y, int w, int h,
 	float br, float bg, float bb, float ba)
 {
 	re.DrawFillRGBAlpha (x, y, w, h, r, g, b, a);
+	if (w >= 12 && h >= 10)
+	{
+		float lum = r * 0.30f + g * 0.59f + b * 0.11f;
+		if (lum < 0.065f)
+		{
+			/* Recessed dark ink well: subtle top inner drop-shadow */
+			re.DrawFillRGBAlpha (x + 1, y + 1, w - 2, 2, 0.0f, 0.0f, 0.0f, 0.48f);
+		}
+		else
+		{
+			/* Tactile Kingpin button/card: warm upper glint & dark letterpress lower edge */
+			re.DrawFillRGBAlpha (x + 1, y + 1, w - 2, 1, 1.00f, 0.90f, 0.66f, 0.18f);
+			re.DrawFillRGBAlpha (x + 1, y + h - 2, w - 2, 1, 0.0f, 0.0f, 0.0f, 0.36f);
+		}
+	}
 	if (ba > 0.0f)
 	{
 		re.DrawFillRGBAlpha (x, y, w, 1, br, bg, bb, ba);
@@ -423,6 +438,70 @@ static void VoteDrawBox (int x, int y, int w, int h,
 		re.DrawFillRGBAlpha (x, y + 1, 1, h - 2, br, bg, bb, ba);
 		re.DrawFillRGBAlpha (x + w - 1, y + 1, 1, h - 2, br, bg, bb, ba);
 	}
+}
+
+/* Stepped Art Deco notched outline matching Kingpin Weathered Alley Notice plaques */
+static void VoteDrawNotchedRect (int x, int y, int w, int h, int n,
+	float r, float g, float b, float a)
+{
+	if (w <= n * 2 + 2 || h <= n * 2 + 2)
+		return;
+	/* Outer horizontal & vertical spans */
+	re.DrawFillRGBAlpha (x + n, y, w - n * 2, 1, r, g, b, a);
+	re.DrawFillRGBAlpha (x + n, y + h - 1, w - n * 2, 1, r, g, b, a);
+	re.DrawFillRGBAlpha (x, y + n, 1, h - n * 2, r, g, b, a);
+	re.DrawFillRGBAlpha (x + w - 1, y + n, 1, h - n * 2, r, g, b, a);
+	/* 4 stepped corner notches */
+	/* Top-left */
+	re.DrawFillRGBAlpha (x + n, y + 1, 1, n, r, g, b, a);
+	re.DrawFillRGBAlpha (x + 1, y + n, n, 1, r, g, b, a);
+	/* Top-right */
+	re.DrawFillRGBAlpha (x + w - 1 - n, y + 1, 1, n, r, g, b, a);
+	re.DrawFillRGBAlpha (x + w - 1 - n, y + n, n, 1, r, g, b, a);
+	/* Bottom-left */
+	re.DrawFillRGBAlpha (x + n, y + h - 1 - n, 1, n, r, g, b, a);
+	re.DrawFillRGBAlpha (x + 1, y + h - 1 - n, n, 1, r, g, b, a);
+	/* Bottom-right */
+	re.DrawFillRGBAlpha (x + w - 1 - n, y + h - 1 - n, 1, n, r, g, b, a);
+	re.DrawFillRGBAlpha (x + w - 1 - n, y + h - 1 - n, n, 1, r, g, b, a);
+}
+
+/* Kingpin Weathered Alley Cardstock panel with drop shadow & notched Art Deco brass frame */
+static void VoteDrawKingpinPanel (int x, int y, int w, int h, int notch, float alpha)
+{
+	int pw = 0, ph = 0;
+
+	/* Soft stepped outer drop shadow */
+	re.DrawFillRGBAlpha (x + 3, y + 4, w, h, 0.0f, 0.0f, 0.0f, 0.34f * alpha);
+	re.DrawFillRGBAlpha (x + 5, y + 7, w, h, 0.0f, 0.0f, 0.0f, 0.22f * alpha);
+
+	if (re.DrawGetPicSize && re.DrawStretchPicAlpha)
+		re.DrawGetPicSize (&pw, &ph, "/pics/kpx_vote_paper.tga");
+	if (pw > 0 && ph > 0)
+	{
+		re.DrawStretchPicAlpha (x, y, w, h, "/pics/kpx_vote_paper.tga", alpha);
+	}
+	else
+	{
+		re.DrawFillRGBAlpha (x, y, w, h, 0.075f, 0.058f, 0.044f, 0.94f * alpha);
+	}
+
+	/* Outer dark letterpress ink rim */
+	VoteDrawBox (x, y, w, h, 0.0f, 0.0f, 0.0f, 0.0f, 0.06f, 0.04f, 0.03f, 0.96f * alpha);
+	/* Antique brass notched Art Deco frame */
+	VoteDrawNotchedRect (x + 2, y + 2, w - 4, h - 4, notch, 0.78f, 0.58f, 0.25f, 0.94f * alpha);
+	/* Inner dark ink pinstripe */
+	if (notch >= 3)
+		VoteDrawNotchedRect (x + 4, y + 4, w - 8, h - 8, notch - 1, 0.08f, 0.05f, 0.03f, 0.85f * alpha);
+}
+
+/* Weathered Kingpin crimson-brass row selection band with bright antique gold left notch */
+static void VoteDrawSelectedRow (int x, int y, int w, int h)
+{
+	re.DrawFillRGBAlpha (x, y, w, h, 0.46f, 0.13f, 0.095f, 0.92f);
+	re.DrawFillRGBAlpha (x, y, w, 1, 0.88f, 0.66f, 0.26f, 0.94f);
+	re.DrawFillRGBAlpha (x, y + h - 1, w, 1, 0.62f, 0.42f, 0.16f, 0.85f);
+	re.DrawFillRGBAlpha (x, y, 3, h, 0.95f, 0.74f, 0.28f, 0.98f);
 }
 
 /* Persistent client-side map play counts (fallback for offline / non-KPX servers) */
@@ -4765,18 +4844,29 @@ void CL_Vote_DrawHud (void)
 		ar = 0.90f; ag = 0.66f; ab = 0.20f;
 	}
 
-	/* Small semi-transparent Kingpin charcoal & antique brass card */
-	VoteDrawBox (px, py, pw, ph, 0.07f, 0.055f, 0.045f, 0.84f, 0.58f, 0.43f, 0.21f, 0.82f);
-	re.DrawFillRGBAlpha (px + 1, py + 1, 3, ph - 2, ar, ag, ab, 0.94f);
+	/* Weathered Kingpin Alley Notice card with notched Art Deco brass border & crimson header band */
+	VoteDrawKingpinPanel (px, py, pw, ph, 3, 0.96f);
+	{
+		int hpw = 0, hph = 0;
+		if (re.DrawGetPicSize && re.DrawStretchPicAlpha)
+			re.DrawGetPicSize (&hpw, &hph, "/pics/kpx_vote_hdrbg.tga");
+		if (hpw > 0 && hph > 0)
+			re.DrawStretchPicAlpha (px + 4, py + 4, pw - 8, 13, "/pics/kpx_vote_hdrbg.tga", 0.94f);
+		else
+			re.DrawFillRGBAlpha (px + 4, py + 4, pw - 8, 13, 0.34f, 0.08f, 0.06f, 0.92f);
+	}
+	re.DrawFillRGBAlpha (px + 4, py + 17, pw - 8, 1, 0.84f, 0.62f, 0.24f, 0.86f);
+	re.DrawFillRGBAlpha (px + 4, py + 4, 3, ph - 8, ar, ag, ab, 0.94f);
 
-	/* Top countdown timer bar */
+	/* Top countdown timer bar inside recessed dark groove */
 	if ((cl_vote.status == KP_VSTAT_ACTIVE || is_server_move_countdown)
 		&& cl_vote.total_msec > 0)
 	{
 		frac = (float)rem_ms / (float)cl_vote.total_msec;
 		if (frac < 0.0f) frac = 0.0f;
 		if (frac > 1.0f) frac = 1.0f;
-		re.DrawFillRGBAlpha (px + 4, py + 1, (int)((pw - 5) * frac), 2, ar, ag, ab, 0.85f);
+		re.DrawFillRGBAlpha (px + 7, py + 4, pw - 11, 2, 0.04f, 0.02f, 0.01f, 0.78f);
+		re.DrawFillRGBAlpha (px + 7, py + 4, (int)((pw - 11) * frac), 2, ar, ag, ab, 0.95f);
 	}
 
 	/* Line 1: Vote subject or result (+ right-aligned time remaining while active) */
@@ -4953,26 +5043,57 @@ void CL_Vote_DrawMenu (void)
 	/* Subtle full-screen noir dim */
 	re.DrawFillRGBAlpha (0, 0, L.vw, L.vh, 0.0f, 0.0f, 0.0f, 0.42f);
 
-	/* Main modal panel (smoked Kingpin charcoal with weathered antique brass frame) */
-	VoteDrawBox (L.mx, L.my, L.mw, L.mh, 0.075f, 0.062f, 0.050f, 0.94f, 0.64f, 0.47f, 0.22f, 0.92f);
+	/* Main modal panel: Kingpin Weathered Alley Cardstock + notched Art Deco antique brass frame */
+	VoteDrawKingpinPanel (L.mx, L.my, L.mw, L.mh, 5, 0.98f);
 
-	/* Header bar with warm espresso fill and Kingpin antique gold divider */
-	re.DrawFillRGBAlpha (L.mx + 1, L.my + 1, L.mw - 2, L.header_h, 0.135f, 0.105f, 0.075f, 0.98f);
-	re.DrawFillRGBAlpha (L.mx + 1, L.my + L.header_h, L.mw - 2, 1, 0.86f, 0.63f, 0.24f, 0.92f);
+	/* Weathered Kingpin crimson-oxblood header plaque + antique brass double rule */
+	{
+		int hbw = 0, hbh = 0;
+		if (re.DrawGetPicSize && re.DrawStretchPicAlpha)
+			re.DrawGetPicSize (&hbw, &hbh, "/pics/kpx_vote_hdrbg.tga");
+		if (hbw > 0 && hbh > 0)
+			re.DrawStretchPicAlpha (L.mx + 5, L.my + 5, L.mw - 10, L.header_h - 4, "/pics/kpx_vote_hdrbg.tga", 0.98f);
+		else
+			re.DrawFillRGBAlpha (L.mx + 5, L.my + 5, L.mw - 10, L.header_h - 4, 0.34f, 0.08f, 0.06f, 0.96f);
+	}
+	re.DrawFillRGBAlpha (L.mx + 5, L.my + L.header_h + 1, L.mw - 10, 1, 0.86f, 0.64f, 0.25f, 0.94f);
+	re.DrawFillRGBAlpha (L.mx + 5, L.my + L.header_h + 2, L.mw - 10, 1, 0.07f, 0.04f, 0.02f, 0.85f);
 
 	{
 		char title_buf[64];
+		char sub_buf[48];
+		const char *title_pic;
+		int tpw = 0, tph = 0;
+
+		sub_buf[0] = '\0';
+		title_pic = (cl_vote.screen == VMENU_MAP) ? "/pics/kpx_vote_title_map.tga"
+			: (cl_vote.screen == VMENU_SERVER) ? "/pics/kpx_vote_title_srv.tga"
+			: (cl_vote.screen == VMENU_KICK) ? "/pics/kpx_vote_title_kick.tga"
+			: (cl_vote.screen == VMENU_BOTS) ? "/pics/kpx_vote_title_bots.tga"
+			: (cl_vote.screen == VMENU_ADDBOT) ? "/pics/kpx_vote_title_addbot.tga"
+			: (cl_vote.screen == VMENU_SETTINGS) ? "/pics/kpx_vote_title_opts.tga"
+			: (cl_vote.screen == VMENU_BOTDBG) ? "/pics/kpx_vote_title_dbg.tga"
+			: "/pics/kpx_vote_title_main.tga";
+
 		if (cl_vote.screen == VMENU_SERVER)
 		{
 			qboolean refreshing = (Sys_Milliseconds () < vote_server_refresh_until_ms);
 			if (refreshing && vote_server_count == 0)
+			{
 				Com_sprintf (title_buf, sizeof(title_buf), "VOTE: MOVE TO SERVER  (Searching...)");
+				Com_sprintf (sub_buf, sizeof(sub_buf), "(Searching...)");
+			}
 			else
+			{
 				Com_sprintf (title_buf, sizeof(title_buf), "VOTE: MOVE TO SERVER  (%d/%d)", cl_vote.srv_filtered_count, vote_server_count);
+				Com_sprintf (sub_buf, sizeof(sub_buf), "(%d/%d)", cl_vote.srv_filtered_count, vote_server_count);
+			}
 			title = title_buf;
 		}
 		else
 		{
+			if (cl_vote.screen == VMENU_BOTDBG)
+				Com_sprintf (sub_buf, sizeof(sub_buf), "[ADMIN SANDBOX]");
 			title = (cl_vote.screen == VMENU_MAP) ? "VOTE: CHANGE MAP"
 				: (cl_vote.screen == VMENU_KICK) ? "VOTE: KICK PLAYER"
 				: (cl_vote.screen == VMENU_BOTS) ? "VOTE: BOT SETTINGS"
@@ -4981,12 +5102,26 @@ void CL_Vote_DrawMenu (void)
 				: (cl_vote.screen == VMENU_BOTDBG) ? "BOT DEBUG / TEST SANDBOX  [ADMIN]"
 				: "CALL A VOTE";
 		}
-		VoteDrawText (L.mx + 10, L.my + 7, title, 0, col_gold);
+
+		if (re.DrawGetPicSize && re.DrawStretchPicAlpha)
+			re.DrawGetPicSize (&tpw, &tph, (char *)title_pic);
+		if (tpw > 0 && tph > 0)
+		{
+			int th = 16;
+			int tw = 128;
+			re.DrawStretchPicAlpha (L.mx + 10, L.my + 6, tw, th, (char *)title_pic, 0.99f);
+			if (sub_buf[0])
+				VoteDrawText (L.mx + 136, L.my + 10, sub_buf, 0, col_gold);
+		}
+		else
+		{
+			VoteDrawText (L.mx + 10, L.my + 9, title, 0, col_gold);
+		}
 	}
 	{
 		const char *close_hint = "F4 / Esc: Close";
 		int hw = (int)strlen (close_hint) * step;
-		VoteDrawText (L.mx + L.mw - hw - 10, L.my + 7, close_hint, 0, col_muted);
+		VoteDrawText (L.mx + L.mw - hw - 10, L.my + 10, close_hint, 0, col_white);
 	}
 
 	if (cl_vote.screen == VMENU_MAIN)
@@ -5076,13 +5211,16 @@ void CL_Vote_DrawMenu (void)
 					&& (i != 4 || has_bots));
 
 			if (selected)
+			{
 				VoteDrawBox (L.list_x, ry, L.list_w, L.row_h - 3,
-					is_dbg ? 0.34f : 0.30f, is_dbg ? 0.21f : 0.20f, is_dbg ? 0.09f : 0.085f, 0.94f,
-					is_dbg ? 0.94f : 0.90f, is_dbg ? 0.66f : 0.67f, 0.26f, 0.96f);
+					is_dbg ? 0.42f : 0.44f, is_dbg ? 0.20f : 0.125f, is_dbg ? 0.085f : 0.090f, 0.94f,
+					is_dbg ? 0.94f : 0.90f, is_dbg ? 0.68f : 0.68f, 0.26f, 0.96f);
+				re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, 3, L.row_h - 5, 0.95f, 0.74f, 0.28f, 0.98f);
+			}
 			else
 				VoteDrawBox (L.list_x, ry, L.list_w, L.row_h - 3,
-					is_dbg ? 0.15f : 0.11f, is_dbg ? 0.105f : 0.090f, is_dbg ? 0.072f : 0.074f, 0.82f,
-					is_dbg ? 0.52f : 0.30f, is_dbg ? 0.34f : 0.23f, is_dbg ? 0.16f : 0.15f, 0.76f);
+					is_dbg ? 0.14f : 0.095f, is_dbg ? 0.095f : 0.075f, is_dbg ? 0.065f : 0.058f, 0.84f,
+					is_dbg ? 0.54f : 0.34f, is_dbg ? 0.36f : 0.25f, is_dbg ? 0.16f : 0.15f, 0.78f);
 
 			VoteDrawText (L.list_x + 10, ry + 3, labels[i], 0,
 				!enabled ? col_dim : (selected ? col_gold : (is_dbg ? col_amber : col_white)));
@@ -5176,7 +5314,7 @@ void CL_Vote_DrawMenu (void)
 				selected = (idx == cl_vote.sel);
 
 				if (selected)
-					re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.32f, 0.22f, 0.09f, 0.92f);
+					VoteDrawSelectedRow (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1);
 				else if (i & 1)
 					re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.095f, 0.080f, 0.065f, 0.60f);
 
@@ -5329,7 +5467,7 @@ void CL_Vote_DrawMenu (void)
 				is_here = CL_Vote_IsCurrentServer (&e->adr);
 
 				if (selected)
-					re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.32f, 0.22f, 0.09f, 0.92f);
+					VoteDrawSelectedRow (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1);
 				else if (i & 1)
 					re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.095f, 0.080f, 0.065f, 0.60f);
 
@@ -5553,7 +5691,7 @@ void CL_Vote_DrawMenu (void)
 					: "Currently OFF - vote to enable bot banter and team radio";
 
 				if (selected)
-					re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.32f, 0.22f, 0.09f, 0.92f);
+					VoteDrawSelectedRow (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1);
 				else if (i & 1)
 					re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.095f, 0.080f, 0.065f, 0.60f);
 
@@ -5571,7 +5709,7 @@ void CL_Vote_DrawMenu (void)
 					VoteCopyStr (lbuf, bi->label, sizeof(lbuf));
 
 				if (selected)
-					re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.32f, 0.22f, 0.09f, 0.92f);
+					VoteDrawSelectedRow (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1);
 				else if (i & 1)
 					re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.095f, 0.080f, 0.065f, 0.60f);
 
@@ -5811,7 +5949,7 @@ void CL_Vote_DrawMenu (void)
 					if (ptx < pill_x + 4) ptx = pill_x + 4;
 
 					if (selected)
-						re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.32f, 0.22f, 0.09f, 0.92f);
+						VoteDrawSelectedRow (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1);
 					else if (i & 1)
 						re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.095f, 0.080f, 0.065f, 0.60f);
 
@@ -6010,7 +6148,7 @@ void CL_Vote_DrawMenu (void)
 				selected = (idx == cl_vote.sel);
 
 				if (selected)
-					re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.32f, 0.22f, 0.09f, 0.92f);
+					VoteDrawSelectedRow (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1);
 				else if (i & 1)
 					re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, list_inner_w, L.row_h - 1, 0.095f, 0.080f, 0.065f, 0.60f);
 

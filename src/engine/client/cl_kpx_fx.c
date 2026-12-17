@@ -3509,35 +3509,43 @@ static int CL_KPX_CrashLocalTeamNum (void)
 	return 0;
 }
 
-/* Soft multi-layered pulsing alert glow drawn BEHIND the "1" team alive digit */
+/* Silky feathered radial alert glow drawn BEHIND the "1" team alive digit */
 static void CL_KPX_DrawLastAliveGlow (float gx, float gy, float sc, int team, float pulse)
 {
 	float	or_r, or_g, or_b;
 
 	if (team == 1)
 	{
-		/* Crash Squad (blue): warm electric gold-cyan outer aura */
-		or_r = 0.96f; or_g = 0.68f; or_b = 0.24f;
+		/* Crash Squad (blue): warm antique gold-amber outer aura */
+		or_r = 0.96f; or_g = 0.70f; or_b = 0.26f;
 	}
 	else if (team == 2)
 	{
 		/* Crenshaw Mafia (red): fiery crimson-gold outer aura */
-		or_r = 1.00f; or_g = 0.36f; or_b = 0.14f;
+		or_r = 1.00f; or_g = 0.38f; or_b = 0.14f;
 	}
 	else
 	{
-		or_r = 1.00f; or_g = 0.72f; or_b = 0.16f;
+		or_r = 1.00f; or_g = 0.72f; or_b = 0.18f;
 	}
 
-	/* Outer soft bloom halo */
-	CL_KPX_DrawDiscRGBA (gx, gy, 0.0f, (16.5f + 3.0f * pulse) * sc, 28,
-		or_r, or_g, or_b, 0.06f + 0.22f * pulse);
-	/* Mid warm alert gold glow */
-	CL_KPX_DrawDiscRGBA (gx, gy, 0.0f, (11.2f + 1.8f * pulse) * sc, 24,
-		1.00f, 0.74f, 0.16f, 0.11f + 0.34f * pulse);
-	/* Bright inner core directly behind the "1" digit */
-	CL_KPX_DrawDiscRGBA (gx, gy, 0.0f, (6.6f + 1.0f * pulse) * sc, 20,
-		1.00f, 0.92f, 0.54f, 0.16f + 0.44f * pulse);
+	if (re.DrawQuadRGBA)
+	{
+		/* Smooth radial vertex-alpha falloffs down to 0.0 (zero concentric ring bands!) */
+		CL_KPX_DrawRingFadeRGBA (gx, gy, 3.0f * sc, (16.5f + 3.5f * pulse) * sc, 32,
+			or_r, or_g, or_b, 0.10f + 0.36f * pulse, 0.0f);
+		CL_KPX_DrawRingFadeRGBA (gx, gy, 0.0f, (11.2f + 2.0f * pulse) * sc, 28,
+			1.00f, 0.78f, 0.22f, 0.16f + 0.44f * pulse, 0.0f);
+		CL_KPX_DrawRingFadeRGBA (gx, gy, 0.0f, (5.8f + 1.0f * pulse) * sc, 24,
+			1.00f, 0.94f, 0.62f, 0.14f + 0.38f * pulse, 0.0f);
+	}
+	else
+	{
+		CL_KPX_DrawDiscRGBA (gx, gy, 0.0f, (14.0f + 2.5f * pulse) * sc, 24,
+			or_r, or_g, or_b, 0.08f + 0.22f * pulse);
+		CL_KPX_DrawDiscRGBA (gx, gy, 0.0f, (8.5f + 1.4f * pulse) * sc, 20,
+			1.00f, 0.80f, 0.24f, 0.14f + 0.34f * pulse);
+	}
 }
 
 void CL_KPX_MaybeDrawLegacyLastAliveGlow (int x, int y, const char *dmstr_text)
@@ -3572,11 +3580,14 @@ void CL_KPX_MaybeDrawLegacyLastAliveGlow (int x, int y, const char *dmstr_text)
 		(cl_cradar.valid && (cl_cradar.flags & 4)) ? 1 : 0,
 		cl_crash_roundover ? 1 : 0, cls.realtime, &pulse))
 	{
-		int w1 = CL_KPX_MeasureScoreText ("1", 1.0f, false, false, false);
-		if (w1 < 8) w1 = 12;
-		CL_KPX_DrawLastAliveGlow ((float)x + (float)w1 * 0.5f, (float)y + 10.5f, 1.0f, team, pulse);
+		/* Draw_ScoreChar draws '1' inside a 22x22 quad with visual ink center at (+8.8, +9.0) */
+		CL_KPX_DrawLastAliveGlow ((float)x + 8.8f, (float)y + 9.0f, 1.0f, team, pulse);
 	}
 }
+
+static void CL_KPX_DrawVertGradRectRGBA (float x, float y, float w, float h,
+	float r0, float g0, float b0, float a0,
+	float r1, float g1, float b1, float a1);
 
 static void CL_KPX_DrawCrashRoundCountdown (void)
 {
@@ -3584,13 +3595,20 @@ static void CL_KPX_DrawCrashRoundCountdown (void)
 	qboolean				locked;
 	int						disp_sec = 0;
 	float					frac = 0.0f, pop = 0.0f;
-	int						vw, vh, step, team;
+	float					vw, vh, u;
+	int						step, team;
 	float					cx, top_y, card_w, card_h, card_x;
-	float					acc_r, acc_g, acc_b;
+	const char				*card_pic;
+	const char				*hdr_pic = "/pics/kpx_cd_hdr.tga";
+	char					digit_pic[40];
+	qboolean				has_card_art = false, has_hdr_art = false, has_dig_art = false;
+	int						cw = 0, ch = 0, hw = 0, hh = 0, dw_p = 0, dh_p = 0;
+	float					top_r, top_g, top_b, bot_r, bot_g, bot_b, brd_r, brd_g, brd_b;
+	float					bar_r, bar_g, bar_b;
 	char					digit_str[8];
-	static const float		lbl_col[3] = { 0.84f, 0.88f, 0.94f };
-	static const float		dig_col[3] = { 1.00f, 0.94f, 0.78f };
-	static const float		sh_col[3]  = { 0.02f, 0.03f, 0.04f };
+	static const float		lbl_col[3] = { 0.99f, 0.95f, 0.87f };
+	static const float		dig_col[3] = { 1.00f, 0.92f, 0.64f };
+	static const float		sh_col[3]  = { 0.04f, 0.02f, 0.01f };
 
 	CL_KPX_EnsureCvars ();
 
@@ -3662,74 +3680,150 @@ static void CL_KPX_DrawCrashRoundCountdown (void)
 		return;
 	}
 
-	SCR_HudBegin ();
+	/* Render in crisp native screen coords matching CL_KPX_DrawAutoBalanceBanner (vh / 1080) */
+	if (re.Set2DScale)
+		re.Set2DScale (1.0f);
 
-	vw = viddef.width;
-	vh = viddef.height;
+	vw = (float)viddef.width;
+	vh = (float)viddef.height;
+	if (vw < 320.0f || vh < 200.0f)
+		return;
+
+	u = vh / 1080.0f;
+	if (u < 0.50f) u = 0.50f;
+	else if (u > 2.40f) u = 2.40f;
 	step = (Cvar_VariableValue ("r_conchar_high") != 0.0f) ? 5 : 8;
 
 	team = CL_KPX_CrashLocalTeamNum ();
 	if (team == 1)
 	{
-		acc_r = 0.24f; acc_g = 0.62f; acc_b = 1.00f;
+		/* Crash Squad: Weathered Tactical Navy Alley Notice */
+		card_pic = "/pics/kpx_cd_blue.tga";
+		top_r = 0.14f; top_g = 0.29f; top_b = 0.50f;
+		bot_r = 0.07f; bot_g = 0.16f; bot_b = 0.31f;
+		brd_r = 0.04f; brd_g = 0.07f; brd_b = 0.13f;
+		bar_r = 0.92f; bar_g = 0.74f; bar_b = 0.30f;
 	}
 	else if (team == 2)
 	{
-		acc_r = 1.00f; acc_g = 0.26f; acc_b = 0.22f;
+		/* Crenshaw Mafia: Weathered Crimson Alley Notice */
+		card_pic = "/pics/kpx_cd_red.tga";
+		top_r = 0.56f; top_g = 0.12f; top_b = 0.10f;
+		bot_r = 0.32f; bot_g = 0.06f; bot_b = 0.05f;
+		brd_r = 0.09f; brd_g = 0.03f; brd_b = 0.03f;
+		bar_r = 0.95f; bar_g = 0.72f; bar_b = 0.26f;
 	}
 	else
 	{
-		acc_r = 0.96f; acc_g = 0.76f; acc_b = 0.24f;
+		/* Neutral: Weathered Antique Gold Alley Notice */
+		card_pic = "/pics/kpx_cd_gold.tga";
+		top_r = 0.57f; top_g = 0.40f; top_b = 0.08f;
+		bot_r = 0.35f; bot_g = 0.24f; bot_b = 0.04f;
+		brd_r = 0.10f; brd_g = 0.06f; brd_b = 0.02f;
+		bar_r = 0.98f; bar_g = 0.86f; bar_b = 0.42f;
 	}
 
-	card_w = 186.0f;
-	card_h = 56.0f;
-	cx = (float)vw * 0.5f;
-	card_x = cx - card_w * 0.5f;
-	top_y = (float)vh * 0.19f;
-	if (top_y < 52.0f)
-		top_y = 52.0f;
-	if (top_y + card_h > (float)vh * 0.42f)
-		top_y = (float)vh * 0.42f - card_h;
+	digit_pic[0] = '\0';
+	if (disp_sec >= 1 && disp_sec <= 5)
+		Com_sprintf (digit_pic, sizeof(digit_pic), "/pics/kpx_cd_d%d.tga", disp_sec);
 
-	/* Dark tactical backing card + 1px border + team-colored top trim */
-	CL_KPX_DrawRectRGBA (card_x, top_y, card_w, card_h, 0.04f, 0.05f, 0.08f, 0.80f);
-	CL_KPX_DrawRectRGBA (card_x, top_y, card_w, 2.5f, acc_r, acc_g, acc_b, 0.94f);
-	CL_KPX_DrawRectRGBA (card_x, top_y + card_h - 1.0f, card_w, 1.0f, acc_r, acc_g, acc_b, 0.38f);
-	CL_KPX_DrawRectRGBA (card_x, top_y, 1.0f, card_h, acc_r, acc_g, acc_b, 0.34f);
-	CL_KPX_DrawRectRGBA (card_x + card_w - 1.0f, top_y, 1.0f, card_h, acc_r, acc_g, acc_b, 0.34f);
+	if (re.DrawGetPicSize && re.DrawStretchPicAlpha)
+	{
+		re.DrawGetPicSize (&cw, &ch, (char *)card_pic);
+		has_card_art = (cw > 0 && ch > 0);
+		re.DrawGetPicSize (&hw, &hh, (char *)hdr_pic);
+		has_hdr_art = (hw > 0 && hh > 0);
+		if (digit_pic[0])
+		{
+			re.DrawGetPicSize (&dw_p, &dh_p, digit_pic);
+			has_dig_art = (dw_p > 0 && dh_p > 0);
+		}
+	}
 
-	/* Crisp header label */
-	CL_KPX_DrawCenteredStringColor ((int)cx, (int)(top_y + 8.0f), "ROUND START", 16, step, lbl_col);
+	/* 2:1 aspect weathered Kingpin Alley Notice plaque (296x148 at 1080p) */
+	card_w = 296.0f * u;
+	card_h = 148.0f * u;
+	cx = vw * 0.5f;
+	card_x = floorf (cx - card_w * 0.5f + 0.5f);
+	top_y = floorf (vh * 0.18f + 0.5f);
+	if (top_y < 64.0f * u)
+		top_y = floorf (64.0f * u + 0.5f);
+	if (top_y + card_h > vh * 0.44f)
+		top_y = floorf (vh * 0.44f - card_h + 0.5f);
 
-	/* Large crisp countdown digit with subtle tick pop */
+	/* 1. Weathered Alley Notice cardstock (with graceful fallback on stock ref_gl) */
+	if (has_card_art)
+	{
+		re.DrawStretchPicAlpha ((int)card_x, (int)top_y,
+			(int)(card_w + 0.5f), (int)(card_h + 0.5f), (char *)card_pic, 0.98f);
+	}
+	else
+	{
+		float bw = (u >= 0.85f) ? 2.0f : 1.0f;
+		CL_KPX_DrawRectRGBA (card_x + 4.0f * u, top_y + 5.0f * u, card_w, card_h, 0.0f, 0.0f, 0.0f, 0.50f);
+		CL_KPX_DrawVertGradRectRGBA (card_x, top_y, card_w, card_h,
+			top_r, top_g, top_b, 0.94f, bot_r, bot_g, bot_b, 0.96f);
+		CL_KPX_DrawRectRGBA (card_x + 6.0f * u, top_y + 6.0f * u, card_w - 12.0f * u, bw, brd_r, brd_g, brd_b, 0.92f);
+		CL_KPX_DrawRectRGBA (card_x + 6.0f * u, top_y + card_h - 6.0f * u - bw, card_w - 12.0f * u, bw, brd_r, brd_g, brd_b, 0.92f);
+		CL_KPX_DrawRectRGBA (card_x + 6.0f * u, top_y + 6.0f * u, bw, card_h - 12.0f * u, brd_r, brd_g, brd_b, 0.92f);
+		CL_KPX_DrawRectRGBA (card_x + card_w - 6.0f * u - bw, top_y + 6.0f * u, bw, card_h - 12.0f * u, brd_r, brd_g, brd_b, 0.92f);
+	}
+
+	/* 2. Radio City Art Deco "ROUND START" header */
+	if (has_hdr_art)
+	{
+		float hdr_w = card_w * 0.86f;
+		float hdr_h = hdr_w * (32.0f / 256.0f);
+		re.DrawStretchPicAlpha ((int)(cx - hdr_w * 0.5f + 0.5f), (int)(top_y + card_h * 0.130f + 0.5f),
+			(int)(hdr_w + 0.5f), (int)(hdr_h + 0.5f), (char *)hdr_pic, 0.99f);
+	}
+	else
+	{
+		CL_KPX_DrawCenteredStringColor ((int)cx, (int)(top_y + 18.0f * u), "ROUND START", 16, step, lbl_col);
+	}
+
+	/* 3. Bold Radio City Art Deco countdown numeral dead-centered inside the recessed ink well */
 	Com_sprintf (digit_str, sizeof(digit_str), "%d", disp_sec);
-	if (re.DrawCharScoreboard)
+	if (has_dig_art)
 	{
-		float	dsc = 1.28f + 0.14f * pop;
-		int		dw = CL_KPX_MeasureScoreText (digit_str, dsc, false, false, false);
-		int		dx = (int)(cx - (float)dw * 0.5f + 0.5f);
-		int		dy = (int)(top_y + 20.0f - 1.5f * pop);
-		CL_KPX_DrawScoreText (dx + 1, dy + 1, digit_str, sh_col, dsc, 0.85f, false, false, false);
-		CL_KPX_DrawScoreText (dx, dy, digit_str, dig_col, dsc, 0.98f, false, false, false);
+		float dsz = card_h * (0.45f + 0.06f * pop);
+		float dx = cx - dsz * 0.5f;
+		float dy = top_y + card_h * 0.585f - dsz * 0.5f;
+		re.DrawStretchPicAlpha ((int)(dx + 0.5f), (int)(dy + 0.5f),
+			(int)(dsz + 0.5f), (int)(dsz + 0.5f), digit_pic, 0.99f);
+	}
+	else if (re.DrawCharScoreboard)
+	{
+		float	dsc = (1.65f + 0.22f * pop) * u;
+		/* Center exact visual ink of Draw_ScoreChar digit (+8.5, +9.0 at 1x) inside well center */
+		int		dx = (int)(cx - 8.5f * dsc + 0.5f);
+		int		dy = (int)(top_y + card_h * 0.585f - 9.0f * dsc + 0.5f);
+		CL_KPX_DrawScoreText (dx + 2, dy + 2, digit_str, sh_col, dsc, 0.85f, false, false, false);
+		CL_KPX_DrawScoreText (dx, dy, digit_str, dig_col, dsc, 0.99f, false, false, false);
 	}
 	else
 	{
-		CL_KPX_DrawCenteredStringColor ((int)cx, (int)(top_y + 26.0f), digit_str, 4, step, dig_col);
+		CL_KPX_DrawCenteredStringColor ((int)cx, (int)(top_y + card_h * 0.56f), digit_str, 4, step, dig_col);
 	}
 
-	/* Smooth depleting bottom progress bar */
+	/* 4. Smooth depleting antique-brass fuse bar inside the baked bottom recessed trough */
 	{
-		float	bar_x = card_x + 12.0f;
-		float	bar_w = card_w - 24.0f;
-		float	bar_y = top_y + card_h - 8.5f;
-		float	bar_h = 3.5f;
-		CL_KPX_DrawRectRGBA (bar_x, bar_y, bar_w, bar_h, 0.14f, 0.16f, 0.20f, 0.85f);
+		float	bar_x = card_x + card_w * (58.0f / 512.0f);
+		float	bar_w = card_w * ((454.0f - 58.0f) / 512.0f);
+		float	bar_y = top_y + card_h * (213.0f / 256.0f);
+		float	bar_h = card_h * ((223.0f - 213.0f) / 256.0f);
+		if (bar_h < 3.0f) bar_h = 3.0f;
+		if (!has_card_art)
+			CL_KPX_DrawRectRGBA (bar_x - 1.0f, bar_y - 1.0f, bar_w + 2.0f, bar_h + 2.0f, 0.04f, 0.02f, 0.01f, 0.88f);
 		if (frac > 0.002f)
-			CL_KPX_DrawRectRGBA (bar_x, bar_y, bar_w * frac, bar_h, acc_r, acc_g, acc_b, 0.95f);
+		{
+			float fw = bar_w * frac;
+			CL_KPX_DrawVertGradRectRGBA (bar_x, bar_y, fw, bar_h,
+				bar_r * 1.06f, bar_g * 1.08f, bar_b * 1.15f, 0.96f,
+				bar_r * 0.72f, bar_g * 0.68f, bar_b * 0.55f, 0.96f);
+			CL_KPX_DrawRectRGBA (bar_x, bar_y, fw, 1.0f, 1.00f, 0.94f, 0.72f, 0.78f);
+		}
 	}
-
-	SCR_HudEnd ();
 }
 
 static void CL_KPX_DrawCrashRadar (void)
@@ -4048,10 +4142,9 @@ static void CL_KPX_DrawCrashRadar (void)
 					alive_ally, alive_enemy, (cl_cradar.flags & 4) ? 1 : 0,
 					cl_crash_roundover ? 1 : 0, cls.realtime, &la_pulse))
 				{
-					int w_ally = CL_KPX_MeasureScoreText (s_ally, sc, false, false, false);
-					if (w_ally < 6) w_ally = 10;
-					CL_KPX_DrawLastAliveGlow ((float)draw_x + (float)w_ally * 0.5f,
-						(float)draw_y + 10.5f * sc, sc, local_team, la_pulse);
+					/* Draw_ScoreChar draws '1' in a 22*sc quad with exact ink center at (+8.8*sc, +9.0*sc) */
+					CL_KPX_DrawLastAliveGlow ((float)draw_x + 8.8f * sc,
+						(float)draw_y + 9.0f * sc, sc, local_team, la_pulse);
 				}
 			}
 

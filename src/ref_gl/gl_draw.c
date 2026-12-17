@@ -25,6 +25,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "gl_kpx_logo_data.h"
 #include "gl_bot_icon_data.h"
 #include "gl_kpx_autobal_data.h"
+#include "gl_imgdec.h"
+#include "gl_kpx_ui_data.h"
 
 // fonts
 image_t		*draw_chars;		// pics/conchars.tga: console text
@@ -496,8 +498,130 @@ image_t	*Draw_FindPic (char *name)
 				}
 			}
 		}
+		else if (!Q_stricmp (base, "kpx_cd_red.tga") || !Q_stricmp (base, "kpx_cd_red")
+			|| !Q_stricmp (base, "kpx_cd_gold.tga") || !Q_stricmp (base, "kpx_cd_gold")
+			|| !Q_stricmp (base, "kpx_cd_blue.tga") || !Q_stricmp (base, "kpx_cd_blue"))
+		{
+			/* Synthesise team-tinted Weathered Alley Notice countdown cardstock from shared LIA PNG */
+			static const float pal_red[4][3]  = { {0.23f,0.04f,0.03f}, {0.56f,0.12f,0.10f}, {0.74f,0.21f,0.16f}, {0.06f,0.02f,0.02f} };
+			static const float pal_gold[4][3] = { {0.24f,0.15f,0.02f}, {0.57f,0.40f,0.08f}, {0.76f,0.57f,0.15f}, {0.07f,0.04f,0.01f} };
+			static const float pal_blue[4][3] = { {0.05f,0.11f,0.22f}, {0.14f,0.29f,0.50f}, {0.25f,0.44f,0.67f}, {0.02f,0.04f,0.07f} };
+			const float (*pal)[3] = pal_blue;
+			const char	*key = (name[0] == '/' || name[0] == '\\') ? (name + 1) : fullname;
+			const char	*reason = NULL;
+			int			lw = 0, lh = 0;
+			byte		*lia;
+
+			if (!Q_stricmp (base, "kpx_cd_red.tga") || !Q_stricmp (base, "kpx_cd_red"))
+				pal = pal_red;
+			else if (!Q_stricmp (base, "kpx_cd_gold.tga") || !Q_stricmp (base, "kpx_cd_gold"))
+				pal = pal_gold;
+
+			lia = GL_DecodeImage (kpx_cd_card_lia_png, (int)sizeof(kpx_cd_card_lia_png), &lw, &lh, &reason);
+			if (lia && lw > 0 && lh > 0)
+			{
+				size_t	npix = (size_t)lw * (size_t)lh;
+				size_t	i;
+				for (i = 0; i < npix; i++)
+				{
+					float	l = (float)lia[i * 4 + 0] * (1.0f / 255.0f);
+					float	k = (float)lia[i * 4 + 1] * (1.0f / 255.0f);
+					byte	a = lia[i * 4 + 2];
+					int		c;
+					for (c = 0; c < 3; c++)
+					{
+						float	paper, val;
+						if (l < 0.5f)
+						{
+							float t = l * 2.0f;
+							paper = pal[0][c] * (1.0f - t) + pal[1][c] * t;
+						}
+						else
+						{
+							float t = (l - 0.5f) * 2.0f;
+							paper = pal[1][c] * (1.0f - t) + pal[2][c] * t;
+						}
+						val = paper * (1.0f - k) + pal[3][c] * k;
+						if (val < 0.0f) val = 0.0f;
+						else if (val > 1.0f) val = 1.0f;
+						lia[i * 4 + c] = (byte)(val * 255.0f + 0.5f);
+					}
+					lia[i * 4 + 3] = a;
+				}
+				gl = GL_LoadPic ((char *)key, lia, lw, lh, it_pic, 32);
+				free (lia);
+				if (gl)
+				{
+					GL_Bind (gl->texnum);
+					qglTexParameterf (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP);
+					qglTexParameterf (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP);
+					qglTexParameterf (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+					qglTexParameterf (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+				}
+			}
+			else if (lia)
+			{
+				free (lia);
+			}
+		}
 		else
 		{
+			/* Embedded PNG-compressed Kingpin UI assets (Countdown headers/digits + Vote Menu chrome) */
+			static const struct {
+				const char			*tga_name;
+				const char			*stem_name;
+				const unsigned char	*png;
+				int					png_len;
+			} kpx_ui_pngs[] = {
+				{ "kpx_cd_hdr.tga",          "kpx_cd_hdr",          kpx_cd_hdr_png,          (int)sizeof(kpx_cd_hdr_png) },
+				{ "kpx_cd_d1.tga",           "kpx_cd_d1",           kpx_cd_d1_png,           (int)sizeof(kpx_cd_d1_png) },
+				{ "kpx_cd_d2.tga",           "kpx_cd_d2",           kpx_cd_d2_png,           (int)sizeof(kpx_cd_d2_png) },
+				{ "kpx_cd_d3.tga",           "kpx_cd_d3",           kpx_cd_d3_png,           (int)sizeof(kpx_cd_d3_png) },
+				{ "kpx_cd_d4.tga",           "kpx_cd_d4",           kpx_cd_d4_png,           (int)sizeof(kpx_cd_d4_png) },
+				{ "kpx_cd_d5.tga",           "kpx_cd_d5",           kpx_cd_d5_png,           (int)sizeof(kpx_cd_d5_png) },
+				{ "kpx_vote_paper.tga",      "kpx_vote_paper",      kpx_vote_paper_png,      (int)sizeof(kpx_vote_paper_png) },
+				{ "kpx_vote_hdrbg.tga",      "kpx_vote_hdrbg",      kpx_vote_hdrbg_png,      (int)sizeof(kpx_vote_hdrbg_png) },
+				{ "kpx_vote_title_main.tga", "kpx_vote_title_main", kpx_vote_title_main_png, (int)sizeof(kpx_vote_title_main_png) },
+				{ "kpx_vote_title_map.tga",  "kpx_vote_title_map",  kpx_vote_title_map_png,  (int)sizeof(kpx_vote_title_map_png) },
+				{ "kpx_vote_title_srv.tga",  "kpx_vote_title_srv",  kpx_vote_title_srv_png,  (int)sizeof(kpx_vote_title_srv_png) },
+				{ "kpx_vote_title_kick.tga", "kpx_vote_title_kick", kpx_vote_title_kick_png, (int)sizeof(kpx_vote_title_kick_png) },
+				{ "kpx_vote_title_bots.tga", "kpx_vote_title_bots", kpx_vote_title_bots_png, (int)sizeof(kpx_vote_title_bots_png) },
+				{ "kpx_vote_title_addbot.tga","kpx_vote_title_addbot",kpx_vote_title_addbot_png,(int)sizeof(kpx_vote_title_addbot_png) },
+				{ "kpx_vote_title_opts.tga", "kpx_vote_title_opts", kpx_vote_title_opts_png, (int)sizeof(kpx_vote_title_opts_png) },
+				{ "kpx_vote_title_dbg.tga",  "kpx_vote_title_dbg",  kpx_vote_title_dbg_png,  (int)sizeof(kpx_vote_title_dbg_png) }
+			};
+			int		ui_i;
+
+			for (ui_i = 0; ui_i < (int)(sizeof(kpx_ui_pngs) / sizeof(kpx_ui_pngs[0])); ui_i++)
+			{
+				if (!Q_stricmp (base, (char *)kpx_ui_pngs[ui_i].tga_name)
+					|| !Q_stricmp (base, (char *)kpx_ui_pngs[ui_i].stem_name))
+				{
+					const char	*key = (name[0] == '/' || name[0] == '\\') ? (name + 1) : fullname;
+					const char	*reason = NULL;
+					int			pw = 0, ph = 0;
+					byte		*rgba = GL_DecodeImage (kpx_ui_pngs[ui_i].png, kpx_ui_pngs[ui_i].png_len, &pw, &ph, &reason);
+
+					if (rgba && pw > 0 && ph > 0)
+					{
+						gl = GL_LoadPic ((char *)key, rgba, pw, ph, it_pic, 32);
+						if (gl)
+						{
+							GL_Bind (gl->texnum);
+							qglTexParameterf (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP);
+							qglTexParameterf (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP);
+							qglTexParameterf (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+							qglTexParameterf (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+						}
+					}
+					if (rgba)
+						free (rgba);
+					break;
+				}
+			}
+
+			if (!gl)
+			{
 			/* Embedded monochrome 32x32 RGBA KPX HUD icons (Option 1 Bot/Health + Option A Armor) */
 			static const struct {
 				const char			*tga_name;
@@ -536,6 +660,7 @@ image_t	*Draw_FindPic (char *name)
 					}
 					break;
 				}
+			}
 			}
 		}
 	}
