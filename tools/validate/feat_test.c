@@ -230,7 +230,7 @@ static void test_presets_and_normalization (void)
             }
         }
 
-        /* sv_killer_health is optional (default OFF in all presets) and synced from server */
+        /* sv_killer_health defaults ON in Full KPX (OFF in Vanilla/Patched) and synced from server */
         {
             int i_kh = KP_FeatureFind("sv_killer_health");
             int i_ka = KP_FeatureFind("sv_killer_armor");
@@ -238,11 +238,15 @@ static void test_presets_and_normalization (void)
             CHECK(i_ka >= 0 && KP_FeatureIsServerOpt(KP_FeatureGet(i_ka)) == 1, "sv_killer_armor registered as KP_SYNC_SERVER_OPT");
             if (i_kh >= 0)
             {
+                KP_ProfileInitPreset(&prof, KP_PRESET_VANILLA, KP_TARGET_CLIENT);
+                CHECK(prof.enabled[i_kh] == 0, "sv_killer_health defaults OFF in Vanilla");
+                KP_ProfileInitPreset(&prof, KP_PRESET_MODERN_ONLINE, KP_TARGET_CLIENT);
+                CHECK(prof.enabled[i_kh] == 0, "sv_killer_health defaults OFF in Patched");
                 KP_ProfileInitPreset(&prof, KP_PRESET_EXT_FULL, KP_TARGET_CLIENT);
-                CHECK(prof.enabled[i_kh] == 0, "sv_killer_health defaults OFF in Full KPX");
-                prof.enabled[i_kh] = 1;
+                CHECK(prof.enabled[i_kh] == 1, "sv_killer_health defaults ON in Full KPX");
+                prof.enabled[i_kh] = 0;
                 KP_ProfileNormalize(&prof);
-                CHECK(prof.enabled[i_kh] == 1 && prof.preset == KP_PRESET_CUSTOM, "sv_killer_health individually toggleable");
+                CHECK(prof.enabled[i_kh] == 0 && prof.preset == KP_PRESET_CUSTOM, "sv_killer_health individually toggleable");
             }
             /* Verify hypov8 & Joyeuse credits and default-OFF G-Man VIP */
             {

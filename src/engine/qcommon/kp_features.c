@@ -576,7 +576,7 @@ static const kp_feature_t kp_feature_table[] = {
     },
     {
         "sv_killer_armor", "Multiplayer Killer Armor Display", "Gameplay",
-        "Shows the victim their killer's remaining helmet, body, and leg armor (inline icons in KPX; compact LH/HH/LB/HB/LL/HL line on vanilla clients).",
+        "Shows the victim their killer's remaining helmet, body, and leg armor on death (stacks inline with killer health in KPX; compact LH/HH/LB/HB/LL/HL on vanilla clients).",
         "Joyeuse",
         KP_SCOPE_BOTH, KP_APPLY_LIVE, COMPAT_ALL,
         "0", "1", PM_EXTFULL, NULL, NULL,
@@ -584,10 +584,10 @@ static const kp_feature_t kp_feature_table[] = {
     },
     {
         "sv_killer_health", "Multiplayer Killer Health Display", "Gameplay",
-        "Shows the victim their killer's remaining health on death (merges inline with killer armor when both are enabled).",
+        "Shows the victim their killer's remaining health on death (replaces MonkeyMod killer health inline in KPX; stacks with killer armor).",
         "Joyeuse",
         KP_SCOPE_BOTH, KP_APPLY_LIVE, COMPAT_ALL,
-        "0", "1", 0u, NULL, NULL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
         KP_FEAT_BOOL, KP_SYNC_SERVER_OPT, NULL, 0.0f, 1.0f, 1.0f
     },
     {
