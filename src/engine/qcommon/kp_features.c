@@ -1030,10 +1030,10 @@ static const kp_feature_t kp_feature_table[] = {
     },
     {
         "jb_crash_bot_bomb", "Crash Bots Can Carry Bomb", "Crash",
-        "Allows JoyBots to carry C4 on Crenshaw Mafia when humans are on Mafia (default ON; ignored if no humans are on Mafia).",
+        "Allows JoyBots to carry C4 on Crenshaw Mafia when humans are on Mafia (default OFF; ignored if no humans are on Mafia).",
         "Joyeuse",
         KP_SCOPE_BOTH, KP_APPLY_LIVE, COMPAT_ALL,
-        "0", "1", PM_EXTFULL, NULL, NULL,
+        "0", "1", 0u, NULL, NULL,
         KP_FEAT_BOOL, KP_SYNC_SERVER_OPT, NULL, 0.0f, 1.0f, 1.0f
     },
     {

@@ -140,7 +140,6 @@ static void test_presets_and_normalization (void)
             "crash_backstab",
             "crash_weap_order",
             "crash_round_hold",
-            "jb_crash_bot_bomb",
             "cl_crash_scope",
             "cl_crash_team_arms",
             "cl_crash_controls",
@@ -759,7 +758,7 @@ static void test_v0422_features_and_numerics (void)
 
     /* OFF-by-default server options MUST default OFF=0 in ALL presets (Vanilla, Patched, Full KPX) */
     {
-        const char *off_by_def[] = { "crash_sniper_hs", "sv_team_outline", "crash_team_outline", "jb_crash_bot_vip" };
+        const char *off_by_def[] = { "crash_sniper_hs", "sv_team_outline", "crash_team_outline", "jb_crash_bot_vip", "jb_crash_bot_bomb" };
         int oi;
         for (oi = 0; oi < (int)(sizeof(off_by_def) / sizeof(off_by_def[0])); oi++)
         {
@@ -1053,7 +1052,7 @@ static void test_patched_preset_purity (void)
             CHECK(strstr(buf, "set crash_radar_teammates \"1\"") != NULL, "Full KPX enables crash_radar_teammates 1");
             CHECK(strstr(buf, "set crash_weap_order \"1\"") != NULL, "Full KPX enables crash_weap_order 1");
             CHECK(strstr(buf, "set crash_round_hold \"1\"") != NULL, "Full KPX enables crash_round_hold 1");
-            CHECK(strstr(buf, "set jb_crash_bot_bomb \"1\"") != NULL, "Full KPX enables jb_crash_bot_bomb 1");
+            CHECK(strstr(buf, "set jb_crash_bot_bomb \"0\"") != NULL, "Full KPX defaults jb_crash_bot_bomb 0");
             CHECK(strstr(buf, "set s_spatial_eq \"1\"") != NULL, "Full KPX enables s_spatial_eq 1");
             CHECK(strstr(buf, "set s_doppler \"1\"") != NULL, "Full KPX enables s_doppler 1");
         }
