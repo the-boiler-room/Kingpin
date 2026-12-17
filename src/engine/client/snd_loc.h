@@ -19,6 +19,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 // snd_loc.h -- private sound functions
 
+#include "snd_fxcore.h"
+
 typedef struct
 {
 	int			left;
@@ -93,6 +95,21 @@ typedef struct
 	int			master_vol;		// 0-255 master volume
 	qboolean	fixed_origin;	// use origin instead of fetching entnum's origin
 	qboolean	autosound;		// from an entity->sound, cleared each frame
+
+	// KPX optional Spatial Audio EQ & Doppler state (zeroed cleanly on channel alloc/clear)
+	sndfx_lpf_t	fx_lpf;			// per-channel 2-pole Butterworth low-pass filter
+	uint64_t	fx_fpos;		// 32.32 fixed-point fractional cursor (Doppler)
+	float		fx_pitch;		// smoothed Doppler pitch ratio [0.85..1.18]
+	float		fx_occlusion;	// cached multi-ray diffraction occlusion [0..1]
+	vec3_t		fx_vel;			// smoothed emitter velocity (u/s)
+	int			fx_next_trace_ms;	// cls.realtime for next occlusion trace refresh
+	int			fx_last_sframe;	// last cl.frame.serverframe sampled for emitter velocity
+	int			fx_inited;		// 1 once Spatial EQ traced and snapped initial cutoff
+	int			fx_fpos_valid;	// 1 while fx_fpos tracks fractional playback
+	int			fx_vel_valid;	// 1 once emitter velocity passed its first frame
+	int			fx_pitch_inited;// 1 once Doppler pitch initialized on this channel
+	int			fx_src_water;	// cached source MASK_WATER check
+	int			fx_auto_seen;	// autosound persistence marker across S_AddLoopSounds
 } channel_t;
 
 typedef struct
@@ -168,6 +185,8 @@ extern cvar_t	*s_mixahead;
 extern cvar_t	*s_testsound;
 extern cvar_t	*s_primary;
 extern cvar_t	*s_async;
+extern cvar_t	*s_spatial_eq;
+extern cvar_t	*s_doppler;
 
 // where a sound is loaded: NULL = on the main thread, else the sound loader thread (snd_async.c), which touches neither the
 // zone nor the console: its memory is malloc'ed, its files come from FS_LoadFileThread, and what it would print is kept here
@@ -206,6 +225,13 @@ void S_PaintChannels(int endtime);
 // snd_reverb.c: the room reverb (s_reverb 2 and up), on the mixed sound before it goes to the device
 void S_ReverbProcess (portable_samplepair_t *pb, int count);
 void S_ReverbStop (void);
+
+// snd_dma.c / snd_fxcore.c: optional Spatial Audio EQ (s_spatial_eq) and Doppler pitch shift (s_doppler)
+void		S_FXResetAll (void);
+void		S_FXInitChannel (channel_t *ch, const vec3_t origin_override);
+void		S_FXUpdateChannel (channel_t *ch, const vec3_t origin_override, int slot_index);
+qboolean	S_FXUseSpatialEQ (const channel_t *ch);
+qboolean	S_FXUseDoppler (const channel_t *ch);
 
 // picks a channel based on priorities, empty slots, number of channels
 channel_t *S_PickChannel(int entnum, int entchannel);

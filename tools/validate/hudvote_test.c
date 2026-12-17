@@ -969,7 +969,8 @@ static void Test_Voting (void)
 				"crash_quick_nade", "crash_fast_equip",
 				"crash_nade_sync", "crash_easy_bomb", "crash_bomb_retract",
 				"crash_team_outline", "crash_extra_models", "crash_fix_corpses",
-				"crash_radar_teammates", "jb_crash_bot_vip", "jb_crash_bot_bomb",
+				"crash_radar_teammates", "crash_weap_order", "crash_round_hold",
+				"jb_crash_bot_vip", "jb_crash_bot_bomb",
 				"bm_cash_transfer", "bm_cash_models", "bm_team_grenades", "bm_cash_particles",
 				"bm_bag_return_near", "bm_bag_return_auto", "bm_team_softcoll",
 				"sv_team_outline", "sv_easy_ladders", "sv_stealth_doors", "sv_pull_doors",
@@ -1398,6 +1399,116 @@ static void Test_Voting (void)
 			CHECK (KP_Vote_MapMatchesMode (&m_hope,     1, 0, "./main") == 0, "DM rejects bom_550hope without DM spawns");
 			CHECK (KP_Vote_MapMatchesMode (&m_teamc,    1, 1, "./main") == 1, "Bagman accepts team_combat");
 			CHECK (KP_Vote_MapMatchesMode (&m_kpdm1,    1, 1, "./main") == 0, "Bagman rejects kpdm1");
+
+			/* KPQ2 maps omitted on all non-kpq2 servers, allowed on kpq2* gamedirs */
+			{
+				kp_vote_map_t m_kpq2dm = { "kpq2dm1", "KPQ2 DM 1", KP_MAPFLAG_DM };
+				kp_vote_map_t m_kpq2bm = { "kpq2-team_jf_beta", "KPQ2 Team JF", KP_MAPFLAG_DM | KP_MAPFLAG_BAGMAN };
+				kp_vote_map_t m_kpq2hi = { "KPQ2DM8_HYPO", "KPQ2 DM 8", KP_MAPFLAG_DM };
+
+				CHECK (KP_Vote_IsKpq2Gamedir ("kpq2") == 1, "bare kpq2 gamedir detected");
+				CHECK (KP_Vote_IsKpq2Gamedir ("./kpq2v3") == 1, "./kpq2v3 gamedir detected");
+				CHECK (KP_Vote_IsKpq2Gamedir ("C:\\kingpin\\kpq2v3\\") == 1, "Windows kpq2v3 path detected");
+				CHECK (KP_Vote_IsKpq2Gamedir ("./main") == 0, "main is not kpq2");
+				CHECK (KP_Vote_IsKpq2Gamedir ("./joybots_bm") == 0, "joybots_bm is not kpq2");
+				CHECK (KP_Vote_IsKpq2Gamedir ("./ec") == 0, "ec is not kpq2");
+				CHECK (KP_Vote_IsKpq2Gamedir ("./crash") == 0, "crash is not kpq2");
+
+				CHECK (KP_Vote_IsKpq2Map ("kpq2dm1") == 1, "kpq2dm1 flagged as kpq2 map");
+				CHECK (KP_Vote_IsKpq2Map ("kpq2-team_jf_beta") == 1, "kpq2-team_jf_beta flagged as kpq2 map");
+				CHECK (KP_Vote_IsKpq2Map ("KPQ2DM8_HYPO") == 1, "KPQ2DM8_HYPO flagged as kpq2 map");
+				CHECK (KP_Vote_IsKpq2Map ("team_jf") == 0, "team_jf is not a kpq2 map");
+				CHECK (KP_Vote_IsKpq2Map ("kpdm1") == 0, "kpdm1 is not a kpq2 map");
+
+				CHECK (KP_Vote_MapMatchesMode (&m_kpq2dm, 1, 0, "./main") == 0, "DM non-kpq2 rejects kpq2dm1");
+				CHECK (KP_Vote_MapMatchesMode (&m_kpq2dm, 1, 0, "./joybots_dm") == 0, "joybots_dm rejects kpq2dm1");
+				CHECK (KP_Vote_MapMatchesMode (&m_kpq2hi, 1, 0, "./main") == 0, "DM non-kpq2 rejects KPQ2DM8_HYPO");
+				CHECK (KP_Vote_MapMatchesMode (&m_kpq2bm, 1, 1, "./joybots_bm") == 0, "joybots_bm rejects kpq2-team_jf_beta");
+				CHECK (KP_Vote_MapMatchesMode (&m_kpq2bm, 1, 1, "./ec") == 0, "ec rejects kpq2-team_jf_beta");
+				CHECK (KP_Vote_MapMatchesMode (&m_kpq2dm, 1, 4, "./crash") == 0, "crash rejects kpq2dm1");
+				CHECK (KP_Vote_MapMatchesMode (&m_kpq2dm, 0, 0, "./main") == 0, "SP non-kpq2 rejects kpq2dm1");
+
+				CHECK (KP_Vote_MapMatchesMode (&m_kpq2dm, 1, 0, "./kpq2v3") == 1, "kpq2v3 DM accepts kpq2dm1");
+				CHECK (KP_Vote_MapMatchesMode (&m_kpq2hi, 1, 0, "./kpq2v3") == 1, "kpq2v3 DM accepts KPQ2DM8_HYPO");
+				CHECK (KP_Vote_MapMatchesMode (&m_kpq2bm, 1, 1, "./kpq2v3") == 1, "kpq2v3 Bagman accepts kpq2-team_jf_beta");
+			}
+
+			/* Unified read-only map catalog, CRC32 maplist hash, disk cache CSV, and delta vmp override */
+			{
+				kp_vote_catalog_info_t c1, c2, c3;
+				char csv_line[320], pbsp[KP_VOTE_BSP_LEN], ptitle[KP_VOTE_TITLE_LEN];
+				unsigned int pfsize = 0u, pmtime = 0u;
+				int pflags = 0;
+
+				CHECK (KP_Vote_CatalogCount () >= 2500, "unified catalog contains local+VPS maps (>= 2500)");
+				CHECK (KP_Vote_LookupCatalog ("kpdm1", &c1) == 1, "catalog lookup finds kpdm1");
+				CHECK (c1.base_mtime == 930700800u, "kpdm1 canonical stock pak0 mtime is 1999-06-30");
+				CHECK ((c1.flags & KP_MAPFLAG_DM) != 0, "kpdm1 has DM flag in catalog");
+				CHECK (KP_Vote_LookupCatalog ("KPDM1", &c2) == 1 && strcmp (c1.title, c2.title) == 0,
+					"catalog lookup is case-insensitive");
+				CHECK (KP_Vote_LookupCatalog ("bom_dukeburger_b56", &c3) == 1, "catalog finds Crash map bom_dukeburger_b56");
+				CHECK (c3.base_plays == 58 && c3.base_mtime > 0u, "catalog preserves demo baseline plays and date");
+				CHECK (KP_Vote_LookupCatalog ("definitely_not_a_real_map_xyz", &c3) == 0, "unknown map returns 0");
+
+				/* Disk cache CSV round-trip: plain title, comma+quote title, empty title, comments/headers skipped */
+				CHECK (KP_Vote_FormatMapCacheLine ("bom_test", 123456u, 1700000000u, 8, "Plain Title", csv_line, sizeof(csv_line)) > 0,
+					"format plain disk cache CSV line");
+				CHECK (KP_Vote_ParseMapCacheLine (csv_line, pbsp, sizeof(pbsp), &pfsize, &pmtime, &pflags, ptitle, sizeof(ptitle)) == 1
+					&& strcmp (pbsp, "bom_test") == 0 && pfsize == 123456u && pmtime == 1700000000u
+					&& pflags == 8 && strcmp (ptitle, "Plain Title") == 0,
+					"parse plain disk cache CSV line");
+
+				CHECK (KP_Vote_FormatMapCacheLine ("dm_quote", 654321u, 1600000000u, 2, "Hell, \"High\" Water", csv_line, sizeof(csv_line)) > 0,
+					"format quoted disk cache CSV line");
+				CHECK (KP_Vote_ParseMapCacheLine (csv_line, pbsp, sizeof(pbsp), &pfsize, &pmtime, &pflags, ptitle, sizeof(ptitle)) == 1
+					&& strcmp (pbsp, "dm_quote") == 0 && pfsize == 654321u && pmtime == 1600000000u
+					&& pflags == 2 && strcmp (ptitle, "Hell, \"High\" Water") == 0,
+					"parse quoted disk cache CSV line with comma and quotes");
+
+				CHECK (KP_Vote_FormatMapCacheLine ("dm_notitle", 9999u, 930700800u, 2, "", csv_line, sizeof(csv_line)) > 0,
+					"format empty-title disk cache CSV line");
+				CHECK (KP_Vote_ParseMapCacheLine (csv_line, pbsp, sizeof(pbsp), &pfsize, &pmtime, &pflags, ptitle, sizeof(ptitle)) == 1
+					&& strcmp (pbsp, "dm_notitle") == 0 && pfsize == 9999u && ptitle[0] == 0,
+					"parse empty-title disk cache CSV line");
+				CHECK (KP_Vote_ParseMapCacheLine ("bsp,filesize,mtime,flags,title\n", pbsp, sizeof(pbsp), &pfsize, &pmtime, &pflags, ptitle, sizeof(ptitle)) == 0,
+					"CSV header line ignored");
+				CHECK (KP_Vote_ParseMapCacheLine ("# comment line\n", pbsp, sizeof(pbsp), &pfsize, &pmtime, &pflags, ptitle, sizeof(ptitle)) == 0,
+					"CSV comment line ignored");
+
+				/* Maplist CRC32 hash sensitivity & determinism */
+				{
+					kp_vote_map_t ml_a[2] = {
+						{ "kpdm1", "The Alley", KP_MAPFLAG_DM, 5, 930700800u },
+						{ "team_rc", "Rival Club", KP_MAPFLAG_BAGMAN, 12, 1000000000u }
+					};
+					kp_vote_map_t ml_b[2];
+					unsigned int ha, hb;
+
+					memcpy (ml_b, ml_a, sizeof(ml_a));
+					CHECK (KP_Vote_HashMapList (ml_a, 0) == 0u, "empty maplist hash is 0");
+					ha = KP_Vote_HashMapList (ml_a, 2);
+					hb = KP_Vote_HashMapList (ml_b, 2);
+					CHECK (ha != 0u && ha == hb, "identical maplists produce identical non-zero CRC32");
+
+					strcpy (ml_b[0].bsp, "KPDM1");
+					CHECK (KP_Vote_HashMapList (ml_b, 2) == ha, "hash is case-insensitive on BSP name");
+
+					ml_b[0].plays = 6;
+					CHECK (KP_Vote_HashMapList (ml_b, 2) != ha, "hash changes when play count changes");
+					ml_b[0].plays = 5;
+
+					ml_b[1].mtime = 1000000001u;
+					CHECK (KP_Vote_HashMapList (ml_b, 2) != ha, "hash changes when mtime changes");
+					ml_b[1].mtime = 1000000000u;
+
+					strcpy (ml_b[1].title, "Rival Club v2");
+					CHECK (KP_Vote_HashMapList (ml_b, 2) != ha, "hash changes when title changes");
+
+					/* Explicit ,0 mtime in vmp clears catalog base_mtime cleanly */
+					CHECK (KP_Vote_ApplyMapPlaysBatch (ml_a, 2, "kpdm1=5,0") == 1 && ml_a[0].mtime == 0u,
+						"vmp explicit ,0 clears prefilled catalog mtime");
+				}
+			}
 		}
 	}
 }

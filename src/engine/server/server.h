@@ -159,10 +159,12 @@ typedef struct client_s
 	netchan_t		netchan;
 	qboolean		snapfix;			// connect word "snp" (kpded2): positions are rounded to the nearest eighth, as this client predicts
 	qboolean		vote_proto;			// connect word "vote=1": client supports KPX "\x7fp" vote messages
+	qboolean		vote_mapcat;		// connect word "vmapcat=1" or "vmaps 2": client has baked map catalog & delta wire support
 	qboolean		kpx_opts_proto;		// connect word "kpxopts=1": client supports KPX "\x7fp" option sync & visual commands
 	qboolean		kpx_capable;		// connect word "kpx=1" or PROTOCOL_KPX: client can upgrade to PROTOCOL_KPX on KPX maps
 	qboolean		kpx_advertised;		// one-time KPX upgrade notice already sent to this legacy client
 	int				vote_map_cursor;	// next maplist entry to stream to this client (-1 = idle)
+	unsigned int	vote_map_req_hash;	// client's cached maplist CRC32 sent with "\x7fp vmaps 2 <hash>" (0 = none)
 } client_t;
 
 // a client can leave the server in one of four ways:

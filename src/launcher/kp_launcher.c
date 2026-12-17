@@ -80,6 +80,8 @@ static char g_latest_ver[32];
 static kp_profile_t g_prof;
 static int g_updating = 0;
 static int g_prof_dirty = 0;
+static FILETIME g_active_prof_mtime;
+static int g_have_active_prof_mtime = 0;
 static kpx_manifest_t g_upd_manifest;
 static int g_upd_available = 0;
 static int g_upd_busy = 0;
@@ -419,6 +421,8 @@ static void ActiveProfilePath (char *out, int out_size, char *out_rel, int rel_s
     }
 }
 
+static void RecordActiveProfileMtime (void);
+
 static void SaveLauncherStateProfile (void)
 {
     char prof_root[MAX_PATH], main_dir[MAX_PATH], prof_dir[MAX_PATH], prof_file[MAX_PATH];
@@ -455,6 +459,7 @@ static void SaveLauncherStateProfile (void)
         }
     }
     g_prof_dirty = 0;
+    RecordActiveProfileMtime();
 }
 
 static void ScanProfilesUnderRoot (const char *root, char *best_path, int best_size, FILETIME *best_ft, int *have_best)
@@ -509,34 +514,72 @@ static void ScanProfilesUnderRoot (const char *root, char *best_path, int best_s
     }
 }
 
-static void LoadStartupProfile (void)
+static int GetNewestActiveProfileInfo (char *best_path, int best_size, FILETIME *best_ft)
 {
-    char best_path[MAX_PATH], prof_root[MAX_PATH];
-    FILETIME best_ft;
+    char prof_root[MAX_PATH];
     int have_best = 0;
 
-    KP_ProfileInitPreset(&g_prof, KP_PRESET_EXT_FULL, KP_TARGET_CLIENT);
+    if (!best_path || best_size <= 0 || !best_ft)
+        return 0;
     best_path[0] = 0;
-    memset(&best_ft, 0, sizeof(best_ft));
+    memset(best_ft, 0, sizeof(*best_ft));
 
     if (IsSeparateInstallDir())
     {
         GetLauncherDir(prof_root, sizeof(prof_root));
-        ScanProfilesUnderRoot(prof_root, best_path, sizeof(best_path), &best_ft, &have_best);
+        ScanProfilesUnderRoot(prof_root, best_path, best_size, best_ft, &have_best);
         /* Read-only migration fallback if upgrading an older Option 1 install */
         if (!have_best && g_game_root[0])
-            ScanProfilesUnderRoot(g_game_root, best_path, sizeof(best_path), &best_ft, &have_best);
+            ScanProfilesUnderRoot(g_game_root, best_path, best_size, best_ft, &have_best);
     }
     else if (g_game_root[0])
     {
-        ScanProfilesUnderRoot(g_game_root, best_path, sizeof(best_path), &best_ft, &have_best);
+        ScanProfilesUnderRoot(g_game_root, best_path, best_size, best_ft, &have_best);
     }
+    return have_best;
+}
+
+static void RecordActiveProfileMtime (void)
+{
+    char best_path[MAX_PATH];
+    FILETIME ft;
+
+    if (GetNewestActiveProfileInfo(best_path, sizeof(best_path), &ft))
+    {
+        g_active_prof_mtime = ft;
+        g_have_active_prof_mtime = 1;
+    }
+    else
+    {
+        memset(&g_active_prof_mtime, 0, sizeof(g_active_prof_mtime));
+        g_have_active_prof_mtime = 0;
+    }
+}
+
+static void LoadStartupProfile (void)
+{
+    char best_path[MAX_PATH];
+    FILETIME best_ft;
+    int have_best = 0;
+
+    KP_ProfileInitPreset(&g_prof, KP_PRESET_EXT_FULL, KP_TARGET_CLIENT);
+    have_best = GetNewestActiveProfileInfo(best_path, sizeof(best_path), &best_ft);
 
     if (have_best)
         KP_ProfileLoad(&g_prof, best_path);
     if (g_prof.target == KP_TARGET_CLIENT && g_prof.maxclients <= 1)
         g_prof.maxclients = 32;
     g_prof_dirty = 0;
+    if (have_best)
+    {
+        g_active_prof_mtime = best_ft;
+        g_have_active_prof_mtime = 1;
+    }
+    else
+    {
+        memset(&g_active_prof_mtime, 0, sizeof(g_active_prof_mtime));
+        g_have_active_prof_mtime = 0;
+    }
 }
 
 static int CmpBaseModNames (const void *a, const void *b)
@@ -1349,6 +1392,33 @@ static void RefreshControlsFromProfile (void)
     UpdatePreview();
 }
 
+static void ReloadActiveProfileIfChanged (void)
+{
+    char best_path[MAX_PATH];
+    FILETIME ft;
+
+    if (g_prof_dirty)
+        return;
+    if (!GetNewestActiveProfileInfo(best_path, sizeof(best_path), &ft))
+        return;
+    if (g_have_active_prof_mtime && CompareFileTime(&ft, &g_active_prof_mtime) <= 0)
+        return;
+
+    if (KP_ProfileLoad(&g_prof, best_path))
+    {
+        if (g_prof.target == KP_TARGET_CLIENT && g_prof.maxclients <= 1)
+            g_prof.maxclients = 32;
+        g_active_prof_mtime = ft;
+        g_have_active_prof_mtime = 1;
+        g_prof_dirty = 0;
+        g_updating = 1;
+        PopulateGameplayBases();
+        ScanPackFolder();
+        g_updating = 0;
+        RefreshControlsFromProfile();
+    }
+}
+
 static void SyncOptionsFromEdits (void)
 {
     char buf[64];
@@ -2110,6 +2180,7 @@ static void LaunchGame (void)
         KP_ProfileSave(&g_prof, main_prof_file);
     }
     g_prof_dirty = 0;
+    RecordActiveProfileMtime();
 
     KP_ProfileBuildArgs(&g_prof, prof_rel, exe, sizeof(exe), args, sizeof(args));
 
@@ -2579,7 +2650,10 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
             if (g_ignore_initial_activate)
                 g_ignore_initial_activate = 0;
             else
+            {
+                ReloadActiveProfileIfChanged();
                 MaybeEventUpdateCheck(0);
+            }
         }
         break;
 
@@ -2588,6 +2662,7 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
             g_game_running--;
         if (g_game_running == 0)
         {
+            ReloadActiveProfileIfChanged();
             if (g_upd_deferred_busy && g_upd_available && !g_upd_busy &&
                 KPX_ShouldAutoUpdate(g_beta_branch ? KPX_CHANNEL_BETA : KPX_CHANNEL_STABLE,
                                      g_auto_update, &g_upd_manifest))

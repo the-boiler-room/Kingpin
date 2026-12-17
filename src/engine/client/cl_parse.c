@@ -1817,9 +1817,11 @@ void CL_GetSkinFolders (char *dir, char **parts)
 // another length loads no skin
 void CL_LoadClientSkins (clientinfo_t *ci, char *skins, char *dir)
 {
-	char	*parts[3];
-	char	path[64];
-	char	mdx[64];
+	char		*parts[3];
+	char		path[64];
+	char		mdx[64];
+	qboolean	gman_vip;
+	qboolean	gman_head = false;
 
 	ci->skin[0] = ci->skin[1] = ci->skin[2] = NULL;
 	if (strlen (skins) != 11)
@@ -1830,10 +1832,21 @@ void CL_LoadClientSkins (clientinfo_t *ci, char *skins, char *dir)
 	skins[3] = 0;
 	skins[7] = 0;
 
-	if (snprintf (path, sizeof(path), "%shead_%s.tga", parts[1], skins) < (int)sizeof(path))
+	/* KPX: when cl_crash_gman_vip 1 has mounted kpx_crash_gman.pak, render G-Man
+	 * head/body/backpack purely client-side even when the server sends stock
+	 * male_vip/001 056 057 (no server-side gm1/cgmn required). */
+	gman_vip = (FS_CrashGmanActive () && !Q_strcasecmp (dir, "players/male_vip/")) ? true : false;
+
+	if (gman_vip && snprintf (path, sizeof(path), "%shead_gm1.tga", parts[1]) < (int)sizeof(path))
+	{
+		ci->skin[0] = re.RegisterSkin (path);
+		if (ci->skin[0])
+			gman_head = true;
+	}
+	if (!ci->skin[0] && snprintf (path, sizeof(path), "%shead_%s.tga", parts[1], skins) < (int)sizeof(path))
 		ci->skin[0] = re.RegisterSkin (path);
 
-	if (ci->skin[0] && skins[0] >= '5' && skins[0] <= '9')
+	if (!gman_head && ci->skin[0] && skins[0] >= '5' && skins[0] <= '9')
 	{
 		if (snprintf (mdx, sizeof(mdx), "%shead%i.mdx", dir, skins[0] - '4') < (int)sizeof(mdx) && re.RegisterModel (mdx))
 			ci->model[0] = re.RegisterModel (mdx);
@@ -1841,8 +1854,12 @@ void CL_LoadClientSkins (clientinfo_t *ci, char *skins, char *dir)
 
 	if (snprintf (path, sizeof(path), "%slegs_%s.tga", parts[2], skins + 8) < (int)sizeof(path))
 		ci->skin[1] = re.RegisterSkin (path);
+	if (!ci->skin[1] && gman_vip && snprintf (path, sizeof(path), "%slegs_051.tga", parts[2]) < (int)sizeof(path))
+		ci->skin[1] = re.RegisterSkin (path);
 
-	if (snprintf (path, sizeof(path), "%sbody_%s.tga", parts[0], skins + 4) < (int)sizeof(path))
+	if (gman_vip && snprintf (path, sizeof(path), "%sbody_gm1.tga", parts[0]) < (int)sizeof(path))
+		ci->skin[2] = re.RegisterSkin (path);
+	if (!ci->skin[2] && snprintf (path, sizeof(path), "%sbody_%s.tga", parts[0], skins + 4) < (int)sizeof(path))
 		ci->skin[2] = re.RegisterSkin (path);
 
 	skins[3] = ' ';
@@ -1852,7 +1869,7 @@ void CL_LoadClientSkins (clientinfo_t *ci, char *skins, char *dir)
 	{
 		int cidx = (ci >= cl.clientinfo && ci < &cl.clientinfo[MAX_CLIENTS])
 			? (int)(ci - cl.clientinfo) : -1;
-		const char *head_mdx = (ci->skin[0] && skins[0] >= '5' && skins[0] <= '9') ? mdx : NULL;
+		const char *head_mdx = (!gman_head && ci->skin[0] && skins[0] >= '5' && skins[0] <= '9') ? mdx : NULL;
 		rd_joy_set_clientinfo_models (cidx, dir, head_mdx);
 	}
 #endif

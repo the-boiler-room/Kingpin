@@ -623,6 +623,7 @@ static void S_SetIssue (setplay_t *sp, int t)
 		v->step = (unsigned long long)((double)sp->pitch * 4294967296.0 + 0.5);
 
 	S_Spatialize (&v->ch);
+	S_FXInitChannel (&v->ch, NULL);
 
 	if (s_capturing)
 	{
@@ -636,7 +637,15 @@ static void S_SetIssue (setplay_t *sp, int t)
 
 	v->ch.pos = 0;
 	sc = S_LoadSound (v->ch.sfx);
-	if (v->pitched && sc)
+	if (sc && S_FXUseDoppler (&v->ch))
+	{
+		float eff_pitch = v->pitch * v->ch.fx_pitch;
+		v->pitched = 1;
+		v->fpos = 0;
+		v->step = SNDFX_PitchToStep (eff_pitch);
+		v->ch.end = t + SNDFX_RemainingOutputSamples (v->fpos, sc->length, v->step);
+	}
+	else if (v->pitched && sc)
 		v->ch.end = t + (int)((((unsigned long long)sc->length << 32) + v->step - 1) / v->step);	// output samples until the position passes the end
 	else
 		v->ch.end = t + (sc ? sc->length : 0);
@@ -1032,12 +1041,13 @@ static void S_SetPaintGeneral (setvoice_t *v, sfxcache_t *sc, int count, int off
 {
 	channel_t	*ch = &v->ch;
 	portable_samplepair_t	*samp = &paintbuffer[offset];
-	int			i, lv, rv, own, l, r;
+	int			i, lv, rv, own, l, r, use_eq;
 	long long	g;
 
 	lv = ch->leftvol*snd_vol;
 	rv = ch->rightvol*snd_vol;
 	own = ch->entnum == cl.playernum+1 || (!ch->autosound && ch->dist_mult == 0);
+	use_eq = (!own) && S_FXUseSpatialEQ (ch);
 	for (i = 0; i < count; i++, samp++)
 	{
 		if (v->gramp)
@@ -1083,6 +1093,8 @@ static void S_SetPaintGeneral (setvoice_t *v, sfxcache_t *sc, int count, int off
 			else
 				l = r = S_SetSampleAt (sc, 1, 0, k);
 		}
+		if (use_eq)
+			l = r = S_SetRound (SNDFX_LPFProcessSample (&ch->fx_lpf, (float)l));
 		samp->left += (int)(((long long)l * lv * g) >> 24);
 		samp->right += (int)(((long long)r * rv * g) >> 24);
 	}
@@ -1101,7 +1113,7 @@ static void S_SetPaintVoice (setvoice_t *v, sfxcache_t *sc, int count, int offse
 	long long	g = v->gq;
 	int			i, lv, rv, data;
 
-	if (v->rel_len || v->pitched || v->gramp)
+	if (v->rel_len || v->pitched || v->gramp || S_FXUseSpatialEQ (ch))
 	{
 		S_SetPaintGeneral (v, sc, count, offset);
 		return;
@@ -1177,12 +1189,44 @@ static void S_SetPaintRange (int t0, int t1)
 		{
 			if (!ch->sfx || (!ch->leftvol && !ch->rightvol))
 				break;
+			sc = S_LoadSound (ch->sfx);
+			if (!sc || sc->length <= 0)
+				break;
+			if (S_FXUseDoppler (ch))
+			{
+				float eff_pitch = v->pitch * ch->fx_pitch;
+				if (!v->pitched)
+				{
+					int p = ch->pos < 0 ? 0 : (ch->pos > sc->length ? sc->length : ch->pos);
+					v->fpos = ((unsigned long long)(unsigned int)p) << 32;
+					v->pitched = 1;
+				}
+				v->step = SNDFX_PitchToStep (eff_pitch);
+				ch->end = ltime + SNDFX_RemainingOutputSamples (v->fpos, sc->length, v->step);
+			}
+			else if (v->pitched && v->pitch == 1.0f)
+			{
+				int p = (int)((v->fpos + 0x80000000ULL) >> 32);
+				if (p < 0)
+					p = 0;
+				else if (p > sc->length)
+					p = sc->length;
+				ch->pos = p;
+				ch->end = ltime + (sc->length - ch->pos);
+				v->pitched = 0;
+			}
+			else if (v->pitched && v->pitch != 1.0f)
+			{
+				unsigned long long base_step = SNDFX_PitchToStep (v->pitch);
+				if (v->step != base_step)
+				{
+					v->step = base_step;
+					ch->end = ltime + SNDFX_RemainingOutputSamples (v->fpos, sc->length, v->step);
+				}
+			}
 			count = t1 - ltime;
 			if (ch->end - ltime < count)
 				count = ch->end - ltime;
-			sc = S_LoadSound (ch->sfx);
-			if (!sc)
-				break;
 			if (v->rel_len && v->rel_left < count)
 				count = v->rel_left;
 			if (count > 0)
@@ -1236,6 +1280,7 @@ void S_SetUpdate (void)
 			S_SetStopVoice (v);
 			continue;
 		}
+		S_FXUpdateChannel (&v->ch, NULL, MAX_CHANNELS + i);
 		if (v->has_fin || v->has_fout)
 		{
 			int		target = SS_GainQ16 (v->gain * SS_Fade (v->has_fin, v->fin, v->has_fout, v->fout, S_SetDist (v)));

@@ -5001,10 +5001,7 @@ void CL_KPX_ApplyBombLowerView (entity_t *gun, const player_state_t *ps)
 	{
 		int			stars = 0;
 		qboolean	hud_active = CL_KPX_ParseBombActivationLayout (&stars);
-		qboolean	hypov8_c4 = FS_CrashHypov8Active ();
-		qboolean	in_fire = hypov8_c4
-			? ((ps->gunframe >= 5 && ps->gunframe <= 44) ? true : false)
-			: ((ps->gunframe >= 13 && ps->gunframe <= 16) ? true : false);
+		qboolean	in_fire = (ps->gunframe >= 13 && ps->gunframe <= 16) ? true : false;
 		qboolean	crouched = (ps->pmove.pm_flags & PMF_DUCKED) ? true : false;
 		qboolean	holding_btn = ((in_attack.state & 3) != 0
 			|| ((in_activate.state & 3) != 0 && KP_OptEnabled ("crash_easy_bomb"))) ? true : false;
@@ -5056,16 +5053,12 @@ void CL_KPX_ApplyBombLowerView (entity_t *gun, const player_state_t *ps)
 			trace_t	tr;
 			float	floor_dist, max_drop, lower_z;
 
-			/* Keep the classic 21-frame bomb in Deploy1 pose (frame 13) so it stays on-screen
+			/* Keep the 21-frame stock Crash bomb in Deploy1 pose (frame 13) so it stays on-screen
 			 * while smoothly lowering toward the floor and raising back up on retract instead of
-			 * plunging off-screen in 0.3s on frames 14..16. Hypov8's 63-frame C4 already plays
-			 * a full 40-frame planting animation across frames 5..44 so preserve its animated frames. */
-			if (!hypov8_c4)
-			{
-				gun->frame = 13;
-				gun->oldframe = 13;
-				gun->backlerp = 0.0f;
-			}
+			 * plunging off-screen in 0.3s on frames 14..16. */
+			gun->frame = 13;
+			gun->oldframe = 13;
+			gun->backlerp = 0.0f;
 
 			VectorCopy (cl.predicted_origin, start);
 			VectorCopy (start, end);

@@ -303,6 +303,10 @@ static char         g_latest_ver[32] = KPX_VERSION_STR;
 static char         g_manifest_url[512] = KPX_UPDATE_MANIFEST_URL;
 static char         g_beta_manifest_url[512] = KPX_BETA_MANIFEST_URL;
 static kp_profile_t g_prof;
+static int          g_prof_dirty = 0;
+static time_t       g_active_prof_mtime_sec = 0;
+static long         g_active_prof_mtime_nsec = 0;
+static int          g_have_active_prof_mtime = 0;
 
 static int          g_auto_update = 1;
 static int          g_beta_branch = 0;
@@ -891,17 +895,125 @@ static void ActiveProfilePath (char *out_full, size_t full_sz, char *out_rel, si
         CopyStr(out_rel, "profiles/active.cfg", rel_sz);
 }
 
+static int StatProfileMtime (const char *path, time_t *out_sec, long *out_nsec)
+{
+    struct stat st;
+    if (!path || !path[0] || stat(path, &st) != 0 || !S_ISREG(st.st_mode))
+        return 0;
+    *out_sec = st.st_mtim.tv_sec;
+    *out_nsec = st.st_mtim.tv_nsec;
+    return 1;
+}
+
+static int MtimeIsNewer (time_t a_sec, long a_nsec, time_t b_sec, long b_nsec)
+{
+    if (a_sec != b_sec)
+        return a_sec > b_sec;
+    return a_nsec > b_nsec;
+}
+
+static void ScanProfilesUnderRoot (const char *root, char *best_path, size_t best_sz,
+                                   time_t *best_sec, long *best_nsec, int *have_best)
+{
+    char probe[PATH_MAX];
+    time_t sec = 0;
+    long nsec = 0;
+    DIR *d;
+    struct dirent *de;
+
+    if (!root || !root[0])
+        return;
+
+    snprintf(probe, sizeof(probe), "%s/main/profiles/active.cfg", root);
+    if (StatProfileMtime(probe, &sec, &nsec))
+    {
+        if (!*have_best || MtimeIsNewer(sec, nsec, *best_sec, *best_nsec))
+        {
+            CopyStr(best_path, probe, best_sz);
+            *best_sec = sec;
+            *best_nsec = nsec;
+            *have_best = 1;
+        }
+    }
+
+    d = opendir(root);
+    if (!d)
+        return;
+    while ((de = readdir(d)) != NULL)
+    {
+        if (de->d_name[0] == '.' || strcasecmp(de->d_name, "main") == 0)
+            continue;
+        snprintf(probe, sizeof(probe), "%s/%s/profiles/active.cfg", root, de->d_name);
+        if (StatProfileMtime(probe, &sec, &nsec))
+        {
+            if (!*have_best || MtimeIsNewer(sec, nsec, *best_sec, *best_nsec))
+            {
+                CopyStr(best_path, probe, best_sz);
+                *best_sec = sec;
+                *best_nsec = nsec;
+                *have_best = 1;
+            }
+        }
+    }
+    closedir(d);
+}
+
+static int FindNewestActiveProfile (char *best_path, size_t best_sz, time_t *out_sec, long *out_nsec)
+{
+    char root[PATH_MAX];
+    int have_best = 0;
+
+    if (!best_path || best_sz == 0 || !out_sec || !out_nsec)
+        return 0;
+    best_path[0] = '\0';
+    *out_sec = 0;
+    *out_nsec = 0;
+
+    GetProfileRootDir(root, sizeof(root));
+    ScanProfilesUnderRoot(root, best_path, best_sz, out_sec, out_nsec, &have_best);
+    if (!have_best && IsSeparateInstallDir() && g_game_root[0])
+        ScanProfilesUnderRoot(g_game_root, best_path, best_sz, out_sec, out_nsec, &have_best);
+    return have_best;
+}
+
+static void RecordActiveProfileMtime (void)
+{
+    char best_path[PATH_MAX];
+    time_t sec = 0;
+    long nsec = 0;
+
+    if (FindNewestActiveProfile(best_path, sizeof(best_path), &sec, &nsec))
+    {
+        g_active_prof_mtime_sec = sec;
+        g_active_prof_mtime_nsec = nsec;
+        g_have_active_prof_mtime = 1;
+    }
+    else
+    {
+        g_active_prof_mtime_sec = 0;
+        g_active_prof_mtime_nsec = 0;
+        g_have_active_prof_mtime = 0;
+    }
+}
+
 static void LoadStartupProfile (void)
 {
-    char prof_full[PATH_MAX], root[PATH_MAX];
+    char prof_full[PATH_MAX];
+    time_t sec = 0;
+    long nsec = 0;
+    int have_best;
+
     KP_ProfileInitPreset(&g_prof, KP_PRESET_EXT_FULL, KP_TARGET_CLIENT);
-    GetProfileRootDir(root, sizeof(root));
-    snprintf(prof_full, sizeof(prof_full), "%s/main/profiles/active.cfg", root);
-    if (FileExists(prof_full))
+    have_best = FindNewestActiveProfile(prof_full, sizeof(prof_full), &sec, &nsec);
+    if (have_best)
         KP_ProfileLoad(&g_prof, prof_full);
     if (!g_prof.gamedir[0])
         CopyStr(g_prof.gamedir, "main", sizeof(g_prof.gamedir));
     KP_ProfileNormalize(&g_prof);
+    g_prof_dirty = 0;
+    g_active_prof_mtime_sec = sec;
+    g_active_prof_mtime_nsec = nsec;
+    g_have_active_prof_mtime = have_best;
 }
 
 static int ResolveTargetBinary (kp_target_t target, const char *fallback_exe, char *out_path, size_t out_sz)
@@ -1043,6 +1155,8 @@ static int LaunchGame (int dry_run, char *err_out, size_t err_sz)
         snprintf(mfile, sizeof(mfile), "%s/active.cfg", mdir);
         KP_ProfileSave(&g_prof, mfile);
     }
+    g_prof_dirty = 0;
+    RecordActiveProfileMtime();
 
     KP_ProfileBuildArgs(&g_prof, prof_rel, exe, sizeof(exe), args, sizeof(args));
     if (!ResolveTargetBinary(g_prof.target, exe, exe_path, sizeof(exe_path)))
@@ -1306,7 +1420,7 @@ static int ApplyLinuxUpdate (const kpx_linux_manifest_t *man, char *err, size_t 
     char *tar_argv[] = { "tar", "-xzf", archive, "-C", stage, NULL };
     const char *files[] = {
         "kingpin_kpx.exe", "ref_kpx.dll", "ragdoll.dll", "gamex86_kpx.dll",
-        "kpx_crash_hypov8.pak", "kpx_crash_arms.pak", "kpx_crash_stock_arms.pak", "kpx_crash_gman.pak",
+        "kpx_crash_stock_arms.pak", "kpx_crash_gman.pak",
         "README-KPX.txt", "README-KPX-Linux.txt", "kpx_launcher.png", "kpx_launcher.desktop",
         "kpx_launcher", NULL
     };
@@ -1974,12 +2088,14 @@ static void ApplyDropdownSelection (int dd, int idx)
     {
         g_prof.target = (kp_target_t)idx;
         KP_ProfileNormalize(&g_prof);
+        g_prof_dirty = 1;
     }
     else if (dd == DD_BASE && idx >= 0 && idx < g_base_count)
     {
         g_base_idx = idx;
         CopyStr(g_prof.gamedir, g_bases[idx], sizeof(g_prof.gamedir));
         KP_ProfileNormalize(&g_prof);
+        g_prof_dirty = 1;
     }
     else if (dd == DD_PRESET && idx >= 0 && idx < 4)
     {
@@ -2008,6 +2124,7 @@ static void ApplyDropdownSelection (int dd, int idx)
             memcpy(g_prof.pack_enabled, pack_en, sizeof(pack_en));
             KP_ProfileNormalize(&g_prof);
             RebuildFilteredFeatures();
+            g_prof_dirty = 1;
         }
     }
 }
@@ -2633,6 +2750,7 @@ static int HandleClick (int x, int y, int *should_quit)
                     else
                         g_prof.enabled[fi] = !g_prof.enabled[fi];
                     KP_ProfileNormalize(&g_prof);
+                    g_prof_dirty = 1;
                 }
                 KP_ProfileGetValue(&g_prof, fi, g_ui.feat_val_buf, sizeof(g_ui.feat_val_buf));
                 return 1;
@@ -2648,6 +2766,7 @@ static int HandleClick (int x, int y, int *should_quit)
                 {
                     g_packs[idx].enabled = !g_packs[idx].enabled;
                     SyncPacksToProfile();
+                    g_prof_dirty = 1;
                 }
                 return 1;
             }
@@ -2664,6 +2783,7 @@ static int HandleClick (int x, int y, int *should_quit)
             g_packs[g_ui.pack_sel] = tmp;
             g_ui.pack_sel--;
             SyncPacksToProfile();
+            g_prof_dirty = 1;
             return 1;
         }
         if (PtInRect(x, y, g_ui.r_pack_down) && g_ui.pack_sel >= 0 && g_ui.pack_sel + 1 < g_pack_count)
@@ -2673,6 +2793,7 @@ static int HandleClick (int x, int y, int *should_quit)
             g_packs[g_ui.pack_sel] = tmp;
             g_ui.pack_sel++;
             SyncPacksToProfile();
+            g_prof_dirty = 1;
             return 1;
         }
         if (PtInRect(x, y, g_ui.r_pack_add))
@@ -2684,6 +2805,7 @@ static int HandleClick (int x, int y, int *should_quit)
                 AddPackUnique(base ? base + 1 : picked, "Custom Pack", "User");
                 if (g_pack_count > 0) g_packs[g_pack_count - 1].enabled = 1;
                 SyncPacksToProfile();
+                g_prof_dirty = 1;
             }
             return 1;
         }
@@ -2703,6 +2825,7 @@ static int HandleClick (int x, int y, int *should_quit)
         KP_ProfileSetFloat(&g_prof, fi, (float)atof(g_ui.feat_val_buf));
         KP_ProfileNormalize(&g_prof);
         KP_ProfileGetValue(&g_prof, fi, g_ui.feat_val_buf, sizeof(g_ui.feat_val_buf));
+        g_prof_dirty = 1;
         return 1;
     }
     if (g_ui.r_feat_reset.w > 0 && PtInRect(x, y, g_ui.r_feat_reset) && g_ui.feat_sel >= 0 && g_ui.feat_sel < g_ui.filtered_count)
@@ -2711,6 +2834,7 @@ static int HandleClick (int x, int y, int *should_quit)
         KP_ProfileResetFeature(&g_prof, fi);
         KP_ProfileNormalize(&g_prof);
         KP_ProfileGetValue(&g_prof, fi, g_ui.feat_val_buf, sizeof(g_ui.feat_val_buf));
+        g_prof_dirty = 1;
         return 1;
     }
 
@@ -2738,6 +2862,7 @@ static int HandleClick (int x, int y, int *should_quit)
                 SyncEditsFromProfile();
                 ScanBasesAndPacks();
                 RebuildFilteredFeatures();
+                g_prof_dirty = 1;
                 SetToast("Loaded profile.", 0);
             }
             else
@@ -2774,6 +2899,36 @@ static int HandleClick (int x, int y, int *should_quit)
         return 1;
     }
 
+    return 0;
+}
+
+static int ReloadActiveProfileIfChanged (void)
+{
+    char best_path[PATH_MAX];
+    time_t sec = 0;
+    long nsec = 0;
+
+    if (g_prof_dirty)
+        return 0;
+    if (!FindNewestActiveProfile(best_path, sizeof(best_path), &sec, &nsec))
+        return 0;
+    if (g_have_active_prof_mtime && !MtimeIsNewer(sec, nsec, g_active_prof_mtime_sec, g_active_prof_mtime_nsec))
+        return 0;
+
+    if (KP_ProfileLoad(&g_prof, best_path))
+    {
+        if (!g_prof.gamedir[0])
+            CopyStr(g_prof.gamedir, "main", sizeof(g_prof.gamedir));
+        KP_ProfileNormalize(&g_prof);
+        g_active_prof_mtime_sec = sec;
+        g_active_prof_mtime_nsec = nsec;
+        g_have_active_prof_mtime = 1;
+        g_prof_dirty = 0;
+        ScanBasesAndPacks();
+        SyncEditsFromProfile();
+        RebuildFilteredFeatures();
+        return 1;
+    }
     return 0;
 }
 
@@ -2819,7 +2974,7 @@ static int RunGuiLoop (void)
 
     wm_delete = XInternAtom(dpy, "WM_DELETE_WINDOW", False);
     XSetWMProtocols(dpy, win, &wm_delete, 1);
-    XSelectInput(dpy, win, ExposureMask | StructureNotifyMask | KeyPressMask | ButtonPressMask | ButtonReleaseMask | PointerMotionMask);
+    XSelectInput(dpy, win, ExposureMask | StructureNotifyMask | FocusChangeMask | KeyPressMask | ButtonPressMask | ButtonReleaseMask | PointerMotionMask);
     gc = XCreateGC(dpy, win, 0, NULL);
     XMapWindow(dpy, win);
     XFlush(dpy);
@@ -2872,6 +3027,11 @@ static int RunGuiLoop (void)
             else if (ev.type == Expose)
             {
                 need_redraw = 1;
+            }
+            else if (ev.type == FocusIn)
+            {
+                if (ReloadActiveProfileIfChanged())
+                    need_redraw = 1;
             }
             else if (ev.type == ConfigureNotify)
             {
@@ -2978,9 +3138,13 @@ static int RunGuiLoop (void)
                                 KP_ProfileSetFloat(&g_prof, fi, (float)atof(g_ui.feat_val_buf));
                                 KP_ProfileNormalize(&g_prof);
                                 KP_ProfileGetValue(&g_prof, fi, g_ui.feat_val_buf, sizeof(g_ui.feat_val_buf));
+                                g_prof_dirty = 1;
                             }
                             else
+                            {
                                 SyncProfileFromEdits();
+                                g_prof_dirty = 1;
+                            }
                             g_ui.active_edit = EDIT_NONE;
                         }
                         else if ((ev.xkey.state & ControlMask) && (ks == XK_u || ks == XK_U))
@@ -3002,6 +3166,7 @@ static int RunGuiLoop (void)
                                  || g_ui.active_edit == EDIT_PORT || g_ui.active_edit == EDIT_EXTRA)
                         {
                             SyncProfileFromEdits();
+                            g_prof_dirty = 1;
                         }
                         need_redraw = 1;
                     }

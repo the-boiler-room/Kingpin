@@ -1066,12 +1066,8 @@ static cvar_t	*cl_zoom_sens_ui;			// KPX client feature, sent as userinfo key "c
 static cvar_t	*cl_clzs_userinfo;
 static cvar_t	*cl_crash_radar_ui;			// KPX client feature, sent as userinfo key "crdr" on KPX/mod servers
 static cvar_t	*cl_crdr_userinfo;
-static cvar_t	*cl_crash_hypov8_ui;		// KPX Crash 0.6d hypov8 weapons pack toggle, sent as userinfo key "chyp"
-static cvar_t	*cl_chyp_userinfo;
 static cvar_t	*cl_crash_team_arms_ui;		// KPX Crash team/model 1st-person arms toggle, sent as userinfo key "ctrm"
 static cvar_t	*cl_ctrm_userinfo;
-static cvar_t	*cl_crash_gman_ui;			// KPX Crash HD G-Man VIP toggle (default OFF), sent as userinfo key "cgmn"
-static cvar_t	*cl_cgmn_userinfo;
 
 static qboolean CL_KPXClientOptsAllowed (void)
 {
@@ -1136,7 +1132,7 @@ char *CL_Userinfo (void)
 		if (CL_UserinfoIsPriorityKey (var->name))
 			continue;
 		if (!strcmp (var->name, "pnas") || !strcmp (var->name, "clzs") || !strcmp (var->name, "crdr")
-			|| !strcmp (var->name, "chyp") || !strcmp (var->name, "ctrm") || !strcmp (var->name, "cgmn"))
+			|| !strcmp (var->name, "ctrm"))
 			continue;
 		CL_UserinfoAppendFit (info, var->name, var->string, max_len);
 	}
@@ -1151,15 +1147,9 @@ char *CL_Userinfo (void)
 			CL_UserinfoAppendFit (info, "clzs", "1", max_len);
 		if (cl_crash_radar_ui && cl_crash_radar_ui->value)
 			CL_UserinfoAppendFit (info, "crdr", "1", max_len);
-		if (cl_crash_hypov8_ui && cl_crash_hypov8_ui->value
-			&& ((cls.state >= ca_active) ? FS_CrashHypov8Active () : FS_CrashHypov8PackAvailable ()))
-			CL_UserinfoAppendFit (info, "chyp", "1", max_len);
 		if (cl_crash_team_arms_ui && cl_crash_team_arms_ui->value
 			&& ((cls.state >= ca_active) ? FS_CrashTeamArmsActive () : FS_CrashTeamArmsPackAvailable ()))
 			CL_UserinfoAppendFit (info, "ctrm", "1", max_len);
-		if (cl_crash_gman_ui && cl_crash_gman_ui->value
-			&& ((cls.state >= ca_active) ? FS_CrashGmanActive () : FS_CrashGmanPackAvailable ()))
-			CL_UserinfoAppendFit (info, "cgmn", "1", max_len);
 	}
 
 	/* Report actual viewport dimensions in gl_mode (matching MH Patch's "<mode> (<W>x<H>)"
@@ -1220,7 +1210,7 @@ void CL_SendConnectPacket (void)
 			net_compress && net_compress->value ? XDL_CONNECT_CAP : " cmp=0",
 			(allow_kpx && kp_extlimits_game && kp_extlimits_game->value) ? " kpx=1" : "",
 			allow_kpx ? " modstack=1" : "",
-			allow_vote ? " vote=1" : "",
+			allow_vote ? " vote=1 vmapcat=1" : "",
 			allow_kpx ? " kpxopts=1" : "" );
 	}
 }
@@ -1546,7 +1536,6 @@ void CL_Disconnect (void)
 	if (!Com_ServerState ())
 	{
 		FS_SetServerModStack (NULL);
-		FS_SetCrashHypov8Compat (true);
 		if (!cl_redl_reconnecting &&
 			(!cl_log_reconnect || (com_drop_reason && !strcmp (com_drop_reason, "user"))))
 		{
@@ -3532,12 +3521,9 @@ void CL_InitLocal (void)
 	cl_clzs_userinfo = Cvar_Get ("clzs", (CL_KPXClientOptsAllowed () && cl_zoom_sens_ui->value) ? "1" : "", CVAR_NOSET);
 	cl_crash_radar_ui = Cvar_Get ("cl_crash_radar", "1", CVAR_ARCHIVE);
 	cl_crdr_userinfo = Cvar_Get ("crdr", (CL_KPXClientOptsAllowed () && cl_crash_radar_ui->value) ? "1" : "", CVAR_NOSET);
-	cl_crash_hypov8_ui = Cvar_Get ("cl_crash_hypov8_weapons", "0", CVAR_ARCHIVE);
-	cl_chyp_userinfo = Cvar_Get ("chyp", (CL_KPXClientOptsAllowed () && cl_crash_hypov8_ui->value && FS_CrashHypov8PackAvailable ()) ? "1" : "", CVAR_NOSET);
 	cl_crash_team_arms_ui = Cvar_Get ("cl_crash_team_arms", "1", CVAR_ARCHIVE);
 	cl_ctrm_userinfo = Cvar_Get ("ctrm", (CL_KPXClientOptsAllowed () && cl_crash_team_arms_ui->value && FS_CrashTeamArmsPackAvailable ()) ? "1" : "", CVAR_NOSET);
-	cl_crash_gman_ui = Cvar_Get ("cl_crash_gman_vip", "0", CVAR_ARCHIVE);
-	cl_cgmn_userinfo = Cvar_Get ("cgmn", (CL_KPXClientOptsAllowed () && cl_crash_gman_ui->value && FS_CrashGmanPackAvailable ()) ? "1" : "", CVAR_NOSET);
+	Cvar_Get ("cl_crash_gman_vip", "0", CVAR_ARCHIVE);
 	Cvar_Get ("cl_crash_scope", "1", CVAR_ARCHIVE);
 	Cvar_Get ("cl_crash_controls", "1", CVAR_ARCHIVE);
 	CL_SyncKPXUserinfo ();
@@ -4035,17 +4021,6 @@ static void CL_SyncKPXUserinfo (void)
 			userinfo_modified = true;
 		}
 	}
-	if (cl_crash_hypov8_ui && cl_chyp_userinfo)
-	{
-		qboolean want_chyp = (allow_kpx && cl_crash_hypov8_ui->value != 0.0f
-			&& ((cls.state >= ca_active) ? FS_CrashHypov8Active () : FS_CrashHypov8PackAvailable ())) ? true : false;
-		want = want_chyp ? "1" : "";
-		if (strcmp (cl_chyp_userinfo->string, want))
-		{
-			Cvar_ForceSet ("chyp", (char *)want);
-			userinfo_modified = true;
-		}
-	}
 	if (cl_crash_team_arms_ui && cl_ctrm_userinfo)
 	{
 		qboolean want_ctrm = (allow_kpx && cl_crash_team_arms_ui->value != 0.0f
@@ -4054,17 +4029,6 @@ static void CL_SyncKPXUserinfo (void)
 		if (strcmp (cl_ctrm_userinfo->string, want))
 		{
 			Cvar_ForceSet ("ctrm", (char *)want);
-			userinfo_modified = true;
-		}
-	}
-	if (cl_crash_gman_ui && cl_cgmn_userinfo)
-	{
-		qboolean want_cgmn = (allow_kpx && cl_crash_gman_ui->value != 0.0f
-			&& ((cls.state >= ca_active) ? FS_CrashGmanActive () : FS_CrashGmanPackAvailable ())) ? true : false;
-		want = want_cgmn ? "1" : "";
-		if (strcmp (cl_cgmn_userinfo->string, want))
-		{
-			Cvar_ForceSet ("cgmn", (char *)want);
 			userinfo_modified = true;
 		}
 	}

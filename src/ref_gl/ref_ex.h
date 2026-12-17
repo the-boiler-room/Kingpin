@@ -227,6 +227,8 @@ typedef struct refexport_s
 	struct image_s	*(*BuildArmorWearSkin) (struct image_s *base_skin, int wear_state);
 	// Per-frame KPX renderer visual state (synced server/client flags & local HMG flash time in ms; 0=inactive)
 	void	(*SetKPXVisuals) (int blood_lighting, int team_grenades, int hmg_muzzle, int hmg_flash_ms);
+	// DrawChar in a colour (r, g, b in 0..1) sheared into true italic (~2 px top-right slant in virtual 2D space)
+	void	(*DrawCharColorItalic) (int x, int y, int num, float r, float g, float b);
 } refexport_t;
 
 typedef struct refimport_s

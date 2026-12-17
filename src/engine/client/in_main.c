@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #define KPLOG_AREA	LA_INPUT		// this file's prints are in this log area (qcommon.h, kplog.h)
 #include "client.h"
 #include "cl_vote.h"
+#include "cl_kpxmenu.h"
 
 static cvar_t	*in_mouse;
 static cvar_t	*in_statsframes;	// developer: print in_stats every N frames (a test script cannot queue commands behind a looping alias)
@@ -183,7 +184,7 @@ void IN_Frame (void)
 	}
 
 	IN_ActivateMouse ();
-	if (IN_IsUICursorActive () || CL_Vote_IsMenuOpen ())
+	if (IN_IsUICursorActive () || CL_Vote_IsMenuOpen () || CL_KPXMenu_IsOpen ())
 		IN_ClearStates ();
 }
 

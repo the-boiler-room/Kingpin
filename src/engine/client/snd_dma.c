@@ -89,6 +89,8 @@ cvar_t		*s_reverb_volscale;
 cvar_t		*s_reverb_test;
 cvar_t		*s_reverb;			// 0: no reverb, 1: the echoes of s_reverb_test (Kingpin 1.21), 2 and up (the default): the room reverb (snd_reverb.c)
 cvar_t		*s_async;		// sounds load on a thread (snd_async.c), as the community patch
+cvar_t		*s_spatial_eq;	// KPX: distance air-absorption + wall/underwater occlusion LPF
+cvar_t		*s_doppler;		// KPX: velocity-based Doppler pitch shift
 
 
 int		s_rawend;
@@ -354,6 +356,8 @@ void S_Init (void)
 		s_capture = Cvar_Get ("s_capture", "", 0);
 		s_async = Cvar_Get ("s_async", "1", 0);	// as the community patch (not saved): 0 = the loader thread is not used
 		s_models = Cvar_Get ("s_models", "1", CVAR_ARCHIVE);	// as the community patch's "custom model sounds"
+		s_spatial_eq = Cvar_Get ("s_spatial_eq", "1", CVAR_ARCHIVE);
+		s_doppler = Cvar_Get ("s_doppler", "1", CVAR_ARCHIVE);
 		s_capture->modified = true;		// a +set s_capture on the command line starts with the first frame
 		S_SetInit ();					// sound sets (s_sets, the set voice pool)
 
@@ -513,6 +517,7 @@ void S_BeginRegistration (void)
 {
 	S_AsyncFlush ();			// the sounds of the last map are freed
 	S_ModelSoundsClear ();		// a map (or game directory) change may bring other files
+	S_FXResetAll ();			// clear listener velocity & acoustics across map changes
 	s_registration_sequence++;
 	s_registering = true;
 }
@@ -754,7 +759,314 @@ void S_Spatialize(channel_t *ch)
 		CL_GetEntitySoundOrigin (ch->entnum, origin);
 
 	S_SpatializeOrigin (origin, ch->master_vol, ch->dist_mult, &ch->leftvol, &ch->rightvol);
-}           
+}
+
+/*
+===============================================================================
+
+KPX optional Spatial Audio EQ (s_spatial_eq) and Doppler pitch shift (s_doppler)
+
+===============================================================================
+*/
+static vec3_t	s_fx_last_lis_org;
+static vec3_t	s_fx_lis_vel;
+static int		s_fx_last_sframe;
+static qboolean	s_fx_lis_valid;
+static int		s_fx_lis_underwater;
+static int		s_fx_last_update_ms;
+static float	s_fx_frame_dt = 0.016f;
+
+void S_FXResetAll (void)
+{
+	VectorClear (s_fx_last_lis_org);
+	VectorClear (s_fx_lis_vel);
+	s_fx_last_sframe = 0;
+	s_fx_lis_valid = false;
+	s_fx_lis_underwater = 0;
+	s_fx_last_update_ms = 0;
+	s_fx_frame_dt = 0.016f;
+}
+
+static int S_FXTraceBlocked (const float start[3], const float end[3], void *ctx)
+{
+	vec3_t	s, e, d;
+	float	seg_len;
+	trace_t	tr;
+
+	(void)ctx;
+	s[0] = start[0]; s[1] = start[1]; s[2] = start[2];
+	e[0] = end[0];   e[1] = end[1];   e[2] = end[2];
+
+	tr = CM_BoxTrace (s, e, vec3_origin, vec3_origin, 0, MASK_SOLID);
+	if (tr.fraction < 1.0f && tr.surface && (tr.surface->flags & SURF_ALPHA))
+		tr = CM_BoxTrace (s, e, vec3_origin, vec3_origin, 0, CONTENTS_SOLID);	// wire fences do not block sound
+
+	if (tr.allsolid || tr.startsolid)
+		return 1;
+	if (tr.fraction >= 1.0f)
+		return 0;
+
+	/* Ignore grazing hits right at the sound origin (e.g. bullet impacts placed on a wall face) */
+	VectorSubtract (e, s, d);
+	seg_len = VectorLength (d);
+	return ((1.0f - tr.fraction) * seg_len > 4.0f) ? 1 : 0;
+}
+
+static void S_FXUpdateListener (void)
+{
+	qboolean	eq_on = s_spatial_eq && s_spatial_eq->value != 0;
+	qboolean	dop_on = s_doppler && s_doppler->value != 0;
+	vec3_t		delta, raw_vel;
+	float		dt, alpha;
+
+	if ((!eq_on && !dop_on) || cls.state != ca_active)
+	{
+		s_fx_lis_valid = false;
+		VectorClear (s_fx_lis_vel);
+		s_fx_lis_underwater = 0;
+		return;
+	}
+
+	if (s_fx_last_update_ms > 0 && cls.realtime >= s_fx_last_update_ms)
+		dt = (float)(cls.realtime - s_fx_last_update_ms) * 0.001f;
+	else
+		dt = cls.frametime;
+	if (dt < 0.001f)
+		dt = 0.001f;
+	else if (dt > 0.1f)
+		dt = 0.1f;
+	s_fx_frame_dt = dt;
+	s_fx_last_update_ms = cls.realtime;
+
+	if (eq_on)
+	{
+		s_fx_lis_underwater = ((CM_PointContents (listener_origin, 0) & MASK_WATER) != 0)
+			|| ((cl.frame.playerstate.rdflags & RDF_UNDERWATER) != 0);
+	}
+	else
+	{
+		s_fx_lis_underwater = 0;
+	}
+
+	if (!dop_on)
+	{
+		s_fx_lis_valid = false;
+		VectorClear (s_fx_lis_vel);
+		return;
+	}
+
+	if (!s_fx_lis_valid || cl.frame.serverframe < s_fx_last_sframe)
+	{
+		VectorCopy (listener_origin, s_fx_last_lis_org);
+		VectorClear (s_fx_lis_vel);
+		s_fx_last_sframe = cl.frame.serverframe;
+		s_fx_lis_valid = true;
+		return;
+	}
+
+	VectorSubtract (listener_origin, s_fx_last_lis_org, delta);
+	VectorCopy (listener_origin, s_fx_last_lis_org);
+	s_fx_last_sframe = cl.frame.serverframe;
+
+	/* Zero velocity on teleport / respawn jumps > 256u (matching snd_reverb.c RV_JUMP) */
+	if (DotProduct (delta, delta) > SNDFX_TELEPORT_DIST * SNDFX_TELEPORT_DIST)
+	{
+		VectorClear (s_fx_lis_vel);
+		return;
+	}
+
+	/* Listener velocity: fixed-point pmove velocity * 0.125f = world units/sec */
+	raw_vel[0] = (float)cl.frame.kpx_pm_velocity[0] * 0.125f;
+	raw_vel[1] = (float)cl.frame.kpx_pm_velocity[1] * 0.125f;
+	raw_vel[2] = (float)cl.frame.kpx_pm_velocity[2] * 0.125f;
+	if (raw_vel[0] == 0.0f && raw_vel[1] == 0.0f && raw_vel[2] == 0.0f)
+	{
+		raw_vel[0] = (float)cl.frame.playerstate.pmove.velocity[0] * 0.125f;
+		raw_vel[1] = (float)cl.frame.playerstate.pmove.velocity[1] * 0.125f;
+		raw_vel[2] = (float)cl.frame.playerstate.pmove.velocity[2] * 0.125f;
+	}
+	SNDFX_ClampVelocity (raw_vel, SNDFX_DOPPLER_MAX_SPEED);
+
+	alpha = 1.0f - expf (-dt / 0.05f);
+	s_fx_lis_vel[0] += (raw_vel[0] - s_fx_lis_vel[0]) * alpha;
+	s_fx_lis_vel[1] += (raw_vel[1] - s_fx_lis_vel[1]) * alpha;
+	s_fx_lis_vel[2] += (raw_vel[2] - s_fx_lis_vel[2]) * alpha;
+}
+
+static void S_FXUpdateChannelInternal (channel_t *ch, const vec3_t origin_override, int slot_index, qboolean snap)
+{
+	qboolean	eq_on = s_spatial_eq && s_spatial_eq->value != 0;
+	qboolean	dop_on = s_doppler && s_doppler->value != 0;
+	vec3_t		org, d;
+	float		dist;
+
+	if (!ch || !ch->sfx)
+		return;
+
+	/* Strictly bypass non-positional (ATTN_NONE), UI/non-active, and local player channels */
+	if (cls.state != ca_active || ch->entnum == cl.playernum + 1
+		|| (!ch->autosound && ch->dist_mult == 0.0f))
+	{
+		if (ch->fx_lpf.active)
+			SNDFX_LPFReset (&ch->fx_lpf);
+		ch->fx_inited = 0;
+		ch->fx_pitch = 1.0f;
+		ch->fx_pitch_inited = 0;
+		return;
+	}
+
+	if (!eq_on && !dop_on)
+	{
+		if (ch->fx_lpf.active)
+			SNDFX_LPFReset (&ch->fx_lpf);
+		ch->fx_inited = 0;
+		ch->fx_pitch = 1.0f;
+		ch->fx_pitch_inited = 0;
+		return;
+	}
+
+	if (origin_override)
+		VectorCopy (origin_override, org);
+	else if (ch->fixed_origin)
+		VectorCopy (ch->origin, org);
+	else if (ch->entnum >= 0 && ch->entnum < CL_MAX_EDICTS () && cl_entities)
+		CL_GetEntitySoundOrigin (ch->entnum, org);
+	else
+		VectorCopy (ch->origin, org);
+
+	VectorSubtract (org, listener_origin, d);
+	dist = VectorLength (d);
+
+	if (eq_on)
+	{
+		float	cutoff_hz, gain;
+		int		do_trace = snap || !ch->fx_inited
+			|| cls.realtime >= ch->fx_next_trace_ms
+			|| cls.realtime < ch->fx_next_trace_ms - 500;
+		int		rate = dma.speed > 0 ? dma.speed : 22050;
+
+		if (do_trace)
+		{
+			ch->fx_occlusion = SNDFX_ComputeOcclusion (listener_origin, org, S_FXTraceBlocked, NULL);
+			ch->fx_src_water = (CM_PointContents (org, 0) & MASK_WATER) != 0;
+			ch->fx_next_trace_ms = cls.realtime + SNDFX_TRACE_INTERVAL_MS + ((slot_index & 3) * 4);
+		}
+
+		SNDFX_ComputeSpatialEQ (dist, ch->fx_occlusion,
+			s_fx_lis_underwater, ch->fx_src_water, rate, &cutoff_hz, &gain);
+		SNDFX_LPFSetTarget (&ch->fx_lpf, rate, cutoff_hz, gain, (snap || !ch->fx_inited) ? 1 : 0);
+		ch->fx_inited = 1;
+	}
+	else if (ch->fx_lpf.active || ch->fx_inited)
+	{
+		SNDFX_LPFReset (&ch->fx_lpf);
+		ch->fx_inited = 0;
+	}
+
+	if (dop_on)
+	{
+		vec3_t	raw_vel;
+		float	target_pitch;
+
+		VectorClear (raw_vel);
+		if (!ch->fixed_origin && ch->entnum > 0 && ch->entnum < CL_MAX_EDICTS () && cl_entities)
+		{
+			const centity_t *ce = &cl_entities[ch->entnum];
+			if (ce->serverframe == cl.frame.serverframe)
+			{
+				if (!ch->fx_vel_valid || cl.frame.serverframe < ch->fx_last_sframe
+					|| ce->current.event == EV_PLAYER_TELEPORT
+					|| ce->current.event == EV_OTHER_TELEPORT)
+				{
+					VectorClear (ch->fx_vel);
+					ch->fx_vel_valid = 1;
+					ch->fx_last_sframe = cl.frame.serverframe;
+				}
+				else
+				{
+					float snap_dt = (cls.frame_msec > 0) ? ((float)cls.frame_msec * 0.001f) : 0.1f;
+					if (!SNDFX_SafeDeltaVelocity (ce->prev.origin, ce->current.origin, snap_dt, raw_vel))
+					{
+						/* Entity teleported (> 256u jump) */
+						VectorClear (ch->fx_vel);
+					}
+					else
+					{
+						float alpha = 1.0f - expf (-s_fx_frame_dt / 0.06f);
+						ch->fx_vel[0] += (raw_vel[0] - ch->fx_vel[0]) * alpha;
+						ch->fx_vel[1] += (raw_vel[1] - ch->fx_vel[1]) * alpha;
+						ch->fx_vel[2] += (raw_vel[2] - ch->fx_vel[2]) * alpha;
+					}
+					ch->fx_last_sframe = cl.frame.serverframe;
+				}
+			}
+			else
+			{
+				VectorClear (ch->fx_vel);
+			}
+		}
+		else
+		{
+			VectorClear (ch->fx_vel);
+		}
+
+		target_pitch = SNDFX_ComputeDopplerPitch (listener_origin, s_fx_lis_vel, org, ch->fx_vel);
+		if (snap || !ch->fx_pitch_inited)
+		{
+			ch->fx_pitch = target_pitch;
+			ch->fx_pitch_inited = 1;
+		}
+		else
+		{
+			ch->fx_pitch = SNDFX_SmoothPitch (ch->fx_pitch, target_pitch, s_fx_frame_dt);
+		}
+	}
+	else
+	{
+		ch->fx_pitch = 1.0f;
+		ch->fx_pitch_inited = 0;
+	}
+}
+
+void S_FXInitChannel (channel_t *ch, const vec3_t origin_override)
+{
+	S_FXUpdateChannelInternal (ch, origin_override, 0, true);
+}
+
+void S_FXUpdateChannel (channel_t *ch, const vec3_t origin_override, int slot_index)
+{
+	S_FXUpdateChannelInternal (ch, origin_override, slot_index, false);
+}
+
+qboolean S_FXUseSpatialEQ (const channel_t *ch)
+{
+	if (!s_spatial_eq || !s_spatial_eq->value)
+		return false;
+	if (!ch || !ch->sfx || !ch->fx_lpf.active)
+		return false;
+	if (cls.state != ca_active)
+		return false;
+	if (ch->entnum == cl.playernum + 1)
+		return false;
+	if (!ch->autosound && ch->dist_mult == 0.0f)
+		return false;
+	return true;
+}
+
+qboolean S_FXUseDoppler (const channel_t *ch)
+{
+	if (!s_doppler || !s_doppler->value)
+		return false;
+	if (!ch || !ch->sfx || !ch->fx_pitch_inited)
+		return false;
+	if (cls.state != ca_active)
+		return false;
+	if (ch->entnum == cl.playernum + 1)
+		return false;
+	if (!ch->autosound && ch->dist_mult == 0.0f)
+		return false;
+	return SNDFX_PitchIsActive (ch->fx_pitch) ? true : false;
+}
 
 
 /*
@@ -865,6 +1177,14 @@ void S_IssuePlaysound (playsound_t *ps)
 	else
 	{
 		ch->end = paintedtime + sc->length;
+	}
+
+	S_FXInitChannel (ch, NULL);
+	if (S_FXUseDoppler (ch))
+	{
+		ch->fx_fpos = ((uint64_t)(unsigned int)ch->pos) << SNDFX_FRAC_BITS;
+		ch->fx_fpos_valid = 1;
+		ch->end = paintedtime + SNDFX_RemainingOutputSamples (ch->fx_fpos, sc->length, SNDFX_PitchToStep (ch->fx_pitch));
 	}
 
 	// free the playsound
@@ -1184,6 +1504,7 @@ static void S_StopVoices (void)
 	// clear all the channels
 	memset(channels, 0, sizeof(channels));
 	S_SetStopAll ();		// the set voices and their pending starts
+	S_FXResetAll ();		// clear listener/Doppler trackers
 }
 
 /*
@@ -1222,7 +1543,10 @@ void S_AddLoopSounds (void)
 	sfxcache_t	*sc;
 	int			num;
 	entity_state_t	*ent;
-	vec3_t		org;
+	vec3_t		org, best_org;
+	int			best_ent, best_vol, k;
+	qboolean	fx_active = (s_spatial_eq && s_spatial_eq->value != 0)
+		|| (s_doppler && s_doppler->value != 0);
 
 	if (cl_paused->value)
 		return;
@@ -1275,6 +1599,9 @@ void S_AddLoopSounds (void)
 		CL_GetEntitySoundOrigin (ent->number, org);
 		S_SpatializeOrigin (org, 255.0, SOUND_LOOPATTENUATE,
 			&left_total, &right_total);
+		best_ent = ent->number;
+		best_vol = left_total + right_total;
+		VectorCopy (org, best_org);
 		for (j=i+1 ; j<cl.frame.num_entities ; j++)
 		{
 			if (sounds[j] != sounds[i])
@@ -1287,6 +1614,12 @@ void S_AddLoopSounds (void)
 			CL_GetEntitySoundOrigin (ent->number, org);
 			S_SpatializeOrigin (org, 255.0, SOUND_LOOPATTENUATE,
 				&left, &right);
+			if (left + right > best_vol)
+			{
+				best_vol = left + right;
+				best_ent = ent->number;
+				VectorCopy (org, best_org);
+			}
 			left_total += left;
 			right_total += right;
 		}
@@ -1294,21 +1627,68 @@ void S_AddLoopSounds (void)
 		if (left_total == 0 && right_total == 0)
 			continue;		// not audible
 
+		if (left_total > 255)
+			left_total = 255;
+		if (right_total > 255)
+			right_total = 255;
+
+		if (fx_active)
+		{
+			/* Reuse existing autosound slot for this sfx so LPF & Doppler phase stay continuous */
+			ch = NULL;
+			for (k = 0; k < MAX_CHANNELS; k++)
+			{
+				if (channels[k].sfx == sfx && channels[k].autosound)
+				{
+					ch = &channels[k];
+					break;
+				}
+			}
+			if (ch)
+			{
+				ch->leftvol = left_total;
+				ch->rightvol = right_total;
+				ch->dist_mult = SOUND_LOOPATTENUATE;
+				ch->fixed_origin = false;
+				ch->fx_auto_seen = 1;
+				if (ch->entnum != best_ent)
+				{
+					ch->entnum = best_ent;
+					ch->fx_vel_valid = 0;
+					ch->fx_next_trace_ms = 0;
+				}
+				S_FXUpdateChannel (ch, best_org, k);
+				if (ch->fx_fpos_valid && S_FXUseDoppler (ch))
+					ch->end = paintedtime + SNDFX_RemainingOutputSamples (ch->fx_fpos, sc->length, SNDFX_PitchToStep (ch->fx_pitch));
+				continue;
+			}
+		}
+
 		// allocate a channel
 		ch = S_PickChannel(0, 0);
 		if (!ch)
 			return;
 
-		if (left_total > 255)
-			left_total = 255;
-		if (right_total > 255)
-			right_total = 255;
 		ch->leftvol = left_total;
 		ch->rightvol = right_total;
 		ch->autosound = true;	// remove next frame
 		ch->sfx = sfx;
 		ch->pos = paintedtime % sc->length;
 		ch->end = paintedtime + sc->length - ch->pos;
+		if (fx_active)
+		{
+			ch->entnum = best_ent;
+			ch->dist_mult = SOUND_LOOPATTENUATE;
+			ch->fixed_origin = false;
+			ch->fx_auto_seen = 1;
+			S_FXInitChannel (ch, best_org);
+			if (S_FXUseDoppler (ch))
+			{
+				ch->fx_fpos = ((uint64_t)(unsigned int)ch->pos) << SNDFX_FRAC_BITS;
+				ch->fx_fpos_valid = 1;
+				ch->end = paintedtime + SNDFX_RemainingOutputSamples (ch->fx_fpos, sc->length, SNDFX_PitchToStep (ch->fx_pitch));
+			}
+		}
 	}
 }
 
@@ -1450,29 +1830,52 @@ void S_Update(vec3_t origin, vec3_t forward, vec3_t right, vec3_t up)
 	VectorCopy(right, listener_right);
 	VectorCopy(up, listener_up);
 
-	// update spatialization for dynamic sounds	
-	ch = channels;
-	for (i=0 ; i<MAX_CHANNELS; i++, ch++)
 	{
-		if (!ch->sfx)
-			continue;
-		if (ch->autosound)
-		{	// autosounds are regenerated fresh each frame
-			memset (ch, 0, sizeof(*ch));
-			continue;
-		}
-		S_Spatialize(ch);         // respatialize channel
-		if (!ch->leftvol && !ch->rightvol)
+		qboolean keep_auto = (s_spatial_eq && s_spatial_eq->value != 0)
+			|| (s_doppler && s_doppler->value != 0);
+
+		S_FXUpdateListener ();
+
+		// update spatialization for dynamic sounds	
+		ch = channels;
+		for (i=0 ; i<MAX_CHANNELS; i++, ch++)
 		{
-			memset (ch, 0, sizeof(*ch));
-			continue;
+			if (!ch->sfx)
+				continue;
+			if (ch->autosound)
+			{	// autosounds are regenerated fresh each frame (or persisted when Spatial EQ/Doppler is active)
+				if (keep_auto)
+					ch->fx_auto_seen = 0;
+				else
+					memset (ch, 0, sizeof(*ch));
+				continue;
+			}
+			S_Spatialize(ch);         // respatialize channel
+			if (!ch->leftvol && !ch->rightvol)
+			{
+				memset (ch, 0, sizeof(*ch));
+				continue;
+			}
+			S_FXUpdateChannel (ch, NULL, i);
+			if (ch->fx_fpos_valid && ch->sfx && ch->sfx->cache && S_FXUseDoppler (ch))
+				ch->end = paintedtime + SNDFX_RemainingOutputSamples (ch->fx_fpos, ch->sfx->cache->length, SNDFX_PitchToStep (ch->fx_pitch));
+		}
+
+		S_SetUpdate ();		// the set voices
+
+		// add loopsounds
+		S_AddLoopSounds ();
+
+		if (keep_auto)
+		{
+			ch = channels;
+			for (i=0 ; i<MAX_CHANNELS; i++, ch++)
+			{
+				if (ch->sfx && ch->autosound && !ch->fx_auto_seen)
+					memset (ch, 0, sizeof(*ch));
+			}
 		}
 	}
-
-	S_SetUpdate ();		// the set voices
-
-	// add loopsounds
-	S_AddLoopSounds ();
 
 	//
 	// debugging output

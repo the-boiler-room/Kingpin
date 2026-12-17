@@ -235,7 +235,7 @@ It can be clipped to the top of the screen to allow the console to be
 smoothly scrolled off.
 ================
 */
-static void Draw_Char_Internal (int x, int y, int ch, const float *tint)
+static void Draw_Char_Internal (int x, int y, int ch, const float *tint, float italic_shear)
 {
 	int			base, row, col;
 	float		u0, u1, v0, v1;
@@ -262,7 +262,7 @@ static void Draw_Char_Internal (int x, int y, int ch, const float *tint)
 			use_high = false;
 	}
 
-	if (!use_high && !draw_chars_smooth && !tint)
+	if (!use_high && !draw_chars_smooth && !tint && italic_shear == 0.0f)
 	{
 		Draw_BeginBlend ();
 		Draw_FontCell (draw_chars, x, y, ch);
@@ -320,9 +320,9 @@ static void Draw_Char_Internal (int x, int y, int ch, const float *tint)
 
 	qglBegin (GL_QUADS);
 	qglTexCoord2f (u0, v0);
-	qglVertex2f (x0, y0);
+	qglVertex2f (x0 + italic_shear, y0);
 	qglTexCoord2f (u1, v0);
-	qglVertex2f (x1, y0);
+	qglVertex2f (x1 + italic_shear, y0);
 	qglTexCoord2f (u1, v1);
 	qglVertex2f (x1, y1);
 	qglTexCoord2f (u0, v1);
@@ -340,7 +340,7 @@ static void Draw_Char_Internal (int x, int y, int ch, const float *tint)
 
 void Draw_Char (int x, int y, int ch)
 {
-	Draw_Char_Internal (x, y, ch, NULL);
+	Draw_Char_Internal (x, y, ch, NULL, 0.0f);
 }
 
 /*
@@ -353,7 +353,25 @@ The console draws its warnings and errors with it.
 */
 void Draw_CharColor (int x, int y, int ch, const float *tint)
 {
-	Draw_Char_Internal (x, y, ch, tint);
+	Draw_Char_Internal (x, y, ch, tint, 0.0f);
+}
+
+/*
+================
+Draw_CharColorItalic
+
+Draws one character tinted by (r, g, b) with its top edge sheared right by 2 virtual pixels
+for crisp real-geometry italic rendering on both hi-res and classic char atlases.
+================
+*/
+void Draw_CharColorItalic (int x, int y, int ch, float r, float g, float b)
+{
+	float tint[3];
+
+	tint[0] = r;
+	tint[1] = g;
+	tint[2] = b;
+	Draw_Char_Internal (x, y, ch, tint, 2.0f);
 }
 
 /*

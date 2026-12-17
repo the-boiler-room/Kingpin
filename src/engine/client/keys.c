@@ -20,6 +20,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include <ctype.h>
 #include "client.h"
 #include "cl_vote.h"
+#include "cl_kpxmenu.h"
 #include "cl_sys.h"
 
 /*
@@ -599,6 +600,9 @@ void Key_Char (int key)
 	if (key < 32 || key > 126 || key == '`' || key == '~')
 		return;
 
+	if (CL_KPXMenu_CharEvent (key))
+		return;
+
 	if (CL_Vote_CharEvent (key))
 		return;
 
@@ -1113,6 +1117,7 @@ void Key_Event (int key, qboolean down, unsigned time)
 
 	// the wheel scrolls the console like PgUp and PgDn whenever the console is shown
 	if ((key == K_MWHEELUP || key == K_MWHEELDOWN)
+		&& !CL_KPXMenu_IsOpen ()
 		&& (cls.key_dest == key_console || (cls.key_dest == key_game && cls.state != ca_active)))
 	{
 		if (down)
@@ -1121,7 +1126,7 @@ void Key_Event (int key, qboolean down, unsigned time)
 	}
 
 	// while a demo plays the wheel controls it (cl_demoplay.c)
-	if ((key == K_MWHEELUP || key == K_MWHEELDOWN) && cls.key_dest == key_game && !CL_Vote_IsMenuOpen () && SV_DemoPlaying ())
+	if ((key == K_MWHEELUP || key == K_MWHEELDOWN) && cls.key_dest == key_game && !CL_Vote_IsMenuOpen () && !CL_KPXMenu_IsOpen () && SV_DemoPlaying ())
 	{
 		if (down)
 			CL_DemoWheel (key == K_MWHEELUP ? 1 : -1, keydown[K_SHIFT], keydown[K_CTRL]);
@@ -1132,8 +1137,8 @@ void Key_Event (int key, qboolean down, unsigned time)
 	if (down)
 	{
 		key_repeats[key]++;
-		// autorepeats are ignored in the game; menus, the console, the vote menu and the chat prompt take them all
-		if (cls.key_dest == key_game && cls.state == ca_active && !CL_Vote_IsMenuOpen ()
+		// autorepeats are ignored in the game; menus, the console, the vote menu, KPX features and the chat prompt take them all
+		if (cls.key_dest == key_game && cls.state == ca_active && !CL_Vote_IsMenuOpen () && !CL_KPXMenu_IsOpen ()
 			&& key_repeats[key] > 1)
 			return;
 			
@@ -1156,6 +1161,7 @@ void Key_Event (int key, qboolean down, unsigned time)
 	{
 		if (!down)
 			return;
+		CL_KPXMenu_Close ();
 		Con_ToggleConsole_f ();
 		return;
 	}
@@ -1188,7 +1194,7 @@ void Key_Event (int key, qboolean down, unsigned time)
 	}
 
 	// the arrow keys reach the game as commands when cl_sendarrows is set or a server runs in this process
-	if (down && key_repeats[key] == 1 && (cl_sendarrows->value || Com_ServerState ()))
+	if (down && key_repeats[key] == 1 && !CL_KPXMenu_IsOpen () && (cl_sendarrows->value || Com_ServerState ()))
 	{
 		if (key == K_LEFTARROW)
 			Cbuf_AddText ("cmd leftarrow\n");
@@ -1199,6 +1205,10 @@ void Key_Event (int key, qboolean down, unsigned time)
 		else if (key == K_DOWNARROW)
 			Cbuf_AddText ("cmd downarrow\n");
 	}
+
+	// wide scrollable Options -> KPX Features modal window
+	if (CL_KPXMenu_KeyEvent (key, down))
+		return;
 
 	// on-demand F4 voting GUI and F1/F2/F3 active vote shortcuts
 	if (CL_Vote_KeyEvent (key, down))

@@ -154,6 +154,8 @@ EOBJS = \
 	$(EOBJ)\cl_scrn.obj \
 	$(EOBJ)\cl_tent.obj \
 	$(EOBJ)\cl_view.obj \
+	$(EOBJ)\cl_kpxmenu.obj \
+	$(EOBJ)\cl_kpxmenucore.obj \
 	$(EOBJ)\cl_vote.obj \
 	$(EOBJ)\cl_votecore.obj \
 	$(EOBJ)\cmd.obj \
@@ -188,6 +190,7 @@ EOBJS = \
 	$(EOBJ)\snd_async.obj \
 	$(EOBJ)\snd_codec.obj \
 	$(EOBJ)\snd_dma.obj \
+	$(EOBJ)\snd_fxcore.obj \
 	$(EOBJ)\snd_mem.obj \
 	$(EOBJ)\snd_mix.obj \
 	$(EOBJ)\snd_reverb.obj \
@@ -341,6 +344,12 @@ $(EOBJ)\cl_tent.obj: src\engine\client\cl_tent.c
 $(EOBJ)\cl_view.obj: src\engine\client\cl_view.c
 	cl $(ECFLAGS) /Fo$@ /c src\engine\client\cl_view.c
 
+$(EOBJ)\cl_kpxmenu.obj: src\engine\client\cl_kpxmenu.c src\engine\client\cl_kpxmenu.h src\engine\client\cl_kpxmenucore.h src\engine\qcommon\kp_features.h
+	cl $(ECFLAGS) /Fo$@ /c src\engine\client\cl_kpxmenu.c
+
+$(EOBJ)\cl_kpxmenucore.obj: src\engine\client\cl_kpxmenucore.c src\engine\client\cl_kpxmenucore.h src\engine\qcommon\kp_features.h
+	cl $(ECFLAGS) /Fo$@ /c src\engine\client\cl_kpxmenucore.c
+
 $(EOBJ)\cl_vote.obj: src\engine\client\cl_vote.c src\engine\client\cl_vote.h src\engine\qcommon\cl_votecore.h
 	cl $(ECFLAGS) /Fo$@ /c src\engine\client\cl_vote.c
 
@@ -445,6 +454,9 @@ $(EOBJ)\snd_music.obj: src\engine\client\snd_music.c
 
 $(EOBJ)\snd_dma.obj: src\engine\client\snd_dma.c
 	cl $(ECFLAGS) /Fo$@ /c src\engine\client\snd_dma.c
+
+$(EOBJ)\snd_fxcore.obj: src\engine\client\snd_fxcore.c src\engine\client\snd_fxcore.h
+	cl $(ECFLAGS) /Fo$@ /c src\engine\client\snd_fxcore.c
 
 $(EOBJ)\snd_mem.obj: src\engine\client\snd_mem.c
 	cl $(ECFLAGS) /Fo$@ /c src\engine\client\snd_mem.c
@@ -902,3 +914,25 @@ laddertest: $(LADOUT)\pmove_ladder_test.exe
 $(LADOUT)\pmove_ladder_test.exe: tools\validate\pmove_ladder_test.c src\engine\qcommon\pmove.c src\engine\game\q_shared.c src\engine\qcommon\qcommon.h src\engine\game\q_shared.h
 	@if not exist $(LADOUT) mkdir $(LADOUT)
 	cl $(CFLAGS) /GL- $(GTX) /Isrc\engine\qcommon /Isrc\engine\game /Fo$(LADOUT)\ /Fe$@ tools\validate\pmove_ladder_test.c src\engine\qcommon\pmove.c src\engine\game\q_shared.c
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Offline test of Spatial Audio EQ, multi-ray wall occlusion, and Doppler pitch shift (tools\validate\sndfx_test.c).
+#   build-opt.cmd sndfxtest   ->   build-opt\sndfxtest\sndfx_test.exe
+SFXOUT = build-opt\sndfxtest
+
+sndfxtest: $(SFXOUT)\sndfx_test.exe
+
+$(SFXOUT)\sndfx_test.exe: tools\validate\sndfx_test.c src\engine\client\snd_fxcore.c src\engine\client\snd_fxcore.h
+	@if not exist $(SFXOUT) mkdir $(SFXOUT)
+	cl $(CFLAGS) /GL- $(GTX) /Isrc\engine\client /Fo$(SFXOUT)\ /Fe$@ tools\validate\sndfx_test.c src\engine\client\snd_fxcore.c
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Offline test of Options -> KPX Features modal core & two-way active.cfg launcher sync (tools\validate\kpxmenu_test.c).
+#   build-opt.cmd kpxmenutest   ->   build-opt\kpxmenutest\kpxmenu_test.exe
+KMOUT = build-opt\kpxmenutest
+
+kpxmenutest: $(KMOUT)\kpxmenu_test.exe
+
+$(KMOUT)\kpxmenu_test.exe: tools\validate\kpxmenu_test.c src\engine\client\cl_kpxmenucore.c src\engine\client\cl_kpxmenucore.h src\engine\qcommon\kp_features.c src\engine\qcommon\kp_features.h
+	@if not exist $(KMOUT) mkdir $(KMOUT)
+	cl $(CFLAGS) /GL- $(GTX) /Isrc\engine\client /Isrc\engine\qcommon /Fo$(KMOUT)\ /Fe$@ tools\validate\kpxmenu_test.c src\engine\client\cl_kpxmenucore.c src\engine\qcommon\kp_features.c

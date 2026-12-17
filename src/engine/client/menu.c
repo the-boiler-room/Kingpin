@@ -21,6 +21,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include <ctype.h>
 #include "client.h"
 #include "cl_vote.h"
+#include "cl_kpxmenu.h"
 #include "../client/qmenu.h"
 #include "cl_srvlist.h"
 #include "../qcommon/kp_features.h"
@@ -122,6 +123,7 @@ static const char *Keys_MenuKey( int key );
 static void M_UnbindCommand (char *command);
 static void KeyBindingFunc( void *self );
 static void EngineFeaturesFunc( void *unused );
+static void M_Menu_EngineFeatures_f( void );
 void NoviceGameFunc( void *data );
 static void StartGame( void );
 void EasyGameFunc( void *data );
@@ -180,6 +182,7 @@ void M_ForceMenuOff (void)
 {
 	const char *(*keyfunc) (int key) = m_keyfunc;
 
+	CL_KPXMenu_Close ();
 	m_mainmenu_active = 0;
 	m_keyfunc = 0;
 	if (keyfunc)
@@ -534,6 +537,7 @@ const char *M_Main_Key (int key)
 void M_Menu_Main_f (void)
 {
 	CL_Vote_CloseMenu ();
+	CL_KPXMenu_Close ();
 	M_PushMenu (M_Main_Draw, M_Main_Key);
 }
 
@@ -1466,7 +1470,7 @@ void Options_MenuInit( void )
 	Options_List( &s_options_f12quit_box, "allow f12 to quit", f12quit_names, F12QuitFunc );
 
 	s_options_features_action.generic.type	= MTYPE_ACTION;
-	s_options_features_action.generic.name	= "engine features";
+	s_options_features_action.generic.name	= "KPX Features";
 	s_options_features_action.generic.callback = EngineFeaturesFunc;
 
 	s_options_demos_action.generic.type		= MTYPE_ACTION;
@@ -4812,6 +4816,8 @@ void M_Init (void)
 		Cmd_AddCommand ("menu_keys", M_Menu_Keys_f);
 	Cmd_AddCommand ("menu_demomaps", M_Menu_DemoMaps_f);
 	Cmd_AddCommand ("menu_demos", M_Menu_DemoMaps_f);
+	Cmd_AddCommand ("kpx_features_menu", M_Menu_EngineFeatures_f);
+	Cmd_AddCommand ("menu_kpxfeatures", M_Menu_EngineFeatures_f);
 	Cmd_AddCommand ("menu_quit", M_Menu_Quit_f);
 }
 
@@ -4827,260 +4833,19 @@ static void M_DrawText (int x, int y, const char *text)
 
 /*
 =================
-EngineFeatures_Menu (joyeuse-kpx)
+KPX Features Modal Entry (joyeuse-kpx)
+Replaces the old paginated engine features list with the wide scrollable CL_KPXMenu modal.
 =================
 */
-#define KP_EF_PER_PAGE	10
-
-static menuframework_s	s_ef_menu;
-static menulist_s		s_ef_items[KP_EF_PER_PAGE];
-static char				s_ef_item_vals[KP_EF_PER_PAGE][3][48];
-static const char		*s_ef_item_ptrs[KP_EF_PER_PAGE][4];
-static menuaction_s		s_ef_prev_action;
-static menuaction_s		s_ef_next_action;
-static int				s_ef_indices[KP_MAX_FEATURES];
-static int				s_ef_count;
-static int				s_ef_page;
-static char				s_ef_status[128];
-
-static void EngineFeatures_MenuInit( void );
-
-static void EF_FormatSlotDisplay( int slot, int fidx )
+static void M_Menu_EngineFeatures_f( void )
 {
-	const kp_feature_t *f = KP_FeatureGet( fidx );
-	cvar_t *v;
-	char rem[32], fbuf[32];
-	qboolean remote_kpx = KP_OptIsRemoteKPX() ? true : false;
-	qboolean has_rem = false;
-
-	if ( !f )
-		return;
-	v = Cvar_FindVar( (char *)f->cvar );
-	if ( KP_FeatureIsServerOpt( f ) && remote_kpx )
-		has_rem = KP_OptGetRemote( f->cvar, rem, sizeof(rem) ) ? true : false;
-
-	if ( KP_FeatureIsNumeric( f ) )
-	{
-		float cur = v ? v->value : (float)atof( f->val_default ? f->val_default : f->val_off );
-		KP_FormatFloat( cur, fbuf, sizeof(fbuf) );
-		Com_sprintf( s_ef_item_vals[slot][0], sizeof(s_ef_item_vals[slot][0]), "<" );
-		if ( has_rem )
-			Com_sprintf( s_ef_item_vals[slot][1], sizeof(s_ef_item_vals[slot][1]), "%s [srv:%s]", fbuf, rem );
-		else if ( KP_FeatureIsServerOpt( f ) && cls.state > ca_disconnected && !Com_ServerState() )
-			Com_sprintf( s_ef_item_vals[slot][1], sizeof(s_ef_item_vals[slot][1]), "%s [srv:def]", fbuf );
-		else
-			Com_sprintf( s_ef_item_vals[slot][1], sizeof(s_ef_item_vals[slot][1]), "%s", fbuf );
-		Com_sprintf( s_ef_item_vals[slot][2], sizeof(s_ef_item_vals[slot][2]), ">" );
-		s_ef_item_ptrs[slot][0] = s_ef_item_vals[slot][0];
-		s_ef_item_ptrs[slot][1] = s_ef_item_vals[slot][1];
-		s_ef_item_ptrs[slot][2] = s_ef_item_vals[slot][2];
-		s_ef_item_ptrs[slot][3] = 0;
-		s_ef_items[slot].itemnames = s_ef_item_ptrs[slot];
-		s_ef_items[slot].curvalue = 1;
-	}
-	else
-	{
-		const char *suffix = "";
-		char sfxbuf[24];
-		if ( f->apply == KP_APPLY_STARTUP )
-			suffix = " (restart)";
-		else if ( has_rem )
-		{
-			Com_sprintf( sfxbuf, sizeof(sfxbuf), " [srv:%s]", rem );
-			suffix = sfxbuf;
-		}
-		else if ( KP_FeatureIsServerOpt( f ) && cls.state > ca_disconnected && !Com_ServerState() )
-			suffix = " [srv:off]";
-		Com_sprintf( s_ef_item_vals[slot][0], sizeof(s_ef_item_vals[slot][0]), "off%s", suffix );
-		Com_sprintf( s_ef_item_vals[slot][1], sizeof(s_ef_item_vals[slot][1]), "on%s", suffix );
-		s_ef_item_ptrs[slot][0] = s_ef_item_vals[slot][0];
-		s_ef_item_ptrs[slot][1] = s_ef_item_vals[slot][1];
-		s_ef_item_ptrs[slot][2] = 0;
-		s_ef_items[slot].itemnames = s_ef_item_ptrs[slot];
-		s_ef_items[slot].curvalue = ( v && !Q_stricmp( v->string, f->val_on ) ) ? 1 : 0;
-	}
-}
-
-static void EF_ToggleCallback( void *self )
-{
-	menulist_s			*item = (menulist_s *)self;
-	int					fidx = item->generic.localdata[0];
-	int					slot = item->generic.localdata[1];
-	const kp_feature_t	*f = KP_FeatureGet( fidx );
-	cvar_t				*v;
-
-	if ( !f )
-		return;
-	if ( f->apply == KP_APPLY_STARTUP )
-	{
-		v = Cvar_FindVar( (char *)f->cvar );
-		item->curvalue = ( v && !Q_stricmp( v->string, f->val_on ) ) ? 1 : 0;
-		Com_sprintf( s_ef_status, sizeof(s_ef_status), "%s: startup-only (change via launcher/profile)", f->cvar );
-		return;
-	}
-	if ( KP_FeatureIsNumeric( f ) )
-	{
-		float cur, next, step;
-		char fbuf[32], rem[32];
-		v = Cvar_FindVar( (char *)f->cvar );
-		cur = v ? v->value : (float)atof( f->val_default ? f->val_default : f->val_off );
-		step = ( f->step > 0.0f ) ? f->step : 1.0f;
-		if ( item->curvalue == 0 )
-		{
-			if ( f->min_val < 0.0f && cur <= 0.0f )
-				next = f->min_val;
-			else if ( f->min_val < 0.0f && cur < step )
-				next = 0.0f;
-			else
-				next = cur - step;
-		}
-		else if ( item->curvalue == 2 )
-		{
-			if ( f->min_val < 0.0f && cur < 0.0f )
-				next = 0.0f;
-			else
-				next = cur + step;
-		}
-		else
-		{
-			next = cur;
-		}
-		if ( next < f->min_val ) next = f->min_val;
-		if ( next > f->max_val ) next = f->max_val;
-		KP_FormatFloat( next, fbuf, sizeof(fbuf) );
-		Cvar_Set( (char *)f->cvar, fbuf );
-		EF_FormatSlotDisplay( slot, fidx );
-		if ( KP_FeatureIsServerOpt( f ) && KP_OptGetRemote( f->cvar, rem, sizeof(rem) ) )
-			Com_sprintf( s_ef_status, sizeof(s_ef_status), "%s = %s (server override: %s)", f->cvar, fbuf, rem );
-		else
-			Com_sprintf( s_ef_status, sizeof(s_ef_status), "%s = %s (%s)", f->cvar, fbuf, KP_ApplyLabel( f->apply ) );
-		return;
-	}
-	Cvar_Set( (char *)f->cvar, (char *)( item->curvalue ? f->val_on : f->val_off ) );
-	{
-		char rem[32];
-		if ( KP_FeatureIsServerOpt( f ) && KP_OptGetRemote( f->cvar, rem, sizeof(rem) ) )
-			Com_sprintf( s_ef_status, sizeof(s_ef_status), "%s = %s (server override: %s)", f->cvar, item->curvalue ? f->val_on : f->val_off, rem );
-		else
-			Com_sprintf( s_ef_status, sizeof(s_ef_status), "%s = %s (%s)", f->cvar, item->curvalue ? f->val_on : f->val_off, KP_ApplyLabel( f->apply ) );
-	}
-}
-
-static void EF_PrevPage( void *unused )
-{
-	if ( s_ef_page > 0 )
-	{
-		s_ef_page--;
-		EngineFeatures_MenuInit();
-	}
-}
-
-static void EF_NextPage( void *unused )
-{
-	int max_page = ( s_ef_count - 1 ) / KP_EF_PER_PAGE;
-	if ( s_ef_page < max_page )
-	{
-		s_ef_page++;
-		EngineFeatures_MenuInit();
-	}
-}
-
-static void EngineFeatures_MenuInit( void )
-{
-	int i, total, start, end, y;
-
-	s_ef_count = 0;
-	total = KP_FeatureCount();
-	for ( i = 0; i < total; i++ )
-	{
-		const kp_feature_t *f = KP_FeatureGet( i );
-		if ( f->scope == KP_SCOPE_CLIENT || f->scope == KP_SCOPE_BOTH )
-			s_ef_indices[s_ef_count++] = i;
-	}
-
-	if ( s_ef_page < 0 )
-		s_ef_page = 0;
-	if ( s_ef_count > 0 && s_ef_page * KP_EF_PER_PAGE >= s_ef_count )
-		s_ef_page = ( s_ef_count - 1 ) / KP_EF_PER_PAGE;
-
-	s_ef_menu.x = M_VW() / 2;
-	s_ef_menu.y = M_VH() / 2 - 70;
-	s_ef_menu.nitems = 0;
-	s_ef_menu.xoffset = 50;
-	s_ef_menu.yoffset = 0;
-	s_ef_status[0] = 0;
-	s_ef_menu.statusbar = s_ef_status;
-
-	start = s_ef_page * KP_EF_PER_PAGE;
-	end = start + KP_EF_PER_PAGE;
-	if ( end > s_ef_count )
-		end = s_ef_count;
-
-	y = 0;
-	for ( i = start; i < end; i++ )
-	{
-		int slot = i - start;
-		const kp_feature_t *f = KP_FeatureGet( s_ef_indices[i] );
-
-		s_ef_items[slot].generic.type = MTYPE_SPINCONTROL;
-		s_ef_items[slot].generic.x = 0;
-		s_ef_items[slot].generic.y = y;
-		s_ef_items[slot].generic.name = f->label;
-		s_ef_items[slot].generic.callback = EF_ToggleCallback;
-		s_ef_items[slot].generic.localdata[0] = s_ef_indices[i];
-		s_ef_items[slot].generic.localdata[1] = slot;
-		EF_FormatSlotDisplay( slot, s_ef_indices[i] );
-		Menu_AddItem( &s_ef_menu, &s_ef_items[slot] );
-		y += 12;
-	}
-
-	y += 8;
-	if ( s_ef_page > 0 )
-	{
-		s_ef_prev_action.generic.type = MTYPE_ACTION;
-		s_ef_prev_action.generic.x = 0;
-		s_ef_prev_action.generic.y = y;
-		s_ef_prev_action.generic.name = "< previous page";
-		s_ef_prev_action.generic.callback = EF_PrevPage;
-		Menu_AddItem( &s_ef_menu, &s_ef_prev_action );
-		y += 10;
-	}
-	if ( end < s_ef_count )
-	{
-		s_ef_next_action.generic.type = MTYPE_ACTION;
-		s_ef_next_action.generic.x = 0;
-		s_ef_next_action.generic.y = y;
-		s_ef_next_action.generic.name = "next page >";
-		s_ef_next_action.generic.callback = EF_NextPage;
-		Menu_AddItem( &s_ef_menu, &s_ef_next_action );
-	}
-
-	Menu_Center( &s_ef_menu );
-}
-
-static void EngineFeatures_MenuDraw( void )
-{
-	char hdr[64];
-	int pages = ( s_ef_count + KP_EF_PER_PAGE - 1 ) / KP_EF_PER_PAGE;
-
-	Com_sprintf( hdr, sizeof(hdr), "ENGINE FEATURES (PAGE %d/%d)", s_ef_page + 1, pages > 0 ? pages : 1 );
-	M_Print( M_VW() / 2 - (int)strlen(hdr) * 4, s_ef_menu.y - 24, hdr );
-	Menu_AdjustCursor( &s_ef_menu, 1 );
-	Menu_Draw( &s_ef_menu );
-}
-
-static const char *EngineFeatures_MenuKey( int key )
-{
-	if ( key == K_ESCAPE )
-		CL_WriteConfiguration();
-	return Default_MenuKey( &s_ef_menu, key );
+	CL_KPXMenu_Open();
 }
 
 static void EngineFeaturesFunc( void *unused )
 {
-	s_ef_page = 0;
-	EngineFeatures_MenuInit();
-	M_PushMenu( EngineFeatures_MenuDraw, EngineFeatures_MenuKey );
+	(void)unused;
+	CL_KPXMenu_Open();
 }
 
 /*

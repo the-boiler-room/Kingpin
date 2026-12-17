@@ -1,0 +1,620 @@
+/*
+Copyright (C) 2026 The KPX contributors
+
+This program is free software; you can redistribute it and/or
+modify it under the terms of the GNU General Public License
+as published by the Free Software Foundation; either version 2
+of the License, or (at your option) any later version.
+*/
+/*
+ * cl_kpxmenucore.c: Pure standalone core logic for Options -> KPX Features.
+ * No engine, renderer, or OS-UI dependencies; directly unit-tested by kpxmenu_test.c.
+ */
+#include "cl_kpxmenucore.h"
+
+#include <ctype.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifndef _WIN32
+#define _snprintf snprintf
+#endif
+
+static int kpm_stricmp (const char *a, const char *b)
+{
+    unsigned char ca, cb;
+
+    if (!a || !b)
+        return (a == b) ? 0 : (a ? 1 : -1);
+    while (*a || *b)
+    {
+        ca = (unsigned char)tolower((unsigned char)*a);
+        cb = (unsigned char)tolower((unsigned char)*b);
+        if (ca != cb)
+            return (int)ca - (int)cb;
+        a++;
+        b++;
+    }
+    return 0;
+}
+
+static int kpm_strnicmp (const char *a, const char *b, size_t n)
+{
+    size_t i;
+
+    if (!a || !b)
+        return (a == b) ? 0 : (a ? 1 : -1);
+    for (i = 0; i < n; i++)
+    {
+        unsigned char ca = (unsigned char)tolower((unsigned char)a[i]);
+        unsigned char cb = (unsigned char)tolower((unsigned char)b[i]);
+        if (ca != cb)
+            return (int)ca - (int)cb;
+        if (ca == 0)
+            return 0;
+    }
+    return 0;
+}
+
+static int kpm_contains_ci (const char *hay, const char *needle)
+{
+    size_t nlen;
+
+    if (!needle || !needle[0])
+        return 1;
+    if (!hay || !hay[0])
+        return 0;
+    nlen = strlen(needle);
+    for (; *hay; hay++)
+    {
+        if (kpm_strnicmp(hay, needle, nlen) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+static void kpm_copy_str (char *dst, int dst_size, const char *src)
+{
+    size_t len;
+
+    if (!dst || dst_size <= 0)
+        return;
+    if (!src)
+    {
+        dst[0] = 0;
+        return;
+    }
+    len = strlen(src);
+    if ((int)len >= dst_size)
+        len = (size_t)(dst_size - 1);
+    memcpy(dst, src, len);
+    dst[len] = 0;
+}
+
+static int kpm_paths_same (const char *a, const char *b)
+{
+    if (!a || !b)
+        return 0;
+    while (*a || *b)
+    {
+        unsigned char ca = (unsigned char)*a;
+        unsigned char cb = (unsigned char)*b;
+        if (ca == '\\') ca = '/';
+        if (cb == '\\') cb = '/';
+        if (tolower(ca) != tolower(cb))
+            return 0;
+        a++;
+        b++;
+    }
+    return 1;
+}
+
+int KP_Menu_IsEligibleFeature (const kp_feature_t *f)
+{
+    if (!f)
+        return 0;
+    return (f->scope == KP_SCOPE_CLIENT || f->scope == KP_SCOPE_BOTH) ? 1 : 0;
+}
+
+int KP_Menu_CollectCategories (kp_menu_category_t *out_cats, int max_cats)
+{
+    int i, j, count, ncats = 0;
+
+    if (!out_cats || max_cats <= 0)
+        return 0;
+
+    kpm_copy_str(out_cats[0].name, KP_MENU_CAT_NAME_LEN, "All");
+    out_cats[0].count = 0;
+    ncats = 1;
+
+    count = KP_FeatureCount();
+    for (i = 0; i < count; i++)
+    {
+        const kp_feature_t *f = KP_FeatureGet(i);
+        const char *cat;
+        int found = -1;
+
+        if (!KP_Menu_IsEligibleFeature(f))
+            continue;
+        out_cats[0].count++;
+
+        cat = (f->category && f->category[0]) ? f->category : "General";
+        for (j = 1; j < ncats; j++)
+        {
+            if (kpm_stricmp(out_cats[j].name, cat) == 0)
+            {
+                found = j;
+                break;
+            }
+        }
+        if (found >= 0)
+        {
+            out_cats[found].count++;
+        }
+        else if (ncats < max_cats)
+        {
+            kpm_copy_str(out_cats[ncats].name, KP_MENU_CAT_NAME_LEN, cat);
+            out_cats[ncats].count = 1;
+            ncats++;
+        }
+    }
+
+    return ncats;
+}
+
+int KP_Menu_FeatureMatchesFilter (const kp_feature_t *f, const char *category, const char *search)
+{
+    const char *cat;
+
+    if (!KP_Menu_IsEligibleFeature(f))
+        return 0;
+
+    if (category && category[0] && kpm_stricmp(category, "All") != 0)
+    {
+        cat = (f->category && f->category[0]) ? f->category : "General";
+        if (kpm_stricmp(cat, category) != 0)
+            return 0;
+    }
+
+    if (search && search[0])
+    {
+        if (!kpm_contains_ci(f->label, search) &&
+            !kpm_contains_ci(f->cvar, search) &&
+            !kpm_contains_ci(f->description, search))
+            return 0;
+    }
+
+    return 1;
+}
+
+int KP_Menu_FilterFeatures (const char *category, const char *search, int *out_indices, int max_out)
+{
+    int i, count, written = 0;
+
+    if (!out_indices || max_out <= 0)
+        return 0;
+
+    count = KP_FeatureCount();
+    for (i = 0; i < count && written < max_out; i++)
+    {
+        const kp_feature_t *f = KP_FeatureGet(i);
+        if (KP_Menu_FeatureMatchesFilter(f, category, search))
+            out_indices[written++] = i;
+    }
+
+    return written;
+}
+
+int KP_Menu_ClampScroll (int scroll, int total_items, int visible_rows)
+{
+    int max_scroll;
+
+    if (total_items <= 0 || visible_rows <= 0)
+        return 0;
+    max_scroll = total_items - visible_rows;
+    if (max_scroll < 0)
+        max_scroll = 0;
+    if (scroll < 0)
+        scroll = 0;
+    if (scroll > max_scroll)
+        scroll = max_scroll;
+    return scroll;
+}
+
+int KP_Menu_EnsureSelVisible (int sel, int scroll, int total_items, int visible_rows)
+{
+    if (total_items <= 0 || visible_rows <= 0)
+        return 0;
+    if (sel < 0)
+        sel = 0;
+    if (sel >= total_items)
+        sel = total_items - 1;
+    if (sel < scroll)
+        scroll = sel;
+    else if (sel >= scroll + visible_rows)
+        scroll = sel - visible_rows + 1;
+    return KP_Menu_ClampScroll(scroll, total_items, visible_rows);
+}
+
+void KP_Menu_FormatDefaultLabel (const kp_feature_t *f, kp_preset_t active_preset, char *out, int out_size)
+{
+    kp_preset_t base;
+    int preset_on;
+
+    if (!out || out_size <= 0)
+        return;
+    out[0] = 0;
+    if (!f)
+        return;
+
+    /* Use the active preset when Vanilla/Patched/Full KPX; fall back to Full KPX baseline when Custom. */
+    if (active_preset == KP_PRESET_VANILLA ||
+        active_preset == KP_PRESET_MODERN_ONLINE ||
+        active_preset == KP_PRESET_EXT_FULL)
+        base = active_preset;
+    else
+        base = KP_PRESET_EXT_FULL;
+
+    preset_on = (f->preset_on_mask & (1u << (unsigned)base)) ? 1 : 0;
+
+    if (KP_FeatureIsNumeric(f))
+    {
+        const char *val_str;
+        if (!preset_on && f->val_off && f->val_off[0])
+            val_str = f->val_off;
+        else if (f->val_default && f->val_default[0])
+            val_str = f->val_default;
+        else if (f->val_off && f->val_off[0])
+            val_str = f->val_off;
+        else
+            val_str = "0";
+        _snprintf(out, (size_t)out_size, "default %s", val_str);
+        out[out_size - 1] = 0;
+    }
+    else
+    {
+        kpm_copy_str(out, out_size, preset_on ? "default ON" : "default OFF");
+    }
+}
+
+float KP_Menu_StepNumericValue (const kp_feature_t *f, float cur, int dir)
+{
+    float step, next;
+
+    if (!f)
+        return cur;
+    step = (f->step > 0.0f) ? f->step : 1.0f;
+    if (dir < 0)
+    {
+        if (f->min_val < 0.0f && cur <= 0.0f)
+            next = f->min_val;
+        else if (f->min_val < 0.0f && cur < step)
+            next = 0.0f;
+        else
+            next = cur - step;
+    }
+    else if (dir > 0)
+    {
+        if (f->min_val < 0.0f && cur < 0.0f)
+            next = 0.0f;
+        else
+            next = cur + step;
+    }
+    else
+    {
+        next = cur;
+    }
+
+    if (f->max_val > f->min_val)
+    {
+        if (next < f->min_val)
+            next = f->min_val;
+        if (next > f->max_val)
+            next = f->max_val;
+    }
+    if (fabs((double)next) < 0.0005)
+        next = 0.0f;
+    return next;
+}
+
+const char *KP_Menu_ApplyDisplayLabel (kp_feat_apply_t apply)
+{
+    switch (apply)
+    {
+    case KP_APPLY_LIVE:    return "Live";
+    case KP_APPLY_MAP:     return "Map Load";
+    case KP_APPLY_VID:     return "Video Restart";
+    case KP_APPLY_SND:     return "Audio Restart";
+    case KP_APPLY_STARTUP: return "Next Launch";
+    default:               return "Live";
+    }
+}
+
+int KP_Menu_WrapText (const char *text, int max_chars, char out_lines[][KP_MENU_WRAP_LINE_LEN], int max_lines)
+{
+    int line_idx = 0;
+    const char *p;
+
+    if (!out_lines || max_lines <= 0 || max_chars <= 0)
+        return 0;
+    if (max_chars >= KP_MENU_WRAP_LINE_LEN)
+        max_chars = KP_MENU_WRAP_LINE_LEN - 1;
+    if (!text || !text[0])
+    {
+        out_lines[0][0] = 0;
+        return 0;
+    }
+
+    p = text;
+    while (*p && line_idx < max_lines)
+    {
+        int len, take, last_space;
+
+        while (*p == ' ' || *p == '\t')
+            p++;
+        if (!*p)
+            break;
+
+        len = (int)strlen(p);
+        if (len <= max_chars)
+        {
+            memcpy(out_lines[line_idx], p, (size_t)len);
+            out_lines[line_idx][len] = 0;
+            line_idx++;
+            p += len;
+            break;
+        }
+
+        if (line_idx == max_lines - 1)
+        {
+            /* Final line: fit as much as possible with clean "..." ellipsis */
+            int lim = max_chars;
+            if (lim > 3)
+            {
+                int cut = lim - 3;
+                last_space = -1;
+                for (take = 0; take <= cut; take++)
+                {
+                    if (p[take] == ' ' || p[take] == '\t')
+                        last_space = take;
+                }
+                if (last_space >= cut / 2 && last_space > 0)
+                    cut = last_space;
+                while (cut > 0 && (p[cut - 1] == ' ' || p[cut - 1] == '\t'))
+                    cut--;
+                memcpy(out_lines[line_idx], p, (size_t)cut);
+                out_lines[line_idx][cut] = '.';
+                out_lines[line_idx][cut + 1] = '.';
+                out_lines[line_idx][cut + 2] = '.';
+                out_lines[line_idx][cut + 3] = 0;
+            }
+            else
+            {
+                memcpy(out_lines[line_idx], p, (size_t)lim);
+                out_lines[line_idx][lim] = 0;
+            }
+            line_idx++;
+            break;
+        }
+
+        last_space = -1;
+        for (take = 0; take <= max_chars; take++)
+        {
+            if (p[take] == ' ' || p[take] == '\t')
+                last_space = take;
+        }
+        if (last_space > 0)
+            take = last_space;
+        else
+            take = max_chars;
+
+        {
+            int trimmed = take;
+            while (trimmed > 0 && (p[trimmed - 1] == ' ' || p[trimmed - 1] == '\t'))
+                trimmed--;
+            memcpy(out_lines[line_idx], p, (size_t)trimmed);
+            out_lines[line_idx][trimmed] = 0;
+        }
+        line_idx++;
+        p += take;
+    }
+
+    return line_idx;
+}
+
+void KP_Menu_ApplyFeatureToProfile (kp_profile_t *prof, const char *cvar, const char *new_val, int is_bool_on)
+{
+    int idx;
+    const kp_feature_t *f;
+
+    if (!prof || !cvar || !cvar[0])
+        return;
+    idx = KP_FeatureFind(cvar);
+    if (idx < 0)
+        return;
+    f = KP_FeatureGet(idx);
+    if (!f)
+        return;
+
+    if (KP_FeatureIsNumeric(f))
+    {
+        float v;
+        if (new_val && new_val[0])
+            v = (float)atof(new_val);
+        else if (is_bool_on)
+            v = (float)atof(f->val_default ? f->val_default : f->val_on);
+        else
+            v = (float)atof(f->val_off);
+        KP_ProfileSetFloat(prof, idx, v);
+    }
+    else
+    {
+        int on;
+        if (new_val && new_val[0])
+        {
+            if (kpm_stricmp(new_val, f->val_on) == 0)
+                on = 1;
+            else if (kpm_stricmp(new_val, f->val_off) == 0)
+                on = 0;
+            else
+                on = (atof(new_val) != 0.0) ? 1 : 0;
+        }
+        else
+        {
+            on = is_bool_on ? 1 : 0;
+        }
+
+        prof->enabled[idx] = on ? 1 : 0;
+        prof->has_custom[idx] = 0;
+        prof->custom_val[idx][0] = 0;
+
+        /* When enabling a dependent feature, enable its prerequisite chain so KP_ProfileNormalize preserves it. */
+        if (on)
+        {
+            int cur_idx = idx;
+            int hop;
+            for (hop = 0; hop < 4; hop++)
+            {
+                const kp_feature_t *cf = KP_FeatureGet(cur_idx);
+                int req_idx;
+                if (!cf || !cf->requires_cvar)
+                    break;
+                req_idx = KP_FeatureFind(cf->requires_cvar);
+                if (req_idx < 0)
+                    break;
+                prof->enabled[req_idx] = 1;
+                prof->has_custom[req_idx] = 0;
+                prof->custom_val[req_idx][0] = 0;
+                cur_idx = req_idx;
+            }
+        }
+    }
+
+    KP_ProfileNormalize(prof);
+}
+
+void KP_Menu_ApplyPresetToProfile (kp_profile_t *prof, kp_preset_t preset)
+{
+    int i, count;
+    unsigned bit;
+
+    if (!prof)
+        return;
+    if (preset == KP_PRESET_VANILLA ||
+        preset == KP_PRESET_MODERN_ONLINE ||
+        preset == KP_PRESET_EXT_FULL)
+    {
+        bit = 1u << (unsigned)preset;
+        count = KP_FeatureCount();
+        for (i = 0; i < count; i++)
+        {
+            const kp_feature_t *f = KP_FeatureGet(i);
+            prof->enabled[i] = (f && (f->preset_on_mask & bit)) ? 1 : 0;
+            prof->has_custom[i] = 0;
+            prof->custom_val[i][0] = 0;
+        }
+    }
+    KP_ProfileNormalize(prof);
+}
+
+static void kpm_load_or_init_profile (kp_profile_t *prof, const char *primary_path, const char *fallback_path)
+{
+    if (primary_path && primary_path[0] && KP_ProfileLoad(prof, primary_path))
+        return;
+    if (fallback_path && fallback_path[0] && KP_ProfileLoad(prof, fallback_path))
+        return;
+    KP_ProfileInitPreset(prof, KP_PRESET_EXT_FULL, KP_TARGET_CLIENT);
+}
+
+int KP_Menu_SyncFeatureToProfileFile (const char *profile_path, const char *cvar,
+                                      const char *new_val, int is_bool_on,
+                                      kp_profile_t *out_prof)
+{
+    kp_profile_t prof;
+    int ok;
+
+    if (!profile_path || !profile_path[0] || !cvar || !cvar[0])
+        return 0;
+
+    kpm_load_or_init_profile(&prof, profile_path, NULL);
+    KP_Menu_ApplyFeatureToProfile(&prof, cvar, new_val, is_bool_on);
+    ok = KP_ProfileSave(&prof, profile_path);
+    if (out_prof)
+        *out_prof = prof;
+    return ok;
+}
+
+int KP_Menu_SyncPresetToProfileFile (const char *profile_path, kp_preset_t preset,
+                                     kp_profile_t *out_prof)
+{
+    kp_profile_t prof;
+    int ok;
+
+    if (!profile_path || !profile_path[0])
+        return 0;
+
+    kpm_load_or_init_profile(&prof, profile_path, NULL);
+    KP_Menu_ApplyPresetToProfile(&prof, preset);
+    ok = KP_ProfileSave(&prof, profile_path);
+    if (out_prof)
+        *out_prof = prof;
+    return ok;
+}
+
+int KP_Menu_SyncActiveProfile (const char *main_profile_path, const char *mod_profile_path,
+                               const kp_profile_t *in_prof)
+{
+    int ok = 0;
+
+    if (!in_prof)
+        return 0;
+    if (main_profile_path && main_profile_path[0])
+        ok = KP_ProfileSave(in_prof, main_profile_path);
+    if (mod_profile_path && mod_profile_path[0] &&
+        (!main_profile_path || !main_profile_path[0] || !kpm_paths_same(main_profile_path, mod_profile_path)))
+    {
+        int ok2 = KP_ProfileSave(in_prof, mod_profile_path);
+        if (!ok)
+            ok = ok2;
+    }
+    return ok;
+}
+
+int KP_Menu_SyncFeatureChange (const char *main_profile_path, const char *mod_profile_path,
+                               const char *cvar, const char *new_val, int is_bool_on,
+                               kp_profile_t *out_prof)
+{
+    kp_profile_t prof;
+    int ok;
+
+    if (!cvar || !cvar[0])
+        return 0;
+    if ((!main_profile_path || !main_profile_path[0]) && (!mod_profile_path || !mod_profile_path[0]))
+        return 0;
+
+    kpm_load_or_init_profile(&prof, mod_profile_path, main_profile_path);
+    KP_Menu_ApplyFeatureToProfile(&prof, cvar, new_val, is_bool_on);
+    ok = KP_Menu_SyncActiveProfile(main_profile_path, mod_profile_path, &prof);
+    if (out_prof)
+        *out_prof = prof;
+    return ok;
+}
+
+int KP_Menu_SyncPresetChange (const char *main_profile_path, const char *mod_profile_path,
+                              kp_preset_t preset, kp_profile_t *out_prof)
+{
+    kp_profile_t prof;
+    int ok;
+
+    if ((!main_profile_path || !main_profile_path[0]) && (!mod_profile_path || !mod_profile_path[0]))
+        return 0;
+
+    kpm_load_or_init_profile(&prof, mod_profile_path, main_profile_path);
+    KP_Menu_ApplyPresetToProfile(&prof, preset);
+    ok = KP_Menu_SyncActiveProfile(main_profile_path, mod_profile_path, &prof);
+    if (out_prof)
+        *out_prof = prof;
+    return ok;
+}

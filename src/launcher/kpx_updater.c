@@ -1094,8 +1094,6 @@ static int is_allowed_update_relpath (const char *rel)
         "kpx_launcher.exe",
         "kpded2_kpx.exe",
         "README-KPX.txt",
-        "kpx_crash_hypov8.pak",
-        "kpx_crash_arms.pak",
         "kpx_crash_stock_arms.pak",
         "kpx_crash_gman.pak",
         "kingpin_kpx.pdb",

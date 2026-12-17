@@ -541,6 +541,8 @@ gotnewcl:
 			newcl->snapfix = true;
 		else if (!strcmp (Cmd_Argv (i), "vote=1"))
 			newcl->vote_proto = true;
+		else if (!strcmp (Cmd_Argv (i), "vmapcat=1"))
+			newcl->vote_mapcat = true;
 		else if (!strcmp (Cmd_Argv (i), "kpxopts=1"))
 			newcl->kpx_opts_proto = true;
 	}

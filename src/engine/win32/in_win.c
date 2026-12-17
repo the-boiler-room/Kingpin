@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include <stdint.h>
 #include "../client/client.h"
 #include "../client/cl_vote.h"
+#include "../client/cl_kpxmenu.h"
 #include "winquake.h"
 
 /*
@@ -289,23 +290,23 @@ static void IN_ComputeClientScreenRect (RECT *out_rect)
 
 static qboolean IN_WantsUICursor (void)
 {
-	return CL_Vote_IsMenuOpen () ? true : false;
+	return (CL_Vote_IsMenuOpen () || CL_KPXMenu_IsOpen ()) ? true : false;
 }
 
-static void IN_SyncUICursorPos (void)
+static qboolean IN_ReadWindowCursorPos (int *out_mx, int *out_my)
 {
 	POINT	pt;
 	RECT	cr;
 	int		mx, my;
 
-	if (!ui_cursor_active || !cl_hwnd)
-		return;
+	if (!cl_hwnd)
+		return false;
 	if (!GetCursorPos (&pt))
-		return;
+		return false;
 	if (!ScreenToClient (cl_hwnd, &pt))
-		return;
+		return false;
 	if (!GetClientRect (cl_hwnd, &cr) || cr.right <= 0 || cr.bottom <= 0)
-		return;
+		return false;
 
 	mx = (int)((float)pt.x * (float)viddef.width / (float)cr.right);
 	my = (int)((float)pt.y * (float)viddef.height / (float)cr.bottom);
@@ -313,7 +314,19 @@ static void IN_SyncUICursorPos (void)
 	if (my < 0) my = 0;
 	if (mx >= viddef.width) mx = viddef.width - 1;
 	if (my >= viddef.height) my = viddef.height - 1;
+	*out_mx = mx;
+	*out_my = my;
+	return true;
+}
+
+static void IN_SyncUICursorPos (void)
+{
+	int	mx, my;
+
+	if (!ui_cursor_active || !IN_ReadWindowCursorPos (&mx, &my))
+		return;
 	CL_Vote_MousePos (mx, my);
+	CL_KPXMenu_MousePos (mx, my);
 }
 
 static void IN_DeactivateUICursor (void)
@@ -510,6 +523,13 @@ void IN_MouseEvent (int mstate)
 
 	if (!mouseinitialized)
 		return;
+
+	if (CL_KPXMenu_IsOpen () && !IN_IsMouseCaptured ())
+	{
+		int mx, my;
+		if (IN_ReadWindowCursorPos (&mx, &my))
+			CL_KPXMenu_MousePos (mx, my);
+	}
 
 // perform button actions
 	for (i=0 ; i<MOUSE_BUTTONS ; i++)

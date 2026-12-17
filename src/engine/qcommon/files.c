@@ -1326,10 +1326,7 @@ CL_GamedirChange.
 */
 static char		fs_server_modstack[512];
 static qboolean	fs_server_modstack_active = false;
-static qboolean	fs_crash_hypov8_compat = true;
-static qboolean	fs_crash_hypov8_mounted = false;
 static qboolean	fs_crash_arms_mounted = false;
-static qboolean	fs_crash_arms_for_hypo = false;
 static qboolean	fs_crash_gman_mounted = false;
 static void		FS_MountPackList (const char *pack_str);
 static void		FS_RebuildGameSearchPaths (const char *dir);
@@ -1407,18 +1404,6 @@ static qboolean FS_FindCrashOptionalPack (const char *dir, const char *pakname, 
 	return false;
 }
 
-static qboolean FS_WantCrashHypov8Pack (const char *dir)
-{
-	cvar_t	*cv;
-
-	if (!FS_IsCrashGamedir (dir) || !fs_crash_hypov8_compat)
-		return false;
-	cv = Cvar_FindVar ("cl_crash_hypov8_weapons");
-	if (!cv || cv->value == 0.0f)
-		return false;
-	return true;
-}
-
 static qboolean FS_WantCrashTeamArmsPack (const char *dir)
 {
 	cvar_t	*cv;
@@ -1459,34 +1444,18 @@ static qboolean FS_PrependCrashPakFile (const char *pakfile)
 	return true;
 }
 
-static void FS_MaybeMountCrashHypov8Pack (const char *dir)
+static void FS_MaybeMountCrashOptionalPacks (const char *dir)
 {
-	char		pakfile[MAX_OSPATH];
-	const char	*arm_pak;
+	char	pakfile[MAX_OSPATH];
 
-	fs_crash_hypov8_mounted = false;
 	fs_crash_arms_mounted = false;
-	fs_crash_arms_for_hypo = false;
 	fs_crash_gman_mounted = false;
 
-	if (FS_WantCrashHypov8Pack (dir)
-		&& FS_FindCrashOptionalPack (dir, "kpx_crash_hypov8.pak", pakfile, (int)sizeof(pakfile)))
+	if (FS_WantCrashTeamArmsPack (dir)
+		&& FS_FindCrashOptionalPack (dir, "kpx_crash_stock_arms.pak", pakfile, (int)sizeof(pakfile)))
 	{
 		if (FS_PrependCrashPakFile (pakfile))
-			fs_crash_hypov8_mounted = true;
-	}
-
-	if (FS_WantCrashTeamArmsPack (dir))
-	{
-		arm_pak = fs_crash_hypov8_mounted ? "kpx_crash_arms.pak" : "kpx_crash_stock_arms.pak";
-		if (FS_FindCrashOptionalPack (dir, arm_pak, pakfile, (int)sizeof(pakfile)))
-		{
-			if (FS_PrependCrashPakFile (pakfile))
-			{
-				fs_crash_arms_mounted = true;
-				fs_crash_arms_for_hypo = fs_crash_hypov8_mounted;
-			}
-		}
+			fs_crash_arms_mounted = true;
 	}
 
 	if (FS_WantCrashGmanPack (dir)
@@ -1497,27 +1466,11 @@ static void FS_MaybeMountCrashHypov8Pack (const char *dir)
 	}
 }
 
-qboolean FS_CrashHypov8PackAvailable (void)
-{
-	char	pakfile[MAX_OSPATH];
-	const char *curgame = (fs_gamedirvar && fs_gamedirvar->string[0]) ? fs_gamedirvar->string : "crash";
-	return FS_FindCrashOptionalPack (curgame, "kpx_crash_hypov8.pak", pakfile, (int)sizeof(pakfile));
-}
-
-qboolean FS_CrashHypov8Active (void)
-{
-	return fs_crash_hypov8_mounted;
-}
-
 qboolean FS_CrashTeamArmsPackAvailable (void)
 {
 	char		pakfile[MAX_OSPATH];
 	const char	*curgame = (fs_gamedirvar && fs_gamedirvar->string[0]) ? fs_gamedirvar->string : "crash";
-	cvar_t		*hv = Cvar_FindVar ("cl_crash_hypov8_weapons");
-	qboolean	want_hv = (fs_crash_hypov8_compat && hv && hv->value != 0.0f
-		&& FS_FindCrashOptionalPack (curgame, "kpx_crash_hypov8.pak", pakfile, (int)sizeof(pakfile))) ? true : false;
-	return FS_FindCrashOptionalPack (curgame, want_hv ? "kpx_crash_arms.pak" : "kpx_crash_stock_arms.pak",
-		pakfile, (int)sizeof(pakfile));
+	return FS_FindCrashOptionalPack (curgame, "kpx_crash_stock_arms.pak", pakfile, (int)sizeof(pakfile));
 }
 
 qboolean FS_CrashTeamArmsActive (void)
@@ -1537,33 +1490,22 @@ qboolean FS_CrashGmanActive (void)
 	return fs_crash_gman_mounted;
 }
 
-void FS_SyncCrashHypov8Pack (qboolean allow_06d)
+void FS_SyncCrashOptionalPacks (void)
 {
 	const char	*curgame = (fs_gamedirvar && fs_gamedirvar->string[0]) ? fs_gamedirvar->string : "";
 	char		pakfile[MAX_OSPATH];
-	qboolean	want_hv, want_arms, want_gman;
+	qboolean	want_arms, want_gman;
 
-	fs_crash_hypov8_compat = allow_06d ? true : false;
-	want_hv = (FS_WantCrashHypov8Pack (curgame)
-		&& FS_FindCrashOptionalPack (curgame, "kpx_crash_hypov8.pak", pakfile, (int)sizeof(pakfile))) ? true : false;
 	want_arms = (FS_WantCrashTeamArmsPack (curgame)
-		&& FS_FindCrashOptionalPack (curgame, want_hv ? "kpx_crash_arms.pak" : "kpx_crash_stock_arms.pak",
-			pakfile, (int)sizeof(pakfile))) ? true : false;
+		&& FS_FindCrashOptionalPack (curgame, "kpx_crash_stock_arms.pak", pakfile, (int)sizeof(pakfile))) ? true : false;
 	want_gman = (FS_WantCrashGmanPack (curgame)
 		&& FS_FindCrashOptionalPack (curgame, "kpx_crash_gman.pak", pakfile, (int)sizeof(pakfile))) ? true : false;
 
-	if (want_hv != fs_crash_hypov8_mounted
-		|| want_arms != fs_crash_arms_mounted
-		|| (want_arms && (want_hv != fs_crash_arms_for_hypo))
+	if (want_arms != fs_crash_arms_mounted
 		|| want_gman != fs_crash_gman_mounted)
 	{
 		FS_RebuildGameSearchPaths (curgame);
 	}
-}
-
-void FS_SetCrashHypov8Compat (qboolean allow)
-{
-	FS_SyncCrashHypov8Pack (allow);
 }
 
 void FS_SetGamedir (char *dir)
@@ -1610,9 +1552,7 @@ void FS_SetGamedir (char *dir)
 
 	if (!strcmp(dir,BASEDIRNAME) || (*dir == 0))
 	{
-		fs_crash_hypov8_mounted = false;
 		fs_crash_arms_mounted = false;
-		fs_crash_arms_for_hypo = false;
 		fs_crash_gman_mounted = false;
 		FS_CheckPathLength ("basedir", fs_basedir->string, 1 + (int)strlen (BASEDIRNAME));
 		Com_sprintf (fs_read_gamedir, sizeof(fs_read_gamedir), "%s/%s", fs_basedir->string, BASEDIRNAME);
@@ -1639,7 +1579,7 @@ void FS_SetGamedir (char *dir)
 		FS_AddBaseAndWriteGameDir (dir);
 		if (!fs_writedir_norm[0])
 			FS_AddHomeDirectory (dir);
-		FS_MaybeMountCrashHypov8Pack (dir);
+		FS_MaybeMountCrashOptionalPacks (dir);
 	}
 	if (fs_server_modstack_active)
 		FS_MountPackList (fs_server_modstack);
@@ -1875,9 +1815,7 @@ static void FS_RebuildGameSearchPaths (const char *dir)
 
 	if (!dir || !*dir || !strcmp (dir, BASEDIRNAME))
 	{
-		fs_crash_hypov8_mounted = false;
 		fs_crash_arms_mounted = false;
-		fs_crash_arms_for_hypo = false;
 		fs_crash_gman_mounted = false;
 		FS_CheckPathLength ("basedir", fs_basedir->string, 1 + (int)strlen (BASEDIRNAME));
 		Com_sprintf (fs_read_gamedir, sizeof(fs_read_gamedir), "%s/%s", fs_basedir->string, BASEDIRNAME);
@@ -1898,7 +1836,7 @@ static void FS_RebuildGameSearchPaths (const char *dir)
 		FS_AddBaseAndWriteGameDir (dir);
 		if (!fs_writedir_norm[0])
 			FS_AddHomeDirectory (dir);
-		FS_MaybeMountCrashHypov8Pack (dir);
+		FS_MaybeMountCrashOptionalPacks (dir);
 	}
 
 	if (fs_server_modstack_active)
@@ -2970,4 +2908,93 @@ qboolean FS_ReadBspMetaEx (const char *bspname, char *out_title, int title_size,
 qboolean FS_ReadBspMeta (const char *bspname, char *out_title, int title_size, int *out_flags)
 {
 	return FS_ReadBspMetaEx (bspname, out_title, title_size, out_flags, NULL);
+}
+
+static qboolean FS_StatLocalPath (const char *ospath, unsigned int *out_size, unsigned int *out_mtime)
+{
+#ifdef _WIN32
+	struct __stat64 st;
+	if (_stat64 (ospath, &st) != 0 || st.st_size < 16)
+		return false;
+	if (out_size)
+		*out_size = (st.st_size > 0xFFFFFFFFLL) ? 0xFFFFFFFFu : (unsigned int)st.st_size;
+	if (out_mtime)
+		*out_mtime = (st.st_mtime >= 852076800 && st.st_mtime <= 4294967000LL) ? (unsigned int)st.st_mtime : 0u;
+	return true;
+#else
+	struct stat st;
+	if (stat (ospath, &st) != 0 || st.st_size < 16)
+		return false;
+	if (out_size)
+		*out_size = ((unsigned long long)st.st_size > 0xFFFFFFFFULL) ? 0xFFFFFFFFu : (unsigned int)st.st_size;
+	if (out_mtime)
+		*out_mtime = (st.st_mtime >= 852076800 && (unsigned long long)st.st_mtime <= 4294967000ULL) ? (unsigned int)st.st_mtime : 0u;
+	return true;
+#endif
+}
+
+/*
+===========
+FS_StatBsp
+
+Lightweight size + mtime lookup for maps/<bspname>.bsp matching FS_OpenFile search order
+without opening or reading loose BSP files (uses stat() for loose files and in-memory
+packfile_t directory for .pak entries).
+===========
+*/
+qboolean FS_StatBsp (const char *bspname, unsigned int *out_size, unsigned int *out_mtime)
+{
+	char			path[MAX_QPATH];
+	char			netpath[MAX_OSPATH];
+	filelink_t		*link;
+	searchpath_t	*search;
+
+	if (out_size)
+		*out_size = 0u;
+	if (out_mtime)
+		*out_mtime = 0u;
+	if (!bspname || !bspname[0])
+		return false;
+
+	Com_sprintf (path, sizeof(path), "maps/%s.bsp", bspname);
+
+	for (link = fs_links; link; link = link->next)
+	{
+		if (!strncmp (path, link->from, link->fromlength))
+		{
+			if (snprintf (netpath, sizeof(netpath), "%s%s", link->to, path + link->fromlength) < (int)sizeof(netpath))
+				return FS_StatLocalPath (netpath, out_size, out_mtime);
+			return false;
+		}
+	}
+
+	for (search = fs_searchpaths; search; search = search->next)
+	{
+		if (search->pack)
+		{
+			pack_t *pak = search->pack;
+			int i;
+			for (i = 0; i < pak->numfiles; i++)
+			{
+				if (!Q_strcasecmp (pak->files[i].name, path) && !pak->files[i].config)
+				{
+					if (pak->files[i].filelen < 16)
+						return false;
+					if (out_size)
+						*out_size = (unsigned int)pak->files[i].filelen;
+					if (out_mtime)
+						*out_mtime = FS_GetHandleMtime (pak->handle, true, pak->filename);
+					return true;
+				}
+			}
+		}
+		else
+		{
+			if (snprintf (netpath, sizeof(netpath), "%s/%s", search->filename, path) < (int)sizeof(netpath)
+				&& FS_StatLocalPath (netpath, out_size, out_mtime))
+				return true;
+		}
+	}
+
+	return false;
 }

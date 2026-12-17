@@ -36,6 +36,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "client.h"
 #include "cl_hudfx.h"
 #include "cl_vote.h"
+#include "cl_kpxmenu.h"
 #include "cl_kpx_fx.h"
 #include "cl_sys.h"
 void SCR_HudBegin (void);
@@ -3251,14 +3252,16 @@ void SCR_UpdateScreen (void)
 		// and console specially
 		else if (cl.cinematictime > 0)
 		{
-			if (cls.key_dest == key_menu)
+			if (cls.key_dest == key_menu || CL_KPXMenu_IsOpen ())
 			{
 				if (cl.cinematicpalette_active)
 				{
 					re.CinematicSetPalette(NULL);
 					cl.cinematicpalette_active = false;
 				}
-				M_Draw ();
+				if (cls.key_dest == key_menu)
+					M_Draw ();
+				CL_KPXMenu_Draw ();
 //				re.EndFrame();
 //				return;
 			}
@@ -3350,6 +3353,7 @@ void SCR_UpdateScreen (void)
 			{
 				M_Draw ();
 				CL_Vote_DrawMenu ();
+				CL_KPXMenu_Draw ();
 
 				SCR_DrawLoading ();
 			}

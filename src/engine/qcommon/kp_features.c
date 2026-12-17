@@ -231,6 +231,22 @@ static const kp_feature_t kp_feature_table[] = {
         KP_SCOPE_CLIENT, KP_APPLY_SND, COMPAT_ALL,
         "0", "1", PM_EXTFULL, NULL, NULL
     },
+    {
+        "s_spatial_eq", "Spatial Audio EQ & Wall Occlusion", "Audio",
+        "Applies distance air-absorption and smooth wall/underwater low-pass filtering to positional sounds.",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "s_doppler", "Doppler Pitch Shift", "Audio",
+        "Applies velocity-based Doppler pitch shifting to moving positional sounds and the listener.",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
 
     /* Network & Timing */
     {
@@ -1021,16 +1037,24 @@ static const kp_feature_t kp_feature_table[] = {
         KP_FEAT_BOOL, KP_SYNC_SERVER_OPT, NULL, 0.0f, 1.0f, 1.0f
     },
     {
-        "cl_crash_hypov8_weapons", "Crash Remastered Weapons Pack (by hypov8)", "Crash",
-        "Enables hypov8's Crash 0.6d remastered weapon models, unified animations, updated sounds, and matching Crash/Mafia team outfits (credit: hypov8). Automatically adapts to legacy Crash 0.6 servers. Disabled by default even in Full KPX.",
-        "hypov8",
-        KP_SCOPE_CLIENT, KP_APPLY_MAP, COMPAT_ALL,
-        "0", "1", 0u, NULL, NULL,
-        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+        "crash_weap_order", "Crash Key-Number Weapon Cycle", "Crash",
+        "Makes weapnext and weapprev cycle weapons in Crash key-number order (1 melee through 8 bomb/defuse) instead of raw itemlist order.",
+        "Joyeuse",
+        KP_SCOPE_BOTH, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_SERVER_OPT, NULL, 0.0f, 1.0f, 1.0f
     },
     {
-        "cl_crash_team_arms", "Crash Team & Model Arms", "Crash",
-        "Swaps 1st-person weapon arms to match your player model (Thug, Bitch, Runt, or VIP) and Crash/Mafia/VIP team skins (credit: Joyeuse). Works whether hypov8's Crash weapons pack is enabled or disabled.",
+        "crash_round_hold", "Crash Pre-Round Spawn Hold (3s)", "Crash",
+        "Holds spawns for 3 seconds at round start (1 second if disabled) while always allowing weapon swaps before movement and firing unlock.",
+        "Joyeuse",
+        KP_SCOPE_BOTH, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_SERVER_OPT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "cl_crash_team_arms", "Crash Player Model & Team View Arms", "Crash",
+        "Adapts Crash first-person weapon view arms to match your chosen player model (thug, bitch, or runt) and team/VIP skin.",
         "Joyeuse",
         KP_SCOPE_CLIENT, KP_APPLY_MAP, COMPAT_ALL,
         "0", "1", PM_EXTFULL, NULL, NULL,

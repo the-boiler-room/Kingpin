@@ -138,12 +138,16 @@ static void test_presets_and_normalization (void)
             "crash_radar_teammates",
             "crash_melee_50",
             "crash_backstab",
+            "crash_weap_order",
+            "crash_round_hold",
             "jb_crash_bot_bomb",
             "cl_crash_scope",
             "cl_crash_team_arms",
             "cl_crash_controls",
             "cl_flashlight_model",
-            "r_md3"
+            "r_md3",
+            "s_spatial_eq",
+            "s_doppler"
         };
         const char *patched_mp_feats[] = {
             "dm_lightramp",
@@ -248,31 +252,18 @@ static void test_presets_and_normalization (void)
                 KP_ProfileNormalize(&prof);
                 CHECK(prof.enabled[i_kh] == 0 && prof.preset == KP_PRESET_CUSTOM, "sv_killer_health individually toggleable");
             }
-            /* Verify hypov8 & Joyeuse credits and default-OFF G-Man VIP */
+            /* Verify Joyeuse team arms, default-OFF G-Man VIP (hypov8), omitted hypov8 weapons pack, and new Crash opts */
             {
                 int i_hv = KP_FeatureFind("cl_crash_hypov8_weapons");
-                const kp_feature_t *f_hv = KP_FeatureGet(i_hv);
                 int i_ta = KP_FeatureFind("cl_crash_team_arms");
                 const kp_feature_t *f_ta = KP_FeatureGet(i_ta);
                 int i_gm = KP_FeatureFind("cl_crash_gman_vip");
                 const kp_feature_t *f_gm = KP_FeatureGet(i_gm);
-                CHECK(i_hv >= 0 && f_hv != NULL, "cl_crash_hypov8_weapons registered");
-                if (f_hv)
-                {
-                    CHECK(_stricmp(f_hv->contributor, "hypov8") == 0, "cl_crash_hypov8_weapons credits hypov8");
-                    CHECK(strstr(f_hv->label, "hypov8") != NULL && strstr(f_hv->description, "hypov8") != NULL,
-                          "cl_crash_hypov8_weapons mentions hypov8 in label and description");
-                    KP_ProfileInitPreset(&prof, KP_PRESET_VANILLA, KP_TARGET_CLIENT);
-                    CHECK(prof.enabled[i_hv] == 0, "vanilla keeps cl_crash_hypov8_weapons OFF");
-                    KP_ProfileInitPreset(&prof, KP_PRESET_MODERN_ONLINE, KP_TARGET_CLIENT);
-                    CHECK(prof.enabled[i_hv] == 0, "patched keeps cl_crash_hypov8_weapons OFF");
-                    KP_ProfileInitPreset(&prof, KP_PRESET_EXT_FULL, KP_TARGET_CLIENT);
-                    CHECK(prof.enabled[i_hv] == 0, "Full KPX keeps cl_crash_hypov8_weapons OFF by default");
-                    prof.enabled[i_hv] = 1;
-                    KP_ProfileNormalize(&prof);
-                    CHECK(prof.enabled[i_hv] == 1 && prof.preset == KP_PRESET_CUSTOM,
-                          "cl_crash_hypov8_weapons toggles ON independently");
-                }
+                int i_wo = KP_FeatureFind("crash_weap_order");
+                const kp_feature_t *f_wo = KP_FeatureGet(i_wo);
+                int i_rh = KP_FeatureFind("crash_round_hold");
+                const kp_feature_t *f_rh = KP_FeatureGet(i_rh);
+                CHECK(i_hv < 0, "cl_crash_hypov8_weapons omitted from feature registry");
                 {
                     int i_pb = KP_FeatureFind("crash_pointblank_2x");
                     const kp_feature_t *f_pb = KP_FeatureGet(i_pb);
@@ -300,8 +291,16 @@ static void test_presets_and_normalization (void)
                 if (f_ta)
                 {
                     CHECK(_stricmp(f_ta->contributor, "Joyeuse") == 0, "cl_crash_team_arms credits Joyeuse");
-                    CHECK(strstr(f_ta->description, "hypov8") != NULL && strstr(f_ta->description, "team") != NULL,
-                          "cl_crash_team_arms explains model/team arms work with or without hypov8");
+                    CHECK(strstr(f_ta->label, "hypov8") == NULL && strstr(f_ta->description, "hypov8") == NULL,
+                          "cl_crash_team_arms does not mention hypov8");
+                    CHECK(strstr(f_ta->description, "team") != NULL && strstr(f_ta->description, "thug") != NULL,
+                          "cl_crash_team_arms describes player model and team/VIP view arms");
+                    KP_ProfileInitPreset(&prof, KP_PRESET_VANILLA, KP_TARGET_CLIENT);
+                    CHECK(prof.enabled[i_ta] == 0, "vanilla keeps cl_crash_team_arms OFF");
+                    KP_ProfileInitPreset(&prof, KP_PRESET_MODERN_ONLINE, KP_TARGET_CLIENT);
+                    CHECK(prof.enabled[i_ta] == 0, "patched keeps cl_crash_team_arms OFF");
+                    KP_ProfileInitPreset(&prof, KP_PRESET_EXT_FULL, KP_TARGET_CLIENT);
+                    CHECK(prof.enabled[i_ta] == 1, "Full KPX enables cl_crash_team_arms ON");
                 }
                 CHECK(i_gm >= 0 && f_gm != NULL, "cl_crash_gman_vip registered");
                 if (f_gm)
@@ -318,6 +317,26 @@ static void test_presets_and_normalization (void)
                     CHECK(prof.enabled[i_gm] == 1 && prof.preset == KP_PRESET_CUSTOM,
                           "cl_crash_gman_vip toggles ON independently");
                 }
+                CHECK(i_wo >= 0 && f_wo != NULL, "crash_weap_order registered");
+                if (f_wo)
+                {
+                    CHECK(_stricmp(f_wo->category, "Crash") == 0, "crash_weap_order in Crash category");
+                    CHECK(_stricmp(f_wo->contributor, "Joyeuse") == 0, "crash_weap_order credits Joyeuse");
+                    CHECK(f_wo->scope == KP_SCOPE_BOTH, "crash_weap_order scope BOTH");
+                    CHECK(f_wo->apply == KP_APPLY_LIVE, "crash_weap_order applies live");
+                    CHECK(!KP_FeatureIsNumeric(f_wo), "crash_weap_order is KP_FEAT_BOOL");
+                    CHECK(KP_FeatureIsServerOpt(f_wo), "crash_weap_order is KP_SYNC_SERVER_OPT");
+                }
+                CHECK(i_rh >= 0 && f_rh != NULL, "crash_round_hold registered");
+                if (f_rh)
+                {
+                    CHECK(_stricmp(f_rh->category, "Crash") == 0, "crash_round_hold in Crash category");
+                    CHECK(_stricmp(f_rh->contributor, "Joyeuse") == 0, "crash_round_hold credits Joyeuse");
+                    CHECK(f_rh->scope == KP_SCOPE_BOTH, "crash_round_hold scope BOTH");
+                    CHECK(f_rh->apply == KP_APPLY_LIVE, "crash_round_hold applies live");
+                    CHECK(!KP_FeatureIsNumeric(f_rh), "crash_round_hold is KP_FEAT_BOOL");
+                    CHECK(KP_FeatureIsServerOpt(f_rh), "crash_round_hold is KP_SYNC_SERVER_OPT");
+                }
                 {
                     int i_cc = KP_FeatureFind("cl_crash_controls");
                     const kp_feature_t *f_cc = KP_FeatureGet(i_cc);
@@ -331,6 +350,25 @@ static void test_presets_and_normalization (void)
                         CHECK(strstr(f_cc->description, "Q") != NULL && strstr(f_cc->description, "Z") != NULL
                               && strstr(f_cc->description, "G") != NULL,
                               "cl_crash_controls documents default Q/Z/G keys");
+                    }
+                }
+                {
+                    const char *audio_fx[2] = { "s_spatial_eq", "s_doppler" };
+                    int ai;
+                    for (ai = 0; ai < 2; ai++)
+                    {
+                        int idx = KP_FeatureFind(audio_fx[ai]);
+                        const kp_feature_t *fa = KP_FeatureGet(idx);
+                        CHECK(idx >= 0 && fa != NULL, "spatial audio feature registered");
+                        if (fa)
+                        {
+                            CHECK(fa->scope == KP_SCOPE_CLIENT, "spatial audio feature is client-only");
+                            CHECK(fa->apply == KP_APPLY_LIVE, "spatial audio feature applies live");
+                            CHECK(fa->sync == KP_SYNC_CLIENT, "spatial audio feature is KP_SYNC_CLIENT");
+                            CHECK(!KP_FeatureIsNumeric(fa), "spatial audio feature is KP_FEAT_BOOL");
+                            CHECK(_stricmp(fa->category, "Audio") == 0, "spatial audio feature in Audio category");
+                            CHECK(_stricmp(fa->contributor, "Joyeuse") == 0, "spatial audio feature credits Joyeuse");
+                        }
                     }
                 }
             }
@@ -657,6 +695,8 @@ static void test_v0422_features_and_numerics (void)
         { "crash_easy_bomb",         KP_SYNC_CLIENT     },
         { "cl_crash_bomb_lower",     KP_SYNC_CLIENT     },
         { "crash_bomb_retract",      KP_SYNC_SERVER_OPT },
+        { "crash_weap_order",        KP_SYNC_SERVER_OPT },
+        { "crash_round_hold",        KP_SYNC_SERVER_OPT },
         { "cl_bot_icon",             KP_SYNC_CLIENT     }
     };
     static const struct {
@@ -912,7 +952,6 @@ static void test_patched_preset_purity (void)
             "cl_crash_scope",
             "cl_crash_bomb_lower",
             "cl_crash_controls",
-            "cl_crash_hypov8_weapons",
             "cl_crash_team_arms",
             "cl_crash_gman_vip",
             "cl_flashlight_model",
@@ -934,8 +973,12 @@ static void test_patched_preset_purity (void)
             "crash_pointblank_2x",
             "crash_melee_50",
             "crash_backstab",
+            "crash_weap_order",
+            "crash_round_hold",
             "jb_crash_bot_vip",
-            "jb_crash_bot_bomb"
+            "jb_crash_bot_bomb",
+            "s_spatial_eq",
+            "s_doppler"
         };
         int pi;
         for (pi = 0; pi < (int)(sizeof(patched_must_be_off) / sizeof(patched_must_be_off[0])); pi++)
@@ -981,13 +1024,18 @@ static void test_patched_preset_purity (void)
             CHECK(strstr(buf, "set kp_client_kpx_opts \"0\"") != NULL, "Patched emits kp_client_kpx_opts 0");
             CHECK(strstr(buf, "set cl_crash_radar \"0\"") != NULL, "Patched emits cl_crash_radar 0");
             CHECK(strstr(buf, "set cl_crash_scope \"0\"") != NULL, "Patched emits cl_crash_scope 0");
-            CHECK(strstr(buf, "set cl_crash_hypov8_weapons \"0\"") != NULL, "Patched emits cl_crash_hypov8_weapons 0");
+            CHECK(strstr(buf, "cl_crash_hypov8_weapons") == NULL, "Patched does not emit omitted cl_crash_hypov8_weapons");
             CHECK(strstr(buf, "set cl_crash_team_arms \"0\"") != NULL, "Patched emits cl_crash_team_arms 0");
+            CHECK(strstr(buf, "set cl_crash_gman_vip \"0\"") != NULL, "Patched emits cl_crash_gman_vip 0");
             CHECK(strstr(buf, "set cl_crash_bomb_lower \"0\"") != NULL, "Patched emits cl_crash_bomb_lower 0");
             CHECK(strstr(buf, "set cl_crash_controls \"0\"") != NULL, "Patched emits cl_crash_controls 0");
             CHECK(strstr(buf, "set crash_team_outline \"0\"") != NULL, "Patched emits crash_team_outline 0");
             CHECK(strstr(buf, "set crash_radar_teammates \"0\"") != NULL, "Patched emits crash_radar_teammates 0");
+            CHECK(strstr(buf, "set crash_weap_order \"0\"") != NULL, "Patched emits crash_weap_order 0");
+            CHECK(strstr(buf, "set crash_round_hold \"0\"") != NULL, "Patched emits crash_round_hold 0");
             CHECK(strstr(buf, "set cl_vote_menu \"0\"") != NULL, "Patched emits cl_vote_menu 0");
+            CHECK(strstr(buf, "set s_spatial_eq \"0\"") != NULL, "Patched emits s_spatial_eq 0");
+            CHECK(strstr(buf, "set s_doppler \"0\"") != NULL, "Patched emits s_doppler 0");
         }
 
         fp = fopen(p_full, "r");
@@ -995,13 +1043,19 @@ static void test_patched_preset_purity (void)
         if (fp) {
             n = fread(buf, 1, sizeof(buf) - 1, fp); buf[n] = 0; fclose(fp);
             CHECK(strstr(buf, "set kp_client_kpx_opts \"1\"") != NULL, "Full KPX emits kp_client_kpx_opts 1");
-            CHECK(strstr(buf, "set cl_crash_hypov8_weapons \"0\"") != NULL, "Full KPX defaults cl_crash_hypov8_weapons 0");
+            CHECK(strstr(buf, "cl_crash_hypov8_weapons") == NULL, "Full KPX does not emit omitted cl_crash_hypov8_weapons");
+            CHECK(strstr(buf, "set cl_crash_gman_vip \"0\"") != NULL, "Full KPX defaults cl_crash_gman_vip 0");
             CHECK(strstr(buf, "set crash_team_outline \"0\"") != NULL, "Full KPX defaults crash_team_outline 0");
             CHECK(strstr(buf, "set jb_crash_bot_vip \"0\"") != NULL, "Full KPX defaults jb_crash_bot_vip 0");
             CHECK(strstr(buf, "set cl_crash_radar \"1\"") != NULL, "Full KPX enables cl_crash_radar 1");
             CHECK(strstr(buf, "set cl_crash_scope \"1\"") != NULL, "Full KPX enables cl_crash_scope 1");
+            CHECK(strstr(buf, "set cl_crash_team_arms \"1\"") != NULL, "Full KPX enables cl_crash_team_arms 1");
             CHECK(strstr(buf, "set crash_radar_teammates \"1\"") != NULL, "Full KPX enables crash_radar_teammates 1");
+            CHECK(strstr(buf, "set crash_weap_order \"1\"") != NULL, "Full KPX enables crash_weap_order 1");
+            CHECK(strstr(buf, "set crash_round_hold \"1\"") != NULL, "Full KPX enables crash_round_hold 1");
             CHECK(strstr(buf, "set jb_crash_bot_bomb \"1\"") != NULL, "Full KPX enables jb_crash_bot_bomb 1");
+            CHECK(strstr(buf, "set s_spatial_eq \"1\"") != NULL, "Full KPX enables s_spatial_eq 1");
+            CHECK(strstr(buf, "set s_doppler \"1\"") != NULL, "Full KPX enables s_doppler 1");
         }
 
         fp = fopen(p_cust, "r");

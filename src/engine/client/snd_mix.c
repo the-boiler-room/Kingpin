@@ -264,8 +264,43 @@ void S_PaintChannels(int endtime)
 		
 			while (ltime < end)
 			{
+				qboolean	use_doppler;
+				uint64_t	step = SNDFX_FRAC_ONE;
+
 				if (!ch->sfx || (!ch->leftvol && !ch->rightvol) )
 					break;
+
+				sc = S_LoadSound (ch->sfx);
+				if (!sc || sc->length <= 0)
+					break;
+
+				use_doppler = (!S_EchoChannel (ch)) && S_FXUseDoppler (ch);
+				if (use_doppler)
+				{
+					if (!ch->fx_fpos_valid)
+					{
+						int p = ch->pos;
+						if (p < 0)
+							p = 0;
+						else if (p > sc->length)
+							p = sc->length;
+						ch->fx_fpos = ((uint64_t)(unsigned int)p) << SNDFX_FRAC_BITS;
+						ch->fx_fpos_valid = 1;
+					}
+					step = SNDFX_PitchToStep (ch->fx_pitch);
+					ch->end = ltime + SNDFX_RemainingOutputSamples (ch->fx_fpos, sc->length, step);
+				}
+				else if (ch->fx_fpos_valid)
+				{
+					int p = (int)((ch->fx_fpos + (SNDFX_FRAC_ONE >> 1)) >> SNDFX_FRAC_BITS);
+					if (p < 0)
+						p = 0;
+					else if (p > sc->length)
+						p = sc->length;
+					ch->pos = p;
+					ch->end = ltime + (sc->length - ch->pos);
+					ch->fx_fpos_valid = 0;
+				}
 
 				// max painting is to the end of the buffer
 				count = end - ltime;
@@ -278,10 +313,6 @@ void S_PaintChannels(int endtime)
 				}
 				else if (ch->end - ltime < count)
 					count = ch->end - ltime;
-		
-				sc = S_LoadSound (ch->sfx);
-				if (!sc)
-					break;
 
 				if (count > 0 && ch->sfx)
 				{	
@@ -300,13 +331,31 @@ void S_PaintChannels(int endtime)
 				{
 					if (ch->autosound)
 					{	// autolooping sounds always go back to start
-						ch->pos = 0;
-						ch->end = ltime + sc->length;
+						if (use_doppler)
+						{
+							ch->fx_fpos = SNDFX_WrapLoopPos (ch->fx_fpos, sc->length, 0, 1);
+							ch->pos = (int)(ch->fx_fpos >> SNDFX_FRAC_BITS);
+							ch->end = ltime + SNDFX_RemainingOutputSamples (ch->fx_fpos, sc->length, step);
+						}
+						else
+						{
+							ch->pos = 0;
+							ch->end = ltime + sc->length;
+						}
 					}
-					else if (sc->loopstart >= 0)
+					else if (sc->loopstart >= 0 && sc->loopstart < sc->length)
 					{
-						ch->pos = sc->loopstart;
-						ch->end = ltime + sc->length - ch->pos;
+						if (use_doppler)
+						{
+							ch->fx_fpos = SNDFX_WrapLoopPos (ch->fx_fpos, sc->length, sc->loopstart, 0);
+							ch->pos = (int)(ch->fx_fpos >> SNDFX_FRAC_BITS);
+							ch->end = ltime + SNDFX_RemainingOutputSamples (ch->fx_fpos, sc->length, step);
+						}
+						else
+						{
+							ch->pos = sc->loopstart;
+							ch->end = ltime + sc->length - ch->pos;
+						}
 					}
 					else				
 					{	// channel just stopped
@@ -320,6 +369,10 @@ void S_PaintChannels(int endtime)
 									Z_Free (ch->sfx);
 								}
 								ch->sfx = NULL;
+								SNDFX_LPFReset (&ch->fx_lpf);
+								ch->fx_fpos = 0;
+								ch->fx_fpos_valid = 0;
+								ch->fx_inited = 0;
 							}
 						}
 						else
@@ -330,6 +383,10 @@ void S_PaintChannels(int endtime)
 								Z_Free (ch->sfx);
 							}
 							ch->sfx = NULL;
+							SNDFX_LPFReset (&ch->fx_lpf);
+							ch->fx_fpos = 0;
+							ch->fx_fpos_valid = 0;
+							ch->fx_inited = 0;
 						}
 					}
 				}
@@ -369,11 +426,24 @@ void S_PaintChannelFrom8 (channel_t *ch, sfxcache_t *sc, int count, int offset)
 	unsigned char *sfx;
 	int		i;
 	portable_samplepair_t	*samp;
+	qboolean	use_eq = S_FXUseSpatialEQ (ch);
+	qboolean	use_doppler = S_FXUseDoppler (ch);
 
 	if (ch->leftvol > 255)
 		ch->leftvol = 255;
 	if (ch->rightvol > 255)
 		ch->rightvol = 255;
+
+	if (use_eq || use_doppler)
+	{
+		uint64_t step = use_doppler ? SNDFX_PitchToStep (ch->fx_pitch) : SNDFX_FRAC_ONE;
+		SNDFX_MixChannel8 ((const signed char *)sc->data, sc->length, sc->loopstart, ch->autosound,
+			&ch->pos, &ch->fx_fpos, use_doppler ? 1 : 0, step,
+			&ch->fx_lpf, use_eq ? 1 : 0,
+			ch->leftvol, ch->rightvol, snd_vol,
+			(int *)&paintbuffer[offset], count);
+		return;
+	}
 		
 	// the row is leftvol >> 3, as in Kingpin 1.21 (Quake II 3.19 had >> 11: row 0 for every volume, 8-bit
 	// sounds silent). snd_setplay.c's set paint function copies this line.
@@ -432,6 +502,20 @@ void S_PaintChannelFrom16 (channel_t *ch, sfxcache_t *sc, int count, int offset)
 	}
 	else
 	{
+		qboolean use_eq = S_FXUseSpatialEQ (ch);
+		qboolean use_doppler = S_FXUseDoppler (ch);
+
+		if (use_eq || use_doppler)
+		{
+			uint64_t step = use_doppler ? SNDFX_PitchToStep (ch->fx_pitch) : SNDFX_FRAC_ONE;
+			SNDFX_MixChannel16 ((const short *)sc->data, sc->length, sc->loopstart, ch->autosound,
+				&ch->pos, &ch->fx_fpos, use_doppler ? 1 : 0, step,
+				&ch->fx_lpf, use_eq ? 1 : 0,
+				ch->leftvol, ch->rightvol, snd_vol,
+				(int *)&paintbuffer[offset], count);
+			return;
+		}
+
 		leftvol = ch->leftvol*snd_vol;
 		rightvol = ch->rightvol*snd_vol;
 		sfx = (signed short *)sc->data + ch->pos;
@@ -474,6 +558,20 @@ void S_PaintChannelFromStereo16 (channel_t *ch, sfxcache_t *sc, int count, int o
 	}
 	else
 	{
+		qboolean use_eq = S_FXUseSpatialEQ (ch);
+		qboolean use_doppler = S_FXUseDoppler (ch);
+
+		if (use_eq || use_doppler)
+		{
+			uint64_t step = use_doppler ? SNDFX_PitchToStep (ch->fx_pitch) : SNDFX_FRAC_ONE;
+			SNDFX_MixChannelStereo16Mono ((const short *)sc->data, sc->length, sc->loopstart, ch->autosound,
+				&ch->pos, &ch->fx_fpos, use_doppler ? 1 : 0, step,
+				&ch->fx_lpf, use_eq ? 1 : 0,
+				ch->leftvol, ch->rightvol, snd_vol,
+				(int *)&paintbuffer[offset], count);
+			return;
+		}
+
 		for (i=0 ; i<count ; i++, samp++, sfx += 2)
 		{
 			data = (sfx[0] + sfx[1]) >> 1;

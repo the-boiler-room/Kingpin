@@ -666,6 +666,7 @@ void	Draw_QuadRGBA (const float *xy, const float *rgba);	// refexport slot 39
 void	Draw_StretchPic (int x, int y, int w, int h, char *name);
 void	Draw_Char (int x, int y, int c);
 void	Draw_CharColor (int x, int y, int num, const float *rgb);	// refexport slot 36
+void	Draw_CharColorItalic (int x, int y, int num, float r, float g, float b);	// italic sheared glyph
 void	Draw_TileClear (int x, int y, int w, int h, char *name);
 void	Draw_Fill (int x, int y, int w, int h, int c);
 void	Draw_FadeScreen (void);

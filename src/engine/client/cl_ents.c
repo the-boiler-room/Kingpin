@@ -5101,25 +5101,24 @@ void CL_AddViewWeapon (player_state_t *ps, player_state_t *ops)
 				memcpy (gun.skinnum_parts, ps->model_parts[i].skinnum, MAX_MODELPART_OBJECTS);
 				gun.has_parts = 1;
 
-				/* External Crash 0.6/0.6d server fallback: if kpx_crash_arms.pak or kpx_crash_stock_arms.pak's
-				 * multi-subobject Thug/Bitch/Runt arm viewmodels are loaded but the remote server left
+				/* Crash team & model view arms: if kpx_crash_stock_arms.pak's multi-subobject
+				 * Thug/Bitch/Runt arm viewmodels are loaded and the server left
 				 * invisible_objects==0 and skinnum[0..3]==0, select local model & team/VIP arm subobject. */
 				if (CL_KPX_IsCrashMode () && gun.invisible_objects == 0
 					&& gun.skinnum_parts[0] == 0 && gun.skinnum_parts[1] == 0
 					&& gun.skinnum_parts[2] == 0 && gun.skinnum_parts[3] == 0
 					&& FS_CrashTeamArmsActive ())
 				{
-					int hyp_grp = 0; /* 1=Group A (sub0..2=arms), 2=Group B (sub0=gun, sub1..3=arms) */
+					int arm_grp = 0; /* 1=Group A (sub0..2=arms), 2=Group B (sub0=gun, sub1..3=arms) */
 					if (!Q_stricmp (mname, "models/weapons/blakjak/hand.mdx")
 						|| !Q_stricmp (mname, "models/weapons/crowbar/hand.mdx")
 						|| !Q_stricmp (mname, "models/weapons/v_colt/handr.mdx")
-						|| (!Q_stricmp (mname, "models/weapons/v_colt/handl.mdx") && !FS_CrashHypov8Active ())
+						|| !Q_stricmp (mname, "models/weapons/v_colt/handl.mdx")
 						|| !Q_stricmp (mname, "models/weapons/shotgun/hand.mdx")
 						|| !Q_stricmp (mname, "models/weapons/v_de/hands.mdx")
 						|| !Q_stricmp (mname, "models/weapons/v_msg90/hands.mdx"))
-						hyp_grp = 1;
-					else if (!Q_stricmp (mname, "models/weapons/v_molotov/hand.mdx")
-						|| !Q_stricmp (mname, "models/weapons/v_molotov/molotov.mdx")
+						arm_grp = 1;
+					else if (!Q_stricmp (mname, "models/weapons/v_molotov/molotov.mdx")
 						|| !Q_stricmp (mname, "models/weapons/v_awp/v_awp.mdx")
 						|| !Q_stricmp (mname, "models/weapons/v_c4/v_c4.mdx")
 						|| !Q_stricmp (mname, "models/weapons/v_deactivator/pliers.mdx")
@@ -5128,9 +5127,9 @@ void CL_AddViewWeapon (player_state_t *ps, player_state_t *ops)
 						|| !Q_stricmp (mname, "models/weapons/v_m4/v_m4.mdx")
 						|| !Q_stricmp (mname, "models/weapons/v_mp5/mp5.mdx")
 						|| !Q_stricmp (mname, "models/weapons/v_uzi/uzi.mdx"))
-						hyp_grp = 2;
+						arm_grp = 2;
 
-					if (hyp_grp && cl.configstrings && cl.playernum >= 0 && cl.playernum < CL_MAX_CLIENTS ())
+					if (arm_grp && cl.configstrings && cl.playernum >= 0 && cl.playernum < CL_MAX_CLIENTS ())
 					{
 						const char *pinfo = cl.configstrings[CL_CS_PLAYERSKINS () + cl.playernum];
 						const char *bs = pinfo ? strchr (pinfo, '\\') : NULL;
@@ -5155,7 +5154,7 @@ void CL_AddViewWeapon (player_state_t *ps, player_state_t *ops)
 								: (btype == 1 ? 3 : (btype == 2 ? 5 : 1));
 						}
 
-						if (hyp_grp == 1)
+						if (arm_grp == 1)
 						{
 							gun.invisible_objects = (byte)((0x07) & ~(1 << btype));
 							gun.skinnum_parts[btype] = (byte)askin;

@@ -302,6 +302,8 @@ static const char *const s_extra_vote_sync_cvars[] = {
 	"crash_melee_50",
 	"crash_backstab",
 	"crash_radar_teammates",
+	"crash_weap_order",
+	"crash_round_hold",
 	"jb_crash_bot_vip",
 	"jb_crash_bot_bomb",
 	"dm_ragdoll_corpses",
