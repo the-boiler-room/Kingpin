@@ -873,12 +873,18 @@ static const char *Keys_MenuKey( int key )
 			int bidx = item->generic.localdata[0];
 			if ( bidx >= 0 && bidx < s_keys_active_count )
 			{
-				char cmd[1024];
-
 				// the new key replaces the command's old keys (as in MonkeyHarris's community patch)
-				M_UnbindCommand( (char *)s_keys_active[bidx][0] );
-				Com_sprintf (cmd, sizeof(cmd), "bind \"%s\" \"%s\"\n", Key_KeynumToString(key), s_keys_active[bidx][0]);
-				Cbuf_InsertText (cmd);
+				// Apply immediately (no Cbuf_InsertText defer) and persist right away.
+				{
+					int j;
+					for ( j = 0; j < 256; j++ )
+					{
+						if ( keybindings[j] && !Q_stricmp( keybindings[j], (char *)s_keys_active[bidx][0] ) )
+							CL_ModBinds_OnCommandRelocated( j, s_keys_active[bidx][0] );
+					}
+				}
+				Key_SetBinding ( key, (char *)s_keys_active[bidx][0] );
+				CL_WriteConfiguration();
 			}
 		}
 		
@@ -903,7 +909,11 @@ static const char *Keys_MenuKey( int key )
 		{
 			int bidx = item->generic.localdata[0];
 			if ( bidx >= 0 && bidx < s_keys_active_count )
+			{
 				M_UnbindCommand( (char *)s_keys_active[bidx][0] );
+				CL_ModBinds_OnCrashCmdCleared( s_keys_active[bidx][0] );
+				CL_WriteConfiguration();
+			}
 		}
 		return menu_out_sound;
 	default:
@@ -5385,6 +5395,8 @@ static void M_DrawGamedirNote (void)
 	int		i;
 
 	if (!fs_gamedir_changed)
+		return;
+	if (cl_config_loaded && !cl_config_exec_failed)
 		return;
 	if (m_drawfunc != Options_MenuDraw && m_drawfunc != Keys_MenuDraw && m_drawfunc != VID_MenuDraw
 		&& m_drawfunc != PlayerConfig_MenuDraw)

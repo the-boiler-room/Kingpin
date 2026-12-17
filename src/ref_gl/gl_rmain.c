@@ -183,6 +183,7 @@ cvar_t	*r_glowpulse;
 cvar_t	*r_alphalightmaps;
 cvar_t	*r_picblend;
 cvar_t	*r_painskins;
+cvar_t	*r_painskins_fallback;
 
 // Kingpin cvars: world detail texture (r_speeds prints only while r_detail_alpha is above 0)
 cvar_t	*r_detail_alpha;
@@ -2040,6 +2041,7 @@ static const struct
 	{ &r_worldtexarray,				"r_worldtexarray",			"1",		CVAR_ARCHIVE },	// 1: diffuse + lightmap 2D texture arrays
 	{ &r_debug_lighting,			"r_debug_lighting",			"0",		0 },
 	{ &r_painskins,					"r_painskins",				"1",		CVAR_ARCHIVE },
+	{ &r_painskins_fallback,		"r_painskins_fallback",		"1",		CVAR_ARCHIVE },
 	{ &gl_maxtexsize,				"gl_maxtexsize",			"4096",		CVAR_ARCHIVE },
 	{ &kp_extlimits_world,			"kp_extlimits_world",		"0",		CVAR_NOSET },
 	{ &kp_zfar,						"kp_zfar",					"57344",	CVAR_ARCHIVE },
@@ -2356,6 +2358,7 @@ void R_Shutdown (void)
 		R_ShutdownHandSkins ();
 	}
 	R_ShutdownArmorSkins ();
+	R_ShutdownPainSkins ();
 	WHL_SetWorldWheels (NULL, 0);
 	OVL_Shutdown ();
 

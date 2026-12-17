@@ -15,7 +15,7 @@ OBJS = \
 	$(OBJ)\gl_draw.obj $(OBJ)\gl_image.obj $(OBJ)\gl_light.obj $(OBJ)\gl_mesh.obj $(OBJ)\gl_model.obj \
 	$(OBJ)\gl_rmain.obj $(OBJ)\gl_rmisc.obj $(OBJ)\gl_rsurf.obj $(OBJ)\gl_warp.obj $(OBJ)\glw_imp.obj \
 	$(OBJ)\q_shared.obj $(OBJ)\q_shwin.obj $(OBJ)\qgl_win.obj $(OBJ)\gl_envmap.obj $(OBJ)\gl_sprfx.obj $(OBJ)\gl_part.obj $(OBJ)\gl_mlight.obj $(OBJ)\gl_refl.obj $(OBJ)\gl_lpaint.obj \
-	$(OBJ)\gl_prof.obj $(OBJ)\gl_fx.obj $(OBJ)\gl_glstate.obj $(OBJ)\gl_fxtest.obj $(OBJ)\gl_mdigest.obj $(OBJ)\gl_imgdec.obj $(OBJ)\gl_imgenc.obj $(OBJ)\gl_rmload.obj $(OBJ)\gl_rmhd.obj $(OBJ)\gl_rmgltf.obj $(OBJ)\gl_rmmd3.obj $(OBJ)\gl_rmskel.obj $(OBJ)\gl_rmanim.obj $(OBJ)\gl_rmprops.obj $(OBJ)\gl_cgltf.obj $(OBJ)\gl_rmdraw.obj $(OBJ)\gl_rmgpu.obj $(OBJ)\gl_rworld.obj $(OBJ)\gl_rchunk.obj $(OBJ)\gl_rovl.obj $(OBJ)\gl_rdrip.obj $(OBJ)\gl_post.obj $(OBJ)\gl_flashlight.obj $(OBJ)\gl_handskin.obj $(OBJ)\gl_armorskin.obj $(OBJ)\gl_wheels.obj $(OBJ)\gl_rmtest.obj \
+	$(OBJ)\gl_prof.obj $(OBJ)\gl_fx.obj $(OBJ)\gl_glstate.obj $(OBJ)\gl_fxtest.obj $(OBJ)\gl_mdigest.obj $(OBJ)\gl_imgdec.obj $(OBJ)\gl_imgenc.obj $(OBJ)\gl_rmload.obj $(OBJ)\gl_rmhd.obj $(OBJ)\gl_rmgltf.obj $(OBJ)\gl_rmmd3.obj $(OBJ)\gl_rmskel.obj $(OBJ)\gl_rmanim.obj $(OBJ)\gl_rmprops.obj $(OBJ)\gl_cgltf.obj $(OBJ)\gl_rmdraw.obj $(OBJ)\gl_rmgpu.obj $(OBJ)\gl_rworld.obj $(OBJ)\gl_rchunk.obj $(OBJ)\gl_rovl.obj $(OBJ)\gl_rdrip.obj $(OBJ)\gl_post.obj $(OBJ)\gl_flashlight.obj $(OBJ)\gl_handskin.obj $(OBJ)\gl_armorskin.obj $(OBJ)\gl_painskin.obj $(OBJ)\gl_wheels.obj $(OBJ)\gl_rmtest.obj \
 	$(OBJ)\gl_caps.obj $(OBJ)\gl_buffer.obj $(OBJ)\gl_program.obj $(OBJ)\gl_vstate.obj $(OBJ)\gl_selftest.obj $(OBJ)\mikktspace.obj $(OBJ)\gl_logstats.obj $(OBJ)\gl_clarity.obj $(OBJ)\gl_crash.obj \
 	$(OBJ)\sha256.obj \
 	$(OBJ)\rd_bridge.obj $(OBJ)\rd_renderer_bridge_joy.obj
@@ -143,6 +143,7 @@ EOBJS = \
 	$(EOBJ)\cl_input.obj \
 	$(EOBJ)\cl_inv.obj \
 	$(EOBJ)\cl_main.obj \
+	$(EOBJ)\cl_modbinds.obj \
 	$(EOBJ)\cl_movecore.obj \
 	$(EOBJ)\cl_srvlist.obj \
 	$(EOBJ)\cl_dlsched.obj \
@@ -325,6 +326,9 @@ $(EOBJ)\cl_inv.obj: src\engine\client\cl_inv.c
 
 $(EOBJ)\cl_main.obj: src\engine\client\cl_main.c
 	cl $(ECFLAGS) /Fo$@ /c src\engine\client\cl_main.c
+
+$(EOBJ)\cl_modbinds.obj: src\engine\client\cl_modbinds.c src\engine\client\cl_modbinds.h
+	cl $(ECFLAGS) /Fo$@ /c src\engine\client\cl_modbinds.c
 
 $(EOBJ)\cl_movecore.obj: src\engine\client\cl_movecore.c src\engine\client\cl_movecore.h
 	cl $(ECFLAGS) /Fo$@ /c src\engine\client\cl_movecore.c
@@ -936,3 +940,25 @@ kpxmenutest: $(KMOUT)\kpxmenu_test.exe
 $(KMOUT)\kpxmenu_test.exe: tools\validate\kpxmenu_test.c src\engine\client\cl_kpxmenucore.c src\engine\client\cl_kpxmenucore.h src\engine\qcommon\kp_features.c src\engine\qcommon\kp_features.h
 	@if not exist $(KMOUT) mkdir $(KMOUT)
 	cl $(CFLAGS) /GL- $(GTX) /Isrc\engine\client /Isrc\engine\qcommon /Fo$(KMOUT)\ /Fe$@ tools\validate\kpxmenu_test.c src\engine\client\cl_kpxmenucore.c src\engine\qcommon\kp_features.c
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Offline test + visual audit of dynamic pain-skin overlay fallback (tools\validate\painskin_test.c).
+#   build-opt.cmd painskintest   ->   build-opt\painskintest\painskin_test.exe
+PSOUT = build-opt\painskintest
+
+painskintest: $(PSOUT)\painskin_test.exe
+
+$(PSOUT)\painskin_test.exe: tools\validate\painskin_test.c $(SRC)\gl_painskin.c $(SRC)\gl_painskin.h $(SRC)\gl_painskin_data.h $(SRC)\gl_imgdec.c $(SRC)\gl_imgenc.c
+	@if not exist $(PSOUT) mkdir $(PSOUT)
+	cl $(CFLAGS) /GL- $(GTX) /D KP_PAINSKIN_STANDALONE /I$(SRC) /Fo$(PSOUT)\ /Fe$@ tools\validate\painskin_test.c $(SRC)\gl_painskin.c $(SRC)\gl_imgdec.c $(SRC)\gl_imgenc.c
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Offline round-trip test of per-mod user keybind persistence (tools\validate\modbinds_test.c).
+#   build-opt.cmd modbindstest   ->   build-opt\modbindstest\modbinds_test.exe
+MBOUT = build-opt\modbindstest
+
+modbindstest: $(MBOUT)\modbinds_test.exe
+
+$(MBOUT)\modbinds_test.exe: tools\validate\modbinds_test.c src\engine\client\cl_modbinds.c src\engine\client\cl_modbinds.h
+	@if not exist $(MBOUT) mkdir $(MBOUT)
+	cl $(CFLAGS) /GL- $(GTX) /Isrc\engine\client /Fo$(MBOUT)\ /Fe$@ tools\validate\modbinds_test.c src\engine\client\cl_modbinds.c

@@ -490,6 +490,14 @@ static image_t *RM_SkinForPart (entity_t *ent, int object)
 	}
 #endif
 	skin = currentmodel->skins[idx];
+	if (skin && skin->name[0] == '*'
+		&& (!(r_painskins && r_painskins->value > 0.0f)
+			|| !(r_painskins_fallback && r_painskins_fallback->value > 0.0f)))
+	{
+		image_t *base = R_PainSkinBaseImage (skin);
+		if (base)
+			skin = base;
+	}
 	if (!skin)
 		skin = currentmodel->skins[0];
 	if (!skin)

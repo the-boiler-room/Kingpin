@@ -731,13 +731,26 @@ void Key_SetBinding (int keynum, char *binding)
 	new[l] = 0;
 	keybindings[keynum] = new;
 
-	/* Persist user-initiated keybind edits (menu, console, local exec) even while
-	 * connected to a remote mod server; only server svc_stufftext binds stay temporary. */
-	if (!key_restoring_startup && !cmd_from_server_stufftext && !Cmd_FromServer ())
+	/* Persist user-initiated keybind edits (menu, console, local exec):
+	 * - While connected remotely to a mod (e.g. main -> crash), save into per-mod
+	 *   <mod>/kpx_binds.cfg without polluting main's startup bindings.
+	 * - Otherwise update startup bindings / kpx_config.cfg, and also sync per-mod
+	 *   <mod>/kpx_binds.cfg when launched directly into a mod (+set game <mod>). */
+	if (cl_config_loaded && !key_restoring_startup && !cmd_from_server_stufftext && !Cmd_FromServer ())
 	{
-		if (key_startup_saved)
-			Key_UpdateStartupBinding (keynum, binding);
-		CL_MarkConfigDirty ();
+		if (cl_remote_gamedir_changed)
+		{
+			CL_ModBinds_OnUserBind (keynum, binding);
+			CL_MarkConfigDirty ();
+		}
+		else
+		{
+			if (key_startup_saved)
+				Key_UpdateStartupBinding (keynum, binding);
+			if (CL_ModBinds_Active ())
+				CL_ModBinds_OnUserBind (keynum, binding);
+			CL_MarkConfigDirty ();
+		}
 	}
 }
 
@@ -785,6 +798,9 @@ void Key_Unbind_f (void)
 		Com_Printf ("\"%s\" isn't a valid key\n", Cmd_Argv(1));
 		return;
 	}
+
+	if (Cmd_FromServer () && CL_ModBinds_BlocksServerBind (b, ""))
+		return;
 
 	Key_SetBinding (b, "");
 }
@@ -847,6 +863,12 @@ void Key_Bind_f (void)
 
 		if (!cmd[0])
 			return;
+		if (CL_ModBinds_BlocksServerBind (b, cmd))
+		{
+			Cmd_PrintableText (shown, sizeof(shown), cmd);
+			KPLOG (LA_CLIENT, LL_DEBUG, "bind.server.blocked", "key=%s cmd=%s", KPLog_Q (Key_KeynumToString (b)), KPLog_Q (shown));
+			return;
+		}
 		Key_SetBinding (b, cmd);
 		key_server[b] = true;
 		Cmd_PrintableText (shown, sizeof(shown), cmd);
@@ -922,6 +944,11 @@ void Key_RestoreStartupBindings (qboolean discard)
 qboolean Key_HasStartupBindings (void)
 {
 	return key_startup_saved;
+}
+
+char *const *Key_GetStartupBindings (void)
+{
+	return key_startup_saved ? key_startup_bindings : NULL;
 }
 
 void Key_WriteStartupBindings (FILE *f)

@@ -33,6 +33,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "cl_vote.h"
 #include "../qcommon/cl_votecore.h"
 #include "cl_kpx_fx.h"
+#include "cl_modbinds.h"
 #include "../qcommon/kp_svopts.h"
 #include <errno.h>
 #include <time.h>
@@ -1539,6 +1540,7 @@ void CL_Disconnect (void)
 		if (!cl_redl_reconnecting &&
 			(!cl_log_reconnect || (com_drop_reason && !strcmp (com_drop_reason, "user"))))
 		{
+			CL_ModBinds_Flush ();
 			if (cl_remote_gamedir_changed)
 			{
 				if (fs_gamedirvar && strcmp (fs_gamedirvar->string, cl_startup_gamedir) != 0)
@@ -3366,6 +3368,7 @@ static void CL_DemoRewind_f (void);
 static void CL_DemoFastForward_f (void);
 static void CL_DemoSpeed_f (void);
 static void CL_CrashDefaultBinds_f (void);
+static void CL_ApplyModBinds_f (void);
 
 void CL_InitLocal (void)
 {
@@ -3571,6 +3574,7 @@ void CL_InitLocal (void)
 	Cmd_AddCommand ("download", CL_Download_f);
 	Cmd_AddCommand ("redownload", CL_Redownload_f);
 	Cmd_AddCommand ("cl_crash_default_binds", CL_CrashDefaultBinds_f);
+	Cmd_AddCommand ("cl_apply_mod_binds", CL_ApplyModBinds_f);
 
 	//
 	// forward to server commands
@@ -3669,6 +3673,150 @@ static qboolean CL_CrashAnyKeyBoundTo (const char *const *cmds)
 }
 
 static qboolean s_crash_remote_seeded = false;
+static kp_modbinds_t cl_modbinds;
+static qboolean cl_modbinds_inited = false;
+
+static int CL_ModBinds_StrToKey (const char *name)
+{
+	return Key_StringToKeynum ((char *)name);
+}
+
+static const char *CL_ModBinds_KeyToStr (int keynum)
+{
+	return Key_KeynumToString (keynum);
+}
+
+static void CL_ModBinds_EnsureInit (void)
+{
+	if (!cl_modbinds_inited)
+	{
+		KP_ModBinds_Init (&cl_modbinds);
+		cl_modbinds_inited = true;
+	}
+}
+
+qboolean CL_ModBinds_Active (void)
+{
+	return (cl_modbinds_inited && cl_modbinds.mod_name[0]) ? true : false;
+}
+
+void CL_ModBinds_Flush (void)
+{
+	if (!cl_modbinds_inited || !cl_modbinds.mod_name[0] || !cl_modbinds.dirty)
+		return;
+	KP_ModBinds_Save (&cl_modbinds, CL_ModBinds_KeyToStr);
+}
+
+void CL_ModBinds_Clear (void)
+{
+	if (!cl_modbinds_inited)
+		return;
+	KP_ModBinds_Reset (&cl_modbinds);
+}
+
+void CL_ModBinds_LoadAndApply (const char *mod_name)
+{
+	int i;
+
+	CL_ModBinds_EnsureInit ();
+	KP_ModBinds_Load (&cl_modbinds, mod_name, FS_WriteBasedir (), FS_Basedir (), CL_ModBinds_StrToKey);
+	if (!cl_modbinds.mod_name[0])
+		return;
+
+	if (!cl_modbinds.loaded_from_file)
+		KP_ModBinds_SeedFromLegacyStartup (&cl_modbinds, Key_GetStartupBindings ());
+
+	for (i = 0; i < KP_MODBINDS_KEYS; i++)
+	{
+		if (cl_modbinds.state[i] == KP_MODBINDS_BIND && cl_modbinds.cmd[i])
+			Key_SetBindingTransient (i, cl_modbinds.cmd[i]);
+		else if (cl_modbinds.state[i] == KP_MODBINDS_UNBIND)
+			Key_SetBindingTransient (i, "");
+	}
+
+	s_crash_remote_seeded = false;
+	CL_ApplyCrashDefaultBinds (false);
+}
+
+void CL_ModBinds_OnUserBind (int keynum, const char *binding)
+{
+	CL_ModBinds_EnsureInit ();
+	if (!cl_modbinds.mod_name[0])
+	{
+		const char *mod = (fs_gamedirvar && fs_gamedirvar->string[0]) ? fs_gamedirvar->string : cl.gamedir;
+		if (KP_ModBinds_IsModGamedir (mod))
+			KP_ModBinds_Load (&cl_modbinds, mod, FS_WriteBasedir (), FS_Basedir (), CL_ModBinds_StrToKey);
+	}
+	if (!cl_modbinds.mod_name[0])
+		return;
+	KP_ModBinds_RecordBind (&cl_modbinds, keynum, binding);
+}
+
+void CL_ModBinds_OnCommandRelocated (int old_keynum, const char *command)
+{
+	char *const *startup;
+
+	if (old_keynum < 0 || old_keynum >= KP_MODBINDS_KEYS)
+		return;
+
+	if (!cl_remote_gamedir_changed)
+	{
+		Key_SetBinding (old_keynum, "");
+		return;
+	}
+
+	/* When moving a command off a key that was only transiently bound by mod defaults
+	 * or server pak.cfg (e.g. moving scope from z to x), restore main's original bind
+	 * on that key (e.g. z -> weapprev) rather than recording an unbind in kpx_binds.cfg. */
+	startup = Key_GetStartupBindings ();
+	if (startup && startup[old_keynum] && startup[old_keynum][0]
+		&& Q_stricmp (startup[old_keynum], (char *)command) != 0)
+	{
+		if (CL_ModBinds_Active ())
+			KP_ModBinds_ClearKeyOverride (&cl_modbinds, old_keynum);
+		Key_SetBindingTransient (old_keynum, startup[old_keynum]);
+	}
+	else if (startup && startup[old_keynum] && startup[old_keynum][0]
+		&& Q_stricmp (startup[old_keynum], (char *)command) == 0)
+	{
+		/* Main's startup config had this exact command on old_keynum: explicitly unbind
+		 * it in the mod so it does not remain doubly bound on reconnect. */
+		Key_SetBinding (old_keynum, "");
+	}
+	else
+	{
+		if (CL_ModBinds_Active ())
+			KP_ModBinds_ClearKeyOverride (&cl_modbinds, old_keynum);
+		Key_SetBindingTransient (old_keynum, "");
+	}
+}
+
+void CL_ModBinds_OnCrashCmdCleared (const char *cmd)
+{
+	if (!CL_ModBinds_Active ())
+		return;
+	KP_ModBinds_MarkCrashCmdCleared (&cl_modbinds, cmd);
+}
+
+qboolean CL_ModBinds_BlocksServerBind (int keynum, const char *server_cmd)
+{
+	if (CL_ModBinds_Active () && KP_ModBinds_BlocksServerBind (&cl_modbinds, keynum, server_cmd))
+		return true;
+	if (CL_CrashControlsEnabled () && keynum == 'g' && keybindings['g']
+		&& KP_ModBinds_CrashCmdBit (keybindings['g']) == KP_CRASH_BIT_QUICKNADE
+		&& server_cmd && Q_stricmp ((char *)server_cmd, "use projectile") == 0)
+		return true;
+	return false;
+}
+
+static void CL_ApplyModBinds_f (void)
+{
+	const char *mod = (fs_gamedirvar && fs_gamedirvar->string[0]) ? fs_gamedirvar->string : cl.gamedir;
+	if (KP_ModBinds_IsModGamedir (mod))
+		CL_ModBinds_LoadAndApply (mod);
+	else
+		CL_ApplyCrashDefaultBinds (false);
+}
 
 void CL_ApplyCrashDefaultBinds (qboolean reset_defaults)
 {
@@ -3683,10 +3831,11 @@ void CL_ApplyCrashDefaultBinds (qboolean reset_defaults)
 		const char          *cmd;
 		const char *const   *aliases;
 		const char *const   *stock_defaults;
+		unsigned int        crash_bit;
 	} defaults[3] = {
-		{ 'q', "+kick",     kick_cmds,      q_stock },
-		{ 'z', "scope",     scope_cmds,     z_stock },
-		{ 'g', "quicknade", quicknade_cmds, g_stock }
+		{ 'q', "+kick",     kick_cmds,      q_stock, KP_CRASH_BIT_KICK },
+		{ 'z', "scope",     scope_cmds,     z_stock, KP_CRASH_BIT_SCOPE },
+		{ 'g', "quicknade", quicknade_cmds, g_stock, KP_CRASH_BIT_QUICKNADE }
 	};
 	qboolean persist;
 	int i;
@@ -3695,6 +3844,9 @@ void CL_ApplyCrashDefaultBinds (qboolean reset_defaults)
 		return;
 
 	persist = !cl_remote_gamedir_changed;
+	if (reset_defaults && CL_ModBinds_Active ())
+		KP_ModBinds_ClearCrashClearedMask (&cl_modbinds);
+
 	if (!reset_defaults)
 	{
 		if (persist)
@@ -3716,7 +3868,11 @@ void CL_ApplyCrashDefaultBinds (qboolean reset_defaults)
 
 		if (!reset_defaults)
 		{
+			if (CL_ModBinds_Active () && KP_ModBinds_IsCrashBitCleared (&cl_modbinds, defaults[i].crash_bit))
+				continue;
 			if (CL_CrashAnyKeyBoundTo (defaults[i].aliases))
+				continue;
+			if (CL_ModBinds_Active () && KP_ModBinds_IsKeyProtected (&cl_modbinds, k))
 				continue;
 			if (cur && cur[0] && !CL_CrashBindMatchesAny (cur, defaults[i].stock_defaults))
 				continue;
@@ -3767,6 +3923,7 @@ void CL_WriteConfiguration (void)
 	if (cls.state == ca_uninitialized || !cl_config_loaded || cl_config_exec_failed)
 		return;
 
+	CL_ModBinds_Flush ();
 	Con_SaveHistory ();
 
 	if (remote_mod)
@@ -3880,6 +4037,8 @@ void CL_GamedirChange (void)
 	if (cls.state == ca_uninitialized)
 		return;
 
+	CL_ModBinds_Flush ();
+	CL_ModBinds_Clear ();
 	s_crash_remote_seeded = false;
 
 	if (Key_HasStartupBindings ())
@@ -5116,7 +5275,10 @@ void CL_Init (void)
 	FS_ExecAutoexec ();
 	Cbuf_Execute ();
 
-	CL_ApplyCrashDefaultBinds (false);
+	if (fs_gamedirvar && KP_ModBinds_IsModGamedir (fs_gamedirvar->string))
+		CL_ModBinds_LoadAndApply (fs_gamedirvar->string);
+	else
+		CL_ApplyCrashDefaultBinds (false);
 	cl_config_loaded = true;
 }
 
@@ -5138,6 +5300,7 @@ void CL_Shutdown(void)
 		return;
 	isdown = true;
 
+	CL_ModBinds_Flush ();
 	if (cl_remote_gamedir_changed)
 	{
 		FS_SetGamedir (cl_startup_gamedir);
@@ -5149,6 +5312,7 @@ void CL_Shutdown(void)
 		CL_RestoreStartupCvars (true);
 
 	CL_WriteConfiguration (); 
+	CL_ModBinds_Clear ();
 #ifdef KP_OPTIONAL_RAGDOLL
 	rd_joy_shutdown ();
 #endif

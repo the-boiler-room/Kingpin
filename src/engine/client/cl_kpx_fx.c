@@ -44,6 +44,8 @@ static cvar_t	*cv_cl_taunt_anim_fix = NULL;
 static cvar_t	*cv_g_entity_scale = NULL;
 static cvar_t	*cv_cl_crash_radar = NULL;
 static cvar_t	*cv_cl_crash_scope = NULL;
+static cvar_t	*cv_cl_crash_countdown = NULL;
+static cvar_t	*cv_cl_crash_last_alive = NULL;
 static cvar_t	*cv_cl_bot_icon = NULL;
 
 static void CL_KPX_EnsureCvars (void)
@@ -68,6 +70,10 @@ static void CL_KPX_EnsureCvars (void)
 		cv_cl_crash_radar = Cvar_Get ("cl_crash_radar", "1", CVAR_ARCHIVE);
 	if (!cv_cl_crash_scope)
 		cv_cl_crash_scope = Cvar_Get ("cl_crash_scope", "1", CVAR_ARCHIVE);
+	if (!cv_cl_crash_countdown)
+		cv_cl_crash_countdown = Cvar_Get ("cl_crash_countdown", "1", CVAR_ARCHIVE);
+	if (!cv_cl_crash_last_alive)
+		cv_cl_crash_last_alive = Cvar_Get ("cl_crash_last_alive", "1", CVAR_ARCHIVE);
 	if (!cv_cl_bot_icon)
 		cv_cl_bot_icon = Cvar_Get ("cl_bot_icon", "1", CVAR_ARCHIVE);
 }
@@ -216,6 +222,20 @@ typedef struct
 } cl_cradar_state_t;
 
 static cl_cradar_state_t	cl_cradar;
+
+/* 7b. Crash pre-round movement-lock countdown ("\x7Fp chold <rem_ms> [total_ms]" + PMF_NO_PREDICTION fallback) */
+typedef struct
+{
+	qboolean	active;
+	qboolean	from_wire;
+	qboolean	prev_locked;
+	int			recv_rt;
+	int			rem_ms;
+	int			total_ms;
+} cl_crash_hold_t;
+
+static cl_crash_hold_t		cl_crash_hold;
+static qboolean				cl_crash_roundover = false;
 
 /* 8. Crash client-side bomb lowering while planting / raising on retract / lowered drop */
 typedef struct
@@ -587,6 +607,8 @@ void CL_KPX_FX_Clear (void)
 #endif
 
 	memset (&cl_cradar, 0, sizeof(cl_cradar));
+	memset (&cl_crash_hold, 0, sizeof(cl_crash_hold));
+	cl_crash_roundover = false;
 
 	memset (&cl_bomb_lower, 0, sizeof(cl_bomb_lower));
 	cl_bomb_lower.last_stars = -1;
@@ -953,6 +975,37 @@ qboolean CL_KPX_HandlePatchCmd (const char *cmd)
 			while (*rest == ' ' || *rest == '\t')
 				rest++;
 			CL_KPX_TriggerAutoBalanceBanner (team, rest, KPX_AUTOBAL_DEFAULT_MS, false);
+		}
+		return true;
+	}
+
+	/* chold <rem_ms> [total_ms] */
+	if (strncmp (p, "chold", 5) == 0 && (p[5] == ' ' || p[5] == '\t'))
+	{
+		int rem_ms = 0, total_ms = 0;
+		int n = sscanf (p + 5, "%d %d", &rem_ms, &total_ms);
+
+		if (n >= 1)
+		{
+			if (rem_ms <= 0)
+			{
+				cl_crash_hold.active = false;
+				cl_crash_hold.from_wire = false;
+				cl_crash_hold.rem_ms = 0;
+			}
+			else
+			{
+				if (rem_ms > 15000) rem_ms = 15000;
+				if (n < 2 || total_ms < rem_ms)
+					total_ms = (rem_ms > 1200) ? 3000 : 1000;
+				if (total_ms > 15000) total_ms = 15000;
+				cl_crash_hold.active = true;
+				cl_crash_hold.from_wire = true;
+				cl_crash_hold.recv_rt = cls.realtime;
+				cl_crash_hold.rem_ms = rem_ms;
+				cl_crash_hold.total_ms = total_ms;
+				cl_crash_roundover = false;
+			}
 		}
 		return true;
 	}
@@ -3440,6 +3493,245 @@ int CL_KPX_CrashLocalTeamBit (void)
 	return 0;
 }
 
+static int CL_KPX_CrashLocalTeamNum (void)
+{
+	if (cl_cradar.valid && (cls.realtime - cl_cradar.last_rt) <= KPX_CRADAR_TIMEOUT_MS)
+	{
+		if (cl_cradar.flags & 1) return 1;
+		if (cl_cradar.flags & 2) return 2;
+	}
+	if (cl.playernum >= 0 && cl.playernum + 1 < CL_MAX_EDICTS ())
+	{
+		int rf2 = cl_entities[cl.playernum + 1].current.renderfx2;
+		if (rf2 & RF2_TEAM1) return 1;
+		if (rf2 & RF2_TEAM2) return 2;
+	}
+	return 0;
+}
+
+/* Soft multi-layered pulsing alert glow drawn BEHIND the "1" team alive digit */
+static void CL_KPX_DrawLastAliveGlow (float gx, float gy, float sc, int team, float pulse)
+{
+	float	or_r, or_g, or_b;
+
+	if (team == 1)
+	{
+		/* Crash Squad (blue): warm electric gold-cyan outer aura */
+		or_r = 0.96f; or_g = 0.68f; or_b = 0.24f;
+	}
+	else if (team == 2)
+	{
+		/* Crenshaw Mafia (red): fiery crimson-gold outer aura */
+		or_r = 1.00f; or_g = 0.36f; or_b = 0.14f;
+	}
+	else
+	{
+		or_r = 1.00f; or_g = 0.72f; or_b = 0.16f;
+	}
+
+	/* Outer soft bloom halo */
+	CL_KPX_DrawDiscRGBA (gx, gy, 0.0f, (16.5f + 3.0f * pulse) * sc, 28,
+		or_r, or_g, or_b, 0.06f + 0.22f * pulse);
+	/* Mid warm alert gold glow */
+	CL_KPX_DrawDiscRGBA (gx, gy, 0.0f, (11.2f + 1.8f * pulse) * sc, 24,
+		1.00f, 0.74f, 0.16f, 0.11f + 0.34f * pulse);
+	/* Bright inner core directly behind the "1" digit */
+	CL_KPX_DrawDiscRGBA (gx, gy, 0.0f, (6.6f + 1.0f * pulse) * sc, 20,
+		1.00f, 0.92f, 0.54f, 0.16f + 0.44f * pulse);
+}
+
+void CL_KPX_MaybeDrawLegacyLastAliveGlow (int x, int y, const char *dmstr_text)
+{
+	int		ally = 0, enemy = 0, team = 0, alive_normal = 0, enabled = 0;
+	float	pulse = 0.0f;
+	const player_state_t *ps;
+
+	CL_KPX_EnsureCvars ();
+
+	if (!dmstr_text || !dmstr_text[0])
+		return;
+	if (!CL_KPX_IsCrashMode ())
+		return;
+	if (!CL_CrashParseLegacyAlivePair (dmstr_text, &ally, &enemy))
+		return;
+
+	{
+		cvar_t *cv_kpx = Cvar_FindVar ("kp_client_kpx_opts");
+		enabled = (KP_OptEnabled ("cl_crash_last_alive") && (!cv_kpx || cv_kpx->value != 0.0f)) ? 1 : 0;
+	}
+	if (!enabled || cls.state != ca_active || !cl.frame.valid)
+		return;
+
+	ps = &cl.frame.playerstate;
+	alive_normal = (ps->pmove.pm_type == PM_NORMAL
+		&& ps->stats[STAT_HEALTH] > 0
+		&& !ps->stats[STAT_HIDE_HUD]) ? 1 : 0;
+	team = CL_KPX_CrashLocalTeamNum ();
+
+	if (CL_CrashLastAlive_Eval (1, enabled, alive_normal, team, ally, enemy,
+		(cl_cradar.valid && (cl_cradar.flags & 4)) ? 1 : 0,
+		cl_crash_roundover ? 1 : 0, cls.realtime, &pulse))
+	{
+		int w1 = CL_KPX_MeasureScoreText ("1", 1.0f, false, false, false);
+		if (w1 < 8) w1 = 12;
+		CL_KPX_DrawLastAliveGlow ((float)x + (float)w1 * 0.5f, (float)y + 10.5f, 1.0f, team, pulse);
+	}
+}
+
+static void CL_KPX_DrawCrashRoundCountdown (void)
+{
+	const player_state_t	*ps;
+	qboolean				locked;
+	int						disp_sec = 0;
+	float					frac = 0.0f, pop = 0.0f;
+	int						vw, vh, step, team;
+	float					cx, top_y, card_w, card_h, card_x;
+	float					acc_r, acc_g, acc_b;
+	char					digit_str[8];
+	static const float		lbl_col[3] = { 0.84f, 0.88f, 0.94f };
+	static const float		dig_col[3] = { 1.00f, 0.94f, 0.78f };
+	static const float		sh_col[3]  = { 0.02f, 0.03f, 0.04f };
+
+	CL_KPX_EnsureCvars ();
+
+	if (!CL_KPX_IsCrashMode () || !KP_OptEnabled ("cl_crash_countdown"))
+	{
+		cl_crash_hold.active = false;
+		cl_crash_hold.prev_locked = false;
+		return;
+	}
+	{
+		cvar_t *cv_kpx = Cvar_FindVar ("kp_client_kpx_opts");
+		if (cv_kpx && cv_kpx->value == 0.0f)
+		{
+			cl_crash_hold.active = false;
+			cl_crash_hold.prev_locked = false;
+			return;
+		}
+	}
+	if (cls.state != ca_active || !cl.frame.valid)
+	{
+		cl_crash_hold.active = false;
+		cl_crash_hold.prev_locked = false;
+		return;
+	}
+
+	ps = &cl.frame.playerstate;
+	if (ps->pmove.pm_type != PM_NORMAL || ps->stats[STAT_HEALTH] <= 0 || ps->stats[STAT_HIDE_HUD])
+	{
+		cl_crash_hold.active = false;
+		cl_crash_hold.prev_locked = false;
+		return;
+	}
+
+	/* Fallback detection on unmodified Crash servers: PM_NORMAL + health>0 + PMF_NO_PREDICTION
+	 * is uniquely set by Crash_IsRoundHoldActive() during the pre-round movement lock. */
+	locked = (ps->pmove.pm_flags & PMF_NO_PREDICTION) ? true : false;
+	if (!cl_crash_hold.from_wire)
+	{
+		if (locked && !cl_crash_hold.prev_locked)
+		{
+			int dur = KP_OptEnabled ("crash_round_hold") ? 3000 : 1000;
+			cl_crash_hold.active = true;
+			cl_crash_hold.recv_rt = cls.realtime;
+			cl_crash_hold.rem_ms = dur;
+			cl_crash_hold.total_ms = dur;
+			cl_crash_roundover = false;
+		}
+		else if (!locked && cl_crash_hold.prev_locked)
+		{
+			cl_crash_hold.active = false;
+		}
+	}
+	else if (!locked && (cls.realtime - cl_crash_hold.recv_rt) > 250)
+	{
+		/* Guard against dropped "\x7Fp chold 0" packet: clear immediately once movement unlocks */
+		cl_crash_hold.active = false;
+		cl_crash_hold.from_wire = false;
+	}
+	cl_crash_hold.prev_locked = locked;
+
+	if (!cl_crash_hold.active)
+		return;
+
+	if (!CL_CrashHold_Eval (cl_crash_hold.rem_ms, cl_crash_hold.total_ms,
+		cls.realtime - cl_crash_hold.recv_rt, &disp_sec, &frac, &pop))
+	{
+		cl_crash_hold.active = false;
+		cl_crash_hold.from_wire = false;
+		return;
+	}
+
+	SCR_HudBegin ();
+
+	vw = viddef.width;
+	vh = viddef.height;
+	step = (Cvar_VariableValue ("r_conchar_high") != 0.0f) ? 5 : 8;
+
+	team = CL_KPX_CrashLocalTeamNum ();
+	if (team == 1)
+	{
+		acc_r = 0.24f; acc_g = 0.62f; acc_b = 1.00f;
+	}
+	else if (team == 2)
+	{
+		acc_r = 1.00f; acc_g = 0.26f; acc_b = 0.22f;
+	}
+	else
+	{
+		acc_r = 0.96f; acc_g = 0.76f; acc_b = 0.24f;
+	}
+
+	card_w = 186.0f;
+	card_h = 56.0f;
+	cx = (float)vw * 0.5f;
+	card_x = cx - card_w * 0.5f;
+	top_y = (float)vh * 0.19f;
+	if (top_y < 52.0f)
+		top_y = 52.0f;
+	if (top_y + card_h > (float)vh * 0.42f)
+		top_y = (float)vh * 0.42f - card_h;
+
+	/* Dark tactical backing card + 1px border + team-colored top trim */
+	CL_KPX_DrawRectRGBA (card_x, top_y, card_w, card_h, 0.04f, 0.05f, 0.08f, 0.80f);
+	CL_KPX_DrawRectRGBA (card_x, top_y, card_w, 2.5f, acc_r, acc_g, acc_b, 0.94f);
+	CL_KPX_DrawRectRGBA (card_x, top_y + card_h - 1.0f, card_w, 1.0f, acc_r, acc_g, acc_b, 0.38f);
+	CL_KPX_DrawRectRGBA (card_x, top_y, 1.0f, card_h, acc_r, acc_g, acc_b, 0.34f);
+	CL_KPX_DrawRectRGBA (card_x + card_w - 1.0f, top_y, 1.0f, card_h, acc_r, acc_g, acc_b, 0.34f);
+
+	/* Crisp header label */
+	CL_KPX_DrawCenteredStringColor ((int)cx, (int)(top_y + 8.0f), "ROUND START", 16, step, lbl_col);
+
+	/* Large crisp countdown digit with subtle tick pop */
+	Com_sprintf (digit_str, sizeof(digit_str), "%d", disp_sec);
+	if (re.DrawCharScoreboard)
+	{
+		float	dsc = 1.28f + 0.14f * pop;
+		int		dw = CL_KPX_MeasureScoreText (digit_str, dsc, false, false, false);
+		int		dx = (int)(cx - (float)dw * 0.5f + 0.5f);
+		int		dy = (int)(top_y + 20.0f - 1.5f * pop);
+		CL_KPX_DrawScoreText (dx + 1, dy + 1, digit_str, sh_col, dsc, 0.85f, false, false, false);
+		CL_KPX_DrawScoreText (dx, dy, digit_str, dig_col, dsc, 0.98f, false, false, false);
+	}
+	else
+	{
+		CL_KPX_DrawCenteredStringColor ((int)cx, (int)(top_y + 26.0f), digit_str, 4, step, dig_col);
+	}
+
+	/* Smooth depleting bottom progress bar */
+	{
+		float	bar_x = card_x + 12.0f;
+		float	bar_w = card_w - 24.0f;
+		float	bar_y = top_y + card_h - 8.5f;
+		float	bar_h = 3.5f;
+		CL_KPX_DrawRectRGBA (bar_x, bar_y, bar_w, bar_h, 0.14f, 0.16f, 0.20f, 0.85f);
+		if (frac > 0.002f)
+			CL_KPX_DrawRectRGBA (bar_x, bar_y, bar_w * frac, bar_h, acc_r, acc_g, acc_b, 0.95f);
+	}
+
+	SCR_HudEnd ();
+}
+
 static void CL_KPX_DrawCrashRadar (void)
 {
 	static const float	card_dirs[4][2] = {
@@ -3740,6 +4032,28 @@ static void CL_KPX_DrawCrashRadar (void)
 			total_w = CL_KPX_MeasureScoreText (full_str, sc, false, false, false);
 			draw_x = (int)(cx - (float)total_w * 0.5f + 0.5f);
 			draw_y = (int)below_y;
+
+			/* Fast pulsing glow behind the "1" digit when local player is last alive on their team */
+			{
+				const player_state_t *ps = &cl.frame.playerstate;
+				int local_team = (cl_cradar.flags & 1) ? 1 : ((cl_cradar.flags & 2) ? 2 : 0);
+				int alive_normal = (ps->pmove.pm_type == PM_NORMAL
+					&& ps->stats[STAT_HEALTH] > 0
+					&& !ps->stats[STAT_HIDE_HUD]) ? 1 : 0;
+				cvar_t *cv_kpx = Cvar_FindVar ("kp_client_kpx_opts");
+				int la_enabled = (KP_OptEnabled ("cl_crash_last_alive") && (!cv_kpx || cv_kpx->value != 0.0f)) ? 1 : 0;
+				float la_pulse = 0.0f;
+
+				if (CL_CrashLastAlive_Eval (1, la_enabled, alive_normal, local_team,
+					alive_ally, alive_enemy, (cl_cradar.flags & 4) ? 1 : 0,
+					cl_crash_roundover ? 1 : 0, cls.realtime, &la_pulse))
+				{
+					int w_ally = CL_KPX_MeasureScoreText (s_ally, sc, false, false, false);
+					if (w_ally < 6) w_ally = 10;
+					CL_KPX_DrawLastAliveGlow ((float)draw_x + (float)w_ally * 0.5f,
+						(float)draw_y + 10.5f * sc, sc, local_team, la_pulse);
+				}
+			}
 
 			/* Crisp dark shadow for contrast on bright walls, then team-tinted counts */
 			CL_KPX_DrawScoreText (draw_x + 1, draw_y + 1, full_str, sh_col, sc, 0.78f, false, false, false);
@@ -5018,6 +5332,7 @@ static void CL_KPX_DrawAutoBalanceBanner (void)
 void CL_KPX_DrawBagmanBanner (void)
 {
 	CL_KPX_DrawCrashRadar ();
+	CL_KPX_DrawCrashRoundCountdown ();
 	CL_KPX_DrawBagmanBannerInner ();
 	CL_KPX_DrawAutoBalanceBanner ();
 }
@@ -5754,6 +6069,30 @@ void CL_KPX_ObserveServerLine (const char *line)
 	CL_KPX_CleanServerLine (line, clean, sizeof(clean));
 	if (!clean[0])
 		return;
+
+	/* Crash round-state hints: instant countdown teardown on "RADIO: Let's go",
+	 * and round-over tracking so last-alive glow clears immediately when round ends. */
+	if (CL_KPX_IsCrashMode ())
+	{
+		if (CL_KPX_FindSubstrCI (clean, "RADIO: Let's go"))
+		{
+			cl_crash_hold.active = false;
+			cl_crash_hold.from_wire = false;
+			cl_crash_roundover = false;
+		}
+		else if (CL_KPX_FindSubstrCI (clean, "Wins Round")
+			|| CL_KPX_FindSubstrCI (clean, "There is a Tie!"))
+		{
+			cl_crash_hold.active = false;
+			cl_crash_hold.from_wire = false;
+			cl_crash_roundover = true;
+		}
+		else if (CL_KPX_FindSubstrCI (clean, "Starting Round")
+			|| CL_KPX_FindSubstrCI (clean, "PREMATCH mode"))
+		{
+			cl_crash_roundover = false;
+		}
+	}
 
 	/* Track name changes even outside teamplay so bot cache stays fresh */
 	p = CL_KPX_FindSubstrCI (clean, " changed name to ");

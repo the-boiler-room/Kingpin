@@ -2681,9 +2681,18 @@ image_t *GL_GetPainSkin (image_t *base, int level)
 		level = 2;
 	if (base->pain_probed[level - 1])
 	{
+		if (base->pain_probed[level - 1] == 2
+			&& r_painskins_fallback && r_painskins_fallback->value > 0.0f)
+		{
+			pain = R_BuildPainSkinOverlay (base, level);
+			return pain ? pain : base;
+		}
 		pain = base->pain_skins[level - 1];
 		if (!pain)
-			return base;
+		{
+			pain = R_BuildPainSkinOverlay (base, level);
+			return pain ? pain : base;
+		}
 		if (pain->registration_sequence)
 		{
 			pain->registration_sequence = registration_sequence;
@@ -2696,16 +2705,35 @@ image_t *GL_GetPainSkin (image_t *base, int level)
 	if (!dot || strlen (base->name) + 2 >= sizeof(path))
 	{
 		base->pain_probed[level - 1] = 1;
-		return base;
+		pain = R_BuildPainSkinOverlay (base, level);
+		return pain ? pain : base;
 	}
 	prefix_len = (size_t)(dot - base->name);
 	Com_sprintf (path, sizeof(path), "%.*sp%d%s", (int)prefix_len, base->name, level, dot);
-	pain = GL_FindImage (path, it_sprite);
-	if (pain == r_notexture)
-		pain = NULL;
-	base->pain_skins[level - 1] = pain;
-	base->pain_probed[level - 1] = 1;
-	return pain ? pain : base;
+	{
+		int base_rank = (ri.FS_FileGamedir) ? ri.FS_FileGamedir (base->name) : -1;
+		int pain_rank = (ri.FS_FileGamedir) ? ri.FS_FileGamedir (path) : -1;
+		int stale_mod_override = (base_rank >= 0 && pain_rank >= 0 && pain_rank < base_rank);
+
+		if (stale_mod_override && r_painskins_fallback && r_painskins_fallback->value > 0.0f)
+		{
+			/* Base skin was overridden by a higher-priority mod (e.g. crash/pak1.pak)
+			 * without matching *p1/*p2 in that mod; skip the mismatched lower-gamedir
+			 * retail pain skin and synthesize an overlay on the mod's actual base skin. */
+			base->pain_skins[level - 1] = NULL;
+			base->pain_probed[level - 1] = 2;
+			pain = R_BuildPainSkinOverlay (base, level);
+			return pain ? pain : base;
+		}
+		pain = GL_FindImage (path, it_sprite);
+		if (pain == r_notexture)
+			pain = NULL;
+		base->pain_skins[level - 1] = pain;
+		base->pain_probed[level - 1] = stale_mod_override ? 2 : 1;
+		if (!pain)
+			pain = R_BuildPainSkinOverlay (base, level);
+		return pain ? pain : base;
+	}
 }
 #endif
 
@@ -2744,6 +2772,7 @@ void GL_FreeUnusedImages (void)
 			continue;		// don't free pics
 		GL_FreeImage (image);
 	}
+	R_PruneUnusedPainSkins ();
 }
 
 
@@ -2760,6 +2789,7 @@ void GL_FreeImages (void)
 	int		i;
 	image_t	*image;
 
+	R_FlushPainSkinCache ();
 	for (i = 0, image = gltextures; i < numgltextures; i++, image++)
 	{
 		if (!image->registration_sequence)

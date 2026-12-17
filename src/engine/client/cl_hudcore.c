@@ -1052,3 +1052,116 @@ int CL_NotifySelectLines (const cl_notify_cand_t *cands, int count, int max_visi
 
 	return out_n;
 }
+
+/* ---- 4. Crash Pre-Round Hold Countdown & Last-Alive Team Counter Glow ---- */
+
+int CL_CrashHold_Eval (int rem_ms, int total_ms, int elapsed_ms,
+	int *out_disp_sec, float *out_frac, float *out_pop)
+{
+	int		live_rem, disp_sec, sub_ms;
+	float	frac, pop;
+
+	if (rem_ms <= 0 || elapsed_ms < 0 || elapsed_ms > 15000)
+		return 0;
+
+	live_rem = rem_ms - elapsed_ms;
+	if (live_rem <= 0)
+		return 0;
+
+	if (total_ms < rem_ms)
+		total_ms = rem_ms;
+	if (total_ms <= 0)
+		total_ms = 1000;
+
+	disp_sec = (live_rem + 999) / 1000;
+	if (disp_sec < 1)
+		disp_sec = 1;
+
+	frac = (float)live_rem / (float)total_ms;
+	if (frac < 0.0f) frac = 0.0f;
+	else if (frac > 1.0f) frac = 1.0f;
+
+	/* Subtle pop accent during the first 220ms of each integer second tick */
+	sub_ms = disp_sec * 1000 - live_rem;
+	if (sub_ms < 0) sub_ms = 0;
+	if (sub_ms < 220)
+	{
+		float t = 1.0f - (float)sub_ms / 220.0f;
+		pop = t * t;
+	}
+	else
+	{
+		pop = 0.0f;
+	}
+
+	if (out_disp_sec) *out_disp_sec = disp_sec;
+	if (out_frac) *out_frac = frac;
+	if (out_pop) *out_pop = pop;
+	return 1;
+}
+
+int CL_CrashLastAlive_Eval (int is_crash, int enabled, int is_alive_normal,
+	int local_team, int alive_ally, int alive_enemy, int bomb_planted, int round_over,
+	int realtime_ms, float *out_pulse)
+{
+	const float	two_pi_hz = 6.2831853f * 3.0f * 0.001f; /* 3.0 Hz fast urgent pulse */
+	float		s, pulse;
+
+	if (out_pulse)
+		*out_pulse = 0.0f;
+	if (!is_crash || !enabled || !is_alive_normal || round_over)
+		return 0;
+	if (local_team != 1 && local_team != 2)
+		return 0;
+	if (alive_ally != 1)
+		return 0;
+	if (alive_enemy <= 0 && !bomb_planted)
+		return 0;
+
+	/* Smoothstep-shaped 3 Hz sine wave: crisp bright surge + clean smooth fade */
+	s = 0.5f + 0.5f * sinf ((float)realtime_ms * two_pi_hz);
+	if (s < 0.0f) s = 0.0f;
+	else if (s > 1.0f) s = 1.0f;
+	pulse = s * s * (3.0f - 2.0f * s);
+	if (out_pulse)
+		*out_pulse = pulse;
+	return 1;
+}
+
+int CL_CrashParseLegacyAlivePair (const char *str, int *out_ally, int *out_enemy)
+{
+	const char	*p = str;
+	int			a = 0, b = 0, da = 0, db = 0;
+
+	if (!p || !p[0])
+		return 0;
+	while (*p == ' ')
+		p++;
+	while (*p >= '0' && *p <= '9')
+	{
+		a = a * 10 + (*p - '0');
+		da++;
+		if (da > 2) return 0;
+		p++;
+	}
+	if (da == 0 || p[0] != ' ' || (p[1] != 'v' && p[1] != 'V') || p[2] != ' ')
+		return 0;
+	p += 3;
+	while (*p >= '0' && *p <= '9')
+	{
+		b = b * 10 + (*p - '0');
+		db++;
+		if (db > 2) return 0;
+		p++;
+	}
+	if (db == 0)
+		return 0;
+	while (*p == ' ')
+		p++;
+	if (*p != '\0')
+		return 0;
+
+	if (out_ally) *out_ally = a;
+	if (out_enemy) *out_enemy = b;
+	return 1;
+}

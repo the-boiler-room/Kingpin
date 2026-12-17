@@ -620,6 +620,7 @@ extern cl_soundload_t	cl_soundload;
 extern int				cl_log_reconnect;	// cl_main.c: a map change's reconnect is under way (its events are debug)
 extern char				cl_startup_gamedir[MAX_QPATH];
 extern qboolean			cl_remote_gamedir_changed;
+extern qboolean			cl_config_loaded;
 void Key_LoadConHistory (void);
 void CL_SaveStartupCvars (void);
 void CL_RestoreStartupCvars (qboolean discard);
@@ -632,6 +633,14 @@ void CL_Vote_ObserveServerInfo (const char *info);
 qboolean CL_IsCrashGamedir (void);
 qboolean CL_CrashControlsEnabled (void);
 void CL_ApplyCrashDefaultBinds (qboolean reset_defaults);
+void CL_ModBinds_LoadAndApply (const char *mod_name);
+void CL_ModBinds_OnUserBind (int keynum, const char *binding);
+void CL_ModBinds_OnCommandRelocated (int old_keynum, const char *command);
+void CL_ModBinds_OnCrashCmdCleared (const char *cmd);
+qboolean CL_ModBinds_BlocksServerBind (int keynum, const char *server_cmd);
+qboolean CL_ModBinds_Active (void);
+void CL_ModBinds_Flush (void);
+void CL_ModBinds_Clear (void);
 
 void CL_Quit_f (void);
 

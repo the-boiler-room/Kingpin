@@ -160,6 +160,30 @@ typedef struct
 int CL_NotifySelectLines (const cl_notify_cand_t *cands, int count, int max_visible,
 	int normal_life_ms, int highlight_life_ms, int pin_min_ms, int *out_ids);
 
+/* ---- 4. Crash Pre-Round Hold Countdown & Last-Alive Team Counter Glow ---- */
+
+/* Evaluates live pre-round hold countdown state.
+   Returns 1 while active (live_rem_ms > 0), writing:
+     *out_disp_sec : integer seconds remaining (ceil: 3, 2, 1)
+     *out_frac     : remaining fraction in (0, 1] for progress bar
+     *out_pop      : tick-change accent pulse in [0, 1] for crisp digit emphasis
+   Returns 0 when expired or invalid (instant teardown, zero ghost frames). */
+int CL_CrashHold_Eval (int rem_ms, int total_ms, int elapsed_ms,
+	int *out_disp_sec, float *out_frac, float *out_pop);
+
+/* Evaluates whether the Crash last-player-alive fast pulsing glow should render
+   behind the local team's "1" alive counter.
+   Returns 1 only when in Crash, enabled, alive (PM_NORMAL + health > 0 + visible HUD),
+   on team 1 or 2 (not spectating), round active, alive_ally == 1, and contested
+   (alive_enemy > 0 || bomb_planted). Writes smooth 3.0 Hz pulse in [0, 1] to *out_pulse. */
+int CL_CrashLastAlive_Eval (int is_crash, int enabled, int is_alive_normal,
+	int local_team, int alive_ally, int alive_enemy, int bomb_planted, int round_over,
+	int realtime_ms, float *out_pulse);
+
+/* Parses Crash legacy statusbar alive counter string "<ally> v <enemy>" (strict).
+   Returns 1 on exact match, else 0. */
+int CL_CrashParseLegacyAlivePair (const char *str, int *out_ally, int *out_enemy);
+
 #ifdef __cplusplus
 }
 #endif

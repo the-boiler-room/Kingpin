@@ -159,10 +159,13 @@ void Key_WriteBindings (FILE *f);
 void Key_SaveStartupBindings (void);
 void Key_RestoreStartupBindings (qboolean discard);
 qboolean Key_HasStartupBindings (void);
+char *const *Key_GetStartupBindings (void);
 void Key_WriteStartupBindings (FILE *f);
 qboolean Key_QueueBindings (const char *path);	// unbindall and the file's bind lines, after the commands already queued
 void Key_SetBinding (int keynum, char *binding);
 void Key_SetBindingTransient (int keynum, char *binding);
+int Key_StringToKeynum (char *str);
+char *Key_KeynumToString (int keynum);
 void Key_ClearStates (void);
 void Key_ClearTyping (void);	// console.c
 

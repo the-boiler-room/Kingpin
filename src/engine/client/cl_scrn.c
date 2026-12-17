@@ -1971,6 +1971,7 @@ void SCR_ExecuteLayoutString (char *s, int hud)
 			col[2] = (p[2] - '1') * 0.1;
 			token = COM_Parse (&s);
 			p = token;
+			CL_KPX_MaybeDrawLegacyLastAliveGlow (x, y, p);
 			DrawStringScoreboard (x, y, p, col);
 			y += yi;
 			continue;

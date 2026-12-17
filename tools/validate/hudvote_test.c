@@ -1535,12 +1535,71 @@ static void Test_Voting (void)
 	}
 }
 
+static void Test_CrashHudFx (void)
+{
+	int disp = 0, ally = 0, enemy = 0;
+	float frac = 0.0f, pop = 0.0f, pulse = 0.0f, p0 = 0.0f, p1 = 0.0f;
+
+	/* Pre-round hold countdown math & instant zero teardown */
+	CHECK (CL_CrashHold_Eval (3000, 3000, 0, &disp, &frac, &pop) == 1
+		&& disp == 3 && frac > 0.99f && pop > 0.95f,
+		"3000ms hold start: disp=%d frac=%.3f pop=%.3f", disp, frac, pop);
+	CHECK (CL_CrashHold_Eval (3000, 3000, 1000, &disp, &frac, &pop) == 1
+		&& disp == 2 && frac > 0.65f && frac < 0.68f,
+		"3000ms hold at 1s: disp=%d frac=%.3f", disp, frac);
+	CHECK (CL_CrashHold_Eval (3000, 3000, 2500, &disp, &frac, &pop) == 1
+		&& disp == 1 && frac > 0.15f && frac < 0.18f && pop == 0.0f,
+		"3000ms hold at 2.5s: disp=%d frac=%.3f pop=%.3f", disp, frac, pop);
+	CHECK (CL_CrashHold_Eval (3000, 3000, 3000, &disp, &frac, &pop) == 0,
+		"hold clears cleanly at exact expiry (3000ms)");
+	CHECK (CL_CrashHold_Eval (3000, 3000, 3050, &disp, &frac, &pop) == 0,
+		"hold clears cleanly past expiry");
+	CHECK (CL_CrashHold_Eval (0, 3000, 0, &disp, &frac, &pop) == 0,
+		"zero rem_ms clears immediately");
+	CHECK (CL_CrashHold_Eval (1000, 1000, 200, &disp, &frac, &pop) == 1
+		&& disp == 1 && frac > 0.79f && frac < 0.81f,
+		"1s hold (crash_round_hold 0) works cleanly");
+
+	/* Last-player-alive fast pulsing glow eligibility & teardown */
+	CHECK (CL_CrashLastAlive_Eval (1, 1, 1, 1, 1, 3, 0, 0, 83, &p0) == 1 && p0 > 0.95f,
+		"active when alive on Crash Squad (1 v 3) at 3Hz peak (t=83ms): %.3f", p0);
+	CHECK (CL_CrashLastAlive_Eval (1, 1, 1, 1, 1, 3, 0, 0, 250, &p1) == 1 && p1 < 0.05f,
+		"3Hz trough at t=250ms smoothly fades down: %.3f", p1);
+	CHECK (CL_CrashLastAlive_Eval (1, 1, 1, 2, 1, 0, 1, 0, 83, &pulse) == 1,
+		"active when 1 v 0 with bomb planted (still contested)");
+	CHECK (CL_CrashLastAlive_Eval (1, 1, 1, 2, 1, 0, 0, 0, 83, &pulse) == 0,
+		"inactive when 1 v 0 and no bomb planted (empty/prematch)");
+	CHECK (CL_CrashLastAlive_Eval (1, 1, 1, 1, 2, 3, 0, 0, 83, &pulse) == 0,
+		"inactive when team alive count > 1 (2 v 3)");
+	CHECK (CL_CrashLastAlive_Eval (1, 1, 0, 1, 1, 3, 0, 0, 83, &pulse) == 0,
+		"inactive when dead or spectating/PM_FREEZE");
+	CHECK (CL_CrashLastAlive_Eval (1, 1, 1, 0, 1, 3, 0, 0, 83, &pulse) == 0,
+		"inactive when unassigned/spectator team=0");
+	CHECK (CL_CrashLastAlive_Eval (1, 1, 1, 1, 1, 3, 0, 1, 83, &pulse) == 0,
+		"inactive immediately on round over");
+	CHECK (CL_CrashLastAlive_Eval (0, 1, 1, 1, 1, 3, 0, 0, 83, &pulse) == 0,
+		"inactive outside Crash mode");
+	CHECK (CL_CrashLastAlive_Eval (1, 0, 1, 1, 1, 3, 0, 0, 83, &pulse) == 0,
+		"inactive when feature disabled (Vanilla/Patched)");
+
+	/* Legacy Crash dmstr parser */
+	CHECK (CL_CrashParseLegacyAlivePair ("1 v 4", &ally, &enemy) == 1 && ally == 1 && enemy == 4,
+		"parses legacy '1 v 4'");
+	CHECK (CL_CrashParseLegacyAlivePair ("12 v 10", &ally, &enemy) == 1 && ally == 12 && enemy == 10,
+		"parses two-digit '12 v 10'");
+	CHECK (CL_CrashParseLegacyAlivePair ("Press Z to use the scope", &ally, &enemy) == 0,
+		"rejects unrelated Crash dmstr text");
+	CHECK (CL_CrashParseLegacyAlivePair ("1 v 4 extra", &ally, &enemy) == 0,
+		"rejects trailing text");
+}
+
 int main (void)
 {
 	Test_Flashlight ();
 	Test_HurtIndicator ();
 	Test_KillNotifications ();
 	Test_Voting ();
+	Test_CrashHudFx ();
 
 	printf ("hudvote_test: %d checks, %d failed\n", g_checks, g_fails);
 	return g_fails ? 1 : 0;

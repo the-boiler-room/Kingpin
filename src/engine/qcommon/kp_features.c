@@ -159,6 +159,14 @@ static const kp_feature_t kp_feature_table[] = {
         KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
         "0", "1", PM_EXTFULL, NULL, NULL
     },
+    {
+        "r_painskins_fallback", "Dynamic Pain-Skin Overlay Fallback", "Graphics",
+        "Composites KPPainSkin blood overlays onto player and actor skins (including Crash Squad, Crenshaw Mafia, VIP, and custom skins) that do not ship native pain textures, while strictly obeying the Pain Skins slider.",
+        "AliasConradColdwood / Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
 
     /* HUD & UI */
     {
@@ -1071,6 +1079,22 @@ static const kp_feature_t kp_feature_table[] = {
     {
         "cl_crash_controls", "Crash Weapon Controls", "Crash",
         "Adds Sniper Scope, Kick, and Quicknade weapon binds to Options -> Customize Controls in Crash mode, with Crash defaults Q (Kick), Z (Scope), and G (Quicknade).",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "cl_crash_countdown", "Crash Pre-Round Hold Countdown", "Crash",
+        "Displays a clean upper-center countdown banner showing remaining pre-round movement-lock time at the start of Crash rounds.",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "cl_crash_last_alive", "Crash Last-Alive Team Counter Glow", "Crash",
+        "Shows a fast pulsing alert glow behind your team's '1' alive counter when you are the last surviving player on your team in Crash.",
         "Joyeuse",
         KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
         "0", "1", PM_EXTFULL, NULL, NULL,

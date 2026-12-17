@@ -1559,6 +1559,7 @@ void CL_ParseServerData (void)
 		qboolean returning_to_startup = false;
 		if (!Com_ServerState () && !cl.attractloop)
 		{
+			CL_ModBinds_Flush ();
 			returning_to_startup = (strcmp (str, cl_startup_gamedir) == 0);
 			if (!cl_remote_gamedir_changed)
 			{
@@ -1580,14 +1581,20 @@ void CL_ParseServerData (void)
 			CL_MarkStuffedQueued ();
 			Cvar_Set ("game", str);
 			fs_exec_autoexec_as_stufftext = false;
+			/* Queue after FS_ExecAutoexec()'s "exec autoexec.cfg" so user-saved
+			 * per-mod binds (<mod>/kpx_binds.cfg) and Crash defaults win over mod autoexec.cfg. */
+			Cbuf_AddLocalText ("cl_apply_mod_binds\n");
 		}
 		else
 		{
 			Cvar_Set ("game", str);
 			if (!Com_ServerState () && !cl.attractloop && returning_to_startup)
+			{
 				cl_remote_gamedir_changed = false;
+				CL_ModBinds_Clear ();
+			}
+			CL_ApplyCrashDefaultBinds (false);
 		}
-		CL_ApplyCrashDefaultBinds (false);
 	}
 
 	/* Push full KPX/mod userinfo (pnas/clzs/crdr/gl_mode) over the 512-byte clc_userinfo

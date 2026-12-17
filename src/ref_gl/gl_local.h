@@ -213,6 +213,7 @@ extern	cvar_t	*r_norefresh;
 // view weapon hand, specular highlights, damage skins
 extern	cvar_t	*r_lefthand;
 extern	cvar_t	*r_painskins;
+extern	cvar_t	*r_painskins_fallback;
 extern	cvar_t	*gl_specular;
 extern	cvar_t	*r_drawentities;
 extern	cvar_t	*r_drawworld;
@@ -519,6 +520,11 @@ void	WHL_Draw (void);			// R_RenderView, after the particles
 int		RM_ModelPartBBox (struct model_s *model, int frame, float *out_mins3, float *out_maxs3);
 struct image_s	*R_BuildArmorWearSkin (struct image_s *base_skin, int wear_state);
 void	R_ShutdownArmorSkins (void);
+struct image_s	*R_BuildPainSkinOverlay (struct image_s *base_skin, int level);
+struct image_s	*R_PainSkinBaseImage (struct image_s *img);
+void	R_PruneUnusedPainSkins (void);
+void	R_FlushPainSkinCache (void);
+void	R_ShutdownPainSkins (void);
 
 // extra rules of the directional model lighting, per draw (gl_mlight.c): all zero = the plain sum of the lights
 typedef struct

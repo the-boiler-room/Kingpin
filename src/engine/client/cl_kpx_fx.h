@@ -55,6 +55,7 @@ int         CL_KPX_CrashLocalTeamBit (void);
 qboolean    CL_KPX_IsCrashMode (void);
 qboolean    CL_KPX_CrashScopeActive (void);
 void        CL_KPX_DrawCrashScope (void);
+void        CL_KPX_MaybeDrawLegacyLastAliveGlow (int x, int y, const char *dmstr_text);
 
 /* Crash melee kick (crash_kick): 1st-person kicking leg and 3rd-person kick animation state. */
 typedef struct

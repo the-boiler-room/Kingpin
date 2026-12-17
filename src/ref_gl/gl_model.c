@@ -2814,13 +2814,37 @@ image_t *Mod_FindActorSkin (struct model_s *model, const char *name)
 	}
 
 	Com_sprintf (scratch, sizeof(scratch), "%s_%s.tga", skinPath, skinCode);
-	img = GL_FindImage (scratch, it_sprite);
+	img = NULL;
+	if (isPain && origLen > 2 && ri.FS_FileGamedir
+		&& r_painskins_fallback && r_painskins_fallback->value > 0.0f)
+	{
+		int base_rank, pain_rank;
+		Com_sprintf (baseScratch, sizeof(baseScratch), "%s_%.*s.tga", skinPath, origLen - 2, name);
+		base_rank = ri.FS_FileGamedir (baseScratch);
+		pain_rank = ri.FS_FileGamedir (scratch);
+		if (base_rank >= 0 && pain_rank >= 0 && pain_rank < base_rank)
+			img = NULL; /* Mod overrode base skin without shipping pain skin -> fall through to overlay */
+		else
+			img = GL_FindImage (scratch, it_sprite);
+	}
+	else
+	{
+		img = GL_FindImage (scratch, it_sprite);
+	}
 	if (!img && isPain && origLen > 2)
 	{
 		// Missing p1/p2 on a custom skin: fall back to the undamaged base skin rather than
-		// returning NULL and shifting subsequent (base, p1, p2) slots.
+		// returning NULL and shifting subsequent (base, p1, p2) slots, then synthesize a
+		// cached pain overlay when r_painskins_fallback is active.
 		Com_sprintf (baseScratch, sizeof(baseScratch), "%s_%.*s.tga", skinPath, origLen - 2, name);
 		img = GL_FindImage (baseScratch, it_sprite);
+		if (img && img != r_notexture)
+		{
+			int pain_lvl = (skinCode[origLen - 1] == '1') ? 1 : 2;
+			image_t *ovr = R_BuildPainSkinOverlay (img, pain_lvl);
+			if (ovr)
+				img = ovr;
+		}
 	}
 	return img;
 }
