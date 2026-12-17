@@ -1899,6 +1899,54 @@ static DWORD WINAPI ApplyUpdateThreadProc (LPVOID param)
     return 0;
 }
 
+#define UPD_BTN_RIGHT_X 784
+#define UPD_BTN_MIN_W   130
+#define UPD_BTN_MAX_W   300 /* Leaves >= 12px gap from header subtitle ending at x=472 */
+
+static void SetUpdateButtonLabel (const char *txt, int bold)
+{
+    HWND btn = g_hwnd ? GetDlgItem(g_hwnd, ID_BTN_UPDATE) : NULL;
+    HFONT font = bold ? g_font_bold : g_font;
+    HDC hdc;
+    int w = UPD_BTN_MIN_W;
+    RECT rc_old, rc_banner;
+
+    if (!btn || !txt)
+        return;
+    SendMessageA(btn, WM_SETFONT, (WPARAM)font, FALSE);
+    SetWindowTextA(btn, txt);
+
+    hdc = GetDC(btn);
+    if (hdc)
+    {
+        HFONT oldf = (HFONT)SelectObject(hdc, font);
+        SIZE sz;
+        if (GetTextExtentPoint32A(hdc, txt, (int)strlen(txt), &sz))
+            w = sz.cx + 26;
+        SelectObject(hdc, oldf);
+        ReleaseDC(btn, hdc);
+    }
+    if (w < UPD_BTN_MIN_W)
+        w = UPD_BTN_MIN_W;
+    if (w > UPD_BTN_MAX_W)
+        w = UPD_BTN_MAX_W;
+
+    GetWindowRect(btn, &rc_old);
+    if ((rc_old.right - rc_old.left) != w)
+    {
+        MoveWindow(btn, UPD_BTN_RIGHT_X - w, 19, w, 26, TRUE);
+        rc_banner.left   = UPD_BTN_RIGHT_X - UPD_BTN_MAX_W - 2;
+        rc_banner.top    = 17;
+        rc_banner.right  = UPD_BTN_RIGHT_X;
+        rc_banner.bottom = 47;
+        InvalidateRect(g_hwnd, &rc_banner, TRUE);
+    }
+    else
+    {
+        InvalidateRect(btn, NULL, TRUE);
+    }
+}
+
 static void StartUpdateCheck (int manual)
 {
     upd_check_req_t *req;
@@ -1927,7 +1975,7 @@ static void StartUpdateCheck (int manual)
     g_last_upd_check_tick = GetTickCount();
     g_have_upd_check_tick = 1;
     EnableWindow(GetDlgItem(g_hwnd, ID_BTN_UPDATE), FALSE);
-    SetDlgItemTextA(g_hwnd, ID_BTN_UPDATE, "Checking updates...");
+    SetUpdateButtonLabel("Checking updates...", 0);
 
     th = CreateThread(NULL, 0, CheckUpdateThreadProc, req, 0, NULL);
     if (th)
@@ -1937,7 +1985,7 @@ static void StartUpdateCheck (int manual)
         free(req);
         g_upd_busy = 0;
         EnableWindow(GetDlgItem(g_hwnd, ID_BTN_UPDATE), TRUE);
-        SetDlgItemTextA(g_hwnd, ID_BTN_UPDATE, "Check Updates");
+        SetUpdateButtonLabel(g_beta_branch ? "Check Beta" : "Check Updates", 0);
     }
 }
 
@@ -1990,7 +2038,7 @@ static void StartUpdateInstall (int auto_triggered)
     EnableWindow(GetDlgItem(g_hwnd, ID_BTN_UPDATE), FALSE);
     EnableWindow(GetDlgItem(g_hwnd, ID_BTN_LAUNCH), FALSE);
     EnableWindow(GetDlgItem(g_hwnd, ID_BTN_UPDATE_MENU), FALSE);
-    SetDlgItemTextA(g_hwnd, ID_BTN_UPDATE, "Updating...");
+    SetUpdateButtonLabel("Updating...", 0);
     if (auto_triggered)
     {
         _snprintf(msg, sizeof(msg), "Auto-updating to KPX v%s...", g_upd_manifest.version);
@@ -2012,7 +2060,7 @@ static void StartUpdateInstall (int auto_triggered)
         EnableWindow(GetDlgItem(g_hwnd, ID_BTN_UPDATE), TRUE);
         EnableWindow(GetDlgItem(g_hwnd, ID_BTN_LAUNCH), TRUE);
         EnableWindow(GetDlgItem(g_hwnd, ID_BTN_UPDATE_MENU), TRUE);
-        SetDlgItemTextA(g_hwnd, ID_BTN_UPDATE, "Check Updates");
+        SetUpdateButtonLabel(g_beta_branch ? "Check Beta" : "Check Updates", 0);
     }
 }
 
@@ -2696,8 +2744,7 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
         {
             char btxt[64];
             FormatUpdateButtonText(btxt, sizeof(btxt));
-            SendMessageA(btn, WM_SETFONT, (WPARAM)(g_upd_available ? g_font_bold : g_font), TRUE);
-            SetWindowTextA(btn, btxt);
+            SetUpdateButtonLabel(btxt, g_upd_available);
             if (g_upd_available &&
                 KPX_ShouldAutoUpdate(cur_channel, g_auto_update, &g_upd_manifest) &&
                 strcmp(g_auto_attempted_ver, g_upd_manifest.version) != 0)
@@ -2720,8 +2767,7 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
                 char btxt[64], dtxt[640];
                 int allow_auto = KPX_ShouldAutoUpdate(cur_channel, g_auto_update, &res->manifest);
                 FormatUpdateButtonText(btxt, sizeof(btxt));
-                SendMessageA(btn, WM_SETFONT, (WPARAM)g_font_bold, TRUE);
-                SetWindowTextA(btn, btxt);
+                SetUpdateButtonLabel(btxt, 1);
                 if (cur_channel == KPX_CHANNEL_BETA || KPX_IsBetaManifest(&res->manifest))
                 {
                     _snprintf(dtxt, sizeof(dtxt),
@@ -2750,8 +2796,7 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
                 char btxt[64];
                 g_upd_deferred_busy = 0;
                 FormatUpdateButtonText(btxt, sizeof(btxt));
-                SendMessageA(btn, WM_SETFONT, (WPARAM)g_font, TRUE);
-                SetWindowTextA(btn, btxt);
+                SetUpdateButtonLabel(btxt, 0);
                 if (g_upd_manual_check)
                     SetDlgItemTextA(g_hwnd, ID_EDIT_DESC,
                                     g_beta_branch
@@ -2764,15 +2809,13 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
             if (g_upd_manual_check || !g_upd_available)
             {
                 g_upd_available = 0;
-                SendMessageA(btn, WM_SETFONT, (WPARAM)g_font, TRUE);
-                SetWindowTextA(btn, g_beta_branch ? "Check Beta" : "Check Updates");
+                SetUpdateButtonLabel(g_beta_branch ? "Check Beta" : "Check Updates", 0);
             }
             else
             {
                 char btxt[64];
                 FormatUpdateButtonText(btxt, sizeof(btxt));
-                SendMessageA(btn, WM_SETFONT, (WPARAM)g_font_bold, TRUE);
-                SetWindowTextA(btn, btxt);
+                SetUpdateButtonLabel(btxt, 1);
             }
             if (g_upd_manual_check)
             {
@@ -2857,7 +2900,7 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
             SetDlgItemTextA(g_hwnd, ID_EDIT_DESC, msg);
             if (!was_auto)
                 MessageBoxA(g_hwnd, msg, "Kingpin KPX Update", MB_OK | MB_ICONERROR);
-            SetDlgItemTextA(g_hwnd, ID_BTN_UPDATE, g_upd_available ? "Retry Update" : "Check Updates");
+            SetUpdateButtonLabel(g_upd_available ? "Retry Update" : (g_beta_branch ? "Check Beta" : "Check Updates"), g_upd_available);
             free(res);
         }
         return 0;

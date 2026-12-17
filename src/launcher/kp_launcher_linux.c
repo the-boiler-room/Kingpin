@@ -2211,11 +2211,17 @@ static void RenderUI (canvas_t *c)
     upd_busy  = g_upd_busy;
     CopyStr(upd_stat, g_upd_status, sizeof(upd_stat));
     if (upd_avail)
-        snprintf(upd_lbl, sizeof(upd_lbl), "Update to v%s", g_upd_man.version);
+    {
+        if (g_beta_branch)
+            snprintf(upd_lbl, sizeof(upd_lbl), "%s Beta (v%s)",
+                     g_installed_beta_sha[0] ? "Update" : "Install", g_upd_man.version);
+        else
+            snprintf(upd_lbl, sizeof(upd_lbl), "Update to v%s", g_upd_man.version);
+    }
     else if (upd_busy)
         CopyStr(upd_lbl, "Checking...", sizeof(upd_lbl));
     else
-        CopyStr(upd_lbl, "Check Updates", sizeof(upd_lbl));
+        CopyStr(upd_lbl, g_beta_branch ? "Check Beta" : "Check Updates", sizeof(upd_lbl));
     pthread_mutex_unlock(&g_upd_mu);
 
     /* Background */
@@ -2234,8 +2240,31 @@ static void RenderUI (canvas_t *c)
         DrawTextClip(c, sub, pad + KPX_BANNER_W + 14, 37, 360, 20, 11.5, 0, 0, 0xa8b0a8, 0);
     }
 
-    /* Update controls in header right */
-    g_ui.r_upd_btn = (rect_t){ W - pad - 134, 12, 134, 28 };
+    /* Update controls in header right (auto-size button so long beta strings never clip) */
+    {
+        int upd_w = 134;
+        int max_upd_w = W - (pad + KPX_BANNER_W + 14 + 270) - pad;
+        if (max_upd_w < 134) max_upd_w = 134;
+        if (max_upd_w > 280) max_upd_w = 280;
+        if (g_cairo.ok && c->cr)
+        {
+            kpx_cairo_text_extents_t ext;
+            g_cairo.save(c->cr);
+            g_cairo.select_font_face(c->cr, "Sans", 0, upd_avail ? 1 : 0);
+            g_cairo.set_font_size(c->cr, upd_avail ? 13.5 : 12.0);
+            g_cairo.text_extents(c->cr, upd_lbl, &ext);
+            g_cairo.restore(c->cr);
+            if ((int)ext.x_advance + 24 > upd_w)
+                upd_w = (int)ext.x_advance + 24;
+        }
+        else
+        {
+            int est = (int)strlen(upd_lbl) * 8 + 20;
+            if (est > upd_w) upd_w = est;
+        }
+        if (upd_w > max_upd_w) upd_w = max_upd_w;
+        g_ui.r_upd_btn = (rect_t){ W - pad - upd_w, 12, upd_w, 28 };
+    }
     DrawButton(c, g_ui.r_upd_btn, upd_lbl, upd_avail, PtInRect(g_ui.mx, g_ui.my, g_ui.r_upd_btn));
 
     g_ui.r_autoupd_chk = (rect_t){ W - pad - 134, 46, 16, 16 };
