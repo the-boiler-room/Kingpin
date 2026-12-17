@@ -242,8 +242,15 @@ static cl_bomb_lower_t		cl_bomb_lower;
 typedef struct
 {
 	qboolean	active;
+	qboolean	hold_air;
+	qboolean	retracting;
 	int			start_rt;
 	int			dur_ms;
+	int			retract_start_rt;
+	int			retract_dur_ms;
+	float		retract_from_ext;
+	float		retract_from_deg;
+	float		retract_from_lean;
 	int			hit_kind;
 } cl_crash_kick_t;
 
@@ -906,18 +913,29 @@ qboolean CL_KPX_HandlePatchCmd (const char *cmd)
 		return true;
 	}
 
-	/* ckick <entnum> <dur_ms> <hit_kind> */
+	/* ckick <entnum> <dur_ms> <hit_kind> [hold_air] */
 	if (strncmp (p, "ckick", 5) == 0 && (p[5] == ' ' || p[5] == '\t'))
 	{
-		int	entnum = 0, dur_ms = 420, hit_kind = 0;
-		int	n = sscanf (p + 5, "%d %d %d", &entnum, &dur_ms, &hit_kind);
+		int	entnum = 0, dur_ms = 420, hit_kind = 0, hold_air = 0;
+		int	n = sscanf (p + 5, "%d %d %d %d", &entnum, &dur_ms, &hit_kind, &hold_air);
 
 		if (KP_OptEnabled ("crash_kick") && n >= 1 && entnum >= 1 && entnum <= CL_MAX_CLIENTS ())
 		{
 			if (dur_ms < 120) dur_ms = 120;
 			else if (dur_ms > 1200) dur_ms = 1200;
-			CL_KPX_OnCrashKick (entnum, dur_ms, hit_kind);
+			CL_KPX_OnCrashKick (entnum, dur_ms, hit_kind, (n >= 4 && hold_air != 0) ? true : false);
 		}
+		return true;
+	}
+
+	/* ckickend <entnum> [retract_ms] */
+	if (strncmp (p, "ckickend", 8) == 0 && (p[8] == ' ' || p[8] == '\t'))
+	{
+		int	entnum = 0, retract_ms = 160;
+		int	n = sscanf (p + 8, "%d %d", &entnum, &retract_ms);
+
+		if (KP_OptEnabled ("crash_kick") && n >= 1 && entnum >= 1 && entnum <= CL_MAX_CLIENTS ())
+			CL_KPX_OnCrashKickEnd (entnum, retract_ms);
 		return true;
 	}
 
@@ -1739,7 +1757,9 @@ void CL_KPX_AddViewBag (const player_state_t *ps, const player_state_t *ops)
  * Crash Melee Kick (crash_kick): 1st-Person Kicking Leg & 3rd-Person Kick Anim
  * ============================================================================ */
 
-void CL_KPX_OnCrashKick (int entnum, int dur_ms, int hit_kind)
+static void CL_KPX_EvalKickCurve (float t, float *out_1p_ext, float *out_3p_deg, float *out_lean_deg);
+
+void CL_KPX_OnCrashKick (int entnum, int dur_ms, int hit_kind, qboolean hold_air)
 {
 	cl_crash_kick_t	*k;
 
@@ -1753,11 +1773,73 @@ void CL_KPX_OnCrashKick (int entnum, int dur_ms, int hit_kind)
 		dur_ms = 1200;
 
 	k = &cl_crash_kicks[entnum - 1];
+	/* Seamless promotion when a same-frame jump upgrades an active kick into an airborne hold */
+	if (hold_air && k->active && !k->retracting && (cls.realtime - k->start_rt) >= 0 && (cls.realtime - k->start_rt) < 160)
+	{
+		k->hold_air = true;
+		Com_DPrintf ("KPX ckick promote hold_air: ent=%d\n", entnum);
+		return;
+	}
+
+	memset (k, 0, sizeof(*k));
 	k->active = true;
+	k->hold_air = hold_air;
 	k->start_rt = cls.realtime;
 	k->dur_ms = dur_ms;
 	k->hit_kind = hit_kind;
-	Com_DPrintf ("KPX ckick: ent=%d dur=%d hit=%d\n", entnum, dur_ms, hit_kind);
+	Com_DPrintf ("KPX ckick: ent=%d dur=%d hit=%d air=%d\n", entnum, dur_ms, hit_kind, hold_air ? 1 : 0);
+}
+
+void CL_KPX_OnCrashKickEnd (int entnum, int retract_ms)
+{
+	cl_crash_kick_t	*k;
+	int				elapsed;
+	float			ext = 0.0f, deg = 0.0f, lean = 0.0f;
+
+	if (entnum < 1 || entnum > KPX_DEFAULT_MAX_CLIENTS)
+		return;
+	k = &cl_crash_kicks[entnum - 1];
+	if (!k->active || k->retracting)
+		return;
+	if (retract_ms < 60)
+		retract_ms = 60;
+	else if (retract_ms > 400)
+		retract_ms = 400;
+
+	elapsed = cls.realtime - k->start_rt;
+	if (elapsed < 0)
+		elapsed = 0;
+
+	if (k->hold_air)
+	{
+		if (elapsed < 145)
+			CL_KPX_EvalKickCurve ((float)elapsed / 420.0f, &ext, &deg, &lean);
+		else
+		{
+			float wave = sinf ((float)(elapsed - 145) * 0.015f);
+			ext = 0.96f + 0.02f * wave;
+			deg = 82.0f + 1.5f * wave;
+			lean = 10.5f + 0.4f * wave;
+		}
+	}
+	else if (k->dur_ms > 0 && elapsed < k->dur_ms)
+	{
+		CL_KPX_EvalKickCurve ((float)elapsed / (float)k->dur_ms, &ext, &deg, &lean);
+	}
+	else
+	{
+		k->active = false;
+		return;
+	}
+
+	k->hold_air = false;
+	k->retracting = true;
+	k->retract_start_rt = cls.realtime;
+	k->retract_dur_ms = retract_ms;
+	k->retract_from_ext = ext;
+	k->retract_from_deg = deg;
+	k->retract_from_lean = lean;
+	Com_DPrintf ("KPX ckickend: ent=%d retract=%dms ext=%.2f\n", entnum, retract_ms, ext);
 }
 
 static void CL_KPX_EvalKickCurve (float t, float *out_1p_ext, float *out_3p_deg, float *out_lean_deg)
@@ -1816,11 +1898,11 @@ static void CL_KPX_EvalKickCurve (float t, float *out_1p_ext, float *out_3p_deg,
 		*out_lean_deg = lean;
 }
 
-qboolean CL_KPX_GetKickAnim (int entnum, float *out_kick_deg, float *out_lean_deg)
+static qboolean CL_KPX_EvalKickState (int entnum, qboolean is_local, float *out_1p_ext, float *out_3p_deg, float *out_lean_deg)
 {
 	cl_crash_kick_t	*k;
 	int				elapsed;
-	float			t;
+	float			t, ext = 0.0f, deg = 0.0f, lean = 0.0f;
 
 	if (!KP_OptEnabled ("crash_kick"))
 		return false;
@@ -1831,16 +1913,75 @@ qboolean CL_KPX_GetKickAnim (int entnum, float *out_kick_deg, float *out_lean_de
 	if (!k->active)
 		return false;
 
-	elapsed = cls.realtime - k->start_rt;
-	if (elapsed < 0 || elapsed >= k->dur_ms)
+	if (k->retracting)
 	{
-		k->active = false;
-		return false;
+		int rel = cls.realtime - k->retract_start_rt;
+		float u, s;
+		if (rel < 0 || rel >= k->retract_dur_ms)
+		{
+			k->active = false;
+			k->retracting = false;
+			return false;
+		}
+		u = (float)rel / (float)k->retract_dur_ms;
+		s = u * u * (3.0f - 2.0f * u);
+		ext = k->retract_from_ext * (1.0f - s);
+		deg = k->retract_from_deg * (1.0f - s);
+		lean = k->retract_from_lean * (1.0f - s);
+	}
+	else if (k->hold_air)
+	{
+		elapsed = cls.realtime - k->start_rt;
+		if (elapsed < 0 || elapsed >= 3200)
+		{
+			k->active = false;
+			k->hold_air = false;
+			return false;
+		}
+		/* Local ground-touch fallback so a dropped/delayed ckickend never leaves leg stuck after landing */
+		if (is_local && elapsed >= 120 && (cl.frame.playerstate.pmove.pm_flags & PMF_ON_GROUND))
+		{
+			CL_KPX_OnCrashKickEnd (entnum, 140);
+			return CL_KPX_EvalKickState (entnum, is_local, out_1p_ext, out_3p_deg, out_lean_deg);
+		}
+		if (elapsed < 145)
+		{
+			t = (float)elapsed / 420.0f;
+			CL_KPX_EvalKickCurve (t, &ext, &deg, &lean);
+		}
+		else
+		{
+			float wave = sinf ((float)(elapsed - 145) * 0.015f);
+			ext = 0.96f + 0.02f * wave;
+			deg = 82.0f + 1.5f * wave;
+			lean = 10.5f + 0.4f * wave;
+		}
+	}
+	else
+	{
+		elapsed = cls.realtime - k->start_rt;
+		if (elapsed < 0 || elapsed >= k->dur_ms)
+		{
+			k->active = false;
+			return false;
+		}
+		t = (float)elapsed / (float)k->dur_ms;
+		CL_KPX_EvalKickCurve (t, &ext, &deg, &lean);
 	}
 
-	t = (float)elapsed / (float)k->dur_ms;
-	CL_KPX_EvalKickCurve (t, NULL, out_kick_deg, out_lean_deg);
+	if (out_1p_ext)
+		*out_1p_ext = ext;
+	if (out_3p_deg)
+		*out_3p_deg = deg;
+	if (out_lean_deg)
+		*out_lean_deg = lean;
 	return true;
+}
+
+qboolean CL_KPX_GetKickAnim (int entnum, float *out_kick_deg, float *out_lean_deg)
+{
+	qboolean is_local = (entnum == cl.playernum + 1) ? true : false;
+	return CL_KPX_EvalKickState (entnum, is_local, NULL, out_kick_deg, out_lean_deg);
 }
 
 static void CL_KPX_DecodeMdxVertex (const byte *frame_ptr, int vidx, vec3_t out)
@@ -2388,36 +2529,21 @@ qboolean CL_KPX_EvalKick3P (int entnum, int pslot,
 	int body_frame, int body_oldframe, float body_backlerp,
 	cl_kpx_kick3p_t *out)
 {
-	cl_crash_kick_t			*k;
 	const cl_kpx_kick_mdx_t	*c;
 	char					dir[48];
-	int						elapsed;
-	float					t, ext, kick_deg, lean_deg;
+	float					ext, kick_deg, lean_deg;
+	qboolean				is_local;
 
 	if (!out)
 		return false;
 	memset (out, 0, sizeof(*out));
 
-	if (!KP_OptEnabled ("crash_kick"))
-		return false;
-	if (entnum < 1 || entnum > KPX_DEFAULT_MAX_CLIENTS)
-		return false;
 	if (pslot < 0 || pslot >= CL_MAX_CLIENTS ())
 		return false;
 
-	k = &cl_crash_kicks[entnum - 1];
-	if (!k->active)
+	is_local = (entnum == cl.playernum + 1) ? true : false;
+	if (!CL_KPX_EvalKickState (entnum, is_local, &ext, &kick_deg, &lean_deg))
 		return false;
-
-	elapsed = cls.realtime - k->start_rt;
-	if (elapsed < 0 || elapsed >= k->dur_ms)
-	{
-		k->active = false;
-		return false;
-	}
-
-	t = (float)elapsed / (float)k->dur_ms;
-	CL_KPX_EvalKickCurve (t, &ext, &kick_deg, &lean_deg);
 	out->kick_deg = kick_deg;
 	out->lean_deg = lean_deg;
 
@@ -2457,7 +2583,6 @@ qboolean CL_KPX_EvalKick3P (int entnum, int pslot,
 
 void CL_KPX_AddViewKickLeg (const player_state_t *ps, const player_state_t *ops)
 {
-	cl_crash_kick_t	*k;
 	clientinfo_t	*ci;
 	struct model_s	*mod = NULL;
 	struct image_s	*skin = NULL;
@@ -2465,8 +2590,7 @@ void CL_KPX_AddViewKickLeg (const player_state_t *ps, const player_state_t *ops)
 	unsigned		leg_mask = 0x70u;
 	vec3_t			hip = { -13.0f, -7.0f, 9.0f };
 	vec3_t			target_hip, efwd, eright, eup;
-	int				elapsed;
-	float			t, ext, kick_deg, yaw_ofs, roll_ofs;
+	float			ext, kick_deg, yaw_ofs, roll_ofs;
 	float			cam_fwd, cam_right, cam_up;
 	float			leg_scale = 0.72f;
 
@@ -2479,22 +2603,13 @@ void CL_KPX_AddViewKickLeg (const player_state_t *ps, const player_state_t *ops)
 	if (ps->pmove.pm_type >= PM_DEAD || ps->stats[STAT_HEALTH] <= 0)
 	{
 		cl_crash_kicks[cl.playernum].active = false;
+		cl_crash_kicks[cl.playernum].hold_air = false;
+		cl_crash_kicks[cl.playernum].retracting = false;
 		return;
 	}
 
-	k = &cl_crash_kicks[cl.playernum];
-	if (!k->active)
+	if (!CL_KPX_EvalKickState (cl.playernum + 1, true, &ext, NULL, NULL))
 		return;
-
-	elapsed = cls.realtime - k->start_rt;
-	if (elapsed < 0 || elapsed >= k->dur_ms)
-	{
-		k->active = false;
-		return;
-	}
-
-	t = (float)elapsed / (float)k->dur_ms;
-	CL_KPX_EvalKickCurve (t, &ext, NULL, NULL);
 	if (ext <= 0.01f)
 		return;
 
@@ -2563,23 +2678,14 @@ void CL_KPX_AddViewKickLeg (const player_state_t *ps, const player_state_t *ops)
 
 void CL_KPX_ApplyKickViewWeapon (entity_t *gun)
 {
-	cl_crash_kick_t	*k;
-	int				elapsed;
-	float			t, ext;
+	float			ext;
 
 	if (!KP_OptEnabled ("crash_kick"))
 		return;
 	if (!gun || cl.playernum < 0 || cl.playernum >= KPX_DEFAULT_MAX_CLIENTS)
 		return;
-	k = &cl_crash_kicks[cl.playernum];
-	if (!k->active)
+	if (!CL_KPX_EvalKickState (cl.playernum + 1, true, &ext, NULL, NULL))
 		return;
-	elapsed = cls.realtime - k->start_rt;
-	if (elapsed < 0 || elapsed >= k->dur_ms)
-		return;
-
-	t = (float)elapsed / (float)k->dur_ms;
-	CL_KPX_EvalKickCurve (t, &ext, NULL, NULL);
 	if (ext <= 0.01f)
 		return;
 

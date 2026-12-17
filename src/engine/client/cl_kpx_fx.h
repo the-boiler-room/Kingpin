@@ -76,7 +76,8 @@ typedef struct
 	float		jump_blend;		/* 0..1 blend from saved_frame into jump_frame */
 } cl_kpx_kick3p_t;
 
-void        CL_KPX_OnCrashKick (int entnum, int dur_ms, int hit_kind);
+void        CL_KPX_OnCrashKick (int entnum, int dur_ms, int hit_kind, qboolean hold_air);
+void        CL_KPX_OnCrashKickEnd (int entnum, int retract_ms);
 qboolean    CL_KPX_GetKickAnim (int entnum, float *out_kick_deg, float *out_lean_deg);
 qboolean    CL_KPX_GetPlayerKickLegSpec (int pslot, unsigned *out_leg_mask, vec3_t out_hip);
 qboolean    CL_KPX_EvalKick3P (int entnum, int pslot,

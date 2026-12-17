@@ -415,6 +415,8 @@ static void TestCommands (void)
 	CHECK (XDL_ParsePatchCmd ("\x7fp snp\n", &p) == XDL_P_SNP, "snp");
 	CHECK (XDL_ParsePatchCmd ("\x7fp sndofs 12 4 3 1.0 3.0 420\n", &p) == XDL_P_KPXFX, "sndofs");
 	CHECK (XDL_ParsePatchCmd ("\x7fp ckick 1 420 2\n", &p) == XDL_P_KPXFX, "ckick");
+	CHECK (XDL_ParsePatchCmd ("\x7fp ckick 1 420 0 1\n", &p) == XDL_P_KPXFX, "ckick hold_air");
+	CHECK (XDL_ParsePatchCmd ("\x7fp ckickend 1 160\n", &p) == XDL_P_KPXFX, "ckickend");
 	CHECK (XDL_ParsePatchCmd ("\x7fp cmpx\n", &p) == XDL_P_OTHER, "cmpx is not cmp");
 	CHECK (XDL_ParsePatchCmd ("say hello\n", &p) == XDL_P_NONE, "other stuffed text");
 	CHECK (XDL_ParsePatchCmd ("\x7fpx", &p) == XDL_P_NONE, "needs the space");
