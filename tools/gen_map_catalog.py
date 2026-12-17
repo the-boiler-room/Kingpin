@@ -21,6 +21,7 @@ import os
 import re
 import struct
 import sys
+import time
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -30,7 +31,7 @@ BSPVERSION = 38
 IDPAKHEADER = int.from_bytes(b"PACK", "little")
 KP_STOCK_MAP_MTIME = 930700800  # 1999-06-30 00:00:00 UTC (Kingpin retail release)
 MIN_VALID_MTIME = 852076800
-MAX_VALID_MTIME = 4294967000
+MAX_VALID_MTIME = int(time.time()) + 86400
 MAX_BSP_LEN = 63
 MAX_TITLE_LEN = 95
 

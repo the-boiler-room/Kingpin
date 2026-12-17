@@ -1263,7 +1263,18 @@ static void FormatFeatureValueCell (int idx, char *out, int out_size)
         else if (!g_prof.has_custom[idx])
         {
             if (strcmp(val, "-1") == 0)
-                _snprintf(out, out_size, "-1 (Stock)");
+            {
+                if (_stricmp(f->cvar, "sv_respawn_armor") == 0)
+                    _snprintf(out, out_size, "-1 (Stock 45s)");
+                else if (_stricmp(f->cvar, "sv_respawn_health") == 0)
+                    _snprintf(out, out_size, "-1 (Stock 30/20s)");
+                else if (_stricmp(f->cvar, "sv_respawn_powerups") == 0)
+                    _snprintf(out, out_size, "-1 (Stock 60/180s)");
+                else if (_strnicmp(f->cvar, "sv_respawn_", 11) == 0)
+                    _snprintf(out, out_size, "-1 (Stock 30s)");
+                else
+                    _snprintf(out, out_size, "-1 (Stock)");
+            }
             else
                 _snprintf(out, out_size, "%s (Def)", val);
         }

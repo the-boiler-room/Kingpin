@@ -1206,7 +1206,7 @@ jws1a,3,0,937577040,
 jws1b,3,0,937473530,
 jws2,3,0,937024760,
 jws3,3,0,937860794,
-k9-fragg,3,0,1803835736,
+k9-fragg,3,0,0,
 k92x2,3,0,1002405272,2x the fun =) \n:BY (K9)ICEMAN
 k9_warehouse-v2,3,0,995734450,*FragDawg`s*WaReHoUsE*\n  \n  By  (k9)Creamator
 k9carparkv3,3,0,1008101918,K9CarParkv3\n By TEAMK9
@@ -1432,12 +1432,12 @@ kpq2-goldgtdm_kp,2,0,1001718358,{GT}DEATHMATCH\nconverted to kingpin\nBY {GT}KNI
 kpq2-hip1-v2,3,0,1717810367,Q1 Conversion - Hipdm1 -\nBy {GT}TheGhost
 kpq2-holy3-v1,3,0,979436024,Q2 Conversion By {GT}TheGhost\n- HolyWars 3 -
 kpq2-hopeless,3,0,1033232704,no hope\nconverted to kingpin\nBY {GT}KNIGHT
-kpq2-iraq-v1,3,0,1802305706,Q2-Iraq Attack-Converted By {GT}Freak
-kpq2-jackboot-v1,3,0,1804203586,Q2 Conversion\n- Jackboot -\nBy {GT}Freak
+kpq2-iraq-v1,3,0,0,Q2-Iraq Attack-Converted By {GT}Freak
+kpq2-jackboot-v1,3,0,0,Q2 Conversion\n- Jackboot -\nBy {GT}Freak
 kpq2-jailhouse_frag_fix,3,0,1008110238,Jailhouse Frag\nconverted to kingpin\n10-05-01\nBY {GT}KNIGHT
 kpq2-jailhouse_frag_kp,3,0,1002306632,Jailhouse Frag\nconverted to kingpin\n10-05-01\nBY {GT}KNIGHT
 kpq2-japgarden-v1,3,0,1717811844,- Japanese Garden -\nBy {GT}TheGhost\nwww.kingpinuniverse.com
-kpq2-knights-deathm1,2,0,1803948306,q2-remap-by-gt-knight
+kpq2-knights-deathm1,2,0,0,q2-remap-by-gt-knight
 kpq2-kpdm1,3,0,1717812596,kpdm1 for KPQ2\nby hypo_v8\n+Quake sounds\nwww.hypo-v8.com
 kpq2-marics54,3,0,1733954594,Awakening to Danger by  Maric\nkp'ed by Mr Damage
 kpq2-mf,3,0,1736874154,Magnum Force\nRemake of Cujo map
@@ -2068,7 +2068,7 @@ team_dmg2,7,4,1219883642,Team Keypoint by Mr Damage
 team_dmg3,7,0,1404695388,Team Big Town\nby Mr Damage
 team_dmg4,7,5,1523476142,Urban Rage\nby Mr Damage
 team_docks_c,7,0,971190762,The Docks (Revised) By =LM=Propane
-team_dockside_v21,7,0,1803247072,Made by Gravedigger
+team_dockside_v21,7,0,0,Made by Gravedigger
 team_doom3_b7,7,1,1729208779,Team_Doom3\nby FREDZ\nbased on Knox doom3 basemap\nand fixed by Hypo
 team_doomtown_b1,15,5,1743719096,Doomtown b1\nTotal conversion around original geometry\nby Ed
 team_doomtown_b2,7,1,1745787560,Doomtown b2\nby sprsnprchkn (2002)\ntotal conversion by Ed (2025)
@@ -2117,7 +2117,7 @@ team_float_2004k,7,0,1192876826,floating forts  by  Hogie
 team_float_2005,7,2,1089680522,
 team_floodbeta,6,0,1097978506,team_flood \nby FREDZ
 team_fo0zball,6,2,1479767754,team foozball\nby ab jonez
-team_fof2_beta_h,7,0,1804012480,Team Forts of Fury 2 *BETA_1*        By Jaxon
+team_fof2_beta_h,7,0,0,Team Forts of Fury 2 *BETA_1*        By Jaxon
 team_fof3_beta3,7,0,1065241128,Team Forts of Fury 3        By Jaxon
 team_fof4_fix,7,0,1074211436,Forts of Fury 4         By Jaxon
 team_fof5_beta1,7,0,1059610188,Team Forts of Fury 5     By Jaxon

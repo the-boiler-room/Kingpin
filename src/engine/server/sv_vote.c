@@ -256,7 +256,7 @@ static qboolean SV_Vote_ReadBspMetaCached (const char *bsp, char *out_title, int
 			if (out_flags)
 				*out_flags = sv_vote_dc[idx].flags;
 			if (out_mtime)
-				*out_mtime = sv_vote_dc[idx].mtime;
+				*out_mtime = KP_Vote_SanitizeMtime (sv_vote_dc[idx].mtime);
 			return true;
 		}
 	}
@@ -296,6 +296,8 @@ static qboolean SV_Vote_ReadBspMetaCached (const char *bsp, char *out_title, int
 			sv_vote_dc_dirty = true;
 		}
 	}
+	if (out_mtime)
+		*out_mtime = KP_Vote_SanitizeMtime (*out_mtime);
 	return true;
 }
 

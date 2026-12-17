@@ -875,6 +875,7 @@ static void CL_Vote_AddLegacyMap (const char *bsp)
 	else
 	{
 		FS_ReadBspMetaEx (bsp, m->title, sizeof(m->title), &m->flags, &m->mtime);
+		m->mtime = KP_Vote_SanitizeMtime (m->mtime);
 		m->plays = 0;
 	}
 }
@@ -1069,7 +1070,7 @@ static qboolean CL_Vote_TryLoadServerCache (unsigned int want_hash)
 					{
 						*tab3++ = 0;
 						m->plays = atoi (tab2);
-						m->mtime = (unsigned int)strtoul (tab3, NULL, 10);
+						m->mtime = KP_Vote_SanitizeMtime ((unsigned int)strtoul (tab3, NULL, 10));
 					}
 					else
 					{
@@ -1287,6 +1288,7 @@ static void CL_Vote_PopulateLocalFallbackMaps (void)
 			memset (m, 0, sizeof(*m));
 			VoteCopyStr (m->bsp, bsp, sizeof(m->bsp));
 			FS_ReadBspMetaEx (bsp, m->title, sizeof(m->title), &m->flags, &m->mtime);
+			m->mtime = KP_Vote_SanitizeMtime (m->mtime);
 			m->plays = KP_Vote_BaselineMapPlays (m->bsp);
 		}
 	}
@@ -1927,12 +1929,12 @@ static const vote_setting_def_t s_vote_settings[] = {
 	{ "sv_activate_range",     "Short 1m Activate Range",  "Reduce +activate range to ~1 meter",              "Classic long 192u activate range",             VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
 	{ "sv_item_timers",        "World Item Cooldowns",     "Show world-space item respawn cooldown wheels",   "Hide world-space item respawn wheels",         VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
 	{ "sv_respawn_time",       "Player Respawn Delay",     "Seconds before respawn (0..60, default 1)",       NULL,                                           VSET_NUMERIC, "1",   "s",   0,   60,     1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
-	{ "sv_respawn_armor",      "Armor Respawn Timer",      "Stock (-1) / 15s / 30s / 45s",                    NULL,                                           VSET_CHOICES, "-1",  "",    -1,  600,    0, 4, { "Stock", "15s", "30s", "45s" }, { "-1", "15", "30", "45" }, VMODE_NONCRASH },
-	{ "sv_respawn_health",     "Health Respawn Timer",     "Stock (-1) / 15s / 30s / 45s",                    NULL,                                           VSET_CHOICES, "-1",  "",    -1,  600,    0, 4, { "Stock", "15s", "30s", "45s" }, { "-1", "15", "30", "45" }, VMODE_NONCRASH },
-	{ "sv_respawn_mods",       "Weapon Mods Respawn",      "Stock (-1) / 15s / 30s / 45s",                    NULL,                                           VSET_CHOICES, "-1",  "",    -1,  600,    0, 4, { "Stock", "15s", "30s", "45s" }, { "-1", "15", "30", "45" }, VMODE_NONCRASH },
-	{ "sv_respawn_weapons",    "Weapons Respawn Timer",    "Stock (-1) / 15s / 30s / 45s",                    NULL,                                           VSET_CHOICES, "-1",  "",    -1,  600,    0, 4, { "Stock", "15s", "30s", "45s" }, { "-1", "15", "30", "45" }, VMODE_NONCRASH },
-	{ "sv_respawn_ammo",       "Ammo Respawn Timer",       "Stock (-1) / 15s / 30s / 45s",                    NULL,                                           VSET_CHOICES, "-1",  "",    -1,  600,    0, 4, { "Stock", "15s", "30s", "45s" }, { "-1", "15", "30", "45" }, VMODE_NONCRASH },
-	{ "sv_respawn_powerups",   "Powerups Respawn Timer",   "Stock (-1) / 15s / 30s / 45s",                    NULL,                                           VSET_CHOICES, "-1",  "",    -1,  600,    0, 4, { "Stock", "15s", "30s", "45s" }, { "-1", "15", "30", "45" }, VMODE_NONCRASH },
+	{ "sv_respawn_armor",      "Armor Respawn Timer",      "Stock (45s) / 15s / 30s / 60s",            NULL,                                           VSET_CHOICES, "-1",  "",    -1,  600,    0, 4, { "Stock (45s)", "15s", "30s", "60s" },    { "-1", "15", "30", "60" }, VMODE_NONCRASH },
+	{ "sv_respawn_health",     "Health Respawn Timer",     "Stock (30s, 20s mega) / 15s / 30s / 45s",  NULL,                                           VSET_CHOICES, "-1",  "",    -1,  600,    0, 4, { "Stock (30/20s)", "15s", "30s", "45s" }, { "-1", "15", "30", "45" }, VMODE_NONCRASH },
+	{ "sv_respawn_mods",       "Weapon Mods Respawn",      "Stock (30s) / 15s / 45s / 60s",            NULL,                                           VSET_CHOICES, "-1",  "",    -1,  600,    0, 4, { "Stock (30s)", "15s", "45s", "60s" },    { "-1", "15", "45", "60" }, VMODE_NONCRASH },
+	{ "sv_respawn_weapons",    "Weapons Respawn Timer",    "Stock (30s) / 15s / 45s / 60s",            NULL,                                           VSET_CHOICES, "-1",  "",    -1,  600,    0, 4, { "Stock (30s)", "15s", "45s", "60s" },    { "-1", "15", "45", "60" }, VMODE_NONCRASH },
+	{ "sv_respawn_ammo",       "Ammo Respawn Timer",       "Stock (30s) / 15s / 45s / 60s",            NULL,                                           VSET_CHOICES, "-1",  "",    -1,  600,    0, 4, { "Stock (30s)", "15s", "45s", "60s" },    { "-1", "15", "45", "60" }, VMODE_NONCRASH },
+	{ "sv_respawn_powerups",   "Powerups Respawn Timer",   "Stock (60s Adren, 180s Pack) / 15s-45s",   NULL,                                           VSET_CHOICES, "-1",  "",    -1,  600,    0, 4, { "Stock (60/180s)", "15s", "30s", "45s" }, { "-1", "15", "30", "45" }, VMODE_NONCRASH },
 	{ "sv_killer_armor",       "Show Killer Armor",        "Show killer's remaining armor on death",          "Hide killer's remaining armor",                VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_ALL },
 	{ "sv_killer_health",      "Show Killer Health",       "Show killer's remaining health on death",         "Hide killer's remaining health",               VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_ALL },
 	{ "sv_fall_impact",        "Velocity Fall Damage",     "Compute fall damage from actual impact speed",    "Classic gravity-independent fall damage",      VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
@@ -2837,22 +2839,52 @@ static void CL_Vote_GetBotSkillBtnRect (const vote_layout_t *L, int list_inner_w
 	*by = ry + (L->row_h - h) / 2;
 }
 
-static void CL_Vote_GetSettingChoiceBtnRect (const vote_layout_t *L, int list_inner_w, int ry, int count, int idx,
-	int *bx, int *by, int *bw, int *bh)
+static void CL_Vote_GetSettingChoiceBtnRect (const vote_layout_t *L, int list_inner_w, int ry,
+	const vote_setting_def_t *s, int idx, int *bx, int *by, int *bw, int *bh)
 {
 	int x0 = L->list_x + 180;
 	int right = L->list_x + list_inner_w - 4;
 	int gap = 4;
 	int avail = right - x0;
-	int w;
+	int count = (s && s->choice_count > 0) ? s->choice_count : 1;
+	int widths[4];
+	int total_w = 0, i, cur_x;
 	int h = L->row_h - 4;
 
-	if (count < 1) count = 1;
-	w = (avail - gap * (count - 1)) / count;
-	if (w < 28) w = 28;
+	if (count > 4) count = 4;
+	for (i = 0; i < count; i++)
+	{
+		const char *lbl = (s && s->choice_labels[i]) ? s->choice_labels[i] : "";
+		int need = (int)strlen (lbl) * 7 + 12;
+		if (need < 36) need = 36;
+		widths[i] = need;
+		total_w += need;
+	}
+	{
+		int usable = avail - gap * (count - 1);
+		if (usable < count * 28) usable = count * 28;
+		if (total_w <= usable)
+		{
+			int extra = (usable - total_w) / count;
+			for (i = 0; i < count; i++)
+				widths[i] += extra;
+		}
+		else if (total_w > 0)
+		{
+			for (i = 0; i < count; i++)
+			{
+				widths[i] = (widths[i] * usable) / total_w;
+				if (widths[i] < 28) widths[i] = 28;
+			}
+		}
+	}
+
 	if (h < 12) h = 12;
-	*bx = x0 + idx * (w + gap);
-	*bw = (idx == count - 1) ? (right - *bx) : w;
+	cur_x = x0;
+	for (i = 0; i < idx && i < count; i++)
+		cur_x += widths[i] + gap;
+	*bx = cur_x;
+	*bw = (idx == count - 1) ? (right - cur_x) : widths[idx];
 	if (*bw < 28) *bw = 28;
 	*bh = h;
 	*by = ry + (L->row_h - h) / 2;
@@ -3148,7 +3180,7 @@ static void CL_Vote_UpdateHover (void)
 					for (c = 0; c < s->choice_count; c++)
 					{
 						int bx, by, bw, bh;
-						CL_Vote_GetSettingChoiceBtnRect (&L, list_inner_w, ry, s->choice_count, c, &bx, &by, &bw, &bh);
+						CL_Vote_GetSettingChoiceBtnRect (&L, list_inner_w, ry, s, c, &bx, &by, &bw, &bh);
 						if (PtInRect (cl_vote.cursor_x, cl_vote.cursor_y, bx, by, bw, bh))
 						{
 							cl_vote.set_choice_hover = c;
@@ -3605,7 +3637,7 @@ static void CL_Vote_HandleClick (void)
 					for (c = 0; c < s->choice_count; c++)
 					{
 						int bx, by, bw, bh;
-						CL_Vote_GetSettingChoiceBtnRect (&L, list_inner_w, ry, s->choice_count, c, &bx, &by, &bw, &bh);
+						CL_Vote_GetSettingChoiceBtnRect (&L, list_inner_w, ry, s, c, &bx, &by, &bw, &bh);
 						if (PtInRect (cl_vote.cursor_x, cl_vote.cursor_y, bx, by, bw, bh))
 						{
 							cl_vote.set_choice_sel = c;
@@ -5744,7 +5776,7 @@ void CL_Vote_DrawMenu (void)
 						qboolean is_cur = (c == cur_c);
 						qboolean is_hov = selected && ((c == cl_vote.set_choice_hover) || (c == cl_vote.set_choice_sel));
 
-						CL_Vote_GetSettingChoiceBtnRect (&L, list_inner_w, ry, s->choice_count, c, &bx, &by, &bw, &bh);
+						CL_Vote_GetSettingChoiceBtnRect (&L, list_inner_w, ry, s, c, &bx, &by, &bw, &bh);
 						if (is_cur)
 						{
 							/* Active mode lit in the exact menu gold palette matching Bot Skill */

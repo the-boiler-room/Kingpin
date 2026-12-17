@@ -623,7 +623,7 @@ static const kp_feature_t kp_feature_table[] = {
         KP_FEAT_BOOL, KP_SYNC_SERVER_OPT, NULL, 0.0f, 1.0f, 1.0f
     },
     {
-        "sv_respawn_armor", "Armor Respawn Timer (sec, -1=Stock)", "Gameplay",
+        "sv_respawn_armor", "Armor Respawn Timer (sec, -1=Stock 45s)", "Gameplay",
         "Overrides armor respawn time in seconds (-1 keeps stock 45s).",
         "Joyeuse",
         KP_SCOPE_BOTH, KP_APPLY_LIVE, COMPAT_ALL,
@@ -631,7 +631,7 @@ static const kp_feature_t kp_feature_table[] = {
         KP_FEAT_FLOAT, KP_SYNC_SERVER_OPT, "-1", -1.0f, 600.0f, 5.0f
     },
     {
-        "sv_respawn_health", "Health Respawn Timer (sec, -1=Stock)", "Gameplay",
+        "sv_respawn_health", "Health Respawn Timer (sec, -1=Stock 30/20s)", "Gameplay",
         "Overrides health pickup respawn time in seconds (-1 keeps stock 30s / 20s mega).",
         "Joyeuse",
         KP_SCOPE_BOTH, KP_APPLY_LIVE, COMPAT_ALL,
@@ -639,7 +639,7 @@ static const kp_feature_t kp_feature_table[] = {
         KP_FEAT_FLOAT, KP_SYNC_SERVER_OPT, "-1", -1.0f, 600.0f, 5.0f
     },
     {
-        "sv_respawn_mods", "Weapon Mods Respawn Timer (sec, -1=Stock)", "Gameplay",
+        "sv_respawn_mods", "Weapon Mods Respawn Timer (sec, -1=Stock 30s)", "Gameplay",
         "Overrides weapon modification pickup respawn time in seconds (-1 keeps stock 30s).",
         "Joyeuse",
         KP_SCOPE_BOTH, KP_APPLY_LIVE, COMPAT_ALL,
@@ -647,7 +647,7 @@ static const kp_feature_t kp_feature_table[] = {
         KP_FEAT_FLOAT, KP_SYNC_SERVER_OPT, "-1", -1.0f, 600.0f, 5.0f
     },
     {
-        "sv_respawn_weapons", "Weapons Respawn Timer (sec, -1=Stock)", "Gameplay",
+        "sv_respawn_weapons", "Weapons Respawn Timer (sec, -1=Stock 30s)", "Gameplay",
         "Overrides weapon pickup respawn time in seconds (-1 keeps stock 30s).",
         "Joyeuse",
         KP_SCOPE_BOTH, KP_APPLY_LIVE, COMPAT_ALL,
@@ -655,7 +655,7 @@ static const kp_feature_t kp_feature_table[] = {
         KP_FEAT_FLOAT, KP_SYNC_SERVER_OPT, "-1", -1.0f, 600.0f, 5.0f
     },
     {
-        "sv_respawn_ammo", "Ammo Respawn Timer (sec, -1=Stock)", "Gameplay",
+        "sv_respawn_ammo", "Ammo Respawn Timer (sec, -1=Stock 30s)", "Gameplay",
         "Overrides ammo pickup respawn time in seconds (-1 keeps stock 30s).",
         "Joyeuse",
         KP_SCOPE_BOTH, KP_APPLY_LIVE, COMPAT_ALL,
@@ -663,8 +663,8 @@ static const kp_feature_t kp_feature_table[] = {
         KP_FEAT_FLOAT, KP_SYNC_SERVER_OPT, "-1", -1.0f, 600.0f, 5.0f
     },
     {
-        "sv_respawn_powerups", "Powerups Respawn Timer (sec, -1=Stock)", "Gameplay",
-        "Overrides powerup respawn time in seconds (-1 keeps stock).",
+        "sv_respawn_powerups", "Powerups Respawn Timer (sec, -1=Stock 60/180s)", "Gameplay",
+        "Overrides powerup respawn time in seconds (-1 keeps stock: 60s Adrenaline, 180s Pack).",
         "Joyeuse",
         KP_SCOPE_BOTH, KP_APPLY_LIVE, COMPAT_ALL,
         "-1", "-1", PM_EXTFULL, NULL, NULL,

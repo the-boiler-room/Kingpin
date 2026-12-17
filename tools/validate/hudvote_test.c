@@ -1193,6 +1193,28 @@ static void Test_Voting (void)
 			KP_Vote_FormatMapDate (0u, dbuf, sizeof(dbuf));
 			CHECK (dbuf[0] == 0, "FormatMapDate(0) == empty string");
 
+			/* Future / bogus timestamp sanitization (impossible 2027/2099 dates rejected as 0) */
+			{
+				kp_vote_map_t flist[2];
+				CHECK (KP_Vote_SanitizeMtime (1804012480u) == 0u, "future 2027-03-02 sanitized to 0");
+				CHECK (KP_Vote_SanitizeMtime (4102444800u) == 0u, "future 2100-01-01 sanitized to 0");
+				CHECK (KP_Vote_SanitizeMtime (100u) == 0u, "pre-1997 timestamp sanitized to 0");
+				CHECK (KP_Vote_SanitizeMtime (1793923200u) == 1793923200u, "valid 2026-11-06 timestamp preserved");
+				KP_Vote_FormatMapDate (1804012480u, dbuf, sizeof(dbuf));
+				CHECK (dbuf[0] == 0, "FormatMapDate(future 2027) == empty string");
+
+				memset (flist, 0, sizeof(flist));
+				strcpy (flist[0].bsp, "team_fof2_beta_h");
+				strcpy (flist[1].bsp, "team_valley_2026");
+				KP_Vote_ApplyMapPlaysBatch (flist, 2, "team_fof2_beta_h=3,1804012480|team_valley_2026=1,1794009600");
+				CHECK (flist[0].mtime == 0u && flist[1].mtime == 1794009600u,
+					"vmp batch sanitizes future 2027 mtime to 0 while keeping valid 2026 date");
+				flist[0].mtime = 1804012480u; /* even if injected directly, Date sort ignores future mtime */
+				KP_Vote_SortMaps (flist, 2, KP_MAPSORT_DATE);
+				CHECK (strcmp (flist[0].bsp, "team_valley_2026") == 0,
+					"Date sort places valid 2026 map ahead of bogus future-dated map");
+			}
+
 			/* Demo-derived baseline map play counts (case-insensitive binary search) */
 			CHECK (KP_Vote_BaselineMapPlays ("team_terra_firma_b12") >= 100, "baseline plays: team_terra_firma_b12");
 			CHECK (KP_Vote_BaselineMapPlays ("TEAM_STACK") >= 90, "baseline plays: case-insensitive TEAM_STACK");
