@@ -490,19 +490,12 @@ def c_array(name, data):
 
 def main():
     # 1. Timer Option 7 medallion + wings base sprites (fixed ROUND / START labels!)
-    t7_bases = {k: generate_timer7_base(k) for k in ('red', 'blue', 'urgent', 'gold')}
+    t7_bases = {k: generate_timer7_base(k) for k in ('red', 'blue', 'gold')}
 
     # 2. Timer Option 7 glowing center numerals 1..5 & GO! (96x64 RGBA, exact build_timer_7 proportions)
     cd_digits = {}
-    # Numeral 1: Final-second heated ember urgency palette
-    cd_digits[1], _ = generate_deco_text(
-        '1', 96, 64, font_px=112, track=0, centered=True,
-        top_col=(1.00, 0.94, 0.72), bot_col=(0.98, 0.44, 0.18),
-        sh_col=(0.05, 0.015, 0.01), seed=781, outline_alpha=0.56,
-        glow_col=(1.00, 0.42, 0.14), glow_alpha=0.42
-    )
-    # Numerals 2..5: Warm ivory-to-antique-gold glow
-    for d in range(2, 6):
+    # Numerals 1..5: Warm ivory-to-antique-gold glow (keeps Crash Squad blue & Mafia red team-accurate through 1s)
+    for d in range(1, 6):
         cd_digits[d], _ = generate_deco_text(
             str(d), 96, 64, font_px=112, track=0, centered=True,
             top_col=(1.00, 0.96, 0.84), bot_col=(0.94, 0.74, 0.30),
@@ -543,7 +536,7 @@ def main():
         vote_title_imgs[k] = im
 
     blobs = []
-    for k in ('red', 'blue', 'urgent', 'gold'):
+    for k in ('red', 'blue', 'gold'):
         blobs.append((f'kpx_cd_t7_{k}_png', to_png_bytes(t7_bases[k])))
     for d in range(1, 6):
         blobs.append((f'kpx_cd_d{d}_png', to_png_bytes(cd_digits[d])))

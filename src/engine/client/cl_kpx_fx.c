@@ -3667,7 +3667,7 @@ static void CL_KPX_DrawVertGradRectRGBA (float x, float y, float w, float h,
 static void CL_KPX_DrawCrashRoundCountdown (void)
 {
 	const player_state_t	*ps;
-	qboolean				locked, is_go = false, is_urgent = false;
+	qboolean				locked, is_go = false;
 	int						disp_sec = 0;
 	float					frac = 0.0f, pop = 0.0f, card_alpha = 1.0f;
 	float					vw, vh, u;
@@ -3685,7 +3685,6 @@ static void CL_KPX_DrawCrashRoundCountdown (void)
 	char					digit_str[8];
 	static const float		lbl_col[3] = { 0.99f, 0.95f, 0.84f };
 	static const float		dig_col[3] = { 1.00f, 0.94f, 0.68f };
-	static const float		urg_col[3] = { 1.00f, 0.62f, 0.24f };
 	static const float		sh_col[3]  = { 0.04f, 0.02f, 0.01f };
 
 	CL_KPX_EnsureCvars ();
@@ -3822,9 +3821,9 @@ static void CL_KPX_DrawCrashRoundCountdown (void)
 	step = (Cvar_VariableValue ("r_conchar_high") != 0.0f) ? 5 : 8;
 
 	/* Timer Option 7 ("Circular Deco Medallion + Wings"):
-	 * Wings ALWAYS display fixed "ROUND" (left) and "START" (right) across all states. */
+	 * Wings ALWAYS display fixed "ROUND" (left) and "START" (right) and stay strictly
+	 * colored to the player's team through 3, 2, and 1 (never turning Crash Squad red at 1). */
 	team = CL_KPX_CrashLocalTeamNum ();
-	is_urgent = (!is_go && disp_sec <= 1);
 	if (is_go)
 	{
 		/* Burnished gold launch beat (full 360-deg sweeping golden ring + bold GO!) */
@@ -3836,20 +3835,9 @@ static void CL_KPX_DrawCrashRoundCountdown (void)
 		hi_r   = 1.00f;  hi_g   = 0.98f;  hi_b   = 0.86f;
 		arc_sweep = 1.0f;
 	}
-	else if (is_urgent)
-	{
-		/* Final-second urgency (1): heated crimson/ember wings + ember-orange arc & numeral */
-		card_pic = "/pics/kpx_cd_t7_urgent.tga";
-		wing_r = 0.152f; wing_g = 0.062f; wing_b = 0.046f;
-		band_r = 0.560f; band_g = 0.100f; band_b = 0.058f;
-		arc_r  = 0.97f;  arc_g  = 0.47f;  arc_b  = 0.19f;
-		glow_r = 1.00f;  glow_g = 0.42f;  glow_b = 0.14f;
-		hi_r   = 1.00f;  hi_g   = 0.88f;  hi_b   = 0.62f;
-		arc_sweep = (frac > 0.035f) ? frac : 0.035f;
-	}
 	else if (team == 1)
 	{
-		/* Crash Squad (Team 1): rich weathered steel-blue wing inlay */
+		/* Crash Squad (Team 1): rich weathered steel-blue wing inlay through 5..1 */
 		card_pic = "/pics/kpx_cd_t7_blue.tga";
 		wing_r = 0.082f; wing_g = 0.132f; wing_b = 0.210f;
 		band_r = 0.140f; band_g = 0.290f; band_b = 0.500f;
@@ -3860,7 +3848,7 @@ static void CL_KPX_DrawCrashRoundCountdown (void)
 	}
 	else
 	{
-		/* Crenshaw Mafia (Team 2) / neutral: rich weathered oxblood crimson wing inlay */
+		/* Crenshaw Mafia (Team 2) / neutral: rich weathered oxblood crimson wing inlay through 5..1 */
 		card_pic = "/pics/kpx_cd_t7_red.tga";
 		wing_r = 0.118f; wing_g = 0.090f; wing_b = 0.065f;
 		band_r = 0.440f; band_g = 0.088f; band_b = 0.066f;
@@ -3952,7 +3940,7 @@ static void CL_KPX_DrawCrashRoundCountdown (void)
 		float	r_glow_out = mh * (97.5f / 344.0f);
 		float	r_hi_in    = mh * (89.0f / 344.0f);
 		float	r_hi_out   = mh * (92.0f / 344.0f);
-		float	halo_boost = is_go ? 1.15f : (is_urgent ? 1.18f : 1.00f);
+		float	halo_boost = is_go ? 1.15f : 1.00f;
 
 		if (segs < 8)
 			segs = 8;
@@ -4001,18 +3989,17 @@ static void CL_KPX_DrawCrashRoundCountdown (void)
 	}
 	else if (re.DrawCharScoreboard)
 	{
-		const float	*col = is_urgent ? urg_col : dig_col;
 		float		dsc = (is_go ? (1.10f + 0.12f * pop) : (1.60f + 0.16f * pop)) * u;
 		float		half_w = is_go ? (14.5f * dsc) : (8.5f * dsc);
 		int			dx = (int)(mcx - half_w + 0.5f);
 		int			dy = (int)(mcy - 9.0f * dsc + 0.5f);
 		CL_KPX_DrawScoreText (dx + 2, dy + 2, digit_str, sh_col, dsc, 0.85f * card_alpha, false, false, false);
-		CL_KPX_DrawScoreText (dx, dy, digit_str, col, dsc, 0.99f * card_alpha, false, false, false);
+		CL_KPX_DrawScoreText (dx, dy, digit_str, dig_col, dsc, 0.99f * card_alpha, false, false, false);
 	}
 	else
 	{
 		CL_KPX_DrawCenteredStringColor ((int)(mcx + 0.5f), (int)(mcy - 4.0f * u + 0.5f),
-			digit_str, 6, step, is_urgent ? urg_col : dig_col);
+			digit_str, 6, step, dig_col);
 	}
 }
 

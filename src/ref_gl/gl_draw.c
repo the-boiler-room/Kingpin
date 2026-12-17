@@ -509,7 +509,6 @@ image_t	*Draw_FindPic (char *name)
 			} kpx_ui_pngs[] = {
 				{ "kpx_cd_t7_red.tga",       "kpx_cd_t7_red",       kpx_cd_t7_red_png,       (int)sizeof(kpx_cd_t7_red_png) },
 				{ "kpx_cd_t7_blue.tga",      "kpx_cd_t7_blue",      kpx_cd_t7_blue_png,      (int)sizeof(kpx_cd_t7_blue_png) },
-				{ "kpx_cd_t7_urgent.tga",    "kpx_cd_t7_urgent",    kpx_cd_t7_urgent_png,    (int)sizeof(kpx_cd_t7_urgent_png) },
 				{ "kpx_cd_t7_gold.tga",      "kpx_cd_t7_gold",      kpx_cd_t7_gold_png,      (int)sizeof(kpx_cd_t7_gold_png) },
 				{ "kpx_cd_d1.tga",           "kpx_cd_d1",           kpx_cd_d1_png,           (int)sizeof(kpx_cd_d1_png) },
 				{ "kpx_cd_d2.tga",           "kpx_cd_d2",           kpx_cd_d2_png,           (int)sizeof(kpx_cd_d2_png) },
