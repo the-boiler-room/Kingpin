@@ -31,18 +31,22 @@ See the GNU General Public License for more details.
 #define SNDFX_TELEPORT_DIST         256.0f
 
 /* Distance air-absorption parameters (Quake / Kingpin world units) */
-#define SNDFX_AIR_NEAR_DIST         250.0f
-#define SNDFX_AIR_FAR_DIST          2200.0f
-#define SNDFX_AIR_FAR_CUTOFF_HZ     2100.0f
+#define SNDFX_AIR_NEAR_DIST         350.0f
+#define SNDFX_AIR_FAR_DIST          2400.0f
+#define SNDFX_AIR_FAR_CUTOFF_HZ     3600.0f
 #define SNDFX_OPEN_CUTOFF_MAX_HZ    18000.0f
 #define SNDFX_MIN_CUTOFF_HZ         80.0f
 #define SNDFX_NYQUIST_FRAC_MAX      0.46f
 
-/* Wall / underwater occlusion targets */
-#define SNDFX_WALL_CUTOFF_HZ        850.0f      /* solid wall LPF (~700-1100 Hz) */
-#define SNDFX_WALL_MIN_GAIN         0.72f       /* mild attenuation (~0.65-0.80x) for competitive readability */
-#define SNDFX_WATER_CUTOFF_HZ       480.0f      /* underwater LPF (~400-550 Hz) */
-#define SNDFX_WATER_GAIN            0.88f
+/* Wall / underwater occlusion targets (distance-scaled so close cover stays punchy & clear) */
+#define SNDFX_WALL_NEAR_DIST        160.0f      /* close firefight cover distance */
+#define SNDFX_WALL_FAR_DIST         750.0f      /* full room-away occlusion distance */
+#define SNDFX_WALL_NEAR_CUTOFF_HZ   3600.0f     /* subtle behind-cover cue at close range (no underwater murk) */
+#define SNDFX_WALL_CUTOFF_HZ        1850.0f     /* full solid-wall LPF at mid/far range */
+#define SNDFX_WALL_NEAR_MIN_GAIN    0.93f       /* minimal loudness drop behind close cover (~-0.6 dB) */
+#define SNDFX_WALL_MIN_GAIN         0.86f       /* gentle attenuation at full far-wall occlusion (~-1.3 dB) */
+#define SNDFX_WATER_CUTOFF_HZ       650.0f      /* underwater LPF (clearly distinct from wall occlusion) */
+#define SNDFX_WATER_GAIN            0.90f
 
 /* Per-channel occlusion trace throttle interval (ms) */
 #define SNDFX_TRACE_INTERVAL_MS     64

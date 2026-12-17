@@ -73,7 +73,7 @@ static void test_lpf_frequency_response_all_rates (void)
         float g_water_lo, g_water_hi;
         float g_open_lo, g_open_hi;
 
-        /* Wall occlusion (~850 Hz, unity filter gain to verify pure Butterworth curve) */
+        /* Wall occlusion (~1850 Hz far-wall floor, unity filter gain to verify pure Butterworth curve) */
         g_wall_lo = measure_sine_gain(fs, SNDFX_WALL_CUTOFF_HZ, 1.0f, 150.0f);
         g_wall_fc = measure_sine_gain(fs, SNDFX_WALL_CUTOFF_HZ, 1.0f, SNDFX_WALL_CUTOFF_HZ);
         g_wall_hi = measure_sine_gain(fs, SNDFX_WALL_CUTOFF_HZ, 1.0f, hi_freq);
@@ -82,10 +82,10 @@ static void test_lpf_frequency_response_all_rates (void)
               "fs=%d wall LPF low sine passes near unity (got %.4f)", fs, g_wall_lo);
         CHECK(g_wall_fc > 0.67f && g_wall_fc < 0.74f,
               "fs=%d wall LPF -3 dB at fc=%.0f Hz (got %.4f)", fs, SNDFX_WALL_CUTOFF_HZ, g_wall_fc);
-        CHECK(g_wall_hi >= 0.0f && g_wall_hi < 0.12f,
-              "fs=%d wall LPF attenuates %.0f Hz cleanly (got %.4f)", fs, hi_freq, g_wall_hi);
+        CHECK(g_wall_hi >= 0.10f && g_wall_hi < 0.25f,
+              "fs=%d wall LPF softens %.0f Hz without underwater murk (got %.4f)", fs, hi_freq, g_wall_hi);
 
-        /* Underwater (~480 Hz, unity gain) */
+        /* Underwater (~650 Hz, unity gain) */
         g_water_lo = measure_sine_gain(fs, SNDFX_WATER_CUTOFF_HZ, 1.0f, 120.0f);
         g_water_hi = measure_sine_gain(fs, SNDFX_WATER_CUTOFF_HZ, 1.0f, hi_freq);
         CHECK(g_water_lo > 0.94f && g_water_lo <= 1.01f,
@@ -236,49 +236,54 @@ static void test_spatial_eq_acoustics_and_occlusion (void)
     float occ, fc_near, fc_mid, fc_far, fc, gain;
 
     /* Distance air-absorption curve */
-    fc_near = SNDFX_AirAbsorptionCutoff(100.0f, 44100);
-    fc_mid  = SNDFX_AirAbsorptionCutoff(1200.0f, 44100);
-    fc_far  = SNDFX_AirAbsorptionCutoff(2500.0f, 44100);
+    fc_near = SNDFX_AirAbsorptionCutoff(200.0f, 44100);
+    fc_mid  = SNDFX_AirAbsorptionCutoff(1300.0f, 44100);
+    fc_far  = SNDFX_AirAbsorptionCutoff(2600.0f, 44100);
     CHECK(fabs((double)(fc_near - SNDFX_OpenCutoffHz(44100))) < 1.0,
-          "close range (<250u) keeps full brightness (%.1f Hz)", fc_near);
+          "close range (<350u) keeps full brightness (%.1f Hz)", fc_near);
     CHECK(fc_mid < fc_near && fc_mid > fc_far,
           "air absorption rolls off smoothly with distance (%.1f -> %.1f -> %.1f)", fc_near, fc_mid, fc_far);
-    CHECK(fc_far >= 1800.0f && fc_far <= 2400.0f,
-          "far range air absorption lands in 1800-2400 Hz (got %.1f Hz)", fc_far);
+    CHECK(fc_far >= 3200.0f && fc_far <= 4000.0f,
+          "far range air absorption lands in 3200-4000 Hz (got %.1f Hz)", fc_far);
 
     /* Open scene: 0.0 occlusion in exactly 1 center trace */
     sc.mode = 0; sc.calls = 0;
     occ = SNDFX_ComputeOcclusion(lis, src, mock_is_blocked, &sc);
     CHECK(occ == 0.0f && sc.calls == 1, "clear LOS returns 0.0 in 1 trace (occ=%.2f, calls=%d)", occ, sc.calls);
 
-    /* Solid wall: 1.0 occlusion across all 5 rays */
+    /* Solid wall at close firefight range (~150u): stays punchy & much brighter than far wall or underwater */
     sc.mode = 1; sc.calls = 0;
     occ = SNDFX_ComputeOcclusion(lis, src, mock_is_blocked, &sc);
     CHECK(occ == 1.0f && sc.calls == 5, "solid wall returns 1.0 across 5 rays (occ=%.2f, calls=%d)", occ, sc.calls);
-    SNDFX_ComputeSpatialEQ(200.0f, occ, 0, 0, 44100, &fc, &gain);
-    CHECK(fc >= 700.0f && fc <= 1100.0f, "solid wall cutoff in 700-1100 Hz (got %.1f Hz)", fc);
-    CHECK(gain >= 0.65f && gain <= 0.80f, "solid wall gain in 0.65-0.80x (got %.3f)", gain);
+    SNDFX_ComputeSpatialEQ(150.0f, occ, 0, 0, 44100, &fc, &gain);
+    CHECK(fc >= 3200.0f && fc <= 4000.0f, "close-range wall cutoff stays subtle in 3200-4000 Hz (got %.1f Hz)", fc);
+    CHECK(gain >= 0.90f && gain <= 0.96f, "close-range wall gain stays loud in 0.90-0.96x (got %.3f)", gain);
+
+    /* Solid wall at far room range (800u): deeper muffling, still well above underwater */
+    SNDFX_ComputeSpatialEQ(800.0f, occ, 0, 0, 44100, &fc, &gain);
+    CHECK(fc >= 1600.0f && fc <= 2100.0f, "far solid wall cutoff in 1600-2100 Hz (got %.1f Hz)", fc);
+    CHECK(gain >= 0.82f && gain <= 0.90f, "far solid wall gain in 0.82-0.90x (got %.3f)", gain);
 
     /* Doorway edge: center blocked, lateral probe clears -> partial occlusion (no hard pop) */
     sc.mode = 2; sc.calls = 0;
     occ = SNDFX_ComputeOcclusion(lis, src, mock_is_blocked, &sc);
     CHECK(occ > 0.0f && occ < 1.0f, "doorway produces partial diffraction occlusion (occ=%.2f)", occ);
     SNDFX_ComputeSpatialEQ(200.0f, occ, 0, 0, 44100, &fc, &gain);
-    CHECK(fc > SNDFX_WALL_CUTOFF_HZ && fc < SNDFX_OpenCutoffHz(44100),
-          "doorway cutoff lies strictly between wall and open air (got %.1f Hz)", fc);
+    CHECK(fc > SNDFX_WALL_NEAR_CUTOFF_HZ && fc < SNDFX_OpenCutoffHz(44100),
+          "doorway cutoff lies strictly between close wall and open air (got %.1f Hz)", fc);
 
     /* Low crate: center blocked, +up probe clears -> partial occlusion */
     sc.mode = 3; sc.calls = 0;
     occ = SNDFX_ComputeOcclusion(lis, src, mock_is_blocked, &sc);
     CHECK(occ > 0.0f && occ < 1.0f, "low crate produces partial vertical diffraction occlusion (occ=%.2f)", occ);
 
-    /* Underwater check (listener OR source submerged -> 400-550 Hz) */
+    /* Underwater check (listener OR source submerged -> 550-750 Hz, clearly below wall occlusion) */
     SNDFX_ComputeSpatialEQ(200.0f, 0.0f, 1, 0, 44100, &fc, &gain);
-    CHECK(fc >= 400.0f && fc <= 550.0f, "listener underwater cutoff in 400-550 Hz (got %.1f Hz)", fc);
-    CHECK(gain >= 0.65f && gain <= 0.95f, "underwater gain stays readable (got %.3f)", gain);
+    CHECK(fc >= 550.0f && fc <= 750.0f, "listener underwater cutoff in 550-750 Hz (got %.1f Hz)", fc);
+    CHECK(gain >= 0.80f && gain <= 0.95f, "underwater gain stays readable (got %.3f)", gain);
 
     SNDFX_ComputeSpatialEQ(200.0f, 0.0f, 0, 1, 44100, &fc, &gain);
-    CHECK(fc >= 400.0f && fc <= 550.0f, "source underwater cutoff in 400-550 Hz (got %.1f Hz)", fc);
+    CHECK(fc >= 550.0f && fc <= 750.0f, "source underwater cutoff in 550-750 Hz (got %.1f Hz)", fc);
 }
 
 static void test_doppler_math_and_guards (void)

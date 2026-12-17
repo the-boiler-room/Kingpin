@@ -294,8 +294,8 @@ float SNDFX_ComputeOcclusion (const float listener_org[3], const float source_or
     {
         float sr = probe_signs[i][0];
         float su = probe_signs[i][1];
-        float lis_off = 10.0f * scale;
-        float src_off = 22.0f * scale;
+        float lis_off = 16.0f * scale;
+        float src_off = 32.0f * scale;
 
         for (k = 0; k < 3; k++)
         {
@@ -322,10 +322,23 @@ void SNDFX_ComputeSpatialEQ (float distance, float occlusion,
 
     if (occ > 0.0f)
     {
-        float fc_wall = SNDFX_WALL_CUTOFF_HZ;
+        float dt = 0.0f;
+        float ds, fc_wall, min_gain;
+
+        if (distance == distance && distance > SNDFX_WALL_NEAR_DIST)
+        {
+            if (distance >= SNDFX_WALL_FAR_DIST)
+                dt = 1.0f;
+            else
+                dt = (distance - SNDFX_WALL_NEAR_DIST) / (SNDFX_WALL_FAR_DIST - SNDFX_WALL_NEAR_DIST);
+        }
+        ds = dt * dt * (3.0f - 2.0f * dt); /* smoothstep 0 (close cover) -> 1 (far wall) */
+        fc_wall = SNDFX_WALL_NEAR_CUTOFF_HZ * powf (SNDFX_WALL_CUTOFF_HZ / SNDFX_WALL_NEAR_CUTOFF_HZ, ds);
+        min_gain = SNDFX_WALL_NEAR_MIN_GAIN + (SNDFX_WALL_MIN_GAIN - SNDFX_WALL_NEAR_MIN_GAIN) * ds;
+
         if (fc_wall < fc_air)
             fc = fc_air * powf (fc_wall / fc_air, occ);
-        gain = 1.0f - (1.0f - SNDFX_WALL_MIN_GAIN) * occ;
+        gain = 1.0f - (1.0f - min_gain) * occ;
     }
 
     if (listener_underwater || source_underwater)
