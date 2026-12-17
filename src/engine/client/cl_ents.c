@@ -4423,7 +4423,8 @@ void CL_AddPacketEntities (frame_t *frame)
 						int mate_team = s1->renderfx2 & (RF2_TEAM1 | RF2_TEAM2);
 						if (mate_team)
 						{
-							qboolean is_crash_mod = (Q_stricmp (Cvar_VariableString ("game"), "crash") == 0) ? true : false;
+							qboolean is_crash_mod = (Q_strncasecmp (cl.gamedir, "crash", 5) == 0
+								|| Q_strncasecmp (Cvar_VariableString ("game"), "crash", 5) == 0) ? true : false;
 							qboolean outline_enabled = is_crash_mod
 								? KP_OptEnabled ("crash_team_outline")
 								: KP_OptEnabled ("sv_team_outline");

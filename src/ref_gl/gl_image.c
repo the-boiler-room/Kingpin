@@ -96,6 +96,9 @@ static lightclass_t GL_LightClass (const image_t *image)
 		return LIGHT_CLASS_SKY;
 	if (image->type == it_pic)
 	{
+		if (Q_strncasecmp ((char *)image->name, "pics/kpx_cd_", 12) == 0
+			|| Q_strncasecmp ((char *)image->name, "pics/kpx_vote_", 14) == 0)
+			return LIGHT_CLASS_NONE;
 		for (i = 0 ; i < (int)(sizeof(unscaled_pics) / sizeof(unscaled_pics[0])) ; i++)
 			if (!Q_stricmp ((char *)image->name, (char *)unscaled_pics[i]))
 				return LIGHT_CLASS_NONE;
@@ -138,7 +141,9 @@ static int GL_BeginUpload (image_t *image, int width, int height)
 
 	gl_upload_lightclass = GL_LightClass (image);
 	gl_upload_modern = gl_upload_decoded || gl_upload_hires || type != it_pic
-		|| (image && Q_strncasecmp (image->name, "pics/kpx_autobal_", 17) == 0);	// stock images above 256 / NPOT at full size too (patch parity)
+		|| (image && (Q_strncasecmp (image->name, "pics/kpx_autobal_", 17) == 0
+			|| Q_strncasecmp (image->name, "pics/kpx_cd_", 12) == 0
+			|| Q_strncasecmp (image->name, "pics/kpx_vote_", 14) == 0));	// stock images above 256 / NPOT at full size too (patch parity)
 	if (gl_upload_modern && !gl_upload_maxsize && !gl_upload_decoded)
 		gl_upload_cap = GL_DecodedCap ();		// GL_LoadDecoded sets the cap of a decoded image itself
 	gl_upload_npot = gl_upload_modern && gl_pow2 && !gl_pow2->value && glcaps.version_major >= 2;

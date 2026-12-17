@@ -440,68 +440,307 @@ static void VoteDrawBox (int x, int y, int w, int h,
 	}
 }
 
-/* Stepped Art Deco notched outline matching Kingpin Weathered Alley Notice plaques */
-static void VoteDrawNotchedRect (int x, int y, int w, int h, int n,
-	float r, float g, float b, float a)
+/* Smooth vertical RGBA gradient quad (falls back cleanly on stock ref_gl) */
+static void VoteDrawVertGradRect (int x, int y, int w, int h,
+	float r0, float g0, float b0, float a0,
+	float r1, float g1, float b1, float a1)
 {
-	if (w <= n * 2 + 2 || h <= n * 2 + 2)
+	if (w <= 0 || h <= 0)
 		return;
-	/* Outer horizontal & vertical spans */
-	re.DrawFillRGBAlpha (x + n, y, w - n * 2, 1, r, g, b, a);
-	re.DrawFillRGBAlpha (x + n, y + h - 1, w - n * 2, 1, r, g, b, a);
-	re.DrawFillRGBAlpha (x, y + n, 1, h - n * 2, r, g, b, a);
-	re.DrawFillRGBAlpha (x + w - 1, y + n, 1, h - n * 2, r, g, b, a);
-	/* 4 stepped corner notches */
-	/* Top-left */
-	re.DrawFillRGBAlpha (x + n, y + 1, 1, n, r, g, b, a);
-	re.DrawFillRGBAlpha (x + 1, y + n, n, 1, r, g, b, a);
-	/* Top-right */
-	re.DrawFillRGBAlpha (x + w - 1 - n, y + 1, 1, n, r, g, b, a);
-	re.DrawFillRGBAlpha (x + w - 1 - n, y + n, n, 1, r, g, b, a);
-	/* Bottom-left */
-	re.DrawFillRGBAlpha (x + n, y + h - 1 - n, 1, n, r, g, b, a);
-	re.DrawFillRGBAlpha (x + 1, y + h - 1 - n, n, 1, r, g, b, a);
-	/* Bottom-right */
-	re.DrawFillRGBAlpha (x + w - 1 - n, y + h - 1 - n, 1, n, r, g, b, a);
-	re.DrawFillRGBAlpha (x + w - 1 - n, y + h - 1 - n, n, 1, r, g, b, a);
-}
-
-/* Kingpin Weathered Alley Cardstock panel with drop shadow & notched Art Deco brass frame */
-static void VoteDrawKingpinPanel (int x, int y, int w, int h, int notch, float alpha)
-{
-	int pw = 0, ph = 0;
-
-	/* Soft stepped outer drop shadow */
-	re.DrawFillRGBAlpha (x + 3, y + 4, w, h, 0.0f, 0.0f, 0.0f, 0.34f * alpha);
-	re.DrawFillRGBAlpha (x + 5, y + 7, w, h, 0.0f, 0.0f, 0.0f, 0.22f * alpha);
-
-	if (re.DrawGetPicSize && re.DrawStretchPicAlpha)
-		re.DrawGetPicSize (&pw, &ph, "/pics/kpx_vote_paper.tga");
-	if (pw > 0 && ph > 0)
+	if (re.DrawQuadRGBA)
 	{
-		re.DrawStretchPicAlpha (x, y, w, h, "/pics/kpx_vote_paper.tga", alpha);
+		float xy[8];
+		float rgba[16];
+		xy[0] = (float)x;       xy[1] = (float)y;
+		xy[2] = (float)(x + w); xy[3] = (float)y;
+		xy[4] = (float)(x + w); xy[5] = (float)(y + h);
+		xy[6] = (float)x;       xy[7] = (float)(y + h);
+		rgba[0]  = r0; rgba[1]  = g0; rgba[2]  = b0; rgba[3]  = a0;
+		rgba[4]  = r0; rgba[5]  = g0; rgba[6]  = b0; rgba[7]  = a0;
+		rgba[8]  = r1; rgba[9]  = g1; rgba[10] = b1; rgba[11] = a1;
+		rgba[12] = r1; rgba[13] = g1; rgba[14] = b1; rgba[15] = a1;
+		re.DrawQuadRGBA (xy, rgba);
 	}
 	else
 	{
-		re.DrawFillRGBAlpha (x, y, w, h, 0.075f, 0.058f, 0.044f, 0.94f * alpha);
+		re.DrawFillRGBAlpha (x, y, w, h,
+			(r0 + r1) * 0.5f, (g0 + g1) * 0.5f, (b0 + b1) * 0.5f, (a0 + a1) * 0.5f);
+	}
+}
+
+/* Crisp 3x3 Art Deco diamond accent pip */
+static void VoteDrawDiamondPip (int cx, int cy, float r, float g, float b, float a)
+{
+	re.DrawFillRGBAlpha (cx, cy - 1, 1, 3, r, g, b, a);
+	re.DrawFillRGBAlpha (cx - 1, cy, 1, 1, r, g, b, a);
+	re.DrawFillRGBAlpha (cx + 1, cy, 1, 1, r, g, b, a);
+}
+
+/* Non-overlapping 5-rect fill of Option 7's 3-tier Radio City stepped marquee crown + notched body */
+static void VoteDrawMarqueeSilhouetteFill (int x, int y, int w, int h, int n,
+	int crown_y, int step_y, int cw_top, int cw_mid,
+	float r, float g, float b, float a)
+{
+	int cx = x + w / 2;
+
+	if (w <= n * 2 || h <= n * 2)
+		return;
+	if (cw_top > 0 && step_y > crown_y)
+		re.DrawFillRGBAlpha (cx - cw_top / 2, crown_y, cw_top, step_y - crown_y, r, g, b, a);
+	if (cw_mid > 0 && y > step_y)
+		re.DrawFillRGBAlpha (cx - cw_mid / 2, step_y, cw_mid, y - step_y, r, g, b, a);
+	re.DrawFillRGBAlpha (x + n, y, w - n * 2, n, r, g, b, a);
+	re.DrawFillRGBAlpha (x, y + n, w, h - n * 2, r, g, b, a);
+	re.DrawFillRGBAlpha (x + n, y + h - n, w - n * 2, n, r, g, b, a);
+}
+
+/* Exact 20-vertex continuous stepped silhouette outline (zero corner gaps, zero double-blended pixels) */
+static void VoteDrawMarqueeOutline (int x, int y, int w, int h, int n,
+	int crown_y, int step_y, int cw_top, int cw_mid, int inset,
+	float r, float g, float b, float a)
+{
+	int bx0 = x + inset;
+	int bx1 = x + w - 1 - inset;
+	int by0 = y + inset;
+	int by1 = y + h - 1 - inset;
+	int cx = x + w / 2;
+	int t1x0 = cx - cw_top / 2 + inset;
+	int t1x1 = cx + cw_top / 2 - 1 - inset;
+	int t2x0 = cx - cw_mid / 2 + inset;
+	int t2x1 = cx + cw_mid / 2 - 1 - inset;
+	int cy0 = crown_y + inset;
+	int sy0 = step_y + inset;
+
+	if (bx1 - bx0 <= n * 2 + 2 || by1 - by0 <= n * 2 + 2)
+		return;
+	if (t1x1 <= t1x0 + 2 || t2x0 >= t1x0 || t2x1 <= t1x1)
+		return;
+
+	/* Tier 1 crown top & vertical drops */
+	re.DrawFillRGBAlpha (t1x0, cy0, t1x1 - t1x0 + 1, 1, r, g, b, a);
+	if (sy0 > cy0)
+	{
+		re.DrawFillRGBAlpha (t1x0, cy0 + 1, 1, sy0 - cy0, r, g, b, a);
+		re.DrawFillRGBAlpha (t1x1, cy0 + 1, 1, sy0 - cy0, r, g, b, a);
+	}
+	/* Tier 2 crown shoulder ledges & vertical drops to main body */
+	re.DrawFillRGBAlpha (t2x0, sy0, t1x0 - t2x0, 1, r, g, b, a);
+	re.DrawFillRGBAlpha (t1x1 + 1, sy0, t2x1 - t1x1, 1, r, g, b, a);
+	if (by0 > sy0)
+	{
+		re.DrawFillRGBAlpha (t2x0, sy0 + 1, 1, by0 - sy0, r, g, b, a);
+		re.DrawFillRGBAlpha (t2x1, sy0 + 1, 1, by0 - sy0, r, g, b, a);
+	}
+	/* Main body left & right top shoulder rails */
+	if (t2x0 > bx0 + n)
+		re.DrawFillRGBAlpha (bx0 + n, by0, t2x0 - (bx0 + n), 1, r, g, b, a);
+	if (bx1 - n > t2x1)
+		re.DrawFillRGBAlpha (t2x1 + 1, by0, (bx1 - n) - t2x1, 1, r, g, b, a);
+
+	/* 4 stepped corner notches */
+	/* Top-left */
+	re.DrawFillRGBAlpha (bx0 + n, by0 + 1, 1, n, r, g, b, a);
+	re.DrawFillRGBAlpha (bx0, by0 + n, n, 1, r, g, b, a);
+	/* Top-right */
+	re.DrawFillRGBAlpha (bx1 - n, by0 + 1, 1, n, r, g, b, a);
+	re.DrawFillRGBAlpha (bx1 - n + 1, by0 + n, n, 1, r, g, b, a);
+	/* Left & right vertical body rails */
+	re.DrawFillRGBAlpha (bx0, by0 + n + 1, 1, (by1 - n) - (by0 + n), r, g, b, a);
+	re.DrawFillRGBAlpha (bx1, by0 + n + 1, 1, (by1 - n) - (by0 + n), r, g, b, a);
+	/* Bottom-left */
+	re.DrawFillRGBAlpha (bx0 + 1, by1 - n, n, 1, r, g, b, a);
+	re.DrawFillRGBAlpha (bx0 + n, by1 - n + 1, 1, n, r, g, b, a);
+	/* Bottom-right */
+	re.DrawFillRGBAlpha (bx1 - n, by1 - n, n, 1, r, g, b, a);
+	re.DrawFillRGBAlpha (bx1 - n, by1 - n + 1, 1, n, r, g, b, a);
+	/* Bottom horizontal rail */
+	re.DrawFillRGBAlpha (bx0 + n + 1, by1, (bx1 - n) - (bx0 + n) - 1, 1, r, g, b, a);
+}
+
+/* Option 7: Stepped Art Deco Marquee Crown panel (3-tier crown, smoked cardstock, oxblood inlay, double brass rails) */
+static void VoteDrawMarqueePanel (int x, int y, int w, int h, int n,
+	int crown_y, int step_y, int cw_top, int cw_mid, int header_h,
+	qboolean full_crown_inlay, float alpha)
+{
+	int cx = x + w / 2;
+	int pw = 0, ph = 0;
+
+	/* Two-pass soft stepped outer drop shadow */
+	VoteDrawMarqueeSilhouetteFill (x + 3, y + 4, w, h, n,
+		crown_y + 4, step_y + 4, cw_top, cw_mid, 0.0f, 0.0f, 0.0f, 0.34f * alpha);
+	VoteDrawMarqueeSilhouetteFill (x + 5, y + 7, w, h, n,
+		crown_y + 7, step_y + 7, cw_top, cw_mid, 0.0f, 0.0f, 0.0f, 0.20f * alpha);
+
+	/* Smoked obsidian/espresso cardstock outer silhouette flange */
+	VoteDrawMarqueeSilhouetteFill (x, y, w, h, n,
+		crown_y, step_y, cw_top, cw_mid, 0.058f, 0.044f, 0.033f, 0.97f * alpha);
+
+	/* Weathered cardstock interior cleanly inset inside the stepped corner notches */
+	if (re.DrawGetPicSize && re.DrawStretchPicAlpha)
+		re.DrawGetPicSize (&pw, &ph, "/pics/kpx_vote_paper.tga");
+	if (pw > 0 && ph > 0)
+		re.DrawStretchPicAlpha (x + n, y + n, w - n * 2, h - n * 2, "/pics/kpx_vote_paper.tga", alpha);
+	else
+		re.DrawFillRGBAlpha (x + n, y + n, w - n * 2, h - n * 2, 0.085f, 0.066f, 0.049f, 0.95f * alpha);
+
+	/* Stepped weathered crimson-oxblood marquee crown inlay */
+	if (full_crown_inlay)
+	{
+		int cw_p = 0, ch_p = 0;
+		int cr_x = cx - cw_mid / 2 + 4;
+		int cr_y = crown_y + 4;
+		int cr_w = cw_mid - 8;
+		int cr_h = (y + header_h) - cr_y;
+
+		if (re.DrawGetPicSize && re.DrawStretchPicAlpha)
+			re.DrawGetPicSize (&cw_p, &ch_p, "/pics/kpx_vote_crown.tga");
+		if (cw_p > 0 && ch_p > 0 && cr_w > 0 && cr_h > 0)
+		{
+			re.DrawStretchPicAlpha (cr_x, cr_y, cr_w, cr_h, "/pics/kpx_vote_crown.tga", 0.99f * alpha);
+		}
+		else if (cr_w > 0 && cr_h > 0)
+		{
+			int t1_h = (step_y + 4) - cr_y;
+			if (t1_h > 0 && cw_top > 8)
+				re.DrawFillRGBAlpha (cx - cw_top / 2 + 4, cr_y, cw_top - 8, t1_h, 0.40f, 0.084f, 0.060f, 0.96f * alpha);
+			if (y + header_h > step_y + 4)
+				VoteDrawVertGradRect (cr_x, step_y + 4, cr_w, (y + header_h) - (step_y + 4),
+					0.46f, 0.098f, 0.070f, 0.97f * alpha,
+					0.26f, 0.052f, 0.038f, 0.97f * alpha);
+		}
+	}
+	else
+	{
+		/* Compact HUD toast crest: oxblood fill inside miniature stepped crown */
+		int t1_h = (step_y + 2) - (crown_y + 2);
+		int t2_h = (y + 3) - (step_y + 2);
+		if (t1_h > 0 && cw_top > 6)
+			re.DrawFillRGBAlpha (cx - cw_top / 2 + 3, crown_y + 2, cw_top - 6, t1_h, 0.42f, 0.088f, 0.062f, 0.96f * alpha);
+		if (t2_h > 0 && cw_mid > 6)
+			re.DrawFillRGBAlpha (cx - cw_mid / 2 + 3, step_y + 2, cw_mid - 6, t2_h, 0.36f, 0.074f, 0.054f, 0.96f * alpha);
 	}
 
 	/* Outer dark letterpress ink rim */
-	VoteDrawBox (x, y, w, h, 0.0f, 0.0f, 0.0f, 0.0f, 0.06f, 0.04f, 0.03f, 0.96f * alpha);
-	/* Antique brass notched Art Deco frame */
-	VoteDrawNotchedRect (x + 2, y + 2, w - 4, h - 4, notch, 0.78f, 0.58f, 0.25f, 0.94f * alpha);
-	/* Inner dark ink pinstripe */
-	if (notch >= 3)
-		VoteDrawNotchedRect (x + 4, y + 4, w - 8, h - 8, notch - 1, 0.08f, 0.05f, 0.03f, 0.85f * alpha);
+	VoteDrawMarqueeOutline (x, y, w, h, n, crown_y, step_y, cw_top, cw_mid, 0,
+		0.055f, 0.035f, 0.024f, 0.98f * alpha);
+	/* Primary antique-brass stepped Art Deco perimeter rail */
+	VoteDrawMarqueeOutline (x, y, w, h, n, crown_y, step_y, cw_top, cw_mid, 2,
+		0.91f, 0.71f, 0.32f, 0.96f * alpha);
+	/* Recessed inner dark ink groove framing the crown & body */
+	if (n >= 4)
+	{
+		VoteDrawMarqueeOutline (x, y, w, h, n, crown_y, step_y, cw_top, cw_mid, 3,
+			0.07f, 0.043f, 0.027f, 0.78f * alpha);
+		/* Double-line antique-brass inner Art Deco body rail below marquee header */
+		{
+			int ry0 = y + header_h + 4;
+			int ry1 = y + h - 5;
+			int rx0 = x + 4;
+			int rx1 = x + w - 5;
+			int in_n = n;
+			if (ry1 - ry0 > in_n + 4 && rx1 - rx0 > in_n * 2 + 4)
+			{
+				re.DrawFillRGBAlpha (rx0, ry0, 1, (ry1 - in_n) - ry0 + 1, 0.74f, 0.56f, 0.23f, 0.42f * alpha);
+				re.DrawFillRGBAlpha (rx1, ry0, 1, (ry1 - in_n) - ry0 + 1, 0.74f, 0.56f, 0.23f, 0.42f * alpha);
+				re.DrawFillRGBAlpha (rx0 + 1, ry1 - in_n, in_n, 1, 0.74f, 0.56f, 0.23f, 0.42f * alpha);
+				re.DrawFillRGBAlpha (rx0 + in_n, ry1 - in_n + 1, 1, in_n, 0.74f, 0.56f, 0.23f, 0.42f * alpha);
+				re.DrawFillRGBAlpha (rx1 - in_n, ry1 - in_n, in_n, 1, 0.74f, 0.56f, 0.23f, 0.42f * alpha);
+				re.DrawFillRGBAlpha (rx1 - in_n, ry1 - in_n + 1, 1, in_n, 0.74f, 0.56f, 0.23f, 0.42f * alpha);
+				re.DrawFillRGBAlpha (rx0 + in_n + 1, ry1, (rx1 - in_n) - (rx0 + in_n) - 1, 1, 0.74f, 0.56f, 0.23f, 0.42f * alpha);
+			}
+		}
+	}
+
+	if (full_crown_inlay)
+	{
+		/* Signature Option 7 crown top marquee brass trim bar inside Tier 1 */
+		int bar_w = (cw_top * 50) / 100;
+		int line_y = y + header_h;
+
+		if (bar_w > 16)
+			re.DrawFillRGBAlpha (cx - bar_w / 2, crown_y + 6, bar_w, 2, 0.91f, 0.71f, 0.32f, 0.92f * alpha);
+
+		/* Horizontal antique-brass marquee divider separating crown from panel body */
+		re.DrawFillRGBAlpha (x + 10, line_y, w - 20, 1, 0.91f, 0.71f, 0.32f, 0.96f * alpha);
+		re.DrawFillRGBAlpha (x + 14, line_y + 2, w - 28, 1, 0.07f, 0.043f, 0.027f, 0.86f * alpha);
+	}
 }
 
-/* Weathered Kingpin crimson-brass row selection band with bright antique gold left notch */
+/* Option 7 Marquee selected row: vertical oxblood gradient + brass outline + left & right gold accent bars */
 static void VoteDrawSelectedRow (int x, int y, int w, int h)
 {
-	re.DrawFillRGBAlpha (x, y, w, h, 0.46f, 0.13f, 0.095f, 0.92f);
-	re.DrawFillRGBAlpha (x, y, w, 1, 0.88f, 0.66f, 0.26f, 0.94f);
-	re.DrawFillRGBAlpha (x, y + h - 1, w, 1, 0.62f, 0.42f, 0.16f, 0.85f);
-	re.DrawFillRGBAlpha (x, y, 3, h, 0.95f, 0.74f, 0.28f, 0.98f);
+	VoteDrawVertGradRect (x, y, w, h,
+		0.541f, 0.149f, 0.102f, 0.93f,
+		0.416f, 0.102f, 0.071f, 0.95f);
+	re.DrawFillRGBAlpha (x, y, w, 1, 0.886f, 0.675f, 0.275f, 0.95f);
+	re.DrawFillRGBAlpha (x, y + h - 1, w, 1, 0.78f, 0.57f, 0.22f, 0.92f);
+	re.DrawFillRGBAlpha (x, y + 1, 1, h - 2, 0.886f, 0.675f, 0.275f, 0.92f);
+	re.DrawFillRGBAlpha (x + w - 1, y + 1, 1, h - 2, 0.886f, 0.675f, 0.275f, 0.92f);
+	if (h >= 5)
+		re.DrawFillRGBAlpha (x + 1, y + 1, w - 2, 1, 1.00f, 0.91f, 0.66f, 0.34f);
+	/* Signature Option 7 double-end antique-gold marquee accent bars */
+	re.DrawFillRGBAlpha (x, y, 3, h, 0.957f, 0.761f, 0.306f, 1.00f);
+	if (w >= 16)
+		re.DrawFillRGBAlpha (x + w - 3, y, 3, h, 0.957f, 0.761f, 0.306f, 1.00f);
+}
+
+/* Option 7 Stepped-brass footer / action button (standard dark bronze or accent oxblood lacquer) */
+static void VoteDrawButton (int x, int y, int w, int h, qboolean accent, qboolean hover)
+{
+	if (accent)
+	{
+		VoteDrawVertGradRect (x, y, w, h,
+			hover ? 0.56f : 0.45f, hover ? 0.18f : 0.14f, hover ? 0.12f : 0.098f, 0.96f,
+			hover ? 0.42f : 0.34f, hover ? 0.12f : 0.095f, hover ? 0.085f : 0.070f, 0.97f);
+		VoteDrawBox (x, y, w, h, 0.0f, 0.0f, 0.0f, 0.0f,
+			hover ? 0.96f : 0.87f, hover ? 0.76f : 0.67f, hover ? 0.32f : 0.28f, 0.96f);
+	}
+	else
+	{
+		VoteDrawVertGradRect (x, y, w, h,
+			hover ? 0.26f : 0.19f, hover ? 0.19f : 0.14f, hover ? 0.12f : 0.098f, 0.95f,
+			hover ? 0.19f : 0.14f, hover ? 0.14f : 0.105f, hover ? 0.09f : 0.075f, 0.96f);
+		VoteDrawBox (x, y, w, h, 0.0f, 0.0f, 0.0f, 0.0f,
+			hover ? 0.92f : 0.64f, hover ? 0.71f : 0.48f, hover ? 0.30f : 0.23f, 0.92f);
+	}
+	/* Warm inner top catchlight & subtle brass stepped corner ticks */
+	if (w >= 14 && h >= 10)
+	{
+		float tr = accent || hover ? 0.96f : 0.84f;
+		float tg = accent || hover ? 0.78f : 0.64f;
+		float tb = accent || hover ? 0.34f : 0.28f;
+		re.DrawFillRGBAlpha (x + 2, y + 1, w - 4, 1, 1.00f, 0.90f, 0.66f, 0.28f);
+		re.DrawFillRGBAlpha (x + 2, y + h - 2, w - 4, 1, 0.0f, 0.0f, 0.0f, 0.46f);
+		re.DrawFillRGBAlpha (x + 1, y + 1, 2, 1, tr, tg, tb, 0.90f);
+		re.DrawFillRGBAlpha (x + w - 3, y + 1, 2, 1, tr, tg, tb, 0.90f);
+		re.DrawFillRGBAlpha (x + 1, y + h - 2, 2, 1, tr, tg, tb, 0.90f);
+		re.DrawFillRGBAlpha (x + w - 3, y + h - 2, 2, 1, tr, tg, tb, 0.90f);
+	}
+}
+
+/* Option 7 Recessed proportional antique-brass scrollbar */
+static void VoteDrawScrollbar (int x, int y, int w, int h, int scroll, int vis_rows, int total_items)
+{
+	int max_scroll = total_items - vis_rows;
+	int inner_h = h - 2;
+	int thumb_h, thumb_y;
+
+	if (total_items <= vis_rows || inner_h < 8)
+		return;
+	thumb_h = (inner_h * vis_rows) / total_items;
+	if (thumb_h < 14)
+		thumb_h = 14;
+	if (thumb_h > inner_h)
+		thumb_h = inner_h;
+	thumb_y = y + 1 + (max_scroll > 0 ? ((inner_h - thumb_h) * scroll) / max_scroll : 0);
+
+	/* Dark recessed track with antique-bronze border */
+	VoteDrawBox (x, y, w, h, 0.071f, 0.055f, 0.043f, 0.88f, 0.243f, 0.188f, 0.118f, 0.70f);
+	/* Beveled antique-brass thumb */
+	re.DrawFillRGBAlpha (x + 1, thumb_y, w - 2, thumb_h, 0.729f, 0.541f, 0.227f, 0.95f);
+	re.DrawFillRGBAlpha (x + 1, thumb_y, w - 2, 1, 0.949f, 0.800f, 0.463f, 0.94f);
+	re.DrawFillRGBAlpha (x + 1, thumb_y, 1, thumb_h, 0.949f, 0.800f, 0.463f, 0.72f);
+	re.DrawFillRGBAlpha (x + 1, thumb_y + thumb_h - 1, w - 2, 1, 0.08f, 0.05f, 0.02f, 0.82f);
 }
 
 /* Persistent client-side map play counts (fallback for offline / non-KPX servers) */
@@ -742,7 +981,7 @@ static qboolean CL_Vote_ServerSupportsLegacyVote (void)
 	{
 		if (!Q_stricmp (cl.gamedir, "mmod")
 			|| !Q_stricmp (cl.gamedir, "monkey")
-			|| !Q_stricmp (cl.gamedir, "crash")
+			|| !Q_strncasecmp (cl.gamedir, "crash", 5)
 			|| !Q_stricmp (cl.gamedir, "compbots")
 			|| !Q_stricmp (cl.gamedir, "bm"))
 			return true;
@@ -2803,6 +3042,8 @@ typedef struct
 {
 	int vw, vh;
 	int mx, my, mw, mh;
+	int crown_y, crown_step_y;
+	int crown_top_w, crown_mid_w;
 	int header_h;
 	int list_x, list_y, list_w, list_h;
 	int row_h;
@@ -2816,6 +3057,8 @@ typedef struct
 
 static void CL_Vote_GetLayout (vote_layout_t *L)
 {
+	const int crown_rise = 18;
+	const int tier1_h = 9;
 	float ui_s = CL_Vote_MenuScale ();
 	if (ui_s < 1.0f)
 		ui_s = 1.0f;
@@ -2831,11 +3074,19 @@ static void CL_Vote_GetLayout (vote_layout_t *L)
 		L->mw = L->vw - 16;
 	L->mh = (cl_vote.screen == VMENU_BOTDBG) ? 336
 		: ((cl_vote.screen == VMENU_SETTINGS || cl_vote.screen == VMENU_BOTS) ? 324 : 316);
-	if (L->mh > L->vh - 16)
-		L->mh = L->vh - 16;
+	if (L->mh > L->vh - crown_rise - 16)
+		L->mh = L->vh - crown_rise - 16;
+	if (L->mh < 180)
+		L->mh = 180;
 
 	L->mx = (L->vw - L->mw) / 2;
-	L->my = (L->vh - L->mh) / 2;
+	L->my = (L->vh - (L->mh + crown_rise)) / 2 + crown_rise;
+	if (L->my < crown_rise + 6)
+		L->my = crown_rise + 6;
+	L->crown_y = L->my - crown_rise;
+	L->crown_step_y = L->crown_y + tier1_h;
+	L->crown_top_w = ((L->mw * 41) / 100) & ~1;
+	L->crown_mid_w = ((L->mw * 53) / 100) & ~1;
 	L->header_h = 22;
 
 	L->filter_x = L->mx + 12;
@@ -2888,7 +3139,8 @@ static void CL_Vote_GetLayout (vote_layout_t *L)
 	else
 	{
 		int nmain = CL_Vote_MainItemCount ();
-		L->list_y = L->my + L->header_h + (cl_vote.status == KP_VSTAT_ACTIVE ? 64 : 12);
+		L->list_y = L->my + L->header_h
+			+ (!cl_vote.server_allow_vote ? 26 : (cl_vote.status == KP_VSTAT_ACTIVE ? 64 : 12));
 		L->row_h = (nmain >= 8 && cl_vote.status == KP_VSTAT_ACTIVE) ? 24 : 26;
 	}
 	L->list_h = (L->back_y - 8) - L->list_y;
@@ -3134,6 +3386,18 @@ static void CL_Vote_BuildBotDbgLayout (const vote_layout_t *L, botdbg_btn_t *btn
 static qboolean PtInRect (float px, float py, int rx, int ry, int rw, int rh)
 {
 	return (px >= (float)rx && px < (float)(rx + rw) && py >= (float)ry && py < (float)(ry + rh));
+}
+
+static qboolean VotePtInPanel (const vote_layout_t *L, float px, float py)
+{
+	int cx = L->mx + L->mw / 2;
+	if (PtInRect (px, py, L->mx, L->my, L->mw, L->mh))
+		return true;
+	if (PtInRect (px, py, cx - L->crown_top_w / 2, L->crown_y, L->crown_top_w, L->crown_step_y - L->crown_y))
+		return true;
+	if (PtInRect (px, py, cx - L->crown_mid_w / 2, L->crown_step_y, L->crown_mid_w, L->my - L->crown_step_y))
+		return true;
+	return false;
 }
 
 static void CL_Vote_EnsureSelVisible (int vis_rows, int total_items)
@@ -3543,8 +3807,8 @@ static void CL_Vote_HandleClick (void)
 
 	CL_Vote_GetLayout (&L);
 
-	/* Clicking outside the panel closes it */
-	if (!PtInRect (cl_vote.cursor_x, cl_vote.cursor_y, L.mx, L.my, L.mw, L.mh))
+	/* Clicking outside the stepped marquee panel closes it */
+	if (!VotePtInPanel (&L, cl_vote.cursor_x, cl_vote.cursor_y))
 	{
 		CL_Vote_CloseMenu ();
 		return;
@@ -4844,19 +5108,42 @@ void CL_Vote_DrawHud (void)
 		ar = 0.90f; ag = 0.66f; ab = 0.20f;
 	}
 
-	/* Weathered Kingpin Alley Notice card with notched Art Deco brass border & crimson header band */
-	VoteDrawKingpinPanel (px, py, pw, ph, 3, 0.96f);
+	/* Option 7: Miniature Stepped Art Deco Marquee Crown Active Vote HUD Toast */
 	{
+		int hud_crown_y = py - 7;
+		int hud_step_y = py - 4;
+		int hud_cw_top = ((pw * 34) / 100) & ~1;
+		int hud_cw_mid = ((pw * 52) / 100) & ~1;
+		int hcx = px + pw / 2;
 		int hpw = 0, hph = 0;
+
+		VoteDrawMarqueePanel (px, py, pw, ph, 3,
+			hud_crown_y, hud_step_y, hud_cw_top, hud_cw_mid, 17, false, 0.96f);
+
+		/* Crown crest brass flank bars & status diamond pip */
+		if (hud_cw_top >= 36)
+		{
+			int tw_bar = (hud_cw_top - 22) / 2;
+			if (tw_bar > 16) tw_bar = 16;
+			if (tw_bar >= 4)
+			{
+				re.DrawFillRGBAlpha (hcx - 6 - tw_bar, py - 2, tw_bar, 1, 0.91f, 0.71f, 0.32f, 0.92f);
+				re.DrawFillRGBAlpha (hcx + 7, py - 2, tw_bar, 1, 0.91f, 0.71f, 0.32f, 0.92f);
+			}
+		}
+		VoteDrawDiamondPip (hcx, py - 2, ar, ag, ab, 0.98f);
+
 		if (re.DrawGetPicSize && re.DrawStretchPicAlpha)
 			re.DrawGetPicSize (&hpw, &hph, "/pics/kpx_vote_hdrbg.tga");
 		if (hpw > 0 && hph > 0)
-			re.DrawStretchPicAlpha (px + 4, py + 4, pw - 8, 13, "/pics/kpx_vote_hdrbg.tga", 0.94f);
+			re.DrawStretchPicAlpha (px + 4, py + 3, pw - 8, 14, "/pics/kpx_vote_hdrbg.tga", 0.95f);
 		else
-			re.DrawFillRGBAlpha (px + 4, py + 4, pw - 8, 13, 0.34f, 0.08f, 0.06f, 0.92f);
+			VoteDrawVertGradRect (px + 4, py + 3, pw - 8, 14,
+				0.42f, 0.088f, 0.062f, 0.94f, 0.25f, 0.052f, 0.038f, 0.94f);
 	}
-	re.DrawFillRGBAlpha (px + 4, py + 17, pw - 8, 1, 0.84f, 0.62f, 0.24f, 0.86f);
-	re.DrawFillRGBAlpha (px + 4, py + 4, 3, ph - 8, ar, ag, ab, 0.94f);
+	re.DrawFillRGBAlpha (px + 4, py + 17, pw - 8, 1, 0.91f, 0.71f, 0.32f, 0.94f);
+	re.DrawFillRGBAlpha (px + 6, py + 18, pw - 12, 1, 0.07f, 0.043f, 0.027f, 0.80f);
+	re.DrawFillRGBAlpha (px + 4, py + 3, 3, ph - 6, ar, ag, ab, 0.96f);
 
 	/* Top countdown timer bar inside recessed dark groove */
 	if ((cl_vote.status == KP_VSTAT_ACTIVE || is_server_move_countdown)
@@ -4865,8 +5152,8 @@ void CL_Vote_DrawHud (void)
 		frac = (float)rem_ms / (float)cl_vote.total_msec;
 		if (frac < 0.0f) frac = 0.0f;
 		if (frac > 1.0f) frac = 1.0f;
-		re.DrawFillRGBAlpha (px + 7, py + 4, pw - 11, 2, 0.04f, 0.02f, 0.01f, 0.78f);
-		re.DrawFillRGBAlpha (px + 7, py + 4, (int)((pw - 11) * frac), 2, ar, ag, ab, 0.95f);
+		re.DrawFillRGBAlpha (px + 7, py + 3, pw - 11, 2, 0.04f, 0.02f, 0.01f, 0.80f);
+		re.DrawFillRGBAlpha (px + 7, py + 3, (int)((pw - 11) * frac), 2, ar, ag, ab, 0.96f);
 	}
 
 	/* Line 1: Vote subject or result (+ right-aligned time remaining while active) */
@@ -4963,25 +5250,37 @@ void CL_Vote_DrawHud (void)
 
 		/* F1 Yes */
 		if (cl_vote.my_vote == KP_VOTE_YES)
-			VoteDrawBox (x1, by, bw1, bh, 0.14f, 0.34f, 0.14f, 0.90f, 0.40f, 0.84f, 0.38f, 0.95f);
+		{
+			VoteDrawBox (x1, by, bw1, bh, 0.14f, 0.34f, 0.14f, 0.92f, 0.42f, 0.86f, 0.40f, 0.96f);
+			re.DrawFillRGBAlpha (x1, by, 2, bh, 0.54f, 0.94f, 0.50f, 0.98f);
+			re.DrawFillRGBAlpha (x1 + bw1 - 2, by, 2, bh, 0.54f, 0.94f, 0.50f, 0.98f);
+		}
 		else
-			VoteDrawBox (x1, by, bw1, bh, 0.11f, 0.09f, 0.075f, 0.76f, 0.36f, 0.28f, 0.18f, 0.68f);
+			VoteDrawBox (x1, by, bw1, bh, 0.11f, 0.09f, 0.072f, 0.82f, 0.48f, 0.36f, 0.20f, 0.78f);
 		VoteDrawText (x1 + 4, by + 2, "F1 Yes", (bw1 - 6) / step,
 			cl_vote.my_vote == KP_VOTE_YES ? col_green : (cl_vote.my_vote ? col_dim : col_white));
 
 		/* F2 No */
 		if (cl_vote.my_vote == KP_VOTE_NO)
-			VoteDrawBox (x2, by, bw2, bh, 0.40f, 0.11f, 0.10f, 0.90f, 0.90f, 0.28f, 0.22f, 0.95f);
+		{
+			VoteDrawBox (x2, by, bw2, bh, 0.44f, 0.12f, 0.095f, 0.92f, 0.90f, 0.66f, 0.26f, 0.96f);
+			re.DrawFillRGBAlpha (x2, by, 2, bh, 0.95f, 0.44f, 0.34f, 0.98f);
+			re.DrawFillRGBAlpha (x2 + bw2 - 2, by, 2, bh, 0.95f, 0.44f, 0.34f, 0.98f);
+		}
 		else
-			VoteDrawBox (x2, by, bw2, bh, 0.11f, 0.09f, 0.075f, 0.76f, 0.36f, 0.28f, 0.18f, 0.68f);
+			VoteDrawBox (x2, by, bw2, bh, 0.11f, 0.09f, 0.072f, 0.82f, 0.48f, 0.36f, 0.20f, 0.78f);
 		VoteDrawText (x2 + 4, by + 2, "F2 No", (bw2 - 6) / step,
 			cl_vote.my_vote == KP_VOTE_NO ? col_red : (cl_vote.my_vote ? col_dim : col_white));
 
 		/* F3 Abstain */
 		if (cl_vote.my_vote == KP_VOTE_ABSTAIN)
-			VoteDrawBox (x3, by, bw3, bh, 0.34f, 0.23f, 0.10f, 0.90f, 0.88f, 0.64f, 0.28f, 0.95f);
+		{
+			VoteDrawBox (x3, by, bw3, bh, 0.36f, 0.24f, 0.10f, 0.92f, 0.90f, 0.68f, 0.28f, 0.96f);
+			re.DrawFillRGBAlpha (x3, by, 2, bh, 0.96f, 0.76f, 0.30f, 0.98f);
+			re.DrawFillRGBAlpha (x3 + bw3 - 2, by, 2, bh, 0.96f, 0.76f, 0.30f, 0.98f);
+		}
 		else
-			VoteDrawBox (x3, by, bw3, bh, 0.11f, 0.09f, 0.075f, 0.76f, 0.36f, 0.28f, 0.18f, 0.68f);
+			VoteDrawBox (x3, by, bw3, bh, 0.11f, 0.09f, 0.072f, 0.82f, 0.48f, 0.36f, 0.20f, 0.78f);
 		VoteDrawText (x3 + 4, by + 2, "F3 Abstain", (bw3 - 6) / step,
 			cl_vote.my_vote == KP_VOTE_ABSTAIN ? col_amber : (cl_vote.my_vote ? col_dim : col_white));
 	}
@@ -5010,14 +5309,15 @@ static void VoteDrawCursor (int cx, int cy)
 
 void CL_Vote_DrawMenu (void)
 {
-	/* Kingpin noir charcoal, weathered brass/gold, bankroll green & crimson palette */
+	/* Option 7: Stepped Art Deco Marquee Crown palette (warm ivory, antique brass, oxblood & gold) */
 	static const float col_white[3]   = { 0.94f, 0.90f, 0.82f };
-	static const float col_gold[3]    = { 0.96f, 0.76f, 0.30f };
-	static const float col_muted[3]   = { 0.66f, 0.60f, 0.52f };
-	static const float col_dim[3]     = { 0.44f, 0.39f, 0.34f };
+	static const float col_gold[3]    = { 0.96f, 0.78f, 0.34f };
+	static const float col_brass[3]   = { 0.84f, 0.64f, 0.30f };
+	static const float col_muted[3]   = { 0.72f, 0.65f, 0.55f };
+	static const float col_dim[3]     = { 0.46f, 0.41f, 0.35f };
 	static const float col_green[3]   = { 0.42f, 0.84f, 0.38f };
 	static const float col_red[3]     = { 0.92f, 0.28f, 0.22f };
-	static const float col_amber[3]   = { 0.88f, 0.64f, 0.30f };
+	static const float col_amber[3]   = { 0.88f, 0.66f, 0.32f };
 
 	vote_layout_t L;
 	float con_s;
@@ -5043,63 +5343,66 @@ void CL_Vote_DrawMenu (void)
 	/* Subtle full-screen noir dim */
 	re.DrawFillRGBAlpha (0, 0, L.vw, L.vh, 0.0f, 0.0f, 0.0f, 0.42f);
 
-	/* Main modal panel: Kingpin Weathered Alley Cardstock + notched Art Deco antique brass frame */
-	VoteDrawKingpinPanel (L.mx, L.my, L.mw, L.mh, 5, 0.98f);
+	/* Main modal panel: Option 7 3-tier Radio City Stepped Art Deco Marquee Crown */
+	VoteDrawMarqueePanel (L.mx, L.my, L.mw, L.mh, 5,
+		L.crown_y, L.crown_step_y, L.crown_top_w, L.crown_mid_w, L.header_h, true, 0.98f);
 
-	/* Weathered Kingpin crimson-oxblood header plaque + antique brass double rule */
-	{
-		int hbw = 0, hbh = 0;
-		if (re.DrawGetPicSize && re.DrawStretchPicAlpha)
-			re.DrawGetPicSize (&hbw, &hbh, "/pics/kpx_vote_hdrbg.tga");
-		if (hbw > 0 && hbh > 0)
-			re.DrawStretchPicAlpha (L.mx + 5, L.my + 5, L.mw - 10, L.header_h - 4, "/pics/kpx_vote_hdrbg.tga", 0.98f);
-		else
-			re.DrawFillRGBAlpha (L.mx + 5, L.my + 5, L.mw - 10, L.header_h - 4, 0.34f, 0.08f, 0.06f, 0.96f);
-	}
-	re.DrawFillRGBAlpha (L.mx + 5, L.my + L.header_h + 1, L.mw - 10, 1, 0.86f, 0.64f, 0.25f, 0.94f);
-	re.DrawFillRGBAlpha (L.mx + 5, L.my + L.header_h + 2, L.mw - 10, 1, 0.07f, 0.04f, 0.02f, 0.85f);
-
+	/* Centered Art Deco Marquee Title, Crown Flank Ticks, Left Shoulder Speed-Lines & Right Close Hint */
 	{
 		char title_buf[64];
 		char sub_buf[48];
 		const char *title_pic;
+		float title_ink_frac;
 		int tpw = 0, tph = 0;
+		int cx = L.mx + L.mw / 2;
+		int cr_inner_top = L.crown_step_y + 4;
+		int cr_inner_bot = L.my + L.header_h;
+		int crown_cy = cr_inner_top + (cr_inner_bot - cr_inner_top) / 2;
+		int sh_cy = L.my + (L.header_h + 2) / 2;
+		int left_sh_x0 = L.mx + 12;
+		int left_sh_x1 = cx - L.crown_mid_w / 2 - 6;
+		int right_sh_x0 = cx + L.crown_mid_w / 2 + 6;
+		int right_sh_x1 = L.mx + L.mw - 12;
+		int ink_half = 48;
 
 		sub_buf[0] = '\0';
-		title_pic = (cl_vote.screen == VMENU_MAP) ? "/pics/kpx_vote_title_map.tga"
-			: (cl_vote.screen == VMENU_SERVER) ? "/pics/kpx_vote_title_srv.tga"
-			: (cl_vote.screen == VMENU_KICK) ? "/pics/kpx_vote_title_kick.tga"
-			: (cl_vote.screen == VMENU_BOTS) ? "/pics/kpx_vote_title_bots.tga"
-			: (cl_vote.screen == VMENU_ADDBOT) ? "/pics/kpx_vote_title_addbot.tga"
-			: (cl_vote.screen == VMENU_SETTINGS) ? "/pics/kpx_vote_title_opts.tga"
-			: (cl_vote.screen == VMENU_BOTDBG) ? "/pics/kpx_vote_title_dbg.tga"
-			: "/pics/kpx_vote_title_main.tga";
+		switch (cl_vote.screen)
+		{
+		case VMENU_MAP:      title_pic = "/pics/kpx_vote_title_map.tga";    title_ink_frac = 0.639f; break;
+		case VMENU_SERVER:   title_pic = "/pics/kpx_vote_title_srv.tga";    title_ink_frac = 0.739f; break;
+		case VMENU_KICK:     title_pic = "/pics/kpx_vote_title_kick.tga";   title_ink_frac = 0.600f; break;
+		case VMENU_BOTS:     title_pic = "/pics/kpx_vote_title_bots.tga";   title_ink_frac = 0.628f; break;
+		case VMENU_ADDBOT:   title_pic = "/pics/kpx_vote_title_addbot.tga"; title_ink_frac = 0.706f; break;
+		case VMENU_SETTINGS: title_pic = "/pics/kpx_vote_title_opts.tga";   title_ink_frac = 0.697f; break;
+		case VMENU_BOTDBG:   title_pic = "/pics/kpx_vote_title_dbg.tga";    title_ink_frac = 0.533f; break;
+		default:             title_pic = "/pics/kpx_vote_title_main.tga";   title_ink_frac = 0.617f; break;
+		}
 
 		if (cl_vote.screen == VMENU_SERVER)
 		{
 			qboolean refreshing = (Sys_Milliseconds () < vote_server_refresh_until_ms);
 			if (refreshing && vote_server_count == 0)
 			{
-				Com_sprintf (title_buf, sizeof(title_buf), "VOTE: MOVE TO SERVER  (Searching...)");
-				Com_sprintf (sub_buf, sizeof(sub_buf), "(Searching...)");
+				Com_sprintf (title_buf, sizeof(title_buf), "MOVE TO SERVER");
+				Com_sprintf (sub_buf, sizeof(sub_buf), "Searching...");
 			}
 			else
 			{
-				Com_sprintf (title_buf, sizeof(title_buf), "VOTE: MOVE TO SERVER  (%d/%d)", cl_vote.srv_filtered_count, vote_server_count);
-				Com_sprintf (sub_buf, sizeof(sub_buf), "(%d/%d)", cl_vote.srv_filtered_count, vote_server_count);
+				Com_sprintf (title_buf, sizeof(title_buf), "MOVE TO SERVER");
+				Com_sprintf (sub_buf, sizeof(sub_buf), "%d / %d srv", cl_vote.srv_filtered_count, vote_server_count);
 			}
 			title = title_buf;
 		}
 		else
 		{
 			if (cl_vote.screen == VMENU_BOTDBG)
-				Com_sprintf (sub_buf, sizeof(sub_buf), "[ADMIN SANDBOX]");
-			title = (cl_vote.screen == VMENU_MAP) ? "VOTE: CHANGE MAP"
-				: (cl_vote.screen == VMENU_KICK) ? "VOTE: KICK PLAYER"
-				: (cl_vote.screen == VMENU_BOTS) ? "VOTE: BOT SETTINGS"
-				: (cl_vote.screen == VMENU_ADDBOT) ? "VOTE: ADD SPECIFIC BOT"
-				: (cl_vote.screen == VMENU_SETTINGS) ? "VOTE: SERVER SETTINGS"
-				: (cl_vote.screen == VMENU_BOTDBG) ? "BOT DEBUG / TEST SANDBOX  [ADMIN]"
+				Com_sprintf (sub_buf, sizeof(sub_buf), "ADMIN SANDBOX");
+			title = (cl_vote.screen == VMENU_MAP) ? "CHANGE MAP"
+				: (cl_vote.screen == VMENU_KICK) ? "KICK PLAYER"
+				: (cl_vote.screen == VMENU_BOTS) ? "BOT SETTINGS"
+				: (cl_vote.screen == VMENU_ADDBOT) ? "ADD SPECIFIC BOT"
+				: (cl_vote.screen == VMENU_SETTINGS) ? "SERVER SETTINGS"
+				: (cl_vote.screen == VMENU_BOTDBG) ? "BOT DEBUG"
 				: "CALL A VOTE";
 		}
 
@@ -5107,21 +5410,73 @@ void CL_Vote_DrawMenu (void)
 			re.DrawGetPicSize (&tpw, &tph, (char *)title_pic);
 		if (tpw > 0 && tph > 0)
 		{
-			int th = 16;
-			int tw = 128;
-			re.DrawStretchPicAlpha (L.mx + 10, L.my + 6, tw, th, (char *)title_pic, 0.99f);
-			if (sub_buf[0])
-				VoteDrawText (L.mx + 136, L.my + 10, sub_buf, 0, col_gold);
+			int th = 20;
+			int tw = 160;
+			if (tw > L.crown_mid_w - 20)
+			{
+				tw = L.crown_mid_w - 20;
+				th = (tw * 40) / 320;
+			}
+			re.DrawStretchPicAlpha (cx - tw / 2, crown_cy - th / 2, tw, th, (char *)title_pic, 0.99f);
+			ink_half = (int)((float)tw * title_ink_frac * 0.5f + 0.5f);
 		}
 		else
 		{
-			VoteDrawText (L.mx + 10, L.my + 9, title, 0, col_gold);
+			int tw = (int)strlen (title) * step;
+			VoteDrawText (cx - tw / 2, crown_cy - 4, title, 0, col_gold);
+			ink_half = tw / 2;
 		}
-	}
-	{
-		const char *close_hint = "F4 / Esc: Close";
-		int hw = (int)strlen (close_hint) * step;
-		VoteDrawText (L.mx + L.mw - hw - 10, L.my + 10, close_hint, 0, col_white);
+
+		/* Flanking triple antique-brass speed-ticks & micro diamond pips inside marquee crown */
+		{
+			int avail = (L.crown_mid_w / 2 - 6) - (ink_half + 6);
+			if (avail >= 10)
+			{
+				int bw_mid = avail - 4;
+				int bw_top, side;
+				if (bw_mid > 22) bw_mid = 22;
+				bw_top = (bw_mid * 3) / 4;
+				if (bw_top < 6) bw_top = 6;
+				for (side = -1; side <= 1; side += 2)
+				{
+					int bx_c = cx + side * (ink_half + 6 + bw_mid / 2);
+					re.DrawFillRGBAlpha (bx_c - bw_top / 2, crown_cy - 3, bw_top, 1, 0.91f, 0.71f, 0.32f, 0.95f);
+					re.DrawFillRGBAlpha (bx_c - bw_mid / 2, crown_cy,     bw_mid, 1, 0.95f, 0.76f, 0.34f, 0.98f);
+					re.DrawFillRGBAlpha (bx_c - bw_top / 2, crown_cy + 3, bw_top, 1, 0.91f, 0.71f, 0.32f, 0.95f);
+					if (avail >= 22)
+						VoteDrawDiamondPip (cx + side * (ink_half + 6 + bw_mid + 3), crown_cy, 0.95f, 0.76f, 0.34f, 0.92f);
+				}
+			}
+		}
+
+		/* Left shoulder: Option 7 triple Art Deco speed-lines (or subtle badge on Server / Bot Debug) */
+		if (sub_buf[0])
+		{
+			int sh_avail = (left_sh_x1 - left_sh_x0) / step;
+			if (sh_avail >= 4)
+				VoteDrawTextEllipsis (left_sh_x0, sh_cy - 4, sub_buf, sh_avail, col_gold);
+		}
+		else if (left_sh_x1 - left_sh_x0 >= 24)
+		{
+			int sh_span = left_sh_x1 - left_sh_x0;
+			int len_mid = (sh_span * 82) / 100;
+			int len_out = (sh_span * 64) / 100;
+			re.DrawFillRGBAlpha (left_sh_x0, sh_cy - 3, len_out, 1, 0.75f, 0.56f, 0.23f, 0.90f);
+			re.DrawFillRGBAlpha (left_sh_x0, sh_cy,     len_mid, 1, 0.84f, 0.64f, 0.28f, 0.94f);
+			re.DrawFillRGBAlpha (left_sh_x0, sh_cy + 3, len_out, 1, 0.75f, 0.56f, 0.23f, 0.90f);
+		}
+
+		/* Right shoulder: F4 / Esc: Close (gracefully compact on classic 8px font if narrow) */
+		{
+			const char *close_hint = "F4 / Esc: Close";
+			int hw = (int)strlen (close_hint) * step;
+			if (hw + 4 > (right_sh_x1 - right_sh_x0))
+			{
+				close_hint = "Esc: Close";
+				hw = (int)strlen (close_hint) * step;
+			}
+			VoteDrawText (right_sh_x1 - hw, sh_cy - 4, close_hint, 0, col_white);
+		}
 	}
 
 	if (cl_vote.screen == VMENU_MAIN)
@@ -5212,15 +5567,25 @@ void CL_Vote_DrawMenu (void)
 
 			if (selected)
 			{
-				VoteDrawBox (L.list_x, ry, L.list_w, L.row_h - 3,
-					is_dbg ? 0.42f : 0.44f, is_dbg ? 0.20f : 0.125f, is_dbg ? 0.085f : 0.090f, 0.94f,
-					is_dbg ? 0.94f : 0.90f, is_dbg ? 0.68f : 0.68f, 0.26f, 0.96f);
-				re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, 3, L.row_h - 5, 0.95f, 0.74f, 0.28f, 0.98f);
+				if (is_dbg)
+				{
+					VoteDrawVertGradRect (L.list_x, ry, L.list_w, L.row_h - 3,
+						0.46f, 0.22f, 0.085f, 0.94f,
+						0.32f, 0.14f, 0.060f, 0.96f);
+					VoteDrawBox (L.list_x, ry, L.list_w, L.row_h - 3,
+						0.0f, 0.0f, 0.0f, 0.0f, 0.94f, 0.70f, 0.28f, 0.96f);
+					re.DrawFillRGBAlpha (L.list_x, ry, 3, L.row_h - 3, 0.96f, 0.76f, 0.30f, 1.00f);
+					re.DrawFillRGBAlpha (L.list_x + L.list_w - 3, ry, 3, L.row_h - 3, 0.96f, 0.76f, 0.30f, 1.00f);
+				}
+				else
+				{
+					VoteDrawSelectedRow (L.list_x, ry, L.list_w, L.row_h - 3);
+				}
 			}
 			else
 				VoteDrawBox (L.list_x, ry, L.list_w, L.row_h - 3,
-					is_dbg ? 0.14f : 0.095f, is_dbg ? 0.095f : 0.075f, is_dbg ? 0.065f : 0.058f, 0.84f,
-					is_dbg ? 0.54f : 0.34f, is_dbg ? 0.36f : 0.25f, is_dbg ? 0.16f : 0.15f, 0.78f);
+					is_dbg ? 0.14f : 0.082f, is_dbg ? 0.095f : 0.064f, is_dbg ? 0.065f : 0.049f, 0.86f,
+					is_dbg ? 0.54f : 0.38f, is_dbg ? 0.36f : 0.28f, is_dbg ? 0.16f : 0.16f, 0.80f);
 
 			VoteDrawText (L.list_x + 10, ry + 3, labels[i], 0,
 				!enabled ? col_dim : (selected ? col_gold : (is_dbg ? col_amber : col_white)));
@@ -5274,8 +5639,8 @@ void CL_Vote_DrawMenu (void)
 		}
 
 		/* Column header & match count */
-		VoteDrawText (L.list_x + 6, L.list_y - 13, "BSP NAME", 0, col_muted);
-		VoteDrawText (col_title_x, L.list_y - 13, "MAP TITLE", 0, col_muted);
+		VoteDrawText (L.list_x + 6, L.list_y - 13, "BSP NAME", 0, col_brass);
+		VoteDrawText (col_title_x, L.list_y - 13, "MAP TITLE", 0, col_brass);
 		{
 			char cnt_str[48];
 			int cw;
@@ -5348,23 +5713,17 @@ void CL_Vote_DrawMenu (void)
 
 			/* Proportional scrollbar */
 			if (cl_vote.filtered_count > L.vis_rows)
-			{
-				int sb_x = L.list_x + L.list_w - 6;
-				int sb_h = L.vis_rows * L.row_h - 2;
-				int thumb_h = (sb_h * L.vis_rows) / cl_vote.filtered_count;
-				int max_scroll = cl_vote.filtered_count - L.vis_rows;
-				int thumb_y;
-				if (thumb_h < 14) thumb_h = 14;
-				thumb_y = L.list_y + 1 + (max_scroll > 0 ? ((sb_h - thumb_h) * cl_vote.scroll) / max_scroll : 0);
-				re.DrawFillRGBAlpha (sb_x, L.list_y + 1, 4, sb_h, 0.13f, 0.105f, 0.082f, 0.88f);
-				re.DrawFillRGBAlpha (sb_x, thumb_y, 4, thumb_h, 0.78f, 0.58f, 0.25f, 0.94f);
-			}
+				VoteDrawScrollbar (L.list_x + L.list_w - 6, L.list_y + 1, 5, L.vis_rows * L.row_h - 2,
+					cl_vote.scroll, L.vis_rows, cl_vote.filtered_count);
 		}
 
 		/* Back button + footer hint + lower-right A - Z / Popular / Date sort cycler */
-		VoteDrawBox (L.back_x, L.back_y, L.back_w, L.back_h,
-			0.17f, 0.13f, 0.09f, 0.92f, 0.62f, 0.46f, 0.22f, 0.88f);
-		VoteDrawText (L.back_x + 8, L.back_y + 4, "< Back", 0, col_white);
+		{
+			qboolean back_hover = cl_vote.cursor_valid
+				&& PtInRect (cl_vote.cursor_x, cl_vote.cursor_y, L.back_x, L.back_y, L.back_w, L.back_h);
+			VoteDrawButton (L.back_x, L.back_y, L.back_w, L.back_h, false, back_hover);
+			VoteDrawText (L.back_x + 8, L.back_y + 4, "< Back", 0, back_hover ? col_gold : col_white);
+		}
 		{
 			int hx = L.back_x + L.back_w + 10;
 			int havail = (L.sort_x - 8 - hx) / step;
@@ -5378,15 +5737,7 @@ void CL_Vote_DrawMenu (void)
 				&& PtInRect (cl_vote.cursor_x, cl_vote.cursor_y, L.sort_x, L.sort_y, L.sort_w, L.sort_h);
 			int slx = L.sort_x + (L.sort_w - (int)strlen (sort_lbl) * step) / 2;
 			if (slx < L.sort_x + 3) slx = L.sort_x + 3;
-			if (sort_hover)
-				VoteDrawBox (L.sort_x, L.sort_y, L.sort_w, L.sort_h,
-					0.34f, 0.24f, 0.10f, 0.96f, 0.94f, 0.72f, 0.28f, 0.98f);
-			else if (sort_active)
-				VoteDrawBox (L.sort_x, L.sort_y, L.sort_w, L.sort_h,
-					0.28f, 0.19f, 0.08f, 0.94f, 0.88f, 0.66f, 0.26f, 0.96f);
-			else
-				VoteDrawBox (L.sort_x, L.sort_y, L.sort_w, L.sort_h,
-					0.17f, 0.13f, 0.09f, 0.92f, 0.62f, 0.46f, 0.22f, 0.88f);
+			VoteDrawButton (L.sort_x, L.sort_y, L.sort_w, L.sort_h, true, sort_hover);
 			VoteDrawText (slx, L.sort_y + 4, sort_lbl, 0,
 				(sort_hover || sort_active) ? col_gold : col_white);
 		}
@@ -5432,10 +5783,10 @@ void CL_Vote_DrawMenu (void)
 		}
 
 		/* Column headers */
-		VoteDrawText (L.list_x + 6, L.list_y - 13, "SERVER", 0, col_muted);
-		VoteDrawText (col_map_x, L.list_y - 13, "MAP", 0, col_muted);
-		VoteDrawText (col_plr_x, L.list_y - 13, "PLR", 0, col_muted);
-		VoteDrawText (col_ping_x, L.list_y - 13, "PING", 0, col_muted);
+		VoteDrawText (L.list_x + 6, L.list_y - 13, "SERVER", 0, col_brass);
+		VoteDrawText (col_map_x, L.list_y - 13, "MAP", 0, col_brass);
+		VoteDrawText (col_plr_x, L.list_y - 13, "PLR", 0, col_brass);
+		VoteDrawText (col_ping_x, L.list_y - 13, "PING", 0, col_brass);
 
 		/* Server list container */
 		VoteDrawBox (L.list_x, L.list_y, L.list_w, L.vis_rows * L.row_h,
@@ -5498,27 +5849,22 @@ void CL_Vote_DrawMenu (void)
 
 			/* Proportional scrollbar */
 			if (cl_vote.srv_filtered_count > L.vis_rows)
-			{
-				int sb_x = L.list_x + L.list_w - 6;
-				int sb_h = L.vis_rows * L.row_h - 2;
-				int thumb_h = (sb_h * L.vis_rows) / cl_vote.srv_filtered_count;
-				int max_scroll = cl_vote.srv_filtered_count - L.vis_rows;
-				int thumb_y;
-				if (thumb_h < 14) thumb_h = 14;
-				thumb_y = L.list_y + 1 + (max_scroll > 0 ? ((sb_h - thumb_h) * cl_vote.scroll) / max_scroll : 0);
-				re.DrawFillRGBAlpha (sb_x, L.list_y + 1, 4, sb_h, 0.13f, 0.105f, 0.082f, 0.88f);
-				re.DrawFillRGBAlpha (sb_x, thumb_y, 4, thumb_h, 0.78f, 0.58f, 0.25f, 0.94f);
-			}
+				VoteDrawScrollbar (L.list_x + L.list_w - 6, L.list_y + 1, 5, L.vis_rows * L.row_h - 2,
+					cl_vote.scroll, L.vis_rows, cl_vote.srv_filtered_count);
 		}
 
 		/* Back + Refresh buttons + footer hint */
-		VoteDrawBox (L.back_x, L.back_y, L.back_w, L.back_h,
-			0.17f, 0.13f, 0.09f, 0.92f, 0.62f, 0.46f, 0.22f, 0.88f);
-		VoteDrawText (L.back_x + 8, L.back_y + 4, "< Back", 0, col_white);
+		{
+			qboolean back_hover = cl_vote.cursor_valid
+				&& PtInRect (cl_vote.cursor_x, cl_vote.cursor_y, L.back_x, L.back_y, L.back_w, L.back_h);
+			qboolean ref_hover = cl_vote.cursor_valid
+				&& PtInRect (cl_vote.cursor_x, cl_vote.cursor_y, L.refresh_x, L.refresh_y, L.refresh_w, L.refresh_h);
+			VoteDrawButton (L.back_x, L.back_y, L.back_w, L.back_h, false, back_hover);
+			VoteDrawText (L.back_x + 8, L.back_y + 4, "< Back", 0, back_hover ? col_gold : col_white);
 
-		VoteDrawBox (L.refresh_x, L.refresh_y, L.refresh_w, L.refresh_h,
-			0.12f, 0.22f, 0.12f, 0.92f, 0.40f, 0.74f, 0.38f, 0.88f);
-		VoteDrawText (L.refresh_x + 7, L.refresh_y + 4, "Refresh", 0, col_white);
+			VoteDrawButton (L.refresh_x, L.refresh_y, L.refresh_w, L.refresh_h, true, ref_hover);
+			VoteDrawText (L.refresh_x + 7, L.refresh_y + 4, "Refresh", 0, ref_hover ? col_gold : col_white);
+		}
 
 		{
 			int hx = L.refresh_x + L.refresh_w + 10;
@@ -5553,7 +5899,7 @@ void CL_Vote_DrawMenu (void)
 				selected = (idx == cl_vote.sel);
 
 				if (selected)
-					re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, L.list_w - 2, L.row_h - 1, 0.38f, 0.12f, 0.11f, 0.92f);
+					VoteDrawSelectedRow (L.list_x + 1, ry + 1, L.list_w - 2, L.row_h - 1);
 				else if (i & 1)
 					re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, L.list_w - 2, L.row_h - 1, 0.095f, 0.080f, 0.065f, 0.60f);
 
@@ -5563,9 +5909,12 @@ void CL_Vote_DrawMenu (void)
 			}
 		}
 
-		VoteDrawBox (L.back_x, L.back_y, L.back_w, L.back_h,
-			0.17f, 0.13f, 0.09f, 0.92f, 0.62f, 0.46f, 0.22f, 0.88f);
-		VoteDrawText (L.back_x + 8, L.back_y + 4, "< Back", 0, col_white);
+		{
+			qboolean back_hover = cl_vote.cursor_valid
+				&& PtInRect (cl_vote.cursor_x, cl_vote.cursor_y, L.back_x, L.back_y, L.back_w, L.back_h);
+			VoteDrawButton (L.back_x, L.back_y, L.back_w, L.back_h, false, back_hover);
+			VoteDrawText (L.back_x + 8, L.back_y + 4, "< Back", 0, back_hover ? col_gold : col_white);
+		}
 		VoteDrawText (L.back_x + L.back_w + 10, L.back_y + 4, "Enter/Click: Start Kick Vote", 0, col_muted);
 	}
 	else if (cl_vote.screen == VMENU_BOTS)
@@ -5726,21 +6075,15 @@ void CL_Vote_DrawMenu (void)
 		}
 
 		if (NUM_VOTE_BOT_ITEMS > L.vis_rows)
-		{
-			int sb_x = L.list_x + L.list_w - 6;
-			int sb_h = L.vis_rows * L.row_h - 2;
-			int thumb_h = (sb_h * L.vis_rows) / NUM_VOTE_BOT_ITEMS;
-			int max_scroll = NUM_VOTE_BOT_ITEMS - L.vis_rows;
-			int thumb_y;
-			if (thumb_h < 14) thumb_h = 14;
-			thumb_y = L.list_y + 1 + (max_scroll > 0 ? ((sb_h - thumb_h) * cl_vote.scroll) / max_scroll : 0);
-			re.DrawFillRGBAlpha (sb_x, L.list_y + 1, 4, sb_h, 0.13f, 0.105f, 0.082f, 0.88f);
-			re.DrawFillRGBAlpha (sb_x, thumb_y, 4, thumb_h, 0.78f, 0.58f, 0.25f, 0.94f);
-		}
+			VoteDrawScrollbar (L.list_x + L.list_w - 6, L.list_y + 1, 5, L.vis_rows * L.row_h - 2,
+				cl_vote.scroll, L.vis_rows, NUM_VOTE_BOT_ITEMS);
 
-		VoteDrawBox (L.back_x, L.back_y, L.back_w, L.back_h,
-			0.17f, 0.13f, 0.09f, 0.92f, 0.62f, 0.46f, 0.22f, 0.88f);
-		VoteDrawText (L.back_x + 8, L.back_y + 4, "< Back", 0, col_white);
+		{
+			qboolean back_hover = cl_vote.cursor_valid
+				&& PtInRect (cl_vote.cursor_x, cl_vote.cursor_y, L.back_x, L.back_y, L.back_w, L.back_h);
+			VoteDrawButton (L.back_x, L.back_y, L.back_w, L.back_h, false, back_hover);
+			VoteDrawText (L.back_x + 8, L.back_y + 4, "< Back", 0, back_hover ? col_gold : col_white);
+		}
 		{
 			int hx = L.back_x + L.back_w + 10;
 			int havail = (L.mx + L.mw - 10 - hx) / step;
@@ -5814,9 +6157,9 @@ void CL_Vote_DrawMenu (void)
 			}
 		}
 
-		VoteDrawText (L.list_x + 6, L.list_y - 13, "SETTING", 0, col_muted);
-		VoteDrawText (col_cur_x, L.list_y - 13, "CURRENT", 0, col_muted);
-		VoteDrawText (col_act_x, L.list_y - 13, "VOTE VALUE / ACTION", 0, col_muted);
+		VoteDrawText (L.list_x + 6, L.list_y - 13, "SETTING", 0, col_brass);
+		VoteDrawText (col_cur_x, L.list_y - 13, "CURRENT", 0, col_brass);
+		VoteDrawText (col_act_x, L.list_y - 13, "VOTE VALUE / ACTION", 0, col_brass);
 
 		VoteDrawBox (L.list_x, L.list_y, L.list_w, L.vis_rows * L.row_h,
 			0.045f, 0.038f, 0.031f, 0.88f, 0.36f, 0.28f, 0.17f, 0.84f);
@@ -5976,22 +6319,16 @@ void CL_Vote_DrawMenu (void)
 			}
 
 			if (cl_vote.set_filtered_count > L.vis_rows)
-			{
-				int sb_x = L.list_x + L.list_w - 6;
-				int sb_h = L.vis_rows * L.row_h - 2;
-				int thumb_h = (sb_h * L.vis_rows) / cl_vote.set_filtered_count;
-				int max_scroll = cl_vote.set_filtered_count - L.vis_rows;
-				int thumb_y;
-				if (thumb_h < 14) thumb_h = 14;
-				thumb_y = L.list_y + 1 + (max_scroll > 0 ? ((sb_h - thumb_h) * cl_vote.scroll) / max_scroll : 0);
-				re.DrawFillRGBAlpha (sb_x, L.list_y + 1, 4, sb_h, 0.13f, 0.105f, 0.082f, 0.88f);
-				re.DrawFillRGBAlpha (sb_x, thumb_y, 4, thumb_h, 0.78f, 0.58f, 0.25f, 0.94f);
-			}
+				VoteDrawScrollbar (L.list_x + L.list_w - 6, L.list_y + 1, 5, L.vis_rows * L.row_h - 2,
+					cl_vote.scroll, L.vis_rows, cl_vote.set_filtered_count);
 		}
 
-		VoteDrawBox (L.back_x, L.back_y, L.back_w, L.back_h,
-			0.17f, 0.13f, 0.09f, 0.92f, 0.62f, 0.46f, 0.22f, 0.88f);
-		VoteDrawText (L.back_x + 8, L.back_y + 4, "< Back", 0, col_white);
+		{
+			qboolean back_hover = cl_vote.cursor_valid
+				&& PtInRect (cl_vote.cursor_x, cl_vote.cursor_y, L.back_x, L.back_y, L.back_w, L.back_h);
+			VoteDrawButton (L.back_x, L.back_y, L.back_w, L.back_h, false, back_hover);
+			VoteDrawText (L.back_x + 8, L.back_y + 4, "< Back", 0, back_hover ? col_gold : col_white);
+		}
 		{
 			int hx = L.back_x + L.back_w + 10;
 			int havail = (L.mx + L.mw - 10 - hx) / step;
@@ -6060,9 +6397,12 @@ void CL_Vote_DrawMenu (void)
 			VoteDrawTextEllipsis (b->x + 4, b->y + (b->h - 8) / 2, b->label, (b->w - 6) / step, tcol);
 		}
 
-		VoteDrawBox (L.back_x, L.back_y, L.back_w, L.back_h,
-			0.17f, 0.13f, 0.09f, 0.92f, 0.62f, 0.46f, 0.22f, 0.88f);
-		VoteDrawText (L.back_x + 8, L.back_y + 4, "< Back", 0, col_white);
+		{
+			qboolean back_hover = cl_vote.cursor_valid
+				&& PtInRect (cl_vote.cursor_x, cl_vote.cursor_y, L.back_x, L.back_y, L.back_w, L.back_h);
+			VoteDrawButton (L.back_x, L.back_y, L.back_w, L.back_h, false, back_hover);
+			VoteDrawText (L.back_x + 8, L.back_y + 4, "< Back", 0, back_hover ? col_gold : col_white);
+		}
 		VoteDrawTextEllipsis (L.back_x + L.back_w + 10, L.back_y + 4,
 			"Click any checkbox or action (stays open for rapid QA; sends jb_test)",
 			(L.mx + L.mw - 10 - (L.back_x + L.back_w + 10)) / step, col_muted);
@@ -6108,9 +6448,9 @@ void CL_Vote_DrawMenu (void)
 		}
 
 		/* Column headers & match count */
-		VoteDrawText (L.list_x + 6, L.list_y - 13, "BOT NAME", 0, col_muted);
-		VoteDrawText (col_slug_x, L.list_y - 13, "SLUG", 0, col_muted);
-		VoteDrawText (col_info_x, L.list_y - 13, "DETAILS", 0, col_muted);
+		VoteDrawText (L.list_x + 6, L.list_y - 13, "BOT NAME", 0, col_brass);
+		VoteDrawText (col_slug_x, L.list_y - 13, "SLUG", 0, col_brass);
+		VoteDrawText (col_info_x, L.list_y - 13, "DETAILS", 0, col_brass);
 		{
 			char cnt_str[48];
 			int cw;
@@ -6161,22 +6501,16 @@ void CL_Vote_DrawMenu (void)
 
 			/* Proportional scrollbar */
 			if (cl_vote.bot_filtered_count > L.vis_rows)
-			{
-				int sb_x = L.list_x + L.list_w - 6;
-				int sb_h = L.vis_rows * L.row_h - 2;
-				int thumb_h = (sb_h * L.vis_rows) / cl_vote.bot_filtered_count;
-				int max_scroll = cl_vote.bot_filtered_count - L.vis_rows;
-				int thumb_y;
-				if (thumb_h < 14) thumb_h = 14;
-				thumb_y = L.list_y + 1 + (max_scroll > 0 ? ((sb_h - thumb_h) * cl_vote.scroll) / max_scroll : 0);
-				re.DrawFillRGBAlpha (sb_x, L.list_y + 1, 4, sb_h, 0.13f, 0.105f, 0.082f, 0.88f);
-				re.DrawFillRGBAlpha (sb_x, thumb_y, 4, thumb_h, 0.78f, 0.58f, 0.25f, 0.94f);
-			}
+				VoteDrawScrollbar (L.list_x + L.list_w - 6, L.list_y + 1, 5, L.vis_rows * L.row_h - 2,
+					cl_vote.scroll, L.vis_rows, cl_vote.bot_filtered_count);
 		}
 
-		VoteDrawBox (L.back_x, L.back_y, L.back_w, L.back_h,
-			0.17f, 0.13f, 0.09f, 0.92f, 0.62f, 0.46f, 0.22f, 0.88f);
-		VoteDrawText (L.back_x + 8, L.back_y + 4, "< Back", 0, col_white);
+		{
+			qboolean back_hover = cl_vote.cursor_valid
+				&& PtInRect (cl_vote.cursor_x, cl_vote.cursor_y, L.back_x, L.back_y, L.back_w, L.back_h);
+			VoteDrawButton (L.back_x, L.back_y, L.back_w, L.back_h, false, back_hover);
+			VoteDrawText (L.back_x + 8, L.back_y + 4, "< Back", 0, back_hover ? col_gold : col_white);
+		}
 		VoteDrawTextEllipsis (L.back_x + L.back_w + 10, L.back_y + 4,
 			"Type to filter   Enter/Click: Vote to Add Bot",
 			(L.mx + L.mw - 10 - (L.back_x + L.back_w + 10)) / step, col_muted);

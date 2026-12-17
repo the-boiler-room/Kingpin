@@ -228,8 +228,9 @@ float SNDFX_AirAbsorptionCutoff (float distance, int sample_rate)
     return fc_open * powf (fc_far / fc_open, s);
 }
 
-float SNDFX_ComputeOcclusion (const float listener_org[3], const float source_org[3],
-                              sndfx_blocked_fn is_blocked, void *ctx)
+static float sndfx_compute_diffraction_probes (const float listener_org[3], const float source_org[3],
+                                               float dx, float dy, float dz, float dist,
+                                               sndfx_blocked_fn is_blocked, void *ctx)
 {
     static const float probe_signs[4][2] = {
         {  1.0f,  0.0f },   /* lateral +right */
@@ -237,28 +238,13 @@ float SNDFX_ComputeOcclusion (const float listener_org[3], const float source_or
         {  0.0f,  1.0f },   /* vertical +up (over crates / low walls) */
         {  0.0f, -0.6f }    /* vertical -down (under balconies / arches) */
     };
-    float dx, dy, dz, dist, inv_dist;
+    float inv_dist = 1.0f / dist;
     float dir[3], ref_up[3], right[3], up[3];
     float r_len, inv_r, scale;
     float s_probe[3], e_probe[3];
     int blocked_probes = 0;
     int i, k;
 
-    if (!listener_org || !source_org || !is_blocked)
-        return 0.0f;
-
-    dx = source_org[0] - listener_org[0];
-    dy = source_org[1] - listener_org[1];
-    dz = source_org[2] - listener_org[2];
-    dist = sqrtf (dx * dx + dy * dy + dz * dz);
-    if (dist < 16.0f)
-        return 0.0f;
-
-    /* Fast path: clear direct line-of-sight means zero wall occlusion (1 trace) */
-    if (!is_blocked (listener_org, source_org, ctx))
-        return 0.0f;
-
-    inv_dist = 1.0f / dist;
     dir[0] = dx * inv_dist;
     dir[1] = dy * inv_dist;
     dir[2] = dz * inv_dist;
@@ -309,6 +295,100 @@ float SNDFX_ComputeOcclusion (const float listener_org[3], const float source_or
 
     /* 5 total probes (center + 4 diffraction): [0.20, 0.40, 0.60, 0.80, 1.00] */
     return (1.0f + (float)blocked_probes) * 0.2f;
+}
+
+float SNDFX_ComputeOcclusion (const float listener_org[3], const float source_org[3],
+                              sndfx_blocked_fn is_blocked, void *ctx)
+{
+    float dx, dy, dz, dist;
+
+    if (!listener_org || !source_org || !is_blocked)
+        return 0.0f;
+
+    dx = source_org[0] - listener_org[0];
+    dy = source_org[1] - listener_org[1];
+    dz = source_org[2] - listener_org[2];
+    dist = sqrtf (dx * dx + dy * dy + dz * dz);
+    if (dist < 16.0f)
+        return 0.0f;
+
+    /* Fast path: clear direct line-of-sight means zero wall occlusion (1 trace) */
+    if (!is_blocked (listener_org, source_org, ctx))
+        return 0.0f;
+
+    return sndfx_compute_diffraction_probes (listener_org, source_org, dx, dy, dz, dist, is_blocked, ctx);
+}
+
+float SNDFX_ComputeEntityOcclusion (const float listener_org[3], const float base_org[3],
+                                    const float upper_org[3], sndfx_blocked_fn is_blocked, void *ctx)
+{
+    const float *primary;
+    float dx, dy, dz, dist;
+
+    if (!listener_org || !base_org || !is_blocked)
+        return 0.0f;
+
+    primary = upper_org ? upper_org : base_org;
+    dx = primary[0] - listener_org[0];
+    dy = primary[1] - listener_org[1];
+    dz = primary[2] - listener_org[2];
+    dist = sqrtf (dx * dx + dy * dy + dz * dz);
+    if (dist < 16.0f)
+        return 0.0f;
+
+    /* Fast path 1: player's upper torso / weapon muzzle has clear direct LOS */
+    if (!is_blocked (listener_org, primary, ctx))
+        return 0.0f;
+
+    /* Fast path 2: lower origin has clear LOS (e.g., visible underneath a truck / garage door) */
+    if (upper_org && (fabsf (upper_org[0] - base_org[0]) > 0.5f
+        || fabsf (upper_org[1] - base_org[1]) > 0.5f
+        || fabsf (upper_org[2] - base_org[2]) > 0.5f))
+    {
+        float bdx = base_org[0] - listener_org[0];
+        float bdy = base_org[1] - listener_org[1];
+        float bdz = base_org[2] - listener_org[2];
+        float bdist = sqrtf (bdx * bdx + bdy * bdy + bdz * bdz);
+        if (bdist < 16.0f || !is_blocked (listener_org, base_org, ctx))
+            return 0.0f;
+    }
+
+    return sndfx_compute_diffraction_probes (listener_org, primary, dx, dy, dz, dist, is_blocked, ctx);
+}
+
+int SNDFX_ShouldUseHmgSingleSfx (int is_crash, int hmg_sfx_enabled, int hmg_rank, int single_rank)
+{
+    /* In Crash, MZ_BARMACHINEGUN is the AK-47/Dragunov (single-shot rifle using crash/pak1.pak
+       weapons/hmg/hmg.wav), never Kingpin's 3-round-burst HMG. Never hijack it with single.wav. */
+    if (is_crash)
+        return 0;
+    if (!hmg_sfx_enabled)
+        return 0;
+    if (single_rank < 0)
+        return 0;
+    /* If an active mod overrides weapons/hmg/hmg.wav at a higher gamedir rank without shipping
+       its own matching weapons/hmg/single.*, preserve the mod's custom hmg.wav instead of
+       falling back to base main/sound/weapons/hmg/single.wav. */
+    if (hmg_rank >= 0 && single_rank < hmg_rank)
+        return 0;
+    return 1;
+}
+
+int SNDFX_IsDopplerEligibleChannel (int is_autosound, int loopstart)
+{
+    /* Restrict Doppler pitch shifting to continuous/looping emitters (flying rockets, moving
+       machinery/vehicles, ambient loops). Impulsive one-shot sounds (gunshots, reloads,
+       footsteps, voices, bullet impacts) stay 1:1 unpitched without mid-tail warble. */
+    return (is_autosound || loopstart >= 0) ? 1 : 0;
+}
+
+int SNDFX_ChaseTargetEnt (int is_pm_freeze, int is_no_prediction, int pm_time, int max_clients)
+{
+    if (!is_pm_freeze || !is_no_prediction || max_clients <= 0)
+        return 0;
+    if (pm_time < 1 || pm_time > max_clients)
+        return 0;
+    return pm_time;
 }
 
 void SNDFX_ComputeSpatialEQ (float distance, float occlusion,

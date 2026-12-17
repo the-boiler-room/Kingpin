@@ -21,6 +21,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "client.h"
 #include "cl_hudfx.h"
+#include "cl_kpx_fx.h"
+#include "snd_fxcore.h"
+#include "../qcommon/kp_svopts.h"
 #ifdef KP_OPTIONAL_RAGDOLL
 #include "rd_engine_joy.h"
 #endif
@@ -151,19 +154,51 @@ int CL_HMGFlashActive (void)
 	return (dt >= 0 && dt <= 55) ? 1 : 0;
 }
 
-static qboolean CL_HasHmgSingleSfx (void)
+static int CL_MaxSoundGamedirRank (const char *base_no_ext, qboolean allow_mp3)
+{
+	char	path[MAX_QPATH];
+	int		best = -1, r;
+
+	Com_sprintf (path, sizeof(path), "%s.wav", base_no_ext);
+	r = FS_FileGamedir (path);
+	if (r > best)
+		best = r;
+
+	Com_sprintf (path, sizeof(path), "%s.ogg", base_no_ext);
+	r = FS_FileGamedir (path);
+	if (r > best)
+		best = r;
+
+	if (allow_mp3)
+	{
+		Com_sprintf (path, sizeof(path), "%s.mp3", base_no_ext);
+		r = FS_FileGamedir (path);
+		if (r > best)
+			best = r;
+	}
+	return best;
+}
+
+static qboolean CL_ShouldUseHmgSingleSfx (void)
 {
 	static cvar_t	*cv_ext_audio;
+	qboolean		allow_mp3;
+	int				hmg_rank, single_rank;
 
-	if (FS_LoadFile ("sound/weapons/hmg/single.wav", NULL) >= 0)
-		return true;
-	if (FS_LoadFile ("sound/weapons/hmg/single.ogg", NULL) >= 0)
-		return true;
+	if (CL_KPX_IsCrashMode ())
+		return false;
+	if (!KP_OptEnabled ("cl_hmg_sfx"))
+		return false;
+
 	if (!cv_ext_audio)
 		cv_ext_audio = Cvar_Get ("s_ext_audio", "1", CVAR_ARCHIVE);
-	if (cv_ext_audio && cv_ext_audio->value && FS_LoadFile ("sound/weapons/hmg/single.mp3", NULL) >= 0)
-		return true;
-	return false;
+	allow_mp3 = (cv_ext_audio && cv_ext_audio->value != 0.0f) ? true : false;
+
+	single_rank = CL_MaxSoundGamedirRank ("sound/weapons/hmg/single", allow_mp3);
+	if (single_rank < 0)
+		return false;
+	hmg_rank = CL_MaxSoundGamedirRank ("sound/weapons/hmg/hmg", allow_mp3);
+	return SNDFX_ShouldUseHmgSingleSfx (0, 1, hmg_rank, single_rank) ? true : false;
 }
 
 /*
@@ -479,7 +514,7 @@ void CL_ParseMuzzleFlash (void)
 				dl->die = cl.time + 55;
 			if (i == cl.playernum + 1)
 				cl_hmg_flash_time = cl.time;
-			if (cv_hmg_sfx && cv_hmg_sfx->value && CL_HasHmgSingleSfx ())
+			if (cv_hmg_sfx && cv_hmg_sfx->value && CL_ShouldUseHmgSingleSfx ())
 				S_StartSound (NULL, i, CHAN_AUTO, S_RegisterSound("weapons/hmg/single.wav"), volume, ATTN_NORM, 0);
 			else if (weapon == MZ_BARMACHINEGUN)
 				S_StartSound (NULL, i, CHAN_WEAPON, S_RegisterSound("weapons/hmg/hmg.wav"), volume, ATTN_NORM, 0);

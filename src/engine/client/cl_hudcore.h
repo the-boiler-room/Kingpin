@@ -184,6 +184,39 @@ int CL_CrashLastAlive_Eval (int is_crash, int enabled, int is_alive_normal,
    Returns 1 on exact match, else 0. */
 int CL_CrashParseLegacyAlivePair (const char *str, int *out_ally, int *out_enemy);
 
+/* ---- 5. Bot Player Name & Inline '+' Icon Detection ---- */
+
+/* Returns 1 if name is a KPX/JoyBots '+'-prefixed bot name ('+' followed by printable non-space). */
+int CL_BotIsPlayerName (const char *name);
+
+/* Returns 1 if text[pos] ('+') is the leading '+' of a known bot name in bot_names[],
+   handling alive chat, dead/team/spec tag prefixes like "(dead)+Bot", ":(dead)+Bot",
+   "(TEAM)+Bot", "[dead]+Bot", "+(dead)Bot", radio "(+Bot):RADIO:", killfeed, and
+   12/13-char scoreboard truncation, while rejecting math/normal '+' strings. */
+int CL_BotIsPlusInText (const char *text, int pos, int len,
+	const char *const *bot_names, int num_bots);
+
+/* ---- 6. Crash Vector Radar Visibility & Spectator Flags ---- */
+
+#define CL_CRADAR_FLAG_TEAM1		0x01
+#define CL_CRADAR_FLAG_TEAM2		0x02
+#define CL_CRADAR_FLAG_BOMB_PLANTED	0x04
+#define CL_CRADAR_FLAG_BOMB_CARRY	0x08
+#define CL_CRADAR_FLAG_VIP_MAP		0x10
+#define CL_CRADAR_FLAG_SPECTATOR	0x20	/* viewer is spectating (dead teammate or team-0 spec) */
+#define CL_CRADAR_FLAG_CHASING		0x40	/* spectator is chasing a live player */
+#define CL_CRADAR_FLAG_COUNTS		0x80	/* bits 8..15 = left count, bits 16..23 = right count */
+
+/* Evaluates whether the Crash vector radar should draw this frame.
+   Allows alive play (PM_NORMAL), free-cam/dead spectating (PM_SPECTATOR / PM_DEAD),
+   and chasecam spectating (PM_FREEZE when actively chasing), while hiding on
+   endgame intermission (non-chase PM_FREEZE), hidden HUD, winner banner, or timeout. */
+int CL_CrashRadar_ShouldDraw (int opt_enabled, int kpx_opts_enabled,
+	int radar_valid, int age_ms, int timeout_ms,
+	int is_active, int frame_valid, int hide_hud,
+	int is_pm_freeze, int is_chase_pmove, int cradar_flags,
+	int has_winner_banner);
+
 #ifdef __cplusplus
 }
 #endif

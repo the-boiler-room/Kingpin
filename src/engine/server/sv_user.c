@@ -825,8 +825,8 @@ void SV_ExecuteUserCommand (char *s)
 	// Client handles +activate / -activate locally via IN_ActivateDown/Up (cl_input.c).
 	// Drop -activate before ge->ClientCommand except for the "crash" mod which uses it server-side.
 	if (!strcmp (Cmd_Argv(0), "-activate")
-		&& Q_stricmp (Cvar_VariableString ("game"), "crash") != 0
-		&& Q_stricmp (Cvar_VariableString ("gamedir"), "crash") != 0)
+		&& Q_strncasecmp (Cvar_VariableString ("game"), "crash", 5) != 0
+		&& Q_strncasecmp (Cvar_VariableString ("gamedir"), "crash", 5) != 0)
 		return;
 
 	if (!u->name && sv.state == ss_game)

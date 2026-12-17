@@ -1591,6 +1591,159 @@ static void Test_CrashHudFx (void)
 		"rejects unrelated Crash dmstr text");
 	CHECK (CL_CrashParseLegacyAlivePair ("1 v 4 extra", &ally, &enemy) == 0,
 		"rejects trailing text");
+
+	/* Crash radar visibility in alive, dead/free-cam spec, chasecam, and endgame intermission */
+	CHECK (CL_CrashRadar_ShouldDraw (1, 1, 1, 100, 1500, 1, 1, 0, 0, 0,
+		CL_CRADAR_FLAG_TEAM1 | CL_CRADAR_FLAG_COUNTS, 0) == 1,
+		"radar draws for alive player");
+	CHECK (CL_CrashRadar_ShouldDraw (1, 1, 1, 100, 1500, 1, 1, 0, 0, 0,
+		CL_CRADAR_FLAG_SPECTATOR | CL_CRADAR_FLAG_COUNTS, 0) == 1,
+		"radar draws for neutral team-0 free-cam spectator (PM_SPECTATOR)");
+	CHECK (CL_CrashRadar_ShouldDraw (1, 1, 1, 100, 1500, 1, 1, 0, 1, 1,
+		CL_CRADAR_FLAG_TEAM2 | CL_CRADAR_FLAG_SPECTATOR | CL_CRADAR_FLAG_CHASING | CL_CRADAR_FLAG_COUNTS, 0) == 1,
+		"radar draws during chasecam PM_FREEZE (dead teammate or team-0 spec chasing)");
+	CHECK (CL_CrashRadar_ShouldDraw (1, 1, 1, 100, 1500, 1, 1, 0, 1, 1,
+		CL_CRADAR_FLAG_TEAM1 | CL_CRADAR_FLAG_COUNTS, 0) == 1,
+		"radar draws during chasecam PM_FREEZE even against legacy server without CHASING flag");
+	CHECK (CL_CrashRadar_ShouldDraw (1, 1, 1, 100, 1500, 1, 1, 0, 1, 0,
+		CL_CRADAR_FLAG_TEAM1 | CL_CRADAR_FLAG_COUNTS, 0) == 0,
+		"radar hides during endgame intermission PM_FREEZE (not chasing)");
+	CHECK (CL_CrashRadar_ShouldDraw (1, 1, 1, 100, 1500, 1, 1, 0, 1, 1,
+		CL_CRADAR_FLAG_TEAM1 | CL_CRADAR_FLAG_SPECTATOR | CL_CRADAR_FLAG_CHASING, 1) == 0,
+		"radar hides when endgame winner banner is active");
+	CHECK (CL_CrashRadar_ShouldDraw (1, 1, 1, 100, 1500, 1, 1, 1, 0, 0,
+		CL_CRADAR_FLAG_TEAM1, 0) == 0,
+		"radar hides when STAT_HIDE_HUD is set");
+	CHECK (CL_CrashRadar_ShouldDraw (1, 1, 1, 1600, 1500, 1, 1, 0, 0, 0,
+		CL_CRADAR_FLAG_TEAM1, 0) == 0,
+		"radar hides when cradar packet timed out (>1500ms)");
+	CHECK (CL_CrashRadar_ShouldDraw (0, 1, 1, 100, 1500, 1, 1, 0, 0, 0,
+		CL_CRADAR_FLAG_TEAM1, 0) == 0,
+		"radar hides when cl_crash_radar disabled");
+	CHECK (CL_CrashRadar_ShouldDraw (1, 0, 1, 100, 1500, 1, 1, 0, 0, 0,
+		CL_CRADAR_FLAG_TEAM1, 0) == 0,
+		"radar hides when kp_client_kpx_opts disabled");
+	CHECK (CL_CrashRadar_ShouldDraw (1, 1, 0, 100, 1500, 1, 1, 0, 0, 0,
+		CL_CRADAR_FLAG_TEAM1, 0) == 0,
+		"radar hides when cleared (e.g. MOTD / cradar off)");
+}
+
+static void Test_BotIconDetection (void)
+{
+	static const char *const bots[] = {
+		"+[OG]KORE",
+		"+Corpus_Cal",
+		"+)TPA(TITAN",
+		"+Killa",
+		"+ThunderGoose",
+		"+j0rpi",
+		"+LongClanBotName123"
+	};
+	const int nb = (int)(sizeof(bots) / sizeof(bots[0]));
+
+	/* CL_BotIsPlayerName basic checks */
+	CHECK (CL_BotIsPlayerName ("+Killa") == 1, "standard +Bot name");
+	CHECK (CL_BotIsPlayerName ("+[OG]KORE") == 1, "clan-tag +[OG]KORE bot name");
+	CHECK (CL_BotIsPlayerName ("+)TPA(TITAN") == 1, "paren-clan +)TPA(TITAN bot name");
+	CHECK (CL_BotIsPlayerName ("+") == 0, "bare '+' is not a bot name");
+	CHECK (CL_BotIsPlayerName ("+ ") == 0, "'+ ' is not a bot name");
+	CHECK (CL_BotIsPlayerName ("SaintRat") == 0, "human name is not a bot");
+	CHECK (CL_BotIsPlayerName (NULL) == 0, "NULL is not a bot");
+
+	/* Alive bot chat, radio, killfeed, autobalance, chase HUD, scoreboard truncation */
+	{
+		const char *s1 = "+[OG]KORE: nice shot";
+		const char *s2 = ":+Corpus_Cal: gg";
+		const char *s3 = "(+Killa):RADIO: Hold this ground";
+		const char *s4 = "(+[OG]KORE):RADIO: Let's go";
+		const char *s5 = "+ThunderGoose's head blown smoove off by Joyeuse";
+		const char *s6 = "Joyeuse was fatally wounded by +)TPA(TITAN's Colt m4a1 Carbine";
+		const char *s7 = "Auto-balance: moved +j0rpi to Crash Squad";
+		const char *s8 = "chasing +)TPA(TITAN in eyecam mode";
+		const char *s9 = "+LongClanBotN  10   2   150";
+		const char *s10 = "+LongClanBot  10";
+
+		CHECK (CL_BotIsPlusInText (s1, 0, (int)strlen (s1), bots, nb) == 1, "alive chat +[OG]KORE");
+		CHECK (CL_BotIsPlusInText (s2, 1, (int)strlen (s2), bots, nb) == 1, "raw colon chat :+Corpus_Cal");
+		CHECK (CL_BotIsPlusInText (s3, 1, (int)strlen (s3), bots, nb) == 1, "radio (+Killa):RADIO:");
+		CHECK (CL_BotIsPlusInText (s4, 1, (int)strlen (s4), bots, nb) == 1, "clan radio (+[OG]KORE):RADIO:");
+		CHECK (CL_BotIsPlusInText (s5, 0, (int)strlen (s5), bots, nb) == 1, "killfeed victim +ThunderGoose's");
+		CHECK (CL_BotIsPlusInText (s6, 31, (int)strlen (s6), bots, nb) == 1, "killfeed killer +)TPA(TITAN's");
+		CHECK (CL_BotIsPlusInText (s7, 20, (int)strlen (s7), bots, nb) == 1, "server feed +j0rpi");
+		CHECK (CL_BotIsPlusInText (s8, 8, (int)strlen (s8), bots, nb) == 1, "chase HUD +)TPA(TITAN");
+		CHECK (CL_BotIsPlusInText (s9, 0, (int)strlen (s9), bots, nb) == 1, "13-char scoreboard truncation");
+		CHECK (CL_BotIsPlusInText (s10, 0, (int)strlen (s10), bots, nb) == 1, "12-char scoreboard truncation");
+	}
+
+	/* Dead bot / team / spec tag prefixes (exact demo lines + variants) */
+	{
+		const char *d1 = "(dead)+[OG]KORE: omg";
+		const char *d2 = ":(dead)+[OG]KORE: omg";
+		const char *d3 = ":(dead)+Corpus_Cal: gg";
+		const char *d4 = "(dead)+Corpus_Cal: gg";
+		const char *d5 = ":(dead)+)TPA(TITAN: lol cleo";
+		const char *d6 = "(dead)+)TPA(TITAN: bs cleo";
+		const char *d7 = "(TEAM)+Killa: push A";
+		const char *d8 = "[dead]+Killa: gg";
+		const char *d9 = ":(SPEC)+[OG]KORE: nice";
+		const char *d10 = "+(dead)Killa: gg";
+		const char *d11 = ":(dead) +Killa: spaced";
+		char hi_buf[64];
+		int k, hi_len;
+
+		CHECK (CL_BotIsPlusInText (d1, 6, (int)strlen (d1), bots, nb) == 1, "(dead)+[OG]KORE: omg");
+		CHECK (CL_BotIsPlusInText (d2, 7, (int)strlen (d2), bots, nb) == 1, ":(dead)+[OG]KORE: omg");
+		CHECK (CL_BotIsPlusInText (d3, 7, (int)strlen (d3), bots, nb) == 1, ":(dead)+Corpus_Cal: gg");
+		CHECK (CL_BotIsPlusInText (d4, 6, (int)strlen (d4), bots, nb) == 1, "(dead)+Corpus_Cal: gg");
+		CHECK (CL_BotIsPlusInText (d5, 7, (int)strlen (d5), bots, nb) == 1, ":(dead)+)TPA(TITAN: lol cleo");
+		CHECK (CL_BotIsPlusInText (d6, 6, (int)strlen (d6), bots, nb) == 1, "(dead)+)TPA(TITAN: bs cleo");
+		CHECK (CL_BotIsPlusInText (d7, 6, (int)strlen (d7), bots, nb) == 1, "(TEAM)+Killa: push A");
+		CHECK (CL_BotIsPlusInText (d8, 6, (int)strlen (d8), bots, nb) == 1, "[dead]+Killa: gg");
+		CHECK (CL_BotIsPlusInText (d9, 7, (int)strlen (d9), bots, nb) == 1, ":(SPEC)+[OG]KORE: nice");
+		CHECK (CL_BotIsPlusInText (d10, 0, (int)strlen (d10), bots, nb) == 1, "+(dead)Killa: gg");
+		CHECK (CL_BotIsPlusInText (d11, 8, (int)strlen (d11), bots, nb) == 1, ":(dead) +Killa: spaced");
+
+		/* High-bit chat encoding (con.text sets bit 7 on chat lines) */
+		hi_len = (int)strlen (d5);
+		for (k = 0; k < hi_len; k++)
+			hi_buf[k] = (char)((unsigned char)d5[k] | 0x80u);
+		hi_buf[hi_len] = 0;
+		CHECK (CL_BotIsPlusInText (hi_buf, 7, hi_len, bots, nb) == 1,
+			"high-bit encoded :(dead)+)TPA(TITAN: lol cleo");
+	}
+
+	/* Non-bot '+' and math strings MUST NEVER false-positive */
+	{
+		const char *n1 = "1+1";
+		const char *n2 = "a+b";
+		const char *n3 = "(1+2)+3";
+		const char *n4 = "(1+2)+Killa";
+		const char *n5 = "(a+b)+Killa";
+		const char *n6 = "C++";
+		const char *n7 = "foo+Killa";
+		const char *n8 = "2+Killa";
+		const char *n9 = ":(dead)+NotABot: hi";
+		const char *n10 = "+100 health";
+		const char *n11 = "(x=1)+Killa";
+		const char *n12 = "()+Killa";
+		const char *n13 = "unmatched)+Killa";
+
+		CHECK (CL_BotIsPlusInText (n1, 1, (int)strlen (n1), bots, nb) == 0, "reject 1+1");
+		CHECK (CL_BotIsPlusInText (n2, 1, (int)strlen (n2), bots, nb) == 0, "reject a+b");
+		CHECK (CL_BotIsPlusInText (n3, 2, (int)strlen (n3), bots, nb) == 0
+			&& CL_BotIsPlusInText (n3, 5, (int)strlen (n3), bots, nb) == 0, "reject (1+2)+3");
+		CHECK (CL_BotIsPlusInText (n4, 5, (int)strlen (n4), bots, nb) == 0, "reject math (1+2)+Killa");
+		CHECK (CL_BotIsPlusInText (n5, 5, (int)strlen (n5), bots, nb) == 0, "reject math (a+b)+Killa");
+		CHECK (CL_BotIsPlusInText (n6, 1, (int)strlen (n6), bots, nb) == 0
+			&& CL_BotIsPlusInText (n6, 2, (int)strlen (n6), bots, nb) == 0, "reject C++");
+		CHECK (CL_BotIsPlusInText (n7, 3, (int)strlen (n7), bots, nb) == 0, "reject mid-word foo+Killa");
+		CHECK (CL_BotIsPlusInText (n8, 1, (int)strlen (n8), bots, nb) == 0, "reject 2+Killa");
+		CHECK (CL_BotIsPlusInText (n9, 7, (int)strlen (n9), bots, nb) == 0, "reject unknown :(dead)+NotABot");
+		CHECK (CL_BotIsPlusInText (n10, 0, (int)strlen (n10), bots, nb) == 0, "reject +100 health");
+		CHECK (CL_BotIsPlusInText (n11, 5, (int)strlen (n11), bots, nb) == 0, "reject (x=1)+Killa");
+		CHECK (CL_BotIsPlusInText (n12, 2, (int)strlen (n12), bots, nb) == 0, "reject empty ()+Killa");
+		CHECK (CL_BotIsPlusInText (n13, 10, (int)strlen (n13), bots, nb) == 0, "reject unmatched)+Killa");
+	}
 }
 
 int main (void)
@@ -1600,6 +1753,7 @@ int main (void)
 	Test_KillNotifications ();
 	Test_Voting ();
 	Test_CrashHudFx ();
+	Test_BotIconDetection ();
 
 	printf ("hudvote_test: %d checks, %d failed\n", g_checks, g_fails);
 	return g_fails ? 1 : 0;

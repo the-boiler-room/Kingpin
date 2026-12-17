@@ -1309,14 +1309,35 @@ void CL_KPXMenu_Draw (void)
 	/* Full-screen noir backdrop dim */
 	re.DrawFillRGBAlpha (0, 0, L.vw, L.vh, 0.0f, 0.0f, 0.0f, 0.56f);
 
-	/* Main modal shell */
-	KPXM_DrawBox (L.mx, L.my, L.mw, L.mh,
-		0.075f, 0.062f, 0.050f, 0.96f,
-		0.64f, 0.47f, 0.22f, 0.94f);
+	/* Main modal shell: smoked obsidian weathered cardstock + antique-brass Art Deco frame (matches F4 Vote UI) */
+	{
+		int pw = 0, ph = 0, hw = 0, hh = 0;
 
-	/* Header bar */
-	re.DrawFillRGBAlpha (L.mx + 1, L.my + 1, L.mw - 2, L.header_h, 0.135f, 0.105f, 0.075f, 0.98f);
-	re.DrawFillRGBAlpha (L.mx + 1, L.my + L.header_h, L.mw - 2, 1, 0.86f, 0.63f, 0.24f, 0.94f);
+		re.DrawFillRGBAlpha (L.mx + 3, L.my + 4, L.mw, L.mh, 0.0f, 0.0f, 0.0f, 0.34f);
+		re.DrawFillRGBAlpha (L.mx + 5, L.my + 7, L.mw, L.mh, 0.0f, 0.0f, 0.0f, 0.20f);
+
+		if (re.DrawGetPicSize && re.DrawStretchPicAlpha)
+		{
+			re.DrawGetPicSize (&pw, &ph, "/pics/kpx_vote_paper.tga");
+			re.DrawGetPicSize (&hw, &hh, "/pics/kpx_vote_hdrbg.tga");
+		}
+		if (pw > 0 && ph > 0)
+			re.DrawStretchPicAlpha (L.mx, L.my, L.mw, L.mh, "/pics/kpx_vote_paper.tga", 0.98f);
+		else
+			re.DrawFillRGBAlpha (L.mx, L.my, L.mw, L.mh, 0.075f, 0.062f, 0.050f, 0.96f);
+
+		/* Weathered oxblood header strip matching Option 7 vote marquee */
+		if (hw > 0 && hh > 0)
+			re.DrawStretchPicAlpha (L.mx + 2, L.my + 2, L.mw - 4, L.header_h - 2, "/pics/kpx_vote_hdrbg.tga", 0.96f);
+		else
+			re.DrawFillRGBAlpha (L.mx + 2, L.my + 2, L.mw - 4, L.header_h - 2, 0.34f, 0.078f, 0.056f, 0.96f);
+
+		/* Outer dark rim + double-line antique-brass border */
+		KPXM_DrawBox (L.mx, L.my, L.mw, L.mh, 0.0f, 0.0f, 0.0f, 0.0f, 0.055f, 0.035f, 0.024f, 0.98f);
+		KPXM_DrawBox (L.mx + 1, L.my + 1, L.mw - 2, L.mh - 2, 0.0f, 0.0f, 0.0f, 0.0f, 0.88f, 0.67f, 0.29f, 0.96f);
+		re.DrawFillRGBAlpha (L.mx + 2, L.my + L.header_h, L.mw - 4, 1, 0.91f, 0.71f, 0.32f, 0.96f);
+		re.DrawFillRGBAlpha (L.mx + 2, L.my + L.header_h + 1, L.mw - 4, 1, 0.07f, 0.043f, 0.027f, 0.85f);
+	}
 	KPXM_DrawText (L.mx + 12, L.my + 8, "KPX FEATURES", 0, col_gold);
 
 	/* Preset bar inside header */
@@ -1474,13 +1495,20 @@ void CL_KPXMenu_Draw (void)
 
 			selected = (idx == s_kpxm.sel);
 
-			/* Row background + left accent bar on selected row */
+			/* Row background + marquee left & right antique-gold accent bars on selected row */
 			if (selected)
 			{
 				re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, L.list_inner_w, L.row_h - 1,
-					0.30f, 0.20f, 0.085f, 0.94f);
-				re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, 2, L.row_h - 1,
-					0.94f, 0.72f, 0.28f, 0.96f);
+					0.44f, 0.13f, 0.09f, 0.93f);
+				re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, L.list_inner_w, 1,
+					0.88f, 0.67f, 0.27f, 0.92f);
+				re.DrawFillRGBAlpha (L.list_x + 1, ry + L.row_h - 1, L.list_inner_w, 1,
+					0.72f, 0.52f, 0.20f, 0.85f);
+				re.DrawFillRGBAlpha (L.list_x + 1, ry + 1, 3, L.row_h - 1,
+					0.96f, 0.76f, 0.30f, 0.98f);
+				if (L.list_inner_w >= 16)
+					re.DrawFillRGBAlpha (L.list_x + 1 + L.list_inner_w - 3, ry + 1, 3, L.row_h - 1,
+						0.96f, 0.76f, 0.30f, 0.98f);
 			}
 			else if (i & 1)
 			{

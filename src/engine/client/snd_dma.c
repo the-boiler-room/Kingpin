@@ -25,6 +25,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "client.h"
 #include "snd_loc.h"
 #include "snd_codec.h"
+#include "../qcommon/kp_svopts.h"
 
 void S_Play(void);
 void S_SoundList(void);
@@ -775,6 +776,33 @@ static qboolean	s_fx_lis_valid;
 static int		s_fx_lis_underwater;
 static int		s_fx_last_update_ms;
 static float	s_fx_frame_dt = 0.016f;
+static qboolean	s_fx_eq_enabled = false;
+static qboolean	s_fx_dop_enabled = false;
+
+static qboolean S_FXIsViewEntity (int entnum)
+{
+	int chase_ent;
+
+	if (entnum == cl.playernum + 1)
+		return true;
+	if (cl.frame.valid)
+	{
+		const pmove_state_t *pm = &cl.frame.playerstate.pmove;
+		chase_ent = SNDFX_ChaseTargetEnt (
+			pm->pm_type == PM_FREEZE ? 1 : 0,
+			(pm->pm_flags & PMF_NO_PREDICTION) ? 1 : 0,
+			pm->pm_time, CL_MAX_CLIENTS ());
+		if (chase_ent > 0 && entnum == chase_ent)
+			return true;
+	}
+	return false;
+}
+
+static qboolean S_FXChannelDopplerEligible (const channel_t *ch)
+{
+	int loopstart = (ch && ch->sfx && ch->sfx->cache) ? ch->sfx->cache->loopstart : -1;
+	return SNDFX_IsDopplerEligibleChannel ((ch && ch->autosound) ? 1 : 0, loopstart) ? true : false;
+}
 
 void S_FXResetAll (void)
 {
@@ -785,6 +813,8 @@ void S_FXResetAll (void)
 	s_fx_lis_underwater = 0;
 	s_fx_last_update_ms = 0;
 	s_fx_frame_dt = 0.016f;
+	s_fx_eq_enabled = false;
+	s_fx_dop_enabled = false;
 }
 
 static int S_FXTraceBlocked (const float start[3], const float end[3], void *ctx)
@@ -814,10 +844,13 @@ static int S_FXTraceBlocked (const float start[3], const float end[3], void *ctx
 
 static void S_FXUpdateListener (void)
 {
-	qboolean	eq_on = s_spatial_eq && s_spatial_eq->value != 0;
-	qboolean	dop_on = s_doppler && s_doppler->value != 0;
+	qboolean	eq_on = (s_spatial_eq && s_spatial_eq->value != 0 && KP_OptEnabled ("s_spatial_eq")) ? true : false;
+	qboolean	dop_on = (s_doppler && s_doppler->value != 0 && KP_OptEnabled ("s_doppler")) ? true : false;
 	vec3_t		delta, raw_vel;
 	float		dt, alpha;
+
+	s_fx_eq_enabled = eq_on;
+	s_fx_dop_enabled = dop_on;
 
 	if ((!eq_on && !dop_on) || cls.state != ca_active)
 	{
@@ -895,16 +928,20 @@ static void S_FXUpdateListener (void)
 
 static void S_FXUpdateChannelInternal (channel_t *ch, const vec3_t origin_override, int slot_index, qboolean snap)
 {
-	qboolean	eq_on = s_spatial_eq && s_spatial_eq->value != 0;
-	qboolean	dop_on = s_doppler && s_doppler->value != 0;
+	qboolean	eq_on = (s_spatial_eq && s_spatial_eq->value != 0 && KP_OptEnabled ("s_spatial_eq")) ? true : false;
+	qboolean	dop_base = (s_doppler && s_doppler->value != 0 && KP_OptEnabled ("s_doppler")) ? true : false;
+	qboolean	dop_on = (dop_base && S_FXChannelDopplerEligible (ch)) ? true : false;
 	vec3_t		org, d;
 	float		dist;
+
+	s_fx_eq_enabled = eq_on;
+	s_fx_dop_enabled = dop_base;
 
 	if (!ch || !ch->sfx)
 		return;
 
-	/* Strictly bypass non-positional (ATTN_NONE), UI/non-active, and local player channels */
-	if (cls.state != ca_active || ch->entnum == cl.playernum + 1
+	/* Strictly bypass non-positional (ATTN_NONE), UI/non-active, local player, and chased-player channels */
+	if (cls.state != ca_active || S_FXIsViewEntity (ch->entnum)
 		|| (!ch->autosound && ch->dist_mult == 0.0f))
 	{
 		if (ch->fx_lpf.active)
@@ -947,7 +984,25 @@ static void S_FXUpdateChannelInternal (channel_t *ch, const vec3_t origin_overri
 
 		if (do_trace)
 		{
-			ch->fx_occlusion = SNDFX_ComputeOcclusion (listener_origin, org, S_FXTraceBlocked, NULL);
+			if (!origin_override && !ch->fixed_origin && ch->entnum >= 1 && ch->entnum <= CL_MAX_CLIENTS ())
+			{
+				/* Kingpin players have standing viewheight=40 (origin.z is knee/pelvis height).
+				 * Probe chest/muzzle height (+28u, ceiling-clamped) so peeking over waist-high
+				 * crates, stairs, railings, or windowsills never triggers false wall muffling. */
+				vec3_t	top, upper_org;
+				trace_t	tr;
+				VectorCopy (org, top);
+				top[2] += 28.0f;
+				tr = CM_BoxTrace (org, top, vec3_origin, vec3_origin, 0, CONTENTS_SOLID);
+				VectorCopy (tr.endpos, upper_org);
+				if (tr.fraction < 1.0f && upper_org[2] > org[2] + 2.0f)
+					upper_org[2] -= 2.0f;
+				ch->fx_occlusion = SNDFX_ComputeEntityOcclusion (listener_origin, org, upper_org, S_FXTraceBlocked, NULL);
+			}
+			else
+			{
+				ch->fx_occlusion = SNDFX_ComputeOcclusion (listener_origin, org, S_FXTraceBlocked, NULL);
+			}
 			ch->fx_src_water = (CM_PointContents (org, 0) & MASK_WATER) != 0;
 			ch->fx_next_trace_ms = cls.realtime + SNDFX_TRACE_INTERVAL_MS + ((slot_index & 3) * 4);
 		}
@@ -1040,13 +1095,13 @@ void S_FXUpdateChannel (channel_t *ch, const vec3_t origin_override, int slot_in
 
 qboolean S_FXUseSpatialEQ (const channel_t *ch)
 {
-	if (!s_spatial_eq || !s_spatial_eq->value)
+	if (!s_fx_eq_enabled || !s_spatial_eq || !s_spatial_eq->value)
 		return false;
 	if (!ch || !ch->sfx || !ch->fx_lpf.active)
 		return false;
 	if (cls.state != ca_active)
 		return false;
-	if (ch->entnum == cl.playernum + 1)
+	if (S_FXIsViewEntity (ch->entnum))
 		return false;
 	if (!ch->autosound && ch->dist_mult == 0.0f)
 		return false;
@@ -1055,15 +1110,17 @@ qboolean S_FXUseSpatialEQ (const channel_t *ch)
 
 qboolean S_FXUseDoppler (const channel_t *ch)
 {
-	if (!s_doppler || !s_doppler->value)
+	if (!s_fx_dop_enabled || !s_doppler || !s_doppler->value)
 		return false;
 	if (!ch || !ch->sfx || !ch->fx_pitch_inited)
 		return false;
 	if (cls.state != ca_active)
 		return false;
-	if (ch->entnum == cl.playernum + 1)
+	if (S_FXIsViewEntity (ch->entnum))
 		return false;
 	if (!ch->autosound && ch->dist_mult == 0.0f)
+		return false;
+	if (!S_FXChannelDopplerEligible (ch))
 		return false;
 	return SNDFX_PitchIsActive (ch->fx_pitch) ? true : false;
 }
@@ -1545,8 +1602,7 @@ void S_AddLoopSounds (void)
 	entity_state_t	*ent;
 	vec3_t		org, best_org;
 	int			best_ent, best_vol, k;
-	qboolean	fx_active = (s_spatial_eq && s_spatial_eq->value != 0)
-		|| (s_doppler && s_doppler->value != 0);
+	qboolean	fx_active = s_fx_eq_enabled || s_fx_dop_enabled;
 
 	if (cl_paused->value)
 		return;
@@ -1831,10 +1887,10 @@ void S_Update(vec3_t origin, vec3_t forward, vec3_t right, vec3_t up)
 	VectorCopy(up, listener_up);
 
 	{
-		qboolean keep_auto = (s_spatial_eq && s_spatial_eq->value != 0)
-			|| (s_doppler && s_doppler->value != 0);
+		qboolean keep_auto;
 
 		S_FXUpdateListener ();
+		keep_auto = s_fx_eq_enabled || s_fx_dop_enabled;
 
 		// update spatialization for dynamic sounds	
 		ch = channels;

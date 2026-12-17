@@ -1470,6 +1470,8 @@ qboolean FS_CrashTeamArmsPackAvailable (void)
 {
 	char		pakfile[MAX_OSPATH];
 	const char	*curgame = (fs_gamedirvar && fs_gamedirvar->string[0]) ? fs_gamedirvar->string : "crash";
+	if (!Q_strncasecmp (curgame, "crash", 5) && !FS_IsCrashGamedir (curgame))
+		return false;
 	return FS_FindCrashOptionalPack (curgame, "kpx_crash_stock_arms.pak", pakfile, (int)sizeof(pakfile));
 }
 

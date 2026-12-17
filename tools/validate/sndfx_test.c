@@ -644,6 +644,77 @@ static void test_disabled_byte_for_byte_stock_identity (void)
     }
 }
 
+static void test_weapon_sfx_doppler_policy_and_player_occlusion (void)
+{
+    /* 1. HMG single.wav vs Crash AK-47 / mod hmg.wav gamedir rank policy */
+    CHECK(SNDFX_ShouldUseHmgSingleSfx(1, 1, 2, 1) == 0,
+          "Crash never hijacks AK-47 (hmg.wav) with main/single.wav");
+    CHECK(SNDFX_ShouldUseHmgSingleSfx(1, 1, 2, 2) == 0,
+          "Crash never uses single.wav even if loose crash/sound/weapons/hmg/single.wav exists");
+    CHECK(SNDFX_ShouldUseHmgSingleSfx(0, 1, 1, 1) == 1,
+          "Stock main (DM/BM) uses per-shot HMG single.wav when cl_hmg_sfx enabled");
+    CHECK(SNDFX_ShouldUseHmgSingleSfx(0, 0, 1, 1) == 0,
+          "Disabled cl_hmg_sfx always falls back to stock hmg.wav");
+    CHECK(SNDFX_ShouldUseHmgSingleSfx(0, 1, 2, 1) == 0,
+          "Custom mod overriding hmg.wav without single.wav keeps mod hmg.wav");
+    CHECK(SNDFX_ShouldUseHmgSingleSfx(0, 1, 2, 2) == 1,
+          "Custom mod shipping both hmg.wav and single.wav uses mod single.wav");
+    CHECK(SNDFX_ShouldUseHmgSingleSfx(0, 1, 1, -1) == 0,
+          "Missing single.wav falls back to hmg.wav");
+
+    /* 2. Doppler eligibility: continuous/looping emitters only, never one-shot gunshots/voices */
+    CHECK(SNDFX_IsDopplerEligibleChannel(1, -1) == 1,
+          "autosound entity loop (flying rocket, vehicle, ambient loop) eligible for Doppler");
+    CHECK(SNDFX_IsDopplerEligibleChannel(0, 0) == 1,
+          "looping wav (loopstart >= 0) eligible for Doppler");
+    CHECK(SNDFX_IsDopplerEligibleChannel(0, 128) == 1,
+          "mid-sample loopstart eligible for Doppler");
+    CHECK(SNDFX_IsDopplerEligibleChannel(0, -1) == 0,
+          "one-shot impulsive channel (gunshot, reload, voice, footstep) NOT Doppler-shifted");
+
+    /* 3. Chasecam target detection (bypass chased player's own gunshots from Spatial EQ/Doppler) */
+    CHECK(SNDFX_ChaseTargetEnt(1, 1, 5, 32) == 5,
+          "PM_FREEZE + PMF_NO_PREDICTION + valid pm_time detects chase target entity 5");
+    CHECK(SNDFX_ChaseTargetEnt(1, 1, 0, 32) == 0,
+          "pm_time=0 (intermission / no target) returns 0");
+    CHECK(SNDFX_ChaseTargetEnt(1, 0, 5, 32) == 0,
+          "PM_FREEZE without PMF_NO_PREDICTION returns 0");
+    CHECK(SNDFX_ChaseTargetEnt(0, 1, 5, 32) == 0,
+          "non-PM_FREEZE returns 0");
+    CHECK(SNDFX_ChaseTargetEnt(1, 1, 40, 32) == 0,
+          "out-of-range pm_time > max_clients returns 0");
+
+    /* 4. Player upper-torso / muzzle occlusion avoids false muffling behind waist-high cover */
+    {
+        const float lis[3] = { 0.0f, 0.0f, 36.0f };
+        const float base_org[3] = { 200.0f, 0.0f, 0.0f };    /* knees/pelvis behind crate (z <= 14) */
+        const float upper_org[3] = { 200.0f, 0.0f, 28.0f };  /* chest/weapon muzzle above crate */
+        mock_scene_t sc;
+        float occ_old, occ_new;
+
+        /* Waist-high crate at x=100, solid for z <= 14:
+           center ray to base_org hits z=18? Use z=0 for listener and z=0 for base, upper z=30 so
+           ray lis(0,0,10)->base(200,0,0) crosses x=100 at z=5 (blocked!), while
+           ray lis(0,0,10)->upper(200,0,30) crosses x=100 at z=20 (clear!). */
+        const float lis_low[3] = { 0.0f, 0.0f, 10.0f };
+        const float upper_hi[3] = { 200.0f, 0.0f, 30.0f };
+        sc.mode = 3; sc.calls = 0;
+        occ_old = SNDFX_ComputeOcclusion(lis_low, base_org, mock_is_blocked, &sc);
+        CHECK(occ_old > 0.0f, "legacy waist-height trace gets falsely occluded by waist-high crate (occ=%.2f)", occ_old);
+
+        sc.mode = 3; sc.calls = 0;
+        occ_new = SNDFX_ComputeEntityOcclusion(lis_low, base_org, upper_hi, mock_is_blocked, &sc);
+        CHECK(occ_new == 0.0f && sc.calls == 1,
+              "player chest/muzzle trace clears waist-high crate in 1 ray (occ=%.2f calls=%d)", occ_new, sc.calls);
+
+        /* Full solid wall blocking BOTH upper & lower still produces full occlusion (1.0) without duplicate center trace */
+        sc.mode = 1; sc.calls = 0;
+        occ_new = SNDFX_ComputeEntityOcclusion(lis, base_org, upper_org, mock_is_blocked, &sc);
+        CHECK(occ_new == 1.0f && sc.calls == 6,
+              "solid wall blocking both muzzle and waist returns 1.0 occlusion cleanly (occ=%.2f calls=%d)", occ_new, sc.calls);
+    }
+}
+
 int main (void)
 {
     test_lpf_frequency_response_all_rates();
@@ -653,6 +724,7 @@ int main (void)
     test_doppler_math_and_guards();
     test_doppler_resampler_timing_and_loops();
     test_disabled_byte_for_byte_stock_identity();
+    test_weapon_sfx_doppler_policy_and_player_occlusion();
 
     if (g_fails == 0)
     {

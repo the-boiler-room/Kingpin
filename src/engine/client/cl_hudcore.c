@@ -1165,3 +1165,163 @@ int CL_CrashParseLegacyAlivePair (const char *str, int *out_ally, int *out_enemy
 	if (out_enemy) *out_enemy = b;
 	return 1;
 }
+
+/* ---- 5. Bot Player Name & Inline '+' Icon Detection ---- */
+
+int CL_BotIsPlayerName (const char *name)
+{
+	if (!name)
+		return 0;
+	return ((name[0] & 0x7f) == '+' && (unsigned char)(name[1] & 0x7f) > ' ') ? 1 : 0;
+}
+
+static int BotIsBoundaryAfter (unsigned char c)
+{
+	return (c == 0 || c == ' ' || c == '\t' || c == '\'' || c == ':'
+		|| c == ')' || c == ']' || c == '}' || c == ',' || c == '.'
+		|| c == '!' || c == '?' || c == '"' || c == ';') ? 1 : 0;
+}
+
+static int BotMatchMaskedCI (const char *text, int pos, const char *name, int count)
+{
+	int k;
+
+	for (k = 0; k < count; k++)
+	{
+		int a = tolower ((unsigned char)(text[pos + k] & 0x7f));
+		int b = tolower ((unsigned char)(name[k] & 0x7f));
+		if (a != b)
+			return 0;
+	}
+	return 1;
+}
+
+/* Accepts closing bracket right before '+' ONLY when it closes a valid chat tag
+   like "(dead)", "(TEAM)", "[SPEC]", "{dead}" — containing at least one ASCII
+   letter and no math operators ('+', '*', '/', '=') — so "(1+2)+3" and "(a+b)+c"
+   never false-positive even if a bot name followed. */
+static int BotIsTagPrefixBefore (const char *text, int close_pos)
+{
+	unsigned char	close_ch = (unsigned char)(text[close_pos] & 0x7f);
+	unsigned char	open_ch;
+	int				k, has_alpha = 0;
+	int				min_k = close_pos - 24;
+
+	if (close_ch == ')') open_ch = '(';
+	else if (close_ch == ']') open_ch = '[';
+	else if (close_ch == '}') open_ch = '{';
+	else return 0;
+
+	if (min_k < 0)
+		min_k = 0;
+
+	for (k = close_pos - 1; k >= min_k; k--)
+	{
+		unsigned char c = (unsigned char)(text[k] & 0x7f);
+		if (c == open_ch)
+			return has_alpha ? 1 : 0;
+		if (c == '+' || c == '*' || c == '/' || c == '=')
+			return 0;
+		if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'))
+			has_alpha = 1;
+	}
+	return 0;
+}
+
+int CL_BotIsPlusInText (const char *text, int pos, int len,
+	const char *const *bot_names, int num_bots)
+{
+	int	i;
+	int	dead_tag_after = 0;
+
+	if (!text || !bot_names || num_bots <= 0 || pos < 0 || pos + 1 >= len)
+		return 0;
+	if ((text[pos] & 0x7f) != '+')
+		return 0;
+	if ((unsigned char)(text[pos + 1] & 0x7f) <= ' ')
+		return 0;
+
+	if (pos > 0)
+	{
+		unsigned char prev = (unsigned char)(text[pos - 1] & 0x7f);
+		if (prev != ' ' && prev != '\t' && prev != '(' && prev != '[' && prev != '{'
+			&& prev != ':' && prev != '>' && prev != '"' && prev != '\'')
+		{
+			if (!((prev == ')' || prev == ']' || prev == '}') && BotIsTagPrefixBefore (text, pos - 1)))
+				return 0;
+		}
+	}
+
+	if (pos + 7 < len
+		&& (BotMatchMaskedCI (text, pos + 1, "(dead)", 6)
+			|| BotMatchMaskedCI (text, pos + 1, "[dead]", 6)))
+	{
+		dead_tag_after = 1;
+	}
+
+	for (i = 0; i < num_bots; i++)
+	{
+		const char	*bname = bot_names[i];
+		int			blen;
+
+		if (!CL_BotIsPlayerName (bname))
+			continue;
+		blen = (int)strlen (bname);
+		if (blen < 2)
+			continue;
+
+		/* Full bot name match */
+		if (pos + blen <= len && BotMatchMaskedCI (text, pos, bname, blen))
+		{
+			if (pos + blen == len || BotIsBoundaryAfter ((unsigned char)(text[pos + blen] & 0x7f)))
+				return 1;
+		}
+
+		/* Rare prefix-after-plus format such as "+(dead)Bot" */
+		if (dead_tag_after)
+		{
+			int rest = pos + 7;
+			int tail_len = blen - 1;
+			if (rest < len && (text[rest] & 0x7f) == ' ')
+				rest++;
+			if (rest + tail_len <= len && BotMatchMaskedCI (text, rest, bname + 1, tail_len))
+			{
+				if (rest + tail_len == len || BotIsBoundaryAfter ((unsigned char)(text[rest + tail_len] & 0x7f)))
+					return 1;
+			}
+		}
+
+		/* Scoreboard-truncated bot name match (13-char ds/dt/dmstr or 12-char ctf field) */
+		if (blen > 13 && pos + 13 <= len && BotMatchMaskedCI (text, pos, bname, 13))
+		{
+			if (pos + 13 == len || (text[pos + 13] & 0x7f) == ' ')
+				return 1;
+		}
+		if (blen > 12 && pos + 12 <= len && BotMatchMaskedCI (text, pos, bname, 12))
+		{
+			if (pos + 12 == len || (text[pos + 12] & 0x7f) == ' ')
+				return 1;
+		}
+	}
+
+	return 0;
+}
+
+/* ---- 6. Crash Vector Radar Visibility & Spectator Flags ---- */
+
+int CL_CrashRadar_ShouldDraw (int opt_enabled, int kpx_opts_enabled,
+	int radar_valid, int age_ms, int timeout_ms,
+	int is_active, int frame_valid, int hide_hud,
+	int is_pm_freeze, int is_chase_pmove, int cradar_flags,
+	int has_winner_banner)
+{
+	if (!opt_enabled || !kpx_opts_enabled || !radar_valid)
+		return 0;
+	if (timeout_ms <= 0 || age_ms < 0 || age_ms > timeout_ms)
+		return 0;
+	if (!is_active || !frame_valid || hide_hud || has_winner_banner)
+		return 0;
+	if (is_pm_freeze && !is_chase_pmove && !(cradar_flags & CL_CRADAR_FLAG_CHASING))
+		return 0;
+	return 1;
+}

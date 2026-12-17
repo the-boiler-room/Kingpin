@@ -204,7 +204,7 @@ static int					cl_armor_probe_count = 0;
 
 typedef struct
 {
-	int		type;	/* 0=teammate, 1=bomb carrier, 2=bomb, 3=VIP, 4=escape, 5=enemy, 6=bomb site */
+	int		type;	/* 0=teammate, 1=bomb carrier, 2=bomb, 3=VIP, 4=escape, 5=enemy, 6=bomb site, 7=team1(Crash), 8=team2(Mafia) */
 	float	dx;
 	float	dy;
 	float	dz;
@@ -216,7 +216,7 @@ typedef struct
 	int					last_rt;
 	float				server_yaw;
 	float				range_u;
-	int					flags;		/* 1=team1, 2=team2, 4=bomb planted, 8=carrying bomb, 16=VIP mode */
+	int					flags;		/* CL_CRADAR_FLAG_* (1=team1, 2=team2, 4=planted, 8=carry, 16=VIP, 32=spec, 64=chasing, 128=counts) */
 	int					num_blips;
 	cl_cradar_blip_t	blips[KPX_MAX_CRADAR_BLIPS];
 } cl_cradar_state_t;
@@ -224,18 +224,23 @@ typedef struct
 static cl_cradar_state_t	cl_cradar;
 
 /* 7b. Crash pre-round movement-lock countdown ("\x7Fp chold <rem_ms> [total_ms]" + PMF_NO_PREDICTION fallback) */
+#define KPX_CRASH_GO_MS		480
+
 typedef struct
 {
 	qboolean	active;
 	qboolean	from_wire;
 	qboolean	prev_locked;
+	qboolean	go_armed;
 	int			recv_rt;
 	int			rem_ms;
 	int			total_ms;
+	int			go_start_rt;
 } cl_crash_hold_t;
 
 static cl_crash_hold_t		cl_crash_hold;
 static qboolean				cl_crash_roundover = false;
+static int					cl_crash_last_round = -1;
 
 /* 8. Crash client-side bomb lowering while planting / raising on retract / lowered drop */
 typedef struct
@@ -419,7 +424,7 @@ qboolean CL_KPX_IsCrashMode (void)
 		return true;
 	if (gvar && Q_strncasecmp (gvar, "crash", 5) == 0)
 		return true;
-	if (CL_KPX_CrashLocalTeamBit () != 0)
+	if (cl_cradar.valid && (cls.realtime - cl_cradar.last_rt) <= KPX_CRADAR_TIMEOUT_MS)
 		return true;
 	if (cl.configstrings)
 	{
@@ -609,6 +614,7 @@ void CL_KPX_FX_Clear (void)
 	memset (&cl_cradar, 0, sizeof(cl_cradar));
 	memset (&cl_crash_hold, 0, sizeof(cl_crash_hold));
 	cl_crash_roundover = false;
+	cl_crash_last_round = -1;
 
 	memset (&cl_bomb_lower, 0, sizeof(cl_bomb_lower));
 	cl_bomb_lower.last_stars = -1;
@@ -853,12 +859,21 @@ qboolean CL_KPX_HandlePatchCmd (const char *cmd)
 		return true;
 	}
 
-	/* cradar <yaw_deg> <range_u> <flags> <count> <type,dx,dy,dz> ... */
+	/* cradar <yaw_deg> <range_u> <flags> <count> <type,dx,dy,dz> ...  (or "cradar off" / "cradar clear") */
 	if (strncmp (p, "cradar", 6) == 0 && (p[6] == ' ' || p[6] == '\t'))
 	{
 		float		yaw_deg = 0.0f, range_u = 2200.0f;
 		int			flags = 0, count = 0, consumed = 0;
-		const char	*q;
+		const char	*q = p + 6;
+
+		while (*q == ' ' || *q == '\t')
+			q++;
+		if (Q_strncasecmp ((char *)q, "off", 3) == 0 || Q_strncasecmp ((char *)q, "clear", 5) == 0)
+		{
+			cl_cradar.valid = false;
+			cl_cradar.num_blips = 0;
+			return true;
+		}
 
 		if (sscanf (p + 6, "%f %f %d %d%n", &yaw_deg, &range_u, &flags, &count, &consumed) >= 4)
 		{
@@ -961,6 +976,26 @@ qboolean CL_KPX_HandlePatchCmd (const char *cmd)
 		return true;
 	}
 
+	/* cround <roundnum>: Crash round restart — purge leftover previous-round client ragdoll corpses */
+	if (strncmp (p, "cround", 6) == 0 && (p[6] == ' ' || p[6] == '\t' || p[6] == '\0'))
+	{
+		int	roundnum = 0;
+		int	n = (p[6] != '\0') ? sscanf (p + 6, "%d", &roundnum) : 0;
+
+		if (n < 1 || roundnum != cl_crash_last_round)
+		{
+			cl_crash_last_round = (n >= 1) ? roundnum : (cl_crash_last_round + 1);
+			cl_crash_roundover = false;
+			cl_bomb_lower.world_entnum = 0;
+			cl_bomb_lower.world_start_rt = 0;
+#ifdef KP_OPTIONAL_RAGDOLL
+			if (cl.configstrings && cl.configstrings[CL_CS_MODELS () + 1][0])
+				rd_joy_client_map (cl.configstrings[CL_CS_MODELS () + 1]);
+#endif
+		}
+		return true;
+	}
+
 	/* autobal <team> [team_name] */
 	if (strncmp (p, "autobal", 7) == 0 && (p[7] == ' ' || p[7] == '\t'))
 	{
@@ -989,8 +1024,11 @@ qboolean CL_KPX_HandlePatchCmd (const char *cmd)
 		{
 			if (rem_ms <= 0)
 			{
+				if (cl_crash_hold.active && cl_crash_hold.go_armed && !cl_crash_roundover)
+					cl_crash_hold.go_start_rt = cls.realtime;
 				cl_crash_hold.active = false;
 				cl_crash_hold.from_wire = false;
+				cl_crash_hold.go_armed = false;
 				cl_crash_hold.rem_ms = 0;
 			}
 			else
@@ -1001,6 +1039,8 @@ qboolean CL_KPX_HandlePatchCmd (const char *cmd)
 				if (total_ms > 15000) total_ms = 15000;
 				cl_crash_hold.active = true;
 				cl_crash_hold.from_wire = true;
+				cl_crash_hold.go_armed = true;
+				cl_crash_hold.go_start_rt = 0;
 				cl_crash_hold.recv_rt = cls.realtime;
 				cl_crash_hold.rem_ms = rem_ms;
 				cl_crash_hold.total_ms = total_ms;
@@ -3573,7 +3613,8 @@ void CL_KPX_MaybeDrawLegacyLastAliveGlow (int x, int y, const char *dmstr_text)
 	ps = &cl.frame.playerstate;
 	alive_normal = (ps->pmove.pm_type == PM_NORMAL
 		&& ps->stats[STAT_HEALTH] > 0
-		&& !ps->stats[STAT_HIDE_HUD]) ? 1 : 0;
+		&& !ps->stats[STAT_HIDE_HUD]
+		&& !(cl_cradar.valid && (cl_cradar.flags & CL_CRADAR_FLAG_SPECTATOR))) ? 1 : 0;
 	team = CL_KPX_CrashLocalTeamNum ();
 
 	if (CL_CrashLastAlive_Eval (1, enabled, alive_normal, team, ally, enemy,
@@ -3592,22 +3633,23 @@ static void CL_KPX_DrawVertGradRectRGBA (float x, float y, float w, float h,
 static void CL_KPX_DrawCrashRoundCountdown (void)
 {
 	const player_state_t	*ps;
-	qboolean				locked;
+	qboolean				locked, is_go = false;
 	int						disp_sec = 0;
-	float					frac = 0.0f, pop = 0.0f;
+	float					frac = 0.0f, pop = 0.0f, card_alpha = 1.0f;
 	float					vw, vh, u;
 	int						step, team;
 	float					cx, top_y, card_w, card_h, card_x;
 	const char				*card_pic;
 	const char				*hdr_pic = "/pics/kpx_cd_hdr.tga";
+	const char				*go_pic = "/pics/kpx_cd_go.tga";
 	char					digit_pic[40];
 	qboolean				has_card_art = false, has_hdr_art = false, has_dig_art = false;
 	int						cw = 0, ch = 0, hw = 0, hh = 0, dw_p = 0, dh_p = 0;
 	float					top_r, top_g, top_b, bot_r, bot_g, bot_b, brd_r, brd_g, brd_b;
 	float					bar_r, bar_g, bar_b;
 	char					digit_str[8];
-	static const float		lbl_col[3] = { 0.99f, 0.95f, 0.87f };
-	static const float		dig_col[3] = { 1.00f, 0.92f, 0.64f };
+	static const float		lbl_col[3] = { 0.99f, 0.96f, 0.88f };
+	static const float		dig_col[3] = { 1.00f, 0.94f, 0.68f };
 	static const float		sh_col[3]  = { 0.04f, 0.02f, 0.01f };
 
 	CL_KPX_EnsureCvars ();
@@ -3616,6 +3658,8 @@ static void CL_KPX_DrawCrashRoundCountdown (void)
 	{
 		cl_crash_hold.active = false;
 		cl_crash_hold.prev_locked = false;
+		cl_crash_hold.go_armed = false;
+		cl_crash_hold.go_start_rt = 0;
 		return;
 	}
 	{
@@ -3624,6 +3668,8 @@ static void CL_KPX_DrawCrashRoundCountdown (void)
 		{
 			cl_crash_hold.active = false;
 			cl_crash_hold.prev_locked = false;
+			cl_crash_hold.go_armed = false;
+			cl_crash_hold.go_start_rt = 0;
 			return;
 		}
 	}
@@ -3631,6 +3677,8 @@ static void CL_KPX_DrawCrashRoundCountdown (void)
 	{
 		cl_crash_hold.active = false;
 		cl_crash_hold.prev_locked = false;
+		cl_crash_hold.go_armed = false;
+		cl_crash_hold.go_start_rt = 0;
 		return;
 	}
 
@@ -3639,6 +3687,8 @@ static void CL_KPX_DrawCrashRoundCountdown (void)
 	{
 		cl_crash_hold.active = false;
 		cl_crash_hold.prev_locked = false;
+		cl_crash_hold.go_armed = false;
+		cl_crash_hold.go_start_rt = 0;
 		return;
 	}
 
@@ -3651,6 +3701,8 @@ static void CL_KPX_DrawCrashRoundCountdown (void)
 		{
 			int dur = KP_OptEnabled ("crash_round_hold") ? 3000 : 1000;
 			cl_crash_hold.active = true;
+			cl_crash_hold.go_armed = true;
+			cl_crash_hold.go_start_rt = 0;
 			cl_crash_hold.recv_rt = cls.realtime;
 			cl_crash_hold.rem_ms = dur;
 			cl_crash_hold.total_ms = dur;
@@ -3658,26 +3710,63 @@ static void CL_KPX_DrawCrashRoundCountdown (void)
 		}
 		else if (!locked && cl_crash_hold.prev_locked)
 		{
+			if (cl_crash_hold.active && cl_crash_hold.go_armed && !cl_crash_roundover)
+				cl_crash_hold.go_start_rt = cls.realtime;
 			cl_crash_hold.active = false;
+			cl_crash_hold.go_armed = false;
 		}
 	}
 	else if (!locked && (cls.realtime - cl_crash_hold.recv_rt) > 250)
 	{
 		/* Guard against dropped "\x7Fp chold 0" packet: clear immediately once movement unlocks */
+		if (cl_crash_hold.active && cl_crash_hold.go_armed && !cl_crash_roundover)
+			cl_crash_hold.go_start_rt = cls.realtime;
 		cl_crash_hold.active = false;
 		cl_crash_hold.from_wire = false;
+		cl_crash_hold.go_armed = false;
 	}
 	cl_crash_hold.prev_locked = locked;
 
-	if (!cl_crash_hold.active)
-		return;
-
-	if (!CL_CrashHold_Eval (cl_crash_hold.rem_ms, cl_crash_hold.total_ms,
-		cls.realtime - cl_crash_hold.recv_rt, &disp_sec, &frac, &pop))
+	if (cl_crash_hold.active)
 	{
-		cl_crash_hold.active = false;
-		cl_crash_hold.from_wire = false;
-		return;
+		if (!CL_CrashHold_Eval (cl_crash_hold.rem_ms, cl_crash_hold.total_ms,
+			cls.realtime - cl_crash_hold.recv_rt, &disp_sec, &frac, &pop))
+		{
+			if (cl_crash_hold.go_armed && !cl_crash_roundover)
+				cl_crash_hold.go_start_rt = cls.realtime;
+			cl_crash_hold.active = false;
+			cl_crash_hold.from_wire = false;
+			cl_crash_hold.go_armed = false;
+		}
+		else
+		{
+			cl_crash_hold.go_armed = true;
+		}
+	}
+
+	if (!cl_crash_hold.active)
+	{
+		int go_el;
+		if (cl_crash_hold.go_start_rt <= 0 || cl_crash_roundover)
+			return;
+		go_el = cls.realtime - cl_crash_hold.go_start_rt;
+		if (go_el < 0 || go_el >= KPX_CRASH_GO_MS)
+		{
+			cl_crash_hold.go_start_rt = 0;
+			return;
+		}
+		is_go = true;
+		frac = 0.0f;
+		if (go_el < 140)
+		{
+			float t = 1.0f - (float)go_el / 140.0f;
+			pop = t * t;
+		}
+		if (go_el > KPX_CRASH_GO_MS - 220)
+		{
+			card_alpha = (float)(KPX_CRASH_GO_MS - go_el) / 220.0f;
+			if (card_alpha < 0.0f) card_alpha = 0.0f;
+		}
 	}
 
 	/* Render in crisp native screen coords matching CL_KPX_DrawAutoBalanceBanner (vh / 1080) */
@@ -3697,34 +3786,36 @@ static void CL_KPX_DrawCrashRoundCountdown (void)
 	team = CL_KPX_CrashLocalTeamNum ();
 	if (team == 1)
 	{
-		/* Crash Squad: Weathered Tactical Navy Alley Notice */
+		/* Crash Squad: Option 1 Weathered Tactical Navy Alley Notice */
 		card_pic = "/pics/kpx_cd_blue.tga";
 		top_r = 0.14f; top_g = 0.29f; top_b = 0.50f;
 		bot_r = 0.07f; bot_g = 0.16f; bot_b = 0.31f;
 		brd_r = 0.04f; brd_g = 0.07f; brd_b = 0.13f;
-		bar_r = 0.92f; bar_g = 0.74f; bar_b = 0.30f;
+		bar_r = 0.91f; bar_g = 0.72f; bar_b = 0.28f;
 	}
 	else if (team == 2)
 	{
-		/* Crenshaw Mafia: Weathered Crimson Alley Notice */
+		/* Crenshaw Mafia: Option 1 Weathered Crimson Alley Notice */
 		card_pic = "/pics/kpx_cd_red.tga";
 		top_r = 0.56f; top_g = 0.12f; top_b = 0.10f;
 		bot_r = 0.32f; bot_g = 0.06f; bot_b = 0.05f;
 		brd_r = 0.09f; brd_g = 0.03f; brd_b = 0.03f;
-		bar_r = 0.95f; bar_g = 0.72f; bar_b = 0.26f;
+		bar_r = 0.91f; bar_g = 0.72f; bar_b = 0.28f;
 	}
 	else
 	{
-		/* Neutral: Weathered Antique Gold Alley Notice */
+		/* Neutral: Option 1 Weathered Antique Gold Alley Notice */
 		card_pic = "/pics/kpx_cd_gold.tga";
 		top_r = 0.57f; top_g = 0.40f; top_b = 0.08f;
 		bot_r = 0.35f; bot_g = 0.24f; bot_b = 0.04f;
 		brd_r = 0.10f; brd_g = 0.06f; brd_b = 0.02f;
-		bar_r = 0.98f; bar_g = 0.86f; bar_b = 0.42f;
+		bar_r = 0.96f; bar_g = 0.82f; bar_b = 0.38f;
 	}
 
 	digit_pic[0] = '\0';
-	if (disp_sec >= 1 && disp_sec <= 5)
+	if (is_go)
+		CL_KPX_CopyStr (digit_pic, go_pic, sizeof(digit_pic));
+	else if (disp_sec >= 1 && disp_sec <= 5)
 		Com_sprintf (digit_pic, sizeof(digit_pic), "/pics/kpx_cd_d%d.tga", disp_sec);
 
 	if (re.DrawGetPicSize && re.DrawStretchPicAlpha)
@@ -3740,14 +3831,14 @@ static void CL_KPX_DrawCrashRoundCountdown (void)
 		}
 	}
 
-	/* 2:1 aspect weathered Kingpin Alley Notice plaque (296x148 at 1080p) */
-	card_w = 296.0f * u;
-	card_h = 148.0f * u;
+	/* Option 1 refined 2:1 Weathered Alley Notice plaque (324x162 at 1080p) */
+	card_w = 324.0f * u;
+	card_h = 162.0f * u;
 	cx = vw * 0.5f;
 	card_x = floorf (cx - card_w * 0.5f + 0.5f);
 	top_y = floorf (vh * 0.18f + 0.5f);
-	if (top_y < 64.0f * u)
-		top_y = floorf (64.0f * u + 0.5f);
+	if (top_y < 60.0f * u)
+		top_y = floorf (60.0f * u + 0.5f);
 	if (top_y + card_h > vh * 0.44f)
 		top_y = floorf (vh * 0.44f - card_h + 0.5f);
 
@@ -3755,73 +3846,96 @@ static void CL_KPX_DrawCrashRoundCountdown (void)
 	if (has_card_art)
 	{
 		re.DrawStretchPicAlpha ((int)card_x, (int)top_y,
-			(int)(card_w + 0.5f), (int)(card_h + 0.5f), (char *)card_pic, 0.98f);
+			(int)(card_w + 0.5f), (int)(card_h + 0.5f), (char *)card_pic, 0.99f * card_alpha);
 	}
 	else
 	{
 		float bw = (u >= 0.85f) ? 2.0f : 1.0f;
-		CL_KPX_DrawRectRGBA (card_x + 4.0f * u, top_y + 5.0f * u, card_w, card_h, 0.0f, 0.0f, 0.0f, 0.50f);
+		float wx0 = card_x + card_w * 0.355f;
+		float wy0 = top_y + card_h * 0.370f;
+		float ww  = card_w * 0.290f;
+		float wh  = card_h * 0.400f;
+		CL_KPX_DrawRectRGBA (card_x + 5.0f * u, top_y + 8.0f * u, card_w, card_h, 0.0f, 0.0f, 0.0f, 0.52f * card_alpha);
 		CL_KPX_DrawVertGradRectRGBA (card_x, top_y, card_w, card_h,
-			top_r, top_g, top_b, 0.94f, bot_r, bot_g, bot_b, 0.96f);
-		CL_KPX_DrawRectRGBA (card_x + 6.0f * u, top_y + 6.0f * u, card_w - 12.0f * u, bw, brd_r, brd_g, brd_b, 0.92f);
-		CL_KPX_DrawRectRGBA (card_x + 6.0f * u, top_y + card_h - 6.0f * u - bw, card_w - 12.0f * u, bw, brd_r, brd_g, brd_b, 0.92f);
-		CL_KPX_DrawRectRGBA (card_x + 6.0f * u, top_y + 6.0f * u, bw, card_h - 12.0f * u, brd_r, brd_g, brd_b, 0.92f);
-		CL_KPX_DrawRectRGBA (card_x + card_w - 6.0f * u - bw, top_y + 6.0f * u, bw, card_h - 12.0f * u, brd_r, brd_g, brd_b, 0.92f);
+			top_r, top_g, top_b, 0.94f * card_alpha, bot_r, bot_g, bot_b, 0.96f * card_alpha);
+		CL_KPX_DrawRectRGBA (card_x + 7.0f * u, top_y + 7.0f * u, card_w - 14.0f * u, bw, brd_r, brd_g, brd_b, 0.92f * card_alpha);
+		CL_KPX_DrawRectRGBA (card_x + 7.0f * u, top_y + card_h - 7.0f * u - bw, card_w - 14.0f * u, bw, brd_r, brd_g, brd_b, 0.92f * card_alpha);
+		CL_KPX_DrawRectRGBA (card_x + 7.0f * u, top_y + 7.0f * u, bw, card_h - 14.0f * u, brd_r, brd_g, brd_b, 0.92f * card_alpha);
+		CL_KPX_DrawRectRGBA (card_x + card_w - 7.0f * u - bw, top_y + 7.0f * u, bw, card_h - 14.0f * u, brd_r, brd_g, brd_b, 0.92f * card_alpha);
+		CL_KPX_DrawRectRGBA (card_x + 24.0f * u, top_y + card_h * (98.0f / 324.0f), card_w - 48.0f * u, bw, brd_r, brd_g, brd_b, 0.88f * card_alpha);
+		CL_KPX_DrawRectRGBA (wx0, wy0, ww, wh, brd_r, brd_g, brd_b, 0.72f * card_alpha);
 	}
 
-	/* 2. Radio City Art Deco "ROUND START" header */
+	/* 2. Radio City Art Deco "ROUND START" header (exact Option 1 alignment) */
 	if (has_hdr_art)
 	{
-		float hdr_w = card_w * 0.86f;
-		float hdr_h = hdr_w * (32.0f / 256.0f);
-		re.DrawStretchPicAlpha ((int)(cx - hdr_w * 0.5f + 0.5f), (int)(top_y + card_h * 0.130f + 0.5f),
-			(int)(hdr_w + 0.5f), (int)(hdr_h + 0.5f), (char *)hdr_pic, 0.99f);
+		float hdr_w = card_w * 0.84f;
+		float hdr_h = card_h * (28.0f / 162.0f);
+		re.DrawStretchPicAlpha ((int)(cx - hdr_w * 0.5f + 0.5f), (int)(top_y + card_h * (18.0f / 162.0f) + 0.5f),
+			(int)(hdr_w + 0.5f), (int)(hdr_h + 0.5f), (char *)hdr_pic, 0.99f * card_alpha);
 	}
 	else
 	{
-		CL_KPX_DrawCenteredStringColor ((int)cx, (int)(top_y + 18.0f * u), "ROUND START", 16, step, lbl_col);
+		CL_KPX_DrawCenteredStringColor ((int)cx, (int)(top_y + 20.0f * u), "ROUND START", 16, step, lbl_col);
 	}
 
-	/* 3. Bold Radio City Art Deco countdown numeral dead-centered inside the recessed ink well */
-	Com_sprintf (digit_str, sizeof(digit_str), "%d", disp_sec);
+	/* 3. Bold glowing Radio City Art Deco countdown numeral (3, 2, 1) or GO! dead-centered in recessed well */
+	if (is_go)
+		CL_KPX_CopyStr (digit_str, "GO!", sizeof(digit_str));
+	else
+		Com_sprintf (digit_str, sizeof(digit_str), "%d", disp_sec);
+
 	if (has_dig_art)
 	{
-		float dsz = card_h * (0.45f + 0.06f * pop);
-		float dx = cx - dsz * 0.5f;
-		float dy = top_y + card_h * 0.585f - dsz * 0.5f;
-		re.DrawStretchPicAlpha ((int)(dx + 0.5f), (int)(dy + 0.5f),
-			(int)(dsz + 0.5f), (int)(dsz + 0.5f), digit_pic, 0.99f);
+		if (is_go)
+		{
+			float go_w = card_w * (0.255f + 0.030f * pop);
+			float go_h = go_w * (80.0f / 128.0f);
+			float dx = cx - go_w * 0.5f;
+			float dy = top_y + card_h * 0.570f - go_h * 0.5f;
+			re.DrawStretchPicAlpha ((int)(dx + 0.5f), (int)(dy + 0.5f),
+				(int)(go_w + 0.5f), (int)(go_h + 0.5f), digit_pic, 0.99f * card_alpha);
+		}
+		else
+		{
+			float dsz = card_h * (0.51f + 0.06f * pop);
+			float dx = cx - dsz * 0.5f;
+			float dy = top_y + card_h * 0.570f - dsz * 0.5f;
+			re.DrawStretchPicAlpha ((int)(dx + 0.5f), (int)(dy + 0.5f),
+				(int)(dsz + 0.5f), (int)(dsz + 0.5f), digit_pic, 0.99f * card_alpha);
+		}
 	}
 	else if (re.DrawCharScoreboard)
 	{
-		float	dsc = (1.65f + 0.22f * pop) * u;
-		/* Center exact visual ink of Draw_ScoreChar digit (+8.5, +9.0 at 1x) inside well center */
-		int		dx = (int)(cx - 8.5f * dsc + 0.5f);
-		int		dy = (int)(top_y + card_h * 0.585f - 9.0f * dsc + 0.5f);
-		CL_KPX_DrawScoreText (dx + 2, dy + 2, digit_str, sh_col, dsc, 0.85f, false, false, false);
-		CL_KPX_DrawScoreText (dx, dy, digit_str, dig_col, dsc, 0.99f, false, false, false);
+		float	dsc = (is_go ? (1.15f + 0.16f * pop) : (1.75f + 0.22f * pop)) * u;
+		float	half_w = is_go ? (14.5f * dsc) : (8.5f * dsc);
+		int		dx = (int)(cx - half_w + 0.5f);
+		int		dy = (int)(top_y + card_h * 0.570f - 9.0f * dsc + 0.5f);
+		CL_KPX_DrawScoreText (dx + 2, dy + 2, digit_str, sh_col, dsc, 0.85f * card_alpha, false, false, false);
+		CL_KPX_DrawScoreText (dx, dy, digit_str, dig_col, dsc, 0.99f * card_alpha, false, false, false);
 	}
 	else
 	{
-		CL_KPX_DrawCenteredStringColor ((int)cx, (int)(top_y + card_h * 0.56f), digit_str, 4, step, dig_col);
+		CL_KPX_DrawCenteredStringColor ((int)cx, (int)(top_y + card_h * 0.55f), digit_str, 6, step, dig_col);
 	}
 
-	/* 4. Smooth depleting antique-brass fuse bar inside the baked bottom recessed trough */
+	/* 4. Smooth depleting beveled antique-gold fuse bar inside Option 1's bottom recessed trough */
 	{
-		float	bar_x = card_x + card_w * (58.0f / 512.0f);
-		float	bar_w = card_w * ((454.0f - 58.0f) / 512.0f);
-		float	bar_y = top_y + card_h * (213.0f / 256.0f);
-		float	bar_h = card_h * ((223.0f - 213.0f) / 256.0f);
+		float	bar_x = card_x + card_w * (70.0f / 648.0f);
+		float	bar_w = card_w * ((578.0f - 70.0f) / 648.0f);
+		float	bar_y = top_y + card_h * ((324.0f - 53.0f) / 324.0f);
+		float	bar_h = card_h * (12.0f / 324.0f);
 		if (bar_h < 3.0f) bar_h = 3.0f;
 		if (!has_card_art)
-			CL_KPX_DrawRectRGBA (bar_x - 1.0f, bar_y - 1.0f, bar_w + 2.0f, bar_h + 2.0f, 0.04f, 0.02f, 0.01f, 0.88f);
-		if (frac > 0.002f)
+			CL_KPX_DrawRectRGBA (bar_x - 1.0f, bar_y - 1.0f, bar_w + 2.0f, bar_h + 2.0f, 0.04f, 0.02f, 0.01f, 0.88f * card_alpha);
+		if (!is_go && frac > 0.002f)
 		{
 			float fw = bar_w * frac;
 			CL_KPX_DrawVertGradRectRGBA (bar_x, bar_y, fw, bar_h,
-				bar_r * 1.06f, bar_g * 1.08f, bar_b * 1.15f, 0.96f,
-				bar_r * 0.72f, bar_g * 0.68f, bar_b * 0.55f, 0.96f);
-			CL_KPX_DrawRectRGBA (bar_x, bar_y, fw, 1.0f, 1.00f, 0.94f, 0.72f, 0.78f);
+				bar_r * 1.04f, bar_g * 1.06f, bar_b * 1.12f, 0.97f * card_alpha,
+				bar_r * 0.84f, bar_g * 0.78f, bar_b * 0.66f, 0.97f * card_alpha);
+			CL_KPX_DrawRectRGBA (bar_x, bar_y, fw, 1.0f, 1.00f, 0.96f, 0.76f, 0.88f * card_alpha);
+			CL_KPX_DrawRectRGBA (bar_x, bar_y + bar_h - 1.0f, fw, 1.0f, 0.47f, 0.32f, 0.08f, 0.82f * card_alpha);
 		}
 	}
 }
@@ -3838,38 +3952,39 @@ static void CL_KPX_DrawCrashRadar (void)
 	static const float	bomb_lbl_rgb[3] = { 1.00f, 0.88f, 0.16f };
 	static const float	carry_lbl_rgb[3] = { 1.00f, 0.88f, 0.16f };
 	int					vw, vh, step, i, age_ms;
+	int					opt_on, kpx_on, is_chase_pmove;
 	float				safe_x, safe_y, R, cx, cy;
 	float				yaw_deg, yaw_rad, cyaw, syaw;
 	float				fov_half_rad, pulse;
 	float				team_r, team_g, team_b;
 	float				enemy_r, enemy_g, enemy_b;
 	float				rim_r, rim_g, rim_b;
+	float				chev_r, chev_g, chev_b;
 	float				rim_alpha;
 
 	CL_KPX_EnsureCvars ();
 
-	if (!KP_OptEnabled ("cl_crash_radar"))
-		return;
+	opt_on = KP_OptEnabled ("cl_crash_radar") ? 1 : 0;
 	{
 		cvar_t *cv_kpx = Cvar_FindVar ("kp_client_kpx_opts");
-		if (cv_kpx && cv_kpx->value == 0.0f)
-			return;
+		kpx_on = (!cv_kpx || cv_kpx->value != 0.0f) ? 1 : 0;
 	}
-	if (!cl_cradar.valid)
-		return;
-
 	age_ms = cls.realtime - cl_cradar.last_rt;
-	if (age_ms < 0 || age_ms > KPX_CRADAR_TIMEOUT_MS)
-	{
+	if (cl_cradar.valid && (age_ms < 0 || age_ms > KPX_CRADAR_TIMEOUT_MS))
 		cl_cradar.valid = false;
-		return;
-	}
 
-	if (cls.state != ca_active || !cl.frame.valid)
-		return;
-	if (cl.frame.playerstate.pmove.pm_type == PM_FREEZE)
-		return;
-	if (cl.frame.playerstate.stats[STAT_HIDE_HUD])
+	is_chase_pmove = (cl.frame.valid
+		&& cl.frame.playerstate.pmove.pm_type == PM_FREEZE
+		&& (cl.frame.playerstate.pmove.pm_flags & PMF_NO_PREDICTION) != 0
+		&& cl.frame.playerstate.pmove.pm_time >= 1
+		&& cl.frame.playerstate.pmove.pm_time <= CL_MAX_CLIENTS ()) ? 1 : 0;
+
+	if (!CL_CrashRadar_ShouldDraw (opt_on, kpx_on,
+		cl_cradar.valid ? 1 : 0, age_ms, KPX_CRADAR_TIMEOUT_MS,
+		(cls.state == ca_active) ? 1 : 0, cl.frame.valid ? 1 : 0,
+		(cl.frame.valid && cl.frame.playerstate.stats[STAT_HIDE_HUD]) ? 1 : 0,
+		(cl.frame.valid && cl.frame.playerstate.pmove.pm_type == PM_FREEZE) ? 1 : 0,
+		is_chase_pmove, cl_cradar.flags, cl_bm_winner_state.valid ? 1 : 0))
 		return;
 
 	SCR_HudBegin ();
@@ -3899,25 +4014,28 @@ static void CL_KPX_DrawCrashRadar (void)
 	pulse = 0.5f + 0.5f * sinf ((float)cls.realtime * 0.0085f);
 
 	/* Crash team color-coding: Team 1 (Crash Squad) = BLUE, Team 2 (Crenshaw Mafia) = RED.
-	 * Outer bezel uses darker, moodier tactical tones (dark navy / dark crimson / charcoal)
-	 * while blips and player chevron retain crisp contrast against the dark backing disc. */
-	if (cl_cradar.flags & 1)
+	 * Neutral free-cam spectator (flags & 3 == 0) uses weathered brass/slate trim so it stays
+	 * immediately distinguishable from team-perspective play and chasing. */
+	if (cl_cradar.flags & CL_CRADAR_FLAG_TEAM1)
 	{
 		team_r  = 0.24f; team_g  = 0.62f; team_b  = 1.00f;
 		enemy_r = 1.00f; enemy_g = 0.26f; enemy_b = 0.22f;
 		rim_r   = 0.11f; rim_g   = 0.27f; rim_b   = 0.48f;
+		chev_r  = team_r; chev_g = team_g; chev_b = team_b;
 	}
-	else if (cl_cradar.flags & 2)
+	else if (cl_cradar.flags & CL_CRADAR_FLAG_TEAM2)
 	{
 		team_r  = 1.00f; team_g  = 0.26f; team_b  = 0.22f;
 		enemy_r = 0.24f; enemy_g = 0.62f; enemy_b = 1.00f;
 		rim_r   = 0.48f; rim_g   = 0.11f; rim_b   = 0.10f;
+		chev_r  = team_r; chev_g = team_g; chev_b = team_b;
 	}
 	else
 	{
-		team_r  = 0.62f; team_g  = 0.74f; team_b  = 0.86f;
+		team_r  = 0.74f; team_g  = 0.70f; team_b  = 0.56f;
 		enemy_r = 1.00f; enemy_g = 0.26f; enemy_b = 0.22f;
-		rim_r   = 0.26f; rim_g   = 0.30f; rim_b   = 0.35f;
+		rim_r   = 0.46f; rim_g   = 0.40f; rim_b   = 0.28f;
+		chev_r  = 0.90f; chev_g  = 0.85f; chev_b  = 0.68f;
 	}
 
 	/* 1. Dark translucent circular backing disc */
@@ -3989,14 +4107,16 @@ static void CL_KPX_DrawCrashRadar (void)
 			qboolean				show_carat;
 
 			is_obj = (bl->type == 2 || bl->type == 3 || bl->type == 4 || bl->type == 6) ? true : false;
-			/* Elevation carats on teammates (0, 1), dropped/planted bomb (2), and objectives (3, 4, 6) */
-			show_carat = (bl->type == 0 || bl->type == 1 || bl->type == 2 || bl->type == 3 || bl->type == 4 || bl->type == 6) ? true : false;
+			/* Elevation carats on player blips (0, 1, 5, 7, 8), dropped/planted bomb (2), and objectives (3, 4, 6) */
+			show_carat = (bl->type >= 0 && bl->type <= 8) ? true : false;
 
 			switch (bl->type)
 			{
-			case 0: /* Teammate: your team color (Crash=blue, Mafia=red) */
-			case 1: /* Bomb carrier teammate: your team color + yellow carry halo */
+			case 0: /* Teammate: perspective team color (Crash=blue, Mafia=red) */
 				br = team_r; bg = team_g; bb = team_b; ba = 0.96f;
+				break;
+			case 1: /* Bomb carrier: always Mafia red (only Team 2 carries bomb) + yellow carry halo */
+				br = 1.00f; bg = 0.26f; bb = 0.22f; ba = 0.96f;
 				break;
 			case 2: /* Dropped / planted bomb: yellow */
 				br = 1.00f; bg = 0.88f; bb = 0.14f; ba = 0.98f;
@@ -4008,6 +4128,12 @@ static void CL_KPX_DrawCrashRadar (void)
 				break;
 			case 5: /* Spotted enemy: opposing team color */
 				br = enemy_r; bg = enemy_g; bb = enemy_b; ba = 0.96f;
+				break;
+			case 7: /* Team 1 (Crash Squad) player — explicit blue for spectator/global radar */
+				br = 0.24f; bg = 0.62f; bb = 1.00f; ba = 0.96f;
+				break;
+			case 8: /* Team 2 (Crenshaw Mafia) player — explicit red for spectator/global radar */
+				br = 1.00f; bg = 0.26f; bb = 0.22f; ba = 0.96f;
 				break;
 			default:
 				br = 0.85f; bg = 0.85f; bb = 0.85f; ba = 0.90f;
@@ -4090,18 +4216,18 @@ static void CL_KPX_DrawCrashRadar (void)
 			}
 		}
 
-		/* 7. Center player directional chevron, color-coded to your team with dark border */
+		/* 7. Center player/camera directional chevron with dark border */
 		CL_KPX_DrawTriRGBA (cx, cy - 5.6f * bscale, cx - 4.1f * bscale, cy + 4.0f * bscale, cx + 4.1f * bscale, cy + 4.0f * bscale,
 			0.03f, 0.04f, 0.06f, 0.90f);
 		CL_KPX_DrawTriRGBA (cx, cy - 4.5f * bscale, cx - 3.0f * bscale, cy + 3.0f * bscale, cx + 3.0f * bscale, cy + 3.0f * bscale,
-			team_r, team_g, team_b, 0.98f);
+			chev_r, chev_g, chev_b, 0.98f);
 	}
 
 	/* 8. Remaining alive player counts ("2 v 1") centered directly below the radar */
 	{
 		float	below_y = cy + R + 8.0f;
 
-		if ((cl_cradar.flags & 0x80) && re.DrawCharScoreboard)
+		if ((cl_cradar.flags & CL_CRADAR_FLAG_COUNTS) && re.DrawCharScoreboard)
 		{
 			int			alive_ally = (cl_cradar.flags >> 8) & 0xFF;
 			int			alive_enemy = (cl_cradar.flags >> 16) & 0xFF;
@@ -4116,24 +4242,38 @@ static void CL_KPX_DrawCrashRadar (void)
 			Com_sprintf (s_enemy, sizeof(s_enemy), "%d", alive_enemy);
 			Com_sprintf (full_str, sizeof(full_str), "%s v %s", s_ally, s_enemy);
 
-			ally_col[0] = team_r * 0.48f + 0.52f;
-			ally_col[1] = team_g * 0.48f + 0.52f;
-			ally_col[2] = team_b * 0.48f + 0.52f;
-			enemy_col[0] = enemy_r * 0.48f + 0.52f;
-			enemy_col[1] = enemy_g * 0.48f + 0.52f;
-			enemy_col[2] = enemy_b * 0.48f + 0.52f;
+			if (cl_cradar.flags & (CL_CRADAR_FLAG_TEAM1 | CL_CRADAR_FLAG_TEAM2))
+			{
+				ally_col[0] = team_r * 0.48f + 0.52f;
+				ally_col[1] = team_g * 0.48f + 0.52f;
+				ally_col[2] = team_b * 0.48f + 0.52f;
+				enemy_col[0] = enemy_r * 0.48f + 0.52f;
+				enemy_col[1] = enemy_g * 0.48f + 0.52f;
+				enemy_col[2] = enemy_b * 0.48f + 0.52f;
+			}
+			else
+			{
+				/* Neutral spectator: left = Team 1 (Crash Squad blue), right = Team 2 (Crenshaw Mafia red) */
+				ally_col[0] = 0.24f * 0.48f + 0.52f;
+				ally_col[1] = 0.62f * 0.48f + 0.52f;
+				ally_col[2] = 1.00f * 0.48f + 0.52f;
+				enemy_col[0] = 1.00f * 0.48f + 0.52f;
+				enemy_col[1] = 0.26f * 0.48f + 0.52f;
+				enemy_col[2] = 0.22f * 0.48f + 0.52f;
+			}
 
 			total_w = CL_KPX_MeasureScoreText (full_str, sc, false, false, false);
 			draw_x = (int)(cx - (float)total_w * 0.5f + 0.5f);
 			draw_y = (int)below_y;
 
-			/* Fast pulsing glow behind the "1" digit when local player is last alive on their team */
+			/* Fast pulsing glow behind the "1" digit ONLY when local player is alive and last on their team */
 			{
 				const player_state_t *ps = &cl.frame.playerstate;
-				int local_team = (cl_cradar.flags & 1) ? 1 : ((cl_cradar.flags & 2) ? 2 : 0);
+				int local_team = (cl_cradar.flags & CL_CRADAR_FLAG_TEAM1) ? 1 : ((cl_cradar.flags & CL_CRADAR_FLAG_TEAM2) ? 2 : 0);
 				int alive_normal = (ps->pmove.pm_type == PM_NORMAL
 					&& ps->stats[STAT_HEALTH] > 0
-					&& !ps->stats[STAT_HIDE_HUD]) ? 1 : 0;
+					&& !ps->stats[STAT_HIDE_HUD]
+					&& !(cl_cradar.flags & CL_CRADAR_FLAG_SPECTATOR)) ? 1 : 0;
 				cvar_t *cv_kpx = Cvar_FindVar ("kp_client_kpx_opts");
 				int la_enabled = (KP_OptEnabled ("cl_crash_last_alive") && (!cv_kpx || cv_kpx->value != 0.0f)) ? 1 : 0;
 				float la_pulse = 0.0f;
@@ -5866,9 +6006,7 @@ static int CL_KPX_TeamFromSkinString (const char *skin_cs)
 
 qboolean CL_KPX_IsBotPlayerName (const char *name)
 {
-	if (!name)
-		return false;
-	return ((name[0] & 0x7f) == '+' && (unsigned char)(name[1] & 0x7f) > ' ') ? true : false;
+	return CL_BotIsPlayerName (name) ? true : false;
 }
 
 static void CL_KPX_UpsertClientCache (const char *name, int team_live, int team_skin, qboolean clear_live)
@@ -5975,7 +6113,7 @@ void CL_KPX_RefreshClientCache (void)
 
 		if (i == cl.playernum)
 		{
-			if (is_crash)
+			if (is_crash && !(cl_cradar.valid && (cl_cradar.flags & CL_CRADAR_FLAG_SPECTATOR)))
 			{
 				int cbit = CL_KPX_CrashLocalTeamBit ();
 				if (cbit == RF2_TEAM1) team_live = 1;
@@ -6169,8 +6307,11 @@ void CL_KPX_ObserveServerLine (const char *line)
 	{
 		if (CL_KPX_FindSubstrCI (clean, "RADIO: Let's go"))
 		{
+			if (cl_crash_hold.active && cl_crash_hold.go_armed && !cl_crash_roundover)
+				cl_crash_hold.go_start_rt = cls.realtime;
 			cl_crash_hold.active = false;
 			cl_crash_hold.from_wire = false;
+			cl_crash_hold.go_armed = false;
 			cl_crash_roundover = false;
 		}
 		else if (CL_KPX_FindSubstrCI (clean, "Wins Round")
@@ -6178,6 +6319,8 @@ void CL_KPX_ObserveServerLine (const char *line)
 		{
 			cl_crash_hold.active = false;
 			cl_crash_hold.from_wire = false;
+			cl_crash_hold.go_armed = false;
+			cl_crash_hold.go_start_rt = 0;
 			cl_crash_roundover = true;
 		}
 		else if (CL_KPX_FindSubstrCI (clean, "Starting Round")
@@ -6671,30 +6814,10 @@ qboolean CL_KPX_BotIconEnabled (void)
 	return cl_bot_icon_avail ? true : false;
 }
 
-static qboolean CL_KPX_IsBotNameBoundaryAfter (unsigned char c)
-{
-	return (c == 0 || c == ' ' || c == '\t' || c == '\'' || c == ':'
-		|| c == ')' || c == ']' || c == ',' || c == '.'
-		|| c == '!' || c == '?' || c == '"' || c == ';') ? true : false;
-}
-
-static qboolean CL_KPX_MatchMaskedCI (const char *text, int pos, const char *name, int count)
-{
-	int	k;
-
-	for (k = 0; k < count; k++)
-	{
-		int a = tolower ((unsigned char)(text[pos + k] & 0x7f));
-		int b = tolower ((unsigned char)(name[k] & 0x7f));
-		if (a != b)
-			return false;
-	}
-	return true;
-}
-
 qboolean CL_KPX_IsBotPlusInText (const char *text, int pos, int len)
 {
-	int	i;
+	const char	*bot_names[KPX_CLIENT_CACHE_MAX];
+	int			i, n = 0;
 
 	if (!text || pos < 0 || pos + 1 >= len)
 		return false;
@@ -6703,48 +6826,15 @@ qboolean CL_KPX_IsBotPlusInText (const char *text, int pos, int len)
 	if ((unsigned char)(text[pos + 1] & 0x7f) <= ' ')
 		return false;
 
-	if (pos > 0)
-	{
-		unsigned char prev = (unsigned char)(text[pos - 1] & 0x7f);
-		if (prev != ' ' && prev != '\t' && prev != '(' && prev != '['
-			&& prev != ':' && prev != '>' && prev != '"' && prev != '\'')
-			return false;
-	}
-
 	CL_KPX_RefreshClientCache ();
 
-	for (i = 0; i < cl_kpx_client_count; i++)
+	for (i = 0; i < cl_kpx_client_count && n < KPX_CLIENT_CACHE_MAX; i++)
 	{
-		const cl_kpx_client_entry_t *e = &cl_kpx_clients[i];
-		int blen;
-
-		if (!e->is_bot)
-			continue;
-		blen = (int)strlen (e->name);
-		if (blen < 2)
-			continue;
-
-		/* Full bot name match */
-		if (pos + blen <= len && CL_KPX_MatchMaskedCI (text, pos, e->name, blen))
-		{
-			if (pos + blen == len || CL_KPX_IsBotNameBoundaryAfter ((unsigned char)(text[pos + blen] & 0x7f)))
-				return true;
-		}
-
-		/* Scoreboard-truncated bot name match (13-char ds/dt/dmstr or 12-char ctf field) */
-		if (blen > 13 && pos + 13 <= len && CL_KPX_MatchMaskedCI (text, pos, e->name, 13))
-		{
-			if (pos + 13 == len || (text[pos + 13] & 0x7f) == ' ')
-				return true;
-		}
-		if (blen > 12 && pos + 12 <= len && CL_KPX_MatchMaskedCI (text, pos, e->name, 12))
-		{
-			if (pos + 12 == len || (text[pos + 12] & 0x7f) == ' ')
-				return true;
-		}
+		if (cl_kpx_clients[i].is_bot && cl_kpx_clients[i].name[0])
+			bot_names[n++] = cl_kpx_clients[i].name;
 	}
 
-	return false;
+	return CL_BotIsPlusInText (text, pos, len, bot_names, n) ? true : false;
 }
 
 void CL_KPX_DrawBotIcon (int x, int y, int size, float alpha)

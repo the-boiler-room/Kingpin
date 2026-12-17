@@ -98,9 +98,16 @@ float    SNDFX_OpenCutoffHz (int sample_rate);
 float    SNDFX_AirAbsorptionCutoff (float distance, int sample_rate);
 float    SNDFX_ComputeOcclusion (const float listener_org[3], const float source_org[3],
                                  sndfx_blocked_fn is_blocked, void *ctx);
+float    SNDFX_ComputeEntityOcclusion (const float listener_org[3], const float base_org[3],
+                                       const float upper_org[3], sndfx_blocked_fn is_blocked, void *ctx);
 void     SNDFX_ComputeSpatialEQ (float distance, float occlusion,
                                  int listener_underwater, int source_underwater,
                                  int sample_rate, float *out_cutoff_hz, float *out_gain);
+
+/* Channel & weapon-SFX policy helpers */
+int      SNDFX_ShouldUseHmgSingleSfx (int is_crash, int hmg_sfx_enabled, int hmg_rank, int single_rank);
+int      SNDFX_IsDopplerEligibleChannel (int is_autosound, int loopstart);
+int      SNDFX_ChaseTargetEnt (int is_pm_freeze, int is_no_prediction, int pm_time, int max_clients);
 
 /* Doppler math & velocity guards */
 float    SNDFX_ComputeDopplerPitch (const float listener_pos[3], const float listener_vel[3],
