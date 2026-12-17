@@ -498,82 +498,19 @@ image_t	*Draw_FindPic (char *name)
 				}
 			}
 		}
-		else if (!Q_stricmp (base, "kpx_cd_red.tga") || !Q_stricmp (base, "kpx_cd_red")
-			|| !Q_stricmp (base, "kpx_cd_gold.tga") || !Q_stricmp (base, "kpx_cd_gold")
-			|| !Q_stricmp (base, "kpx_cd_blue.tga") || !Q_stricmp (base, "kpx_cd_blue"))
-		{
-			/* Synthesise team-tinted Weathered Alley Notice countdown cardstock from shared LIA PNG */
-			static const float pal_red[4][3]  = { {0.23f,0.04f,0.03f}, {0.56f,0.12f,0.10f}, {0.74f,0.21f,0.16f}, {0.06f,0.02f,0.02f} };
-			static const float pal_gold[4][3] = { {0.24f,0.15f,0.02f}, {0.57f,0.40f,0.08f}, {0.76f,0.57f,0.15f}, {0.07f,0.04f,0.01f} };
-			static const float pal_blue[4][3] = { {0.05f,0.11f,0.22f}, {0.14f,0.29f,0.50f}, {0.25f,0.44f,0.67f}, {0.02f,0.04f,0.07f} };
-			const float (*pal)[3] = pal_blue;
-			const char	*key = (name[0] == '/' || name[0] == '\\') ? (name + 1) : fullname;
-			const char	*reason = NULL;
-			int			lw = 0, lh = 0;
-			byte		*lia;
-
-			if (!Q_stricmp (base, "kpx_cd_red.tga") || !Q_stricmp (base, "kpx_cd_red"))
-				pal = pal_red;
-			else if (!Q_stricmp (base, "kpx_cd_gold.tga") || !Q_stricmp (base, "kpx_cd_gold"))
-				pal = pal_gold;
-
-			lia = GL_DecodeImage (kpx_cd_card_lia_png, (int)sizeof(kpx_cd_card_lia_png), &lw, &lh, &reason);
-			if (lia && lw > 0 && lh > 0)
-			{
-				size_t	npix = (size_t)lw * (size_t)lh;
-				size_t	i;
-				for (i = 0; i < npix; i++)
-				{
-					float	l = (float)lia[i * 4 + 0] * (1.0f / 255.0f);
-					float	k = (float)lia[i * 4 + 1] * (1.0f / 255.0f);
-					byte	a = lia[i * 4 + 2];
-					int		c;
-					for (c = 0; c < 3; c++)
-					{
-						float	paper, val;
-						if (l < 0.5f)
-						{
-							float t = l * 2.0f;
-							paper = pal[0][c] * (1.0f - t) + pal[1][c] * t;
-						}
-						else
-						{
-							float t = (l - 0.5f) * 2.0f;
-							paper = pal[1][c] * (1.0f - t) + pal[2][c] * t;
-						}
-						val = paper * (1.0f - k) + pal[3][c] * k;
-						if (val < 0.0f) val = 0.0f;
-						else if (val > 1.0f) val = 1.0f;
-						lia[i * 4 + c] = (byte)(val * 255.0f + 0.5f);
-					}
-					lia[i * 4 + 3] = a;
-				}
-				gl = GL_LoadPic ((char *)key, lia, lw, lh, it_pic, 32);
-				free (lia);
-				if (gl)
-				{
-					GL_Bind (gl->texnum);
-					qglTexParameterf (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP);
-					qglTexParameterf (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP);
-					qglTexParameterf (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-					qglTexParameterf (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-				}
-			}
-			else if (lia)
-			{
-				free (lia);
-			}
-		}
 		else
 		{
-			/* Embedded PNG-compressed Kingpin UI assets (Countdown headers/digits + Vote Menu chrome) */
+			/* Embedded PNG-compressed Kingpin UI assets (Timer Option 7 medallion/digits + Vote Menu chrome) */
 			static const struct {
 				const char			*tga_name;
 				const char			*stem_name;
 				const unsigned char	*png;
 				int					png_len;
 			} kpx_ui_pngs[] = {
-				{ "kpx_cd_hdr.tga",          "kpx_cd_hdr",          kpx_cd_hdr_png,          (int)sizeof(kpx_cd_hdr_png) },
+				{ "kpx_cd_t7_red.tga",       "kpx_cd_t7_red",       kpx_cd_t7_red_png,       (int)sizeof(kpx_cd_t7_red_png) },
+				{ "kpx_cd_t7_blue.tga",      "kpx_cd_t7_blue",      kpx_cd_t7_blue_png,      (int)sizeof(kpx_cd_t7_blue_png) },
+				{ "kpx_cd_t7_urgent.tga",    "kpx_cd_t7_urgent",    kpx_cd_t7_urgent_png,    (int)sizeof(kpx_cd_t7_urgent_png) },
+				{ "kpx_cd_t7_gold.tga",      "kpx_cd_t7_gold",      kpx_cd_t7_gold_png,      (int)sizeof(kpx_cd_t7_gold_png) },
 				{ "kpx_cd_d1.tga",           "kpx_cd_d1",           kpx_cd_d1_png,           (int)sizeof(kpx_cd_d1_png) },
 				{ "kpx_cd_d2.tga",           "kpx_cd_d2",           kpx_cd_d2_png,           (int)sizeof(kpx_cd_d2_png) },
 				{ "kpx_cd_d3.tga",           "kpx_cd_d3",           kpx_cd_d3_png,           (int)sizeof(kpx_cd_d3_png) },

@@ -28,6 +28,13 @@ qboolean CL_Vote_CharEvent (int ch);
 void CL_Vote_MousePos (int win_x, int win_y);
 void CL_Vote_MouseDelta (float dx, float dy);
 
+/* Configurable vote keys (defaults F4 menu, F1-F3 situational Yes/No/Abstain) */
+int CL_Vote_GetKey (int slot);
+qboolean CL_Vote_SetKey (int slot, int keynum, qboolean *out_clear_regular);
+void CL_Vote_ClearKey (int slot);
+void CL_Vote_OnRegularKeyBound (int keynum);
+qboolean CL_Vote_ControlsVisible (void);
+
 /* Network / protocol hooks */
 qboolean CL_Vote_HandlePatchCmd (const char *s);
 qboolean CL_Vote_ObservePrint (int print_level, const char *msg);

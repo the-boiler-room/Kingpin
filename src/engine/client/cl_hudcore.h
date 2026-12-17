@@ -217,6 +217,43 @@ int CL_CrashRadar_ShouldDraw (int opt_enabled, int kpx_opts_enabled,
 	int is_pm_freeze, int is_chase_pmove, int cradar_flags,
 	int has_winner_banner);
 
+/* ---- 7. Bindable Vote Keys (F1-F4 defaults; situational non-exclusive F1-F3) ---- */
+
+typedef enum
+{
+	CL_VKEY_MENU = 0,		/* default F4 — mutually exclusive with regular binds */
+	CL_VKEY_YES = 1,		/* default F1 — situational (shared with regular binds) */
+	CL_VKEY_NO = 2,			/* default F2 — situational (shared with regular binds) */
+	CL_VKEY_ABSTAIN = 3,	/* default F3 — situational (shared with regular binds) */
+	CL_VKEY_COUNT = 4
+} cl_vote_key_slot_t;
+
+/* Maps a Customize Controls bind command ("votemenu", "vote_yes", "vote_no", "vote_abstain")
+   to cl_vote_key_slot_t, or -1 for any regular command. */
+int CL_VoteKey_SlotFromCmd (const char *cmd);
+
+/* Returns 1 for situational vote keys (Yes/No/Abstain) that coexist with regular game binds,
+   or 0 for Vote Menu (mutually exclusive with regular game binds). */
+int CL_VoteKey_IsSituational (int slot);
+
+/* Normalizes a keynum (upper ASCII A..Z -> lower a..z) and validates it for vote binding.
+   Rejects reserved keys (ESCAPE=27, backtick/tilde, <=0, >=256). Returns normalized keynum or -1. */
+int CL_VoteKey_Normalize (int keynum);
+
+/* Assigns keynum to vote_keys[slot], clearing any other vote slot using keynum.
+   Writes *out_clear_regular = 1 for CL_VKEY_MENU, 0 for situational slots (Yes/No/Abstain).
+   Returns 1 on success, 0 if slot or keynum is invalid. */
+int CL_VoteKey_Assign (int vote_keys[CL_VKEY_COUNT], int slot, int keynum, int *out_clear_regular);
+
+/* Updates vote_keys[] when a regular (non-vote) action is bound to keynum:
+   clears CL_VKEY_MENU if it used keynum, while strictly preserving situational Yes/No/Abstain.
+   Returns 1 if any vote slot was cleared, else 0. */
+int CL_VoteKey_OnRegularBound (int vote_keys[CL_VKEY_COUNT], int keynum);
+
+/* Formats a compact HUD keycap label (e.g. "f1" -> "F1", "y" -> "Y", "MOUSE4" -> "M4",
+   "MWHEELUP" -> "MWU", "SPACE" -> "SPC") for Active Vote buttons and close hints. */
+void CL_VoteKey_FormatHudLabel (const char *raw_keyname, char *out, int out_sz);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1,7 +1,8 @@
 """Generate authentic Kingpin (1999) UI textures for KPX:
-  1. Crash Pre-Round Countdown (Option 1: Weathered Alley Notice — Refined Current):
-     384x192 shared LIA cardstock (-> Crash Squad navy / Crenshaw Mafia crimson / antique gold),
-     ROUND START header, glowing numerals 1..5, and glowing GO!
+  1. Crash Pre-Round Countdown (Timer Option 7: Circular Deco Medallion + Wings):
+     424x172 weathered cardstock notched wings ("ROUND" / "START" fixed across ALL states)
+     + central brushed-bronze circular Deco dial (red Mafia, blue Crash Squad, urgent ember,
+     and burnished gold launch states), plus 96x64 glowing numerals 1..5 (ember 1) and GO!.
   2. F4 Vote Menu & Active Vote HUD (Option 7: Stepped Art Deco Marquee Crown):
      256x256 smoked obsidian/espresso weathered cardstock, 512x64 continuous stepped oxblood
      marquee crown inlay, 512x32 oxblood header strip, and 8 centered Radio City Art Deco
@@ -9,7 +10,6 @@
 
 Outputs compact PNG-compressed byte arrays to:
   src/ref_gl/gl_kpx_ui_data.h
-and renders a full visual inspection sheet over a real in-game Crash frame.
 """
 import io
 import math
@@ -19,8 +19,6 @@ from PIL import Image, ImageDraw, ImageFont, ImageFilter
 
 REPO_KP = r'C:\Repos\kpx\deps\kingpin'
 HDR_OUT = os.path.join(REPO_KP, r'src\ref_gl\gl_kpx_ui_data.h')
-SCRATCH = r'C:\Users\eayoc\.gemini\antigravity\brain\0d7fa943-0848-4218-a12f-3318abd0282f\scratch'
-USER_SHOT = r'C:\Users\eayoc\.gemini\antigravity\brain\5f218962-4524-4163-8fed-55ab9182f98a\.user_uploaded\media_1797494502790_e4dd1eb7.jpg'
 FONT_TCB = r'C:\Windows\Fonts\TCB_____.TTF'
 
 
@@ -72,6 +70,76 @@ def notched_rect_poly(x0, y0, x1, y1, notch):
     ]
 
 
+def draw_poly_outline(draw, pts, fill, width=2):
+    n = len(pts)
+    for i in range(n):
+        p0 = pts[i]
+        p1 = pts[(i + 1) % n]
+        draw.line([p0, p1], fill=fill, width=width)
+    if width >= 2:
+        r = width // 2
+        for px, py in pts:
+            draw.rectangle([px - r, py - r, px + r, py + r], fill=fill)
+
+
+def add_drop_shadow(canvas, mask_l, offset=(5, 8), blur=10, opacity=0.66, color=(4, 2, 1)):
+    sh = Image.new('L', canvas.size, 0)
+    sh.paste(mask_l, offset)
+    sh = sh.filter(ImageFilter.GaussianBlur(radius=blur))
+    arr = np.asarray(sh, dtype=np.float32) * opacity
+    sh_rgba = np.zeros((canvas.height, canvas.width, 4), dtype=np.uint8)
+    sh_rgba[..., 0] = color[0]
+    sh_rgba[..., 1] = color[1]
+    sh_rgba[..., 2] = color[2]
+    sh_rgba[..., 3] = np.clip(arr, 0, 255).astype(np.uint8)
+    canvas.alpha_composite(Image.fromarray(sh_rgba, 'RGBA'))
+
+
+def generate_cardstock(w, h, pal3, alpha=250, seed=101, crease=0.85, grain_s=1.0,
+                       vig_s=0.34, brushed=False):
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    nx = (xx - w * 0.5) / max(1.0, w * 0.5)
+    ny = (yy - h * 0.5) / max(1.0, h * 0.5)
+
+    if brushed:
+        coarse = fbm(w, h, [(5, 3, 0.45), (12, 6, 0.33), (26, 12, 0.22)], seed)
+        hbrush = value_noise(w, h, 12, max(80, h // 2), seed + 97) - 0.5
+        rng = np.random.default_rng(seed + 199)
+        speck = (rng.random((h, w), dtype=np.float32) - 0.5) * 0.04
+        luma = 0.54 + (coarse - 0.5) * 0.28 + hbrush * 0.14 + speck + (0.45 - (yy / max(1, h))) * 0.14
+    else:
+        coarse = fbm(w, h, [(5, 3, 0.44), (11, 6, 0.32), (24, 12, 0.24)], seed)
+        grain = fbm(w, h, [(64, 32, 0.55), (156, 78, 0.45)], seed + 107)
+        fibers = value_noise(w, h, 28, max(96, h // 2), seed + 211) - 0.5
+        rng = np.random.default_rng(seed + 313)
+        speck = (rng.random((h, w), dtype=np.float32) - 0.5) * 0.06 * grain_s
+        luma = (0.56
+                + (coarse - 0.5) * 0.36 * grain_s
+                + (grain - 0.5) * 0.18 * grain_s
+                + fibers * 0.055 * grain_s
+                + speck)
+        if crease > 0.0:
+            wob = (value_noise(w, h, 9, 5, seed + 419) - 0.5) * (w * 0.028)
+            d1 = (xx - w * 0.72) * 0.36 + (yy - h * 0.44) * 0.93 + wob
+            luma += crease * (
+                -0.088 * np.exp(-((d1 - 1.5) / 5.5) ** 2)
+                + 0.054 * np.exp(-((d1 + 3.2) / 4.2) ** 2)
+            )
+        luma += (0.46 - (yy / max(1, h))) * 0.13
+
+    edge = np.maximum(np.abs(nx), np.abs(ny))
+    rad = np.sqrt(nx * nx + ny * ny) / math.sqrt(2.0)
+    vig = (np.clip((edge - 0.56) / 0.44, 0.0, 1.0) ** 1.65 * vig_s
+           + np.clip((rad - 0.46) / 0.54, 0.0, 1.0) ** 1.85 * (vig_s * 0.62))
+    luma = np.clip(luma - vig, 0.04, 0.96)
+
+    rgb = ramp3(luma, pal3)
+    out = np.zeros((h, w, 4), dtype=np.uint8)
+    out[..., :3] = np.clip(rgb * 255.0 + 0.5, 0, 255).astype(np.uint8)
+    out[..., 3] = int(alpha)
+    return Image.fromarray(out, 'RGBA')
+
+
 def to_png_bytes(im):
     buf = io.BytesIO()
     im.save(buf, format='PNG', optimize=True)
@@ -79,164 +147,7 @@ def to_png_bytes(im):
 
 
 # =============================================================================
-# 1. CRASH PRE-ROUND COUNTDOWN CARD (Option 1 — Weathered Alley Notice Refined)
-#    384x192 shared LIA (2x supersampled from 768x384 -> blue / red / gold)
-#    Exact Option 1 proportions (normalized to 648x324 reference design).
-# =============================================================================
-def generate_countdown_card_lia():
-    W, H = 384, 192
-    SW, SH = W * 2, H * 2
-    s = SW / 648.0
-    yy, xx = np.mgrid[0:SH, 0:SW].astype(np.float32)
-    x0 = 14.0 * s
-    y0 = 10.0 * s
-    x1 = SW - 16.0 * s
-    y1 = SH - 14.0 * s
-
-    # Refined organic weathered cardstock edge contour (Option 1 jit_amp = 2.0)
-    jit_amp = 2.0 * s
-    edge_jit = (
-        (value_noise(SW, SH, 28, 14, 141) - 0.5) * jit_amp
-        + (value_noise(SW, SH, 96, 48, 142) - 0.5) * (jit_amp * 0.45)
-    )
-
-    def nick(cx, cy, rx, ry, depth):
-        d = ((xx - cx) / rx) ** 2 + ((yy - cy) / ry) ** 2
-        return depth * np.exp(-d * 2.5)
-
-    ns = 0.95 * s
-    nicks = (
-        nick(SW * 0.24, y0, 4.6 * s, 3.8 * s, 3.0 * ns)
-        + nick(SW * 0.78, y1, 5.4 * s, 4.0 * s, 3.2 * ns)
-        + nick(x0, SH * 0.58, 3.8 * s, 4.4 * s, 2.6 * ns)
-        + nick(x1, SH * 0.34, 3.8 * s, 4.4 * s, 2.5 * ns)
-    )
-    dl = (xx - x0) + edge_jit - nicks
-    dr = (x1 - xx) + edge_jit - nicks
-    dt = (yy - y0) + edge_jit - nicks
-    db = (y1 - yy) + edge_jit - nicks
-    d_in = np.minimum(np.minimum(dl, dr), np.minimum(dt, db))
-    card_mask = np.clip((d_in + 0.8 * s) / (1.8 * s), 0.0, 1.0)
-
-    # Soft drop shadow
-    sh_im = Image.fromarray((card_mask * 255).astype(np.uint8), 'L')
-    sh_off = Image.new('L', (SW, SH), 0)
-    sh_off.paste(sh_im, (int(round(5 * s)), int(round(8 * s))))
-    sh_arr = np.asarray(sh_off.filter(ImageFilter.GaussianBlur(radius=5.2 * s)), dtype=np.float32) / 255.0 * 0.66
-
-    # Weathered cardstock grain, fibers & subtle diagonal fold crease
-    coarse = fbm(SW, SH, [(5, 3, 0.44), (11, 6, 0.32), (24, 12, 0.24)], 223)
-    grain = fbm(SW, SH, [(64, 32, 0.55), (160, 80, 0.45)], 331)
-    fibers = value_noise(SW, SH, 28, 140, 439) - 0.5
-    rng = np.random.default_rng(541)
-    speck = (rng.random((SH, SW), dtype=np.float32) - 0.5) * 0.065
-
-    luma = 0.60 + (coarse - 0.5) * 0.38 + (grain - 0.5) * 0.18 + fibers * 0.055 + speck
-
-    wob = (value_noise(SW, SH, 10, 6, 631) - 0.5) * (14.0 * s)
-    d_crease = (xx - SW * 0.72) * 0.36 + (yy - SH * 0.44) * 0.93 + wob
-    luma += 0.95 * (
-        -0.095 * np.exp(-((d_crease - 1.5 * s) / (5.8 * s)) ** 2)
-        + 0.060 * np.exp(-((d_crease + 3.2 * s) / (4.5 * s)) ** 2)
-    )
-
-    nx = (xx - SW * 0.5) / ((x1 - x0) * 0.5)
-    ny = (yy - SH * 0.5) / ((y1 - y0) * 0.5)
-    edge_prox = np.maximum(np.abs(nx), np.abs(ny))
-    corner_prox = np.sqrt(nx * nx + ny * ny) / math.sqrt(2.0)
-    vignette = np.clip((edge_prox - 0.56) / 0.44, 0.0, 1.0) ** 1.65 * 0.34
-    vignette += np.clip((corner_prox - 0.48) / 0.52, 0.0, 1.0) ** 1.85 * 0.24
-    grad_v = (yy - y0) / (y1 - y0)
-    luma = luma + (0.5 - grad_v) * 0.12 - vignette
-
-    # Tactile paper edge bevel
-    rim_t = np.clip(1.0 - np.abs(dt - 2.2 * s) / (3.2 * s), 0.0, 1.0) * 0.15
-    rim_b = np.clip(1.0 - np.abs(db - 2.2 * s) / (3.8 * s), 0.0, 1.0) * 0.20
-    rim_l = np.clip(1.0 - np.abs(dl - 2.2 * s) / (3.2 * s), 0.0, 1.0) * 0.09
-    rim_r = np.clip(1.0 - np.abs(dr - 2.2 * s) / (3.8 * s), 0.0, 1.0) * 0.14
-    luma = np.clip(luma + rim_t + rim_l - rim_b - rim_r, 0.04, 0.96)
-
-    # Dark charcoal letterpress ink: double notched Art Deco frame, header double rule,
-    # recessed notched numeral well, flanking speed-lines, and bottom recessed fuse trough
-    ink_img = Image.new('L', (SW, SH), 0)
-    di = ImageDraw.Draw(ink_img)
-
-    w_thick = max(4, int(round(4.0 * s)))
-    w_med = max(3, int(round(3.0 * s)))
-    w_thin = max(2, int(round(2.0 * s)))
-
-    di.polygon(notched_rect_poly(x0 + 14 * s, y0 + 14 * s, x1 - 14 * s, y1 - 14 * s, 20 * s),
-               outline=244, width=w_thick)
-    di.polygon(notched_rect_poly(x0 + 25 * s, y0 + 25 * s, x1 - 25 * s, y1 - 25 * s, 15 * s),
-               outline=202, width=w_thin)
-
-    # Header double rule beneath "ROUND START" (y = 98/324 and 104/324)
-    hy1 = int(round(SH * (98.0 / 324.0)))
-    hy2 = int(round(SH * (104.0 / 324.0)))
-    di.line([(x0 + 48 * s, hy1), (x1 - 48 * s, hy1)], fill=232, width=w_med)
-    di.line([(x0 + 72 * s, hy2), (x1 - 72 * s, hy2)], fill=148, width=w_thin)
-
-    # Recessed Art Deco notched numeral chamber (center y = 0.570)
-    wx0 = int(round(SW * 0.355))
-    wy0 = int(round(SH * 0.370))
-    wx1 = int(round(SW * 0.645))
-    wy1 = int(round(SH * 0.770))
-    di.polygon(notched_rect_poly(wx0, wy0, wx1, wy1, 14 * s), fill=172, outline=242, width=w_thick)
-    di.polygon(notched_rect_poly(wx0 + 8 * s, wy0 + 8 * s, wx1 - 8 * s, wy1 - 8 * s, 9 * s),
-               outline=150, width=w_thin)
-
-    # Flanking horizontal Art Deco double speed-lines left & right of numeral well
-    mid_y = (wy0 + wy1) // 2
-    for dy_off, lw in [(-8 * s, w_med), (8 * s, w_thin)]:
-        di.line([(x0 + 48 * s, mid_y + dy_off), (wx0 - 16 * s, mid_y + dy_off)], fill=214, width=lw)
-        di.line([(wx1 + 16 * s, mid_y + dy_off), (x1 - 48 * s, mid_y + dy_off)], fill=214, width=lw)
-
-    # Bottom recessed fuse trough (exact match to Option 1: x=66..582/648, y=268..286/324)
-    tx0 = int(round(SW * (66.0 / 648.0)))
-    tx1 = int(round(SW * (582.0 / 648.0)))
-    ty0 = int(round(SH * ((324.0 - 56.0) / 324.0)))
-    ty1 = int(round(SH * ((324.0 - 38.0) / 324.0)))
-    di.rectangle([tx0, ty0, tx1, ty1], fill=202, outline=245, width=w_med)
-
-    ink_arr = np.asarray(ink_img, dtype=np.float32) / 255.0
-    ink_wear = fbm(SW, SH, [(36, 18, 0.50), (110, 54, 0.50)], 789)
-    ink_soft = np.asarray(ink_img.filter(ImageFilter.GaussianBlur(radius=0.7 * s)), dtype=np.float32) / 255.0
-    ink_arr = np.maximum(ink_arr * 0.86, ink_soft) * (0.72 + 0.28 * ink_wear)
-
-    outer_soot = np.clip(1.0 - d_in / (9.0 * s), 0.0, 1.0) ** 1.55 * 0.40 * card_mask
-    ink_arr = np.clip(np.maximum(ink_arr, outer_soot), 0.0, 1.0) * card_mask
-
-    total_alpha = np.clip(card_mask + sh_arr * (1.0 - card_mask), 0.0, 1.0)
-    shadow_only = np.clip(1.0 - card_mask, 0.0, 1.0)
-    final_ink = np.clip(ink_arr * card_mask + shadow_only, 0.0, 1.0)
-    final_luma = luma * card_mask
-
-    def down_u8(arr):
-        im = Image.fromarray(np.clip(arr * 255.0 + 0.5, 0, 255).astype(np.uint8), 'L')
-        return np.asarray(im.resize((W, H), Image.Resampling.LANCZOS), dtype=np.uint8)
-
-    lia = np.stack([down_u8(final_luma), down_u8(final_ink), down_u8(total_alpha)], axis=2)
-    return Image.fromarray(lia, 'RGB')
-
-
-def colorize_lia(lia_im, pal):
-    arr = np.asarray(lia_im, dtype=np.float32) / 255.0
-    l, k, a = arr[..., 0], arr[..., 1], arr[..., 2]
-    d, m, hi, ink = [np.array(c, dtype=np.float32) for c in pal]
-    lo_t = np.clip(l * 2.0, 0.0, 1.0)[..., None]
-    hi_t = np.clip((l - 0.5) * 2.0, 0.0, 1.0)[..., None]
-    c_lo = d * (1.0 - lo_t) + m * lo_t
-    c_hi = m * (1.0 - hi_t) + hi * hi_t
-    paper = np.where((l < 0.5)[..., None], c_lo, c_hi)
-    rgb = paper * (1.0 - k[..., None]) + ink * k[..., None]
-    out = np.zeros((arr.shape[0], arr.shape[1], 4), dtype=np.uint8)
-    out[..., :3] = np.clip(rgb * 255.0 + 0.5, 0, 255).astype(np.uint8)
-    out[..., 3] = np.clip(a * 255.0 + 0.5, 0, 255).astype(np.uint8)
-    return Image.fromarray(out, 'RGBA')
-
-
-# =============================================================================
-# 2. RADIO CITY ART DECO DISPLAY TEXT GENERATOR (2x supersampled + optional glow)
+# 1. RADIO CITY ART DECO DISPLAY TEXT GENERATOR (2x supersampled + optional glow)
 # =============================================================================
 def generate_deco_text(text, W, H, font_px, track=4, centered=True,
                        top_col=(0.99, 0.95, 0.87), bot_col=(0.90, 0.78, 0.50),
@@ -285,7 +196,7 @@ def generate_deco_text(text, W, H, font_px, track=4, centered=True,
 
     fa = np.asarray(fill_mask, dtype=np.float32) / 255.0
     oa = np.asarray(out_mask, dtype=np.float32) / 255.0 * outline_alpha
-    sa = np.asarray(sh_soft, dtype=np.float32) / 255.0 * 0.88
+    sa = np.asarray(sh_soft, dtype=np.float32) / 255.0 * 0.90
 
     yy = np.linspace(0.0, 1.0, SH, dtype=np.float32)[:, None]
     grain = fbm(SW, SH, [(max(4, SW // 16), max(4, SH // 8), 0.5),
@@ -302,7 +213,7 @@ def generate_deco_text(text, W, H, font_px, track=4, centered=True,
     out_rgb = (fill_rgb * fa[..., None] + sc * (bg_a * (1.0 - fa))[..., None]) / safe_a[..., None]
 
     if glow_col is not None and glow_alpha > 0.0:
-        gm = fill_mask.filter(ImageFilter.GaussianBlur(radius=7.5))
+        gm = fill_mask.filter(ImageFilter.GaussianBlur(radius=8.5))
         ga = np.asarray(gm, dtype=np.float32) / 255.0 * glow_alpha
         gc = np.array(glow_col, dtype=np.float32)
         tot_a = out_a + ga * (1.0 - out_a)
@@ -314,6 +225,154 @@ def generate_deco_text(text, W, H, font_px, track=4, centered=True,
     rgba_2x[..., :3] = np.clip(out_rgb * 255.0 + 0.5, 0, 255).astype(np.uint8)
     rgba_2x[..., 3] = np.clip(out_a * 255.0 + 0.5, 0, 255).astype(np.uint8)
     return Image.fromarray(rgba_2x, 'RGBA').resize((W, H), Image.Resampling.LANCZOS), ink_frac_w
+
+
+# =============================================================================
+# 2. TIMER OPTION 7 — CIRCULAR DECO MEDALLION + WINGS (424x172 RGBA, 2x SS)
+#    Fixed "ROUND" (left wing) and "START" (right wing) across ALL 4 states:
+#      red (Mafia/default), blue (Crash Squad), urgent (1s ember), gold (GO!)
+#    Dynamic sweeping glowing arc & center numeral are rendered live in cl_kpx_fx.c.
+# =============================================================================
+PAL_ESPRESSO = ((0.052, 0.038, 0.028), (0.118, 0.090, 0.065), (0.198, 0.148, 0.104))
+PAL_OXBLOOD  = ((0.18, 0.034, 0.026),  (0.44, 0.088, 0.066),  (0.64, 0.155, 0.108))
+PAL_NAVY     = ((0.05, 0.11, 0.22),    (0.14, 0.29, 0.50),    (0.25, 0.44, 0.67))
+PAL_URGENT   = ((0.24, 0.036, 0.024),  (0.56, 0.100, 0.058),  (0.76, 0.190, 0.098))
+PAL_GOLD_HDR = ((0.24, 0.155, 0.032),  (0.54, 0.370, 0.085),  (0.76, 0.555, 0.155))
+PAL_BRONZE   = ((0.14, 0.10, 0.052),   (0.32, 0.235, 0.115),  (0.52, 0.39, 0.19))
+
+TIMER7_STATES = {
+    'red': {
+        'body_pal': PAL_ESPRESSO,
+        'hdr_pal':  PAL_OXBLOOD,
+        'brass':    (218, 168, 72, 245),
+        'brass_hi': (246, 212, 126, 248),
+        'seed':     701,
+    },
+    'blue': {
+        'body_pal': ((0.038, 0.062, 0.105), (0.082, 0.132, 0.210), (0.142, 0.214, 0.325)),
+        'hdr_pal':  PAL_NAVY,
+        'brass':    (212, 168, 76, 244),
+        'brass_hi': (244, 212, 132, 246),
+        'seed':     720,
+    },
+    'urgent': {
+        'body_pal': ((0.072, 0.030, 0.024), (0.152, 0.062, 0.046), (0.240, 0.104, 0.072)),
+        'hdr_pal':  PAL_URGENT,
+        'brass':    (236, 152, 62, 248),
+        'brass_hi': (255, 214, 118, 250),
+        'seed':     737,
+    },
+    'gold': {
+        'body_pal': ((0.062, 0.048, 0.024), (0.145, 0.108, 0.052), (0.238, 0.178, 0.084)),
+        'hdr_pal':  PAL_GOLD_HDR,
+        'brass':    (244, 198, 86, 252),
+        'brass_hi': (255, 240, 168, 255),
+        'seed':     754,
+    },
+}
+
+
+def generate_timer7_base(state_key):
+    """Render 424x172 Timer Option 7 base sprite (2x supersampled 848x344).
+    Medallion center is dead-centered at (212, 86) with 13px/12px soft drop shadow pad.
+    Wings ALWAYS display 'ROUND' (left) and 'START' (right) across all states.
+    """
+    st = TIMER7_STATES[state_key]
+    seed = st['seed']
+    cw, ch = 424, 172
+    sw, sh = cw * 2, ch * 2
+    cx, cy = sw // 2, sh // 2  # (424, 172)
+
+    # Exact build_timer_7 dimensions centered inside padded 848x344 canvas
+    rx0, rx1 = cx - 382, cx + 382   # 764px wide (exact 398 - 16 = 382 at 1x)
+    ry0, ry1 = cy - 68, cy + 68     # 136px tall
+    R = 132                         # 66px radius at 1x -> 132px diameter medallion
+
+    # 1. Soft drop shadow of combined wing + circular medallion silhouette
+    card = Image.new('RGBA', (sw, sh), (0, 0, 0, 0))
+    rib_poly = notched_rect_poly(rx0, ry0, rx1, ry1, 16)
+    sil_mask = Image.new('L', (sw, sh), 0)
+    ds = ImageDraw.Draw(sil_mask)
+    ds.polygon(rib_poly, fill=255)
+    ds.ellipse([cx - R, cy - R, cx + R, cy + R], fill=255)
+    add_drop_shadow(card, sil_mask, offset=(8, 12), blur=11, opacity=0.66)
+
+    # 2. Weathered notched Art Deco banner wings behind the medallion
+    rib_tex = generate_cardstock(sw, sh, st['body_pal'], alpha=250, seed=seed, crease=0.5)
+    m_rib = Image.new('L', (sw, sh), 0)
+    ImageDraw.Draw(m_rib).polygon(rib_poly, fill=255)
+    rib_layer = Image.new('RGBA', (sw, sh), (0, 0, 0, 0))
+    rib_layer.paste(rib_tex, (0, 0), m_rib)
+
+    # Team/state weathered horizontal center inlay band across both wings
+    band_tex = generate_cardstock(rx1 - rx0 - 24, 72, st['hdr_pal'], alpha=244, seed=seed + 25, crease=0.25)
+    rib_layer.alpha_composite(band_tex, (rx0 + 12, cy - 36))
+
+    dr = ImageDraw.Draw(rib_layer, 'RGBA')
+    draw_poly_outline(dr, rib_poly, (14, 9, 6, 255), width=5)
+    draw_poly_outline(dr, notched_rect_poly(rx0 + 7, ry0 + 7, rx1 - 7, ry1 - 7, 13), st['brass'], width=4)
+    dr.line([(rx0 + 16, cy - 36), (rx1 - 16, cy - 36)], fill=st['brass_hi'], width=3)
+    dr.line([(rx0 + 16, cy + 36), (rx1 - 16, cy + 36)], fill=st['brass_hi'], width=3)
+    card.alpha_composite(rib_layer)
+
+    # 3. Central Circular Smoked-Brass Art Deco Medallion Dial
+    m_med = Image.new('L', (sw, sh), 0)
+    ImageDraw.Draw(m_med).ellipse([cx - R, cy - R, cx + R, cy + R], fill=255)
+    add_drop_shadow(card, m_med, offset=(0, 4), blur=9, opacity=0.65)
+
+    # Outer brushed antique-bronze circular bezel
+    bz_tex = generate_cardstock(sw, sh, PAL_BRONZE, alpha=255, seed=seed + 45, brushed=True, vig_s=0.20)
+    med_layer = Image.new('RGBA', (sw, sh), (0, 0, 0, 0))
+    med_layer.paste(bz_tex, (0, 0), m_med)
+
+    dr = ImageDraw.Draw(med_layer, 'RGBA')
+    dr.ellipse([cx - R, cy - R, cx + R, cy + R], outline=(14, 9, 5, 255), width=5)
+    dr.ellipse([cx - R + 5, cy - R + 5, cx + R - 5, cy + R - 5], outline=st['brass_hi'], width=4)
+
+    # Recessed dark smoked dial face (R_in = 114)
+    R_in = R - 18
+    dr.ellipse([cx - R_in, cy - R_in, cx + R_in, cy + R_in],
+               fill=(14, 11, 9, 250), outline=(10, 7, 5, 255), width=4)
+
+    # 12 radial Art Deco clock ticks around dial rim
+    for k in range(12):
+        ang = math.radians(k * 30 - 90)
+        r0 = R_in - 16 if (k % 3 == 0) else R_in - 10
+        r1 = R_in - 3
+        lw = 4 if (k % 3 == 0) else 2
+        dr.line([
+            (cx + math.cos(ang) * r0, cy + math.sin(ang) * r0),
+            (cx + math.cos(ang) * r1, cy + math.sin(ang) * r1),
+        ], fill=st['brass'], width=lw)
+
+    # Dim recessed background arc track ring (r = 82..94 in 2x coords)
+    R_arc = R_in - 20  # 94
+    dr.ellipse([cx - R_arc, cy - R_arc, cx + R_arc, cy + R_arc], outline=(44, 34, 24, 215), width=12)
+
+    # Inner dark velvet dial core framed by crisp antique-brass ring (r = 0..80 in 2x coords)
+    R_core = R_arc - 14  # 80
+    dr.ellipse([cx - R_core, cy - R_core, cx + R_core, cy + R_core],
+               fill=(16, 12, 10, 248), outline=st['brass'], width=3)
+
+    card.alpha_composite(med_layer)
+    out = card.resize((cw, ch), Image.Resampling.LANCZOS)
+
+    # 4. Fixed Art Deco wing labels: ALWAYS "ROUND" (left) and "START" (right)!
+    wing_w = 104
+    wl, _ = generate_deco_text(
+        'ROUND', wing_w, 26, font_px=38, track=6, centered=True,
+        top_col=(1.00, 0.96, 0.88), bot_col=(0.92, 0.80, 0.56),
+        sh_col=(0.05, 0.02, 0.01), seed=seed + 61, outline_alpha=0.56
+    )
+    wr, _ = generate_deco_text(
+        'START', wing_w, 26, font_px=38, track=6, centered=True,
+        top_col=(1.00, 0.96, 0.88), bot_col=(0.92, 0.80, 0.56),
+        sh_col=(0.05, 0.02, 0.01), seed=seed + 62, outline_alpha=0.56
+    )
+    # Center dead-on each wing (exact cx +/- 125 at 1x, matching build_timer_7)
+    out.alpha_composite(wl, (cw // 2 - 125 - wing_w // 2, (ch - wl.height) // 2))
+    out.alpha_composite(wr, (cw // 2 + 125 - wing_w // 2, (ch - wr.height) // 2))
+    return out
 
 
 # =============================================================================
@@ -332,12 +391,10 @@ def generate_vote_paper():
 
     luma = 0.54 + (coarse - 0.5) * 0.36 + (grain - 0.5) * 0.19 + fibers * 0.055 + speck
 
-    # Subtle weathered paper diagonal crease (Option 7 crease_strength = 0.75)
     wob = (value_noise(W, H, 10, 8, 7614) - 0.5) * 10.0
     d1 = (xx - W * 0.68) * 0.42 + (yy - H * 0.38) * 0.91 + wob
     luma += 0.75 * (-0.085 * np.exp(-((d1 - 1.0) / 5.0) ** 2) + 0.050 * np.exp(-((d1 + 2.8) / 4.0) ** 2))
 
-    # Dark alley-soot perimeter vignette + subtle warm overhead lamp glow
     nx = (xx - W * 0.5) / (W * 0.5)
     ny = (yy - H * 0.5) / (H * 0.5)
     edge = np.maximum(np.abs(nx), np.abs(ny))
@@ -356,10 +413,7 @@ def generate_vote_paper():
 
 
 def generate_vote_crown():
-    """512x64 continuous weathered crimson-oxblood stepped Art Deco marquee crown inlay.
-    Upper Tier 1 occupies y=0..16 (25% height) and x=60..452 (76.56% width), seamlessly
-    matching (cw_top - 8) / (cw_mid - 8) across all F4 vote menu screen widths.
-    """
+    """512x64 continuous weathered crimson-oxblood stepped Art Deco marquee crown inlay."""
     W, H = 512, 64
     yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
     nx = (xx - W * 0.5) / (W * 0.5)
@@ -381,12 +435,10 @@ def generate_vote_crown():
     t1_x0 = 60
     t1_x1 = W - 60
 
-    # Subtle warm antique-brass top catchlight on Tier 1 top edge AND Tier 2 shoulder ledges
     glint = np.array([0.94, 0.74, 0.34], dtype=np.float32)
     rgb[0:2, t1_x0:t1_x1] = np.clip(rgb[0:2, t1_x0:t1_x1] * 0.45 + glint * 0.55, 0, 1)
     rgb[step_y:step_y + 2, 0:t1_x0] = np.clip(rgb[step_y:step_y + 2, 0:t1_x0] * 0.50 + glint * 0.50, 0, 1)
     rgb[step_y:step_y + 2, t1_x1:W] = np.clip(rgb[step_y:step_y + 2, t1_x1:W] * 0.50 + glint * 0.50, 0, 1)
-    # Dark engraved lower lip just above the brass marquee divider
     rgb[H - 2:H, :] *= 0.34
 
     alpha = np.full((H, W), 252, dtype=np.uint8)
@@ -437,60 +489,62 @@ def c_array(name, data):
 
 
 def main():
-    cd_lia = generate_countdown_card_lia()
-    cd_hdr, _ = generate_deco_text(
-        "ROUND START", 320, 36, font_px=46, track=6, centered=True,
-        top_col=(0.99, 0.96, 0.88), bot_col=(0.90, 0.80, 0.60),
-        sh_col=(0.05, 0.02, 0.01), seed=911
-    )
+    # 1. Timer Option 7 medallion + wings base sprites (fixed ROUND / START labels!)
+    t7_bases = {k: generate_timer7_base(k) for k in ('red', 'blue', 'urgent', 'gold')}
 
+    # 2. Timer Option 7 glowing center numerals 1..5 & GO! (96x64 RGBA, exact build_timer_7 proportions)
     cd_digits = {}
-    for d in range(1, 6):
+    # Numeral 1: Final-second heated ember urgency palette
+    cd_digits[1], _ = generate_deco_text(
+        '1', 96, 64, font_px=112, track=0, centered=True,
+        top_col=(1.00, 0.94, 0.72), bot_col=(0.98, 0.44, 0.18),
+        sh_col=(0.05, 0.015, 0.01), seed=781, outline_alpha=0.56,
+        glow_col=(1.00, 0.42, 0.14), glow_alpha=0.42
+    )
+    # Numerals 2..5: Warm ivory-to-antique-gold glow
+    for d in range(2, 6):
         cd_digits[d], _ = generate_deco_text(
-            str(d), 96, 96, font_px=142, track=0, centered=True,
-            top_col=(1.00, 0.97, 0.84), bot_col=(0.94, 0.74, 0.28),
-            sh_col=(0.04, 0.02, 0.01), seed=920 + d,
-            glow_col=(1.00, 0.82, 0.34), glow_alpha=0.28
+            str(d), 96, 64, font_px=112, track=0, centered=True,
+            top_col=(1.00, 0.96, 0.84), bot_col=(0.94, 0.74, 0.30),
+            sh_col=(0.05, 0.02, 0.01), seed=780 + d, outline_alpha=0.56,
+            glow_col=(1.00, 0.78, 0.28), glow_alpha=0.28
         )
-
+    # Launch beat GO!: radiant warm ivory/gold glow
     cd_go, go_frac = generate_deco_text(
-        "GO!", 128, 80, font_px=106, track=4, centered=True,
-        top_col=(1.00, 0.98, 0.86), bot_col=(0.96, 0.78, 0.30),
-        sh_col=(0.04, 0.02, 0.01), seed=929,
-        glow_col=(1.00, 0.84, 0.36), glow_alpha=0.34
+        'GO!', 96, 64, font_px=72, track=2, centered=True,
+        top_col=(1.00, 0.99, 0.90), bot_col=(0.98, 0.80, 0.30),
+        sh_col=(0.05, 0.02, 0.01), seed=790, outline_alpha=0.56,
+        glow_col=(1.00, 0.86, 0.36), glow_alpha=0.46
     )
 
+    # 3. Option 7 F4 Vote Menu assets (preserved identically)
     vote_paper = generate_vote_paper()
     vote_crown = generate_vote_crown()
     vote_hdrbg = generate_vote_hdrbg()
 
-    # Centered Radio City Art Deco marquee crown titles (320x40 RGBA, 2x supersampled)
     vote_titles = {
-        'main':   ("CALL A VOTE",      58, 7.0),
-        'map':    ("CHANGE MAP",       58, 7.0),
-        'srv':    ("MOVE TO SERVER",   54, 5.0),
-        'kick':   ("KICK PLAYER",      58, 6.5),
-        'bots':   ("BOT SETTINGS",     56, 6.0),
-        'addbot': ("ADD SPECIFIC BOT", 50, 4.0),
-        'opts':   ("SERVER SETTINGS",  52, 4.5),
-        'dbg':    ("BOT DEBUG",        58, 7.0),
+        'main':   ('CALL A VOTE',      58, 7.0),
+        'map':    ('CHANGE MAP',       58, 7.0),
+        'srv':    ('MOVE TO SERVER',   54, 5.0),
+        'kick':   ('KICK PLAYER',      58, 6.5),
+        'bots':   ('BOT SETTINGS',     56, 6.0),
+        'addbot': ('ADD SPECIFIC BOT', 50, 4.0),
+        'opts':   ('SERVER SETTINGS',  52, 4.5),
+        'dbg':    ('BOT DEBUG',        58, 7.0),
     }
     vote_title_imgs = {}
-    vote_title_fracs = {}
     for idx_k, (k, (txt, fpx, trk)) in enumerate(vote_titles.items()):
-        im, frac = generate_deco_text(
+        im, _ = generate_deco_text(
             txt, 320, 40, font_px=fpx, track=trk, centered=True,
             top_col=(1.00, 0.96, 0.86), bot_col=(0.92, 0.76, 0.44),
             sh_col=(0.05, 0.015, 0.01), seed=7901 + idx_k * 13,
             glow_col=(1.00, 0.82, 0.36), glow_alpha=0.14
         )
         vote_title_imgs[k] = im
-        vote_title_fracs[k] = frac
 
-    blobs = [
-        ('kpx_cd_card_lia_png', to_png_bytes(cd_lia)),
-        ('kpx_cd_hdr_png',      to_png_bytes(cd_hdr)),
-    ]
+    blobs = []
+    for k in ('red', 'blue', 'urgent', 'gold'):
+        blobs.append((f'kpx_cd_t7_{k}_png', to_png_bytes(t7_bases[k])))
     for d in range(1, 6):
         blobs.append((f'kpx_cd_d{d}_png', to_png_bytes(cd_digits[d])))
     blobs.append(('kpx_cd_go_png',      to_png_bytes(cd_go)))
@@ -505,9 +559,6 @@ def main():
     for nm, b in blobs:
         print(f'  {nm:26s}: {len(b):6,} bytes')
     print(f'GO! ink_frac_w = {go_frac:.3f}')
-    print('Centered marquee title ink_frac_w:')
-    for k in ('main', 'map', 'srv', 'kick', 'bots', 'addbot', 'opts', 'dbg'):
-        print(f'  {k:8s}: {vote_title_fracs[k]:.3f}')
 
     header_parts = [
         '/* Auto-generated by tools/build_kpx_ui_art.py -- DO NOT EDIT BY HAND. */',
@@ -522,53 +573,6 @@ def main():
     with open(HDR_OUT, 'w', encoding='ascii', newline='\n') as f:
         f.write('\n'.join(header_parts) + '\n')
     print('Wrote', HDR_OUT)
-
-    # Save quick asset preview if scratch directory exists
-    if os.path.exists(USER_SHOT):
-        os.makedirs(SCRATCH, exist_ok=True)
-        PAL_BLUE = ((0.05, 0.11, 0.22), (0.14, 0.29, 0.50), (0.25, 0.44, 0.67), (0.02, 0.04, 0.07))
-        PAL_RED  = ((0.23, 0.04, 0.03), (0.56, 0.12, 0.10), (0.74, 0.21, 0.16), (0.06, 0.02, 0.02))
-        cd_blue = colorize_lia(cd_lia, PAL_BLUE)
-        cd_red  = colorize_lia(cd_lia, PAL_RED)
-
-        def compose_cd(card_rgba, fg_im, is_go, frac):
-            cw, ch = 324, 162
-            out = card_rgba.resize((cw, ch), Image.Resampling.LANCZOS)
-            hw, hh = int(round(cw * 0.84)), int(round(ch * (28.0 / 162.0)))
-            out.alpha_composite(cd_hdr.resize((hw, hh), Image.Resampling.LANCZOS),
-                                ((cw - hw) // 2, int(round(ch * (18.0 / 162.0)))))
-            if is_go:
-                gw = int(round(cw * 0.255))
-                gh = int(round(gw * (80.0 / 128.0)))
-                out.alpha_composite(fg_im.resize((gw, gh), Image.Resampling.LANCZOS),
-                                    ((cw - gw) // 2, int(round(ch * 0.570 - gh * 0.5))))
-            else:
-                dsz = int(round(ch * 0.46))
-                out.alpha_composite(fg_im.resize((dsz, dsz), Image.Resampling.LANCZOS),
-                                    ((cw - dsz) // 2, int(round(ch * 0.570 - dsz * 0.5))))
-            if frac > 0.002:
-                dr = ImageDraw.Draw(out, 'RGBA')
-                bx0 = int(round(cw * (70.0 / 648.0)))
-                bx1 = int(round(cw * (578.0 / 648.0)))
-                by0 = int(round(ch * ((324.0 - 53.0) / 324.0)))
-                by1 = int(round(ch * ((324.0 - 41.0) / 324.0)))
-                fw = max(2, int(round((bx1 - bx0) * frac)))
-                dr.rectangle([bx0, by0, bx0 + fw, by1], fill=(232, 184, 72, 246))
-                dr.line([(bx0, by0), (bx0 + fw, by0)], fill=(255, 244, 194, 225), width=1)
-                dr.line([(bx0, by1), (bx0 + fw, by1)], fill=(120, 82, 20, 210), width=1)
-            return out
-
-        sheet = Image.open(USER_SHOT).convert('RGBA').resize((1280, 420), Image.Resampling.LANCZOS)
-        sheet.alpha_composite(compose_cd(cd_blue, cd_digits[3], False, 0.78), (64, 48))
-        sheet.alpha_composite(compose_cd(cd_red,  cd_digits[2], False, 0.48), (478, 48))
-        sheet.alpha_composite(compose_cd(cd_blue, cd_go,        True,  0.00), (892, 48))
-        # Also stamp vote crown + sample centered title beneath
-        cr_prev = vote_crown.resize((420, 56), Image.Resampling.LANCZOS)
-        sheet.alpha_composite(cr_prev, (430, 260))
-        sheet.alpha_composite(vote_title_imgs['map'].resize((260, 32), Image.Resampling.LANCZOS), (510, 276))
-        out_prev = os.path.join(SCRATCH, 'kpx_ui_assets_check.png')
-        sheet.convert('RGB').save(out_prev)
-        print('Saved asset check:', out_prev)
 
 
 if __name__ == '__main__':

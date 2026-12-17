@@ -1746,6 +1746,94 @@ static void Test_BotIconDetection (void)
 	}
 }
 
+static void Test_VoteKeyBinds (void)
+{
+	int vkeys[CL_VKEY_COUNT];
+	int clear_reg = -1;
+	char lbl[16];
+
+	/* Command-to-slot mapping & situational flags */
+	CHECK (CL_VoteKey_SlotFromCmd ("votemenu") == CL_VKEY_MENU, "slot votemenu");
+	CHECK (CL_VoteKey_SlotFromCmd ("VOTE_YES") == CL_VKEY_YES, "slot vote_yes CI");
+	CHECK (CL_VoteKey_SlotFromCmd ("vote_no") == CL_VKEY_NO, "slot vote_no");
+	CHECK (CL_VoteKey_SlotFromCmd ("vote_abstain") == CL_VKEY_ABSTAIN, "slot vote_abstain");
+	CHECK (CL_VoteKey_SlotFromCmd ("+attack") == -1, "non-vote command -1");
+	CHECK (CL_VoteKey_SlotFromCmd ("") == -1 && CL_VoteKey_SlotFromCmd (NULL) == -1, "empty cmd -1");
+
+	CHECK (CL_VoteKey_IsSituational (CL_VKEY_MENU) == 0, "vote menu mutually exclusive");
+	CHECK (CL_VoteKey_IsSituational (CL_VKEY_YES) == 1, "vote yes situational");
+	CHECK (CL_VoteKey_IsSituational (CL_VKEY_NO) == 1, "vote no situational");
+	CHECK (CL_VoteKey_IsSituational (CL_VKEY_ABSTAIN) == 1, "vote abstain situational");
+	CHECK (CL_VoteKey_IsSituational (-1) == 0 && CL_VoteKey_IsSituational (99) == 0, "invalid slot not situational");
+
+	/* Normalization & reserved key rejection */
+	CHECK (CL_VoteKey_Normalize ('Y') == 'y', "uppercase Y normalizes to y");
+	CHECK (CL_VoteKey_Normalize ('f') == 'f', "lowercase f unchanged");
+	CHECK (CL_VoteKey_Normalize (135) == 135, "function keynum preserved");
+	CHECK (CL_VoteKey_Normalize (27) == -1, "reject ESCAPE");
+	CHECK (CL_VoteKey_Normalize ('`') == -1 && CL_VoteKey_Normalize ('~') == -1, "reject console tilde");
+	CHECK (CL_VoteKey_Normalize (0) == -1 && CL_VoteKey_Normalize (-1) == -1 && CL_VoteKey_Normalize (256) == -1, "reject out-of-range");
+
+	/* Default F4/F1/F2/F3 layout (K_F1=135, K_F2=136, K_F3=137, K_F4=138) */
+	vkeys[CL_VKEY_MENU] = 138;
+	vkeys[CL_VKEY_YES] = 135;
+	vkeys[CL_VKEY_NO] = 136;
+	vkeys[CL_VKEY_ABSTAIN] = 137;
+
+	/* Binding situational Yes/No/Abstain NEVER requests clearing regular binds */
+	CHECK (CL_VoteKey_Assign (vkeys, CL_VKEY_YES, '1', &clear_reg) == 1 && clear_reg == 0 && vkeys[CL_VKEY_YES] == '1',
+		"vote yes on '1' preserves regular bind");
+	CHECK (CL_VoteKey_Assign (vkeys, CL_VKEY_NO, '2', &clear_reg) == 1 && clear_reg == 0 && vkeys[CL_VKEY_NO] == '2',
+		"vote no on '2' preserves regular bind");
+	CHECK (CL_VoteKey_Assign (vkeys, CL_VKEY_ABSTAIN, '3', &clear_reg) == 1 && clear_reg == 0 && vkeys[CL_VKEY_ABSTAIN] == '3',
+		"vote abstain on '3' preserves regular bind");
+
+	/* Binding Vote Menu DOES request clearing regular binds on the target key */
+	CHECK (CL_VoteKey_Assign (vkeys, CL_VKEY_MENU, 'V', &clear_reg) == 1 && clear_reg == 1 && vkeys[CL_VKEY_MENU] == 'v',
+		"vote menu on 'V' normalizes to 'v' and clears colliding regular bind");
+
+	/* Cross-slot deduplication across the 4 vote slots */
+	CHECK (CL_VoteKey_Assign (vkeys, CL_VKEY_YES, '2', &clear_reg) == 1 && clear_reg == 0
+		&& vkeys[CL_VKEY_YES] == '2' && vkeys[CL_VKEY_NO] == -1,
+		"moving vote yes onto vote no clears vote no only");
+	CHECK (CL_VoteKey_Assign (vkeys, CL_VKEY_ABSTAIN, 'v', &clear_reg) == 1 && clear_reg == 0
+		&& vkeys[CL_VKEY_ABSTAIN] == 'v' && vkeys[CL_VKEY_MENU] == -1,
+		"moving vote abstain onto vote menu clears vote menu without clearing regular bind");
+
+	/* Binding a regular command clears Vote Menu if colliding, but NEVER clears situational Yes/No/Abstain */
+	vkeys[CL_VKEY_MENU] = 138;
+	vkeys[CL_VKEY_YES] = 135;
+	vkeys[CL_VKEY_NO] = 136;
+	vkeys[CL_VKEY_ABSTAIN] = 137;
+	CHECK (CL_VoteKey_OnRegularBound (vkeys, 135) == 0 && vkeys[CL_VKEY_YES] == 135,
+		"regular bind on F1 preserves situational vote yes");
+	CHECK (CL_VoteKey_OnRegularBound (vkeys, 136) == 0 && vkeys[CL_VKEY_NO] == 136,
+		"regular bind on F2 preserves situational vote no");
+	CHECK (CL_VoteKey_OnRegularBound (vkeys, 137) == 0 && vkeys[CL_VKEY_ABSTAIN] == 137,
+		"regular bind on F3 preserves situational vote abstain");
+	CHECK (CL_VoteKey_OnRegularBound (vkeys, 138) == 1 && vkeys[CL_VKEY_MENU] == -1
+		&& vkeys[CL_VKEY_YES] == 135 && vkeys[CL_VKEY_NO] == 136 && vkeys[CL_VKEY_ABSTAIN] == 137,
+		"regular bind on F4 clears vote menu only");
+
+	/* Dynamic HUD keycap label formatting */
+	CL_VoteKey_FormatHudLabel ("f1", lbl, sizeof(lbl));
+	CHECK (strcmp (lbl, "F1") == 0, "hud label f1 -> F1");
+	CL_VoteKey_FormatHudLabel ("y", lbl, sizeof(lbl));
+	CHECK (strcmp (lbl, "Y") == 0, "hud label y -> Y");
+	CL_VoteKey_FormatHudLabel ("MOUSE4", lbl, sizeof(lbl));
+	CHECK (strcmp (lbl, "M4") == 0, "hud label MOUSE4 -> M4");
+	CL_VoteKey_FormatHudLabel ("MWHEELUP", lbl, sizeof(lbl));
+	CHECK (strcmp (lbl, "MWU") == 0, "hud label MWHEELUP -> MWU");
+	CL_VoteKey_FormatHudLabel ("SPACE", lbl, sizeof(lbl));
+	CHECK (strcmp (lbl, "SPC") == 0, "hud label SPACE -> SPC");
+	CL_VoteKey_FormatHudLabel ("KP_INS", lbl, sizeof(lbl));
+	CHECK (strcmp (lbl, "KP0") == 0, "hud label KP_INS -> KP0");
+	CL_VoteKey_FormatHudLabel ("<KEY NOT FOUND>", lbl, sizeof(lbl));
+	CHECK (lbl[0] == '\0', "hud label invalid -> empty");
+	CL_VoteKey_FormatHudLabel ("", lbl, sizeof(lbl));
+	CHECK (lbl[0] == '\0', "hud label empty -> empty");
+}
+
 int main (void)
 {
 	Test_Flashlight ();
@@ -1754,6 +1842,7 @@ int main (void)
 	Test_Voting ();
 	Test_CrashHudFx ();
 	Test_BotIconDetection ();
+	Test_VoteKeyBinds ();
 
 	printf ("hudvote_test: %d checks, %d failed\n", g_checks, g_fails);
 	return g_fails ? 1 : 0;

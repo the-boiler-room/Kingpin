@@ -1325,3 +1325,148 @@ int CL_CrashRadar_ShouldDraw (int opt_enabled, int kpx_opts_enabled,
 		return 0;
 	return 1;
 }
+
+/* ---- 7. Bindable Vote Keys (F1-F4 defaults; situational non-exclusive F1-F3) ---- */
+
+static int hud_stricmp (const char *a, const char *b)
+{
+	while (*a && *b)
+	{
+		int ca = tolower ((unsigned char)*a);
+		int cb = tolower ((unsigned char)*b);
+		if (ca != cb)
+			return ca - cb;
+		a++;
+		b++;
+	}
+	return tolower ((unsigned char)*a) - tolower ((unsigned char)*b);
+}
+
+int CL_VoteKey_SlotFromCmd (const char *cmd)
+{
+	if (!cmd || !cmd[0])
+		return -1;
+	if (hud_stricmp (cmd, "votemenu") == 0)
+		return CL_VKEY_MENU;
+	if (hud_stricmp (cmd, "vote_yes") == 0)
+		return CL_VKEY_YES;
+	if (hud_stricmp (cmd, "vote_no") == 0)
+		return CL_VKEY_NO;
+	if (hud_stricmp (cmd, "vote_abstain") == 0)
+		return CL_VKEY_ABSTAIN;
+	return -1;
+}
+
+int CL_VoteKey_IsSituational (int slot)
+{
+	return (slot == CL_VKEY_YES || slot == CL_VKEY_NO || slot == CL_VKEY_ABSTAIN) ? 1 : 0;
+}
+
+int CL_VoteKey_Normalize (int keynum)
+{
+	if (keynum <= 0 || keynum >= 256)
+		return -1;
+	if (keynum == 27 || keynum == '`' || keynum == '~')
+		return -1;
+	if (keynum >= 'A' && keynum <= 'Z')
+		keynum = (keynum - 'A') + 'a';
+	return keynum;
+}
+
+int CL_VoteKey_Assign (int vote_keys[CL_VKEY_COUNT], int slot, int keynum, int *out_clear_regular)
+{
+	int norm, i;
+
+	if (out_clear_regular)
+		*out_clear_regular = 0;
+	if (!vote_keys || slot < 0 || slot >= CL_VKEY_COUNT)
+		return 0;
+	norm = CL_VoteKey_Normalize (keynum);
+	if (norm < 0)
+		return 0;
+
+	for (i = 0; i < CL_VKEY_COUNT; i++)
+	{
+		if (i != slot && CL_VoteKey_Normalize (vote_keys[i]) == norm)
+			vote_keys[i] = -1;
+	}
+	vote_keys[slot] = norm;
+	if (out_clear_regular)
+		*out_clear_regular = CL_VoteKey_IsSituational (slot) ? 0 : 1;
+	return 1;
+}
+
+int CL_VoteKey_OnRegularBound (int vote_keys[CL_VKEY_COUNT], int keynum)
+{
+	int norm;
+
+	if (!vote_keys)
+		return 0;
+	norm = CL_VoteKey_Normalize (keynum);
+	if (norm < 0)
+		return 0;
+
+	/* Only Vote Menu is mutually exclusive with regular game controls;
+	   situational Yes/No/Abstain binds remain intact so they share the key. */
+	if (CL_VoteKey_Normalize (vote_keys[CL_VKEY_MENU]) == norm)
+	{
+		vote_keys[CL_VKEY_MENU] = -1;
+		return 1;
+	}
+	return 0;
+}
+
+void CL_VoteKey_FormatHudLabel (const char *raw_keyname, char *out, int out_sz)
+{
+	static const struct
+	{
+		const char *raw;
+		const char *abbr;
+	} kmap[] = {
+		{ "MOUSE1", "M1" }, { "MOUSE2", "M2" }, { "MOUSE3", "M3" },
+		{ "MOUSE4", "M4" }, { "MOUSE5", "M5" },
+		{ "MWHEELUP", "MWU" }, { "MWHEELDOWN", "MWD" },
+		{ "SPACE", "SPC" }, { "ENTER", "ENT" }, { "KP_ENTER", "KPE" },
+		{ "BACKSPACE", "BKSP" }, { "ESCAPE", "ESC" }, { "TAB", "TAB" },
+		{ "UPARROW", "UP" }, { "DOWNARROW", "DN" },
+		{ "LEFTARROW", "LT" }, { "RIGHTARROW", "RT" },
+		{ "PGUP", "PGU" }, { "PGDN", "PGD" },
+		{ "HOME", "HOM" }, { "END", "END" }, { "INS", "INS" }, { "DEL", "DEL" },
+		{ "SHIFT", "SHF" }, { "CTRL", "CTL" }, { "ALT", "ALT" },
+		{ "SEMICOLON", ";" }, { "PAUSE", "PAU" },
+		{ "KP_INS", "KP0" }, { "KP_END", "KP1" }, { "KP_DOWNARROW", "KP2" },
+		{ "KP_PGDN", "KP3" }, { "KP_LEFTARROW", "KP4" }, { "KP_5", "KP5" },
+		{ "KP_RIGHTARROW", "KP6" }, { "KP_HOME", "KP7" }, { "KP_UPARROW", "KP8" },
+		{ "KP_PGUP", "KP9" }, { "KP_PLUS", "KP+" }, { "KP_MINUS", "KP-" },
+		{ "KP_SLASH", "KP/" }, { "KP_DEL", "KP." },
+		{ NULL, NULL }
+	};
+	int i;
+
+	if (!out || out_sz <= 0)
+		return;
+	out[0] = 0;
+	if (!raw_keyname || !raw_keyname[0] || raw_keyname[0] == '<')
+		return;
+
+	for (i = 0; kmap[i].raw; i++)
+	{
+		if (hud_stricmp (raw_keyname, kmap[i].raw) == 0)
+		{
+			int len = (int)strlen (kmap[i].abbr);
+			if (len >= out_sz)
+				len = out_sz - 1;
+			memcpy (out, kmap[i].abbr, (size_t)len);
+			out[len] = 0;
+			return;
+		}
+	}
+
+	/* Default: uppercase up to out_sz - 1 chars (e.g. "f1" -> "F1", "y" -> "Y") */
+	for (i = 0; raw_keyname[i] && i < out_sz - 1; i++)
+	{
+		unsigned char c = (unsigned char)raw_keyname[i];
+		out[i] = (char)((c >= 'a' && c <= 'z') ? (c - 'a' + 'A') : c);
+	}
+	out[i] = 0;
+}

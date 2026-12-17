@@ -3443,6 +3443,40 @@ static void CL_KPX_DrawRingFadeRGBA (float cx, float cy, float r_in, float r_out
 	}
 }
 
+static void CL_KPX_DrawArcRGBA (float cx, float cy, float r_in, float r_out,
+	float ang0, float ang1, int segs,
+	float r, float g, float b, float a_in, float a_out)
+{
+	int		i;
+	float	step;
+
+	if (segs < 2 || !re.DrawQuadRGBA || ang1 <= ang0)
+		return;
+
+	step = (ang1 - ang0) / (float)segs;
+	for (i = 0; i < segs; i++)
+	{
+		float	t0 = ang0 + step * (float)i;
+		float	t1 = ang0 + step * (float)(i + 1);
+		float	c0 = cosf (t0), s0 = sinf (t0);
+		float	c1 = cosf (t1), s1 = sinf (t1);
+		float	xy[8];
+		float	rgba[16];
+
+		xy[0] = cx + c0 * r_in;  xy[1] = cy + s0 * r_in;
+		xy[2] = cx + c0 * r_out; xy[3] = cy + s0 * r_out;
+		xy[4] = cx + c1 * r_out; xy[5] = cy + s1 * r_out;
+		xy[6] = cx + c1 * r_in;  xy[7] = cy + s1 * r_in;
+
+		rgba[0]  = r; rgba[1]  = g; rgba[2]  = b; rgba[3]  = a_in;
+		rgba[4]  = r; rgba[5]  = g; rgba[6]  = b; rgba[7]  = a_out;
+		rgba[8]  = r; rgba[9]  = g; rgba[10] = b; rgba[11] = a_out;
+		rgba[12] = r; rgba[13] = g; rgba[14] = b; rgba[15] = a_in;
+
+		re.DrawQuadRGBA (xy, rgba);
+	}
+}
+
 static void CL_KPX_DrawWedgeRGBA (float cx, float cy, float radius, float ang0, float ang1,
 	int segs, float r, float g, float b, float a_center, float a_rim)
 {
@@ -3633,23 +3667,25 @@ static void CL_KPX_DrawVertGradRectRGBA (float x, float y, float w, float h,
 static void CL_KPX_DrawCrashRoundCountdown (void)
 {
 	const player_state_t	*ps;
-	qboolean				locked, is_go = false;
+	qboolean				locked, is_go = false, is_urgent = false;
 	int						disp_sec = 0;
 	float					frac = 0.0f, pop = 0.0f, card_alpha = 1.0f;
 	float					vw, vh, u;
 	int						step, team;
-	float					cx, top_y, card_w, card_h, card_x;
+	float					cx, cy, mcx, mcy, mh;
+	int						dw_i, dh_i, dx_i, dy_i;
 	const char				*card_pic;
-	const char				*hdr_pic = "/pics/kpx_cd_hdr.tga";
 	const char				*go_pic = "/pics/kpx_cd_go.tga";
 	char					digit_pic[40];
-	qboolean				has_card_art = false, has_hdr_art = false, has_dig_art = false;
-	int						cw = 0, ch = 0, hw = 0, hh = 0, dw_p = 0, dh_p = 0;
-	float					top_r, top_g, top_b, bot_r, bot_g, bot_b, brd_r, brd_g, brd_b;
-	float					bar_r, bar_g, bar_b;
+	qboolean				has_card_art = false, has_dig_art = false;
+	int						cw = 0, ch = 0, dw_p = 0, dh_p = 0;
+	float					wing_r, wing_g, wing_b, band_r, band_g, band_b;
+	float					arc_r, arc_g, arc_b, glow_r, glow_g, glow_b;
+	float					hi_r, hi_g, hi_b, arc_sweep;
 	char					digit_str[8];
-	static const float		lbl_col[3] = { 0.99f, 0.96f, 0.88f };
+	static const float		lbl_col[3] = { 0.99f, 0.95f, 0.84f };
 	static const float		dig_col[3] = { 1.00f, 0.94f, 0.68f };
+	static const float		urg_col[3] = { 1.00f, 0.62f, 0.24f };
 	static const float		sh_col[3]  = { 0.04f, 0.02f, 0.01f };
 
 	CL_KPX_EnsureCvars ();
@@ -3756,7 +3792,7 @@ static void CL_KPX_DrawCrashRoundCountdown (void)
 			return;
 		}
 		is_go = true;
-		frac = 0.0f;
+		frac = 1.0f;
 		if (go_el < 140)
 		{
 			float t = 1.0f - (float)go_el / 140.0f;
@@ -3781,36 +3817,60 @@ static void CL_KPX_DrawCrashRoundCountdown (void)
 	u = vh / 1080.0f;
 	if (u < 0.50f) u = 0.50f;
 	else if (u > 2.40f) u = 2.40f;
+	if (424.0f * u > vw * 0.90f)
+		u = (vw * 0.90f) / 424.0f;
 	step = (Cvar_VariableValue ("r_conchar_high") != 0.0f) ? 5 : 8;
 
+	/* Timer Option 7 ("Circular Deco Medallion + Wings"):
+	 * Wings ALWAYS display fixed "ROUND" (left) and "START" (right) across all states. */
 	team = CL_KPX_CrashLocalTeamNum ();
-	if (team == 1)
+	is_urgent = (!is_go && disp_sec <= 1);
+	if (is_go)
 	{
-		/* Crash Squad: Option 1 Weathered Tactical Navy Alley Notice */
-		card_pic = "/pics/kpx_cd_blue.tga";
-		top_r = 0.14f; top_g = 0.29f; top_b = 0.50f;
-		bot_r = 0.07f; bot_g = 0.16f; bot_b = 0.31f;
-		brd_r = 0.04f; brd_g = 0.07f; brd_b = 0.13f;
-		bar_r = 0.91f; bar_g = 0.72f; bar_b = 0.28f;
+		/* Burnished gold launch beat (full 360-deg sweeping golden ring + bold GO!) */
+		card_pic = "/pics/kpx_cd_t7_gold.tga";
+		wing_r = 0.145f; wing_g = 0.108f; wing_b = 0.052f;
+		band_r = 0.540f; band_g = 0.370f; band_b = 0.085f;
+		arc_r  = 0.99f;  arc_g  = 0.83f;  arc_b  = 0.34f;
+		glow_r = 1.00f;  glow_g = 0.86f;  glow_b = 0.36f;
+		hi_r   = 1.00f;  hi_g   = 0.98f;  hi_b   = 0.86f;
+		arc_sweep = 1.0f;
 	}
-	else if (team == 2)
+	else if (is_urgent)
 	{
-		/* Crenshaw Mafia: Option 1 Weathered Crimson Alley Notice */
-		card_pic = "/pics/kpx_cd_red.tga";
-		top_r = 0.56f; top_g = 0.12f; top_b = 0.10f;
-		bot_r = 0.32f; bot_g = 0.06f; bot_b = 0.05f;
-		brd_r = 0.09f; brd_g = 0.03f; brd_b = 0.03f;
-		bar_r = 0.91f; bar_g = 0.72f; bar_b = 0.28f;
+		/* Final-second urgency (1): heated crimson/ember wings + ember-orange arc & numeral */
+		card_pic = "/pics/kpx_cd_t7_urgent.tga";
+		wing_r = 0.152f; wing_g = 0.062f; wing_b = 0.046f;
+		band_r = 0.560f; band_g = 0.100f; band_b = 0.058f;
+		arc_r  = 0.97f;  arc_g  = 0.47f;  arc_b  = 0.19f;
+		glow_r = 1.00f;  glow_g = 0.42f;  glow_b = 0.14f;
+		hi_r   = 1.00f;  hi_g   = 0.88f;  hi_b   = 0.62f;
+		arc_sweep = (frac > 0.035f) ? frac : 0.035f;
+	}
+	else if (team == 1)
+	{
+		/* Crash Squad (Team 1): rich weathered steel-blue wing inlay */
+		card_pic = "/pics/kpx_cd_t7_blue.tga";
+		wing_r = 0.082f; wing_g = 0.132f; wing_b = 0.210f;
+		band_r = 0.140f; band_g = 0.290f; band_b = 0.500f;
+		arc_r  = 0.91f;  arc_g  = 0.73f;  arc_b  = 0.30f;
+		glow_r = 0.95f;  glow_g = 0.78f;  glow_b = 0.34f;
+		hi_r   = 1.00f;  hi_g   = 0.96f;  hi_b   = 0.81f;
+		arc_sweep = (frac > 0.035f) ? frac : 0.035f;
 	}
 	else
 	{
-		/* Neutral: Option 1 Weathered Antique Gold Alley Notice */
-		card_pic = "/pics/kpx_cd_gold.tga";
-		top_r = 0.57f; top_g = 0.40f; top_b = 0.08f;
-		bot_r = 0.35f; bot_g = 0.24f; bot_b = 0.04f;
-		brd_r = 0.10f; brd_g = 0.06f; brd_b = 0.02f;
-		bar_r = 0.96f; bar_g = 0.82f; bar_b = 0.38f;
+		/* Crenshaw Mafia (Team 2) / neutral: rich weathered oxblood crimson wing inlay */
+		card_pic = "/pics/kpx_cd_t7_red.tga";
+		wing_r = 0.118f; wing_g = 0.090f; wing_b = 0.065f;
+		band_r = 0.440f; band_g = 0.088f; band_b = 0.066f;
+		arc_r  = 0.93f;  arc_g  = 0.72f;  arc_b  = 0.27f;
+		glow_r = 1.00f;  glow_g = 0.78f;  glow_b = 0.28f;
+		hi_r   = 1.00f;  hi_g   = 0.96f;  hi_b   = 0.81f;
+		arc_sweep = (frac > 0.035f) ? frac : 0.035f;
 	}
+	if (arc_sweep > 1.0f)
+		arc_sweep = 1.0f;
 
 	digit_pic[0] = '\0';
 	if (is_go)
@@ -3822,8 +3882,6 @@ static void CL_KPX_DrawCrashRoundCountdown (void)
 	{
 		re.DrawGetPicSize (&cw, &ch, (char *)card_pic);
 		has_card_art = (cw > 0 && ch > 0);
-		re.DrawGetPicSize (&hw, &hh, (char *)hdr_pic);
-		has_hdr_art = (hw > 0 && hh > 0);
 		if (digit_pic[0])
 		{
 			re.DrawGetPicSize (&dw_p, &dh_p, digit_pic);
@@ -3831,55 +3889,101 @@ static void CL_KPX_DrawCrashRoundCountdown (void)
 		}
 	}
 
-	/* Option 1 refined 2:1 Weathered Alley Notice plaque (324x162 at 1080p) */
-	card_w = 324.0f * u;
-	card_h = 162.0f * u;
+	/* Timer Option 7 centered placement (424x172 padded sprite; visible wings 382x68, medallion dia 132 at 1080p) */
 	cx = vw * 0.5f;
-	card_x = floorf (cx - card_w * 0.5f + 0.5f);
-	top_y = floorf (vh * 0.18f + 0.5f);
-	if (top_y < 60.0f * u)
-		top_y = floorf (60.0f * u + 0.5f);
-	if (top_y + card_h > vh * 0.44f)
-		top_y = floorf (vh * 0.44f - card_h + 0.5f);
+	cy = floorf (vh * 0.20f + 0.5f);
+	if (cy - 74.0f * u < 36.0f * u)
+		cy = floorf (110.0f * u + 0.5f);
+	if (cy + 74.0f * u > vh * 0.43f)
+		cy = floorf (vh * 0.43f - 74.0f * u + 0.5f);
 
-	/* 1. Weathered Alley Notice cardstock (with graceful fallback on stock ref_gl) */
+	dw_i = (int)(424.0f * u + 0.5f);
+	dh_i = (int)(172.0f * u + 0.5f);
+	dx_i = (int)(cx - (float)dw_i * 0.5f + 0.5f);
+	dy_i = (int)(cy - (float)dh_i * 0.5f + 0.5f);
+	mcx  = (float)dx_i + (float)dw_i * 0.5f;
+	mcy  = (float)dy_i + (float)dh_i * 0.5f;
+	mh   = (float)dh_i;
+
+	/* 1. Weathered notched wings ("ROUND" / "START") + central brushed-bronze circular medallion */
 	if (has_card_art)
 	{
-		re.DrawStretchPicAlpha ((int)card_x, (int)top_y,
-			(int)(card_w + 0.5f), (int)(card_h + 0.5f), (char *)card_pic, 0.99f * card_alpha);
+		re.DrawStretchPicAlpha (dx_i, dy_i, dw_i, dh_i, (char *)card_pic, 0.99f * card_alpha);
 	}
 	else
 	{
+		float rw = 382.0f * u, rh = 68.0f * u;
+		float rx = mcx - rw * 0.5f, ry = mcy - rh * 0.5f;
+		float bh = 36.0f * u, by = mcy - bh * 0.5f;
+		float rad = mh * (132.0f / 344.0f);
+		float r_in = mh * (114.0f / 344.0f);
+		float r_core = mh * (80.0f / 344.0f);
 		float bw = (u >= 0.85f) ? 2.0f : 1.0f;
-		float wx0 = card_x + card_w * 0.355f;
-		float wy0 = top_y + card_h * 0.370f;
-		float ww  = card_w * 0.290f;
-		float wh  = card_h * 0.400f;
-		CL_KPX_DrawRectRGBA (card_x + 5.0f * u, top_y + 8.0f * u, card_w, card_h, 0.0f, 0.0f, 0.0f, 0.52f * card_alpha);
-		CL_KPX_DrawVertGradRectRGBA (card_x, top_y, card_w, card_h,
-			top_r, top_g, top_b, 0.94f * card_alpha, bot_r, bot_g, bot_b, 0.96f * card_alpha);
-		CL_KPX_DrawRectRGBA (card_x + 7.0f * u, top_y + 7.0f * u, card_w - 14.0f * u, bw, brd_r, brd_g, brd_b, 0.92f * card_alpha);
-		CL_KPX_DrawRectRGBA (card_x + 7.0f * u, top_y + card_h - 7.0f * u - bw, card_w - 14.0f * u, bw, brd_r, brd_g, brd_b, 0.92f * card_alpha);
-		CL_KPX_DrawRectRGBA (card_x + 7.0f * u, top_y + 7.0f * u, bw, card_h - 14.0f * u, brd_r, brd_g, brd_b, 0.92f * card_alpha);
-		CL_KPX_DrawRectRGBA (card_x + card_w - 7.0f * u - bw, top_y + 7.0f * u, bw, card_h - 14.0f * u, brd_r, brd_g, brd_b, 0.92f * card_alpha);
-		CL_KPX_DrawRectRGBA (card_x + 24.0f * u, top_y + card_h * (98.0f / 324.0f), card_w - 48.0f * u, bw, brd_r, brd_g, brd_b, 0.88f * card_alpha);
-		CL_KPX_DrawRectRGBA (wx0, wy0, ww, wh, brd_r, brd_g, brd_b, 0.72f * card_alpha);
+
+		CL_KPX_DrawRectRGBA (rx + 4.0f * u, ry + 6.0f * u, rw, rh, 0.0f, 0.0f, 0.0f, 0.50f * card_alpha);
+		CL_KPX_DrawRectRGBA (rx, ry, rw, rh, wing_r, wing_g, wing_b, 0.95f * card_alpha);
+		CL_KPX_DrawRectRGBA (rx + 6.0f * u, by, rw - 12.0f * u, bh, band_r, band_g, band_b, 0.95f * card_alpha);
+		CL_KPX_DrawRectRGBA (rx + 3.0f * u, ry + 3.0f * u, rw - 6.0f * u, bw, 0.85f, 0.66f, 0.28f, 0.92f * card_alpha);
+		CL_KPX_DrawRectRGBA (rx + 3.0f * u, ry + rh - 3.0f * u - bw, rw - 6.0f * u, bw, 0.85f, 0.66f, 0.28f, 0.92f * card_alpha);
+		CL_KPX_DrawRectRGBA (rx + 8.0f * u, by, rw - 16.0f * u, 1.0f, 0.96f, 0.83f, 0.49f, 0.88f * card_alpha);
+		CL_KPX_DrawRectRGBA (rx + 8.0f * u, by + bh - 1.0f, rw - 16.0f * u, 1.0f, 0.96f, 0.83f, 0.49f, 0.88f * card_alpha);
+
+		CL_KPX_DrawCenteredStringColor ((int)(mcx - 125.0f * u + 0.5f), (int)(mcy - 4.0f * u + 0.5f), "ROUND", 8, step, lbl_col);
+		CL_KPX_DrawCenteredStringColor ((int)(mcx + 125.0f * u + 0.5f), (int)(mcy - 4.0f * u + 0.5f), "START", 8, step, lbl_col);
+
+		CL_KPX_DrawDiscRGBA (mcx, mcy, 0.0f, rad, 48, 0.34f, 0.25f, 0.12f, 0.98f * card_alpha);
+		CL_KPX_DrawDiscRGBA (mcx, mcy, rad - 3.0f * u, rad, 48, 0.95f, 0.82f, 0.48f, 0.95f * card_alpha);
+		CL_KPX_DrawDiscRGBA (mcx, mcy, 0.0f, r_in, 48, 0.055f, 0.043f, 0.035f, 0.98f * card_alpha);
+		CL_KPX_DrawDiscRGBA (mcx, mcy, mh * (82.0f / 344.0f), mh * (94.0f / 344.0f), 48, 0.17f, 0.13f, 0.09f, 0.84f * card_alpha);
+		CL_KPX_DrawDiscRGBA (mcx, mcy, 0.0f, r_core, 48, 0.063f, 0.047f, 0.039f, 0.98f * card_alpha);
+		CL_KPX_DrawDiscRGBA (mcx, mcy, r_core - 1.5f * u, r_core, 48, 0.85f, 0.66f, 0.28f, 0.95f * card_alpha);
 	}
 
-	/* 2. Radio City Art Deco "ROUND START" header (exact Option 1 alignment) */
-	if (has_hdr_art)
+	/* 2. Smooth live sweeping glowing countdown arc inside the circular dial groove
+	 *    (r = 83..94 in 2x canvas coords, strictly between velvet core rim r=80 and ticks r=98..111) */
+	if (arc_sweep > 0.005f)
 	{
-		float hdr_w = card_w * 0.84f;
-		float hdr_h = card_h * (28.0f / 162.0f);
-		re.DrawStretchPicAlpha ((int)(cx - hdr_w * 0.5f + 0.5f), (int)(top_y + card_h * (18.0f / 162.0f) + 0.5f),
-			(int)(hdr_w + 0.5f), (int)(hdr_h + 0.5f), (char *)hdr_pic, 0.99f * card_alpha);
-	}
-	else
-	{
-		CL_KPX_DrawCenteredStringColor ((int)cx, (int)(top_y + 20.0f * u), "ROUND START", 16, step, lbl_col);
+		float	ang0 = -1.5707963f;	/* 12 o'clock (-PI/2) */
+		float	ang1 = ang0 + arc_sweep * 6.2831853f;
+		int		segs = (int)(64.0f * arc_sweep + 0.5f);
+		float	r_arc_in   = mh * (83.0f / 344.0f);
+		float	r_arc_out  = mh * (94.0f / 344.0f);
+		float	r_glow_in  = mh * (79.5f / 344.0f);
+		float	r_glow_out = mh * (97.5f / 344.0f);
+		float	r_hi_in    = mh * (89.0f / 344.0f);
+		float	r_hi_out   = mh * (92.0f / 344.0f);
+		float	halo_boost = is_go ? 1.15f : (is_urgent ? 1.18f : 1.00f);
+
+		if (segs < 8)
+			segs = 8;
+
+		/* Soft luminous inner & outer bloom halo */
+		CL_KPX_DrawArcRGBA (mcx, mcy, r_arc_out, r_glow_out, ang0, ang1, segs,
+			glow_r, glow_g, glow_b, 0.36f * halo_boost * card_alpha, 0.0f);
+		CL_KPX_DrawArcRGBA (mcx, mcy, r_glow_in, r_arc_in, ang0, ang1, segs,
+			glow_r, glow_g, glow_b, 0.0f, 0.32f * halo_boost * card_alpha);
+
+		/* Solid glowing countdown sweep band */
+		CL_KPX_DrawArcRGBA (mcx, mcy, r_arc_in, r_arc_out, ang0, ang1, segs,
+			arc_r, arc_g, arc_b, 0.97f * card_alpha, 0.97f * card_alpha);
+
+		/* Crisp warm champagne inner highlight rail */
+		CL_KPX_DrawArcRGBA (mcx, mcy, r_hi_in, r_hi_out, ang0, ang1, segs,
+			hi_r, hi_g, hi_b, (is_go ? 0.92f : 0.85f) * card_alpha, (is_go ? 0.92f : 0.85f) * card_alpha);
+
+		/* Subtle leading-tip spark while actively draining */
+		if (arc_sweep < 0.99f)
+		{
+			float	r_mid = 0.5f * (r_arc_in + r_arc_out);
+			float	tip_x = mcx + cosf (ang1) * r_mid;
+			float	tip_y = mcy + sinf (ang1) * r_mid;
+			float	tip_r = (r_arc_out - r_arc_in) * 0.95f;
+			CL_KPX_DrawRingFadeRGBA (tip_x, tip_y, 0.0f, tip_r, 16,
+				hi_r, hi_g, hi_b, 0.50f * card_alpha, 0.0f);
+		}
 	}
 
-	/* 3. Bold glowing Radio City Art Deco countdown numeral (3, 2, 1) or GO! dead-centered in recessed well */
+	/* 3. Warm glowing center numeral (5, 4, 3, 2, 1) or GO! dead-centered inside velvet dial core */
 	if (is_go)
 		CL_KPX_CopyStr (digit_str, "GO!", sizeof(digit_str));
 	else
@@ -3887,56 +3991,28 @@ static void CL_KPX_DrawCrashRoundCountdown (void)
 
 	if (has_dig_art)
 	{
-		if (is_go)
-		{
-			float go_w = card_w * (0.255f + 0.030f * pop);
-			float go_h = go_w * (80.0f / 128.0f);
-			float dx = cx - go_w * 0.5f;
-			float dy = top_y + card_h * 0.570f - go_h * 0.5f;
-			re.DrawStretchPicAlpha ((int)(dx + 0.5f), (int)(dy + 0.5f),
-				(int)(go_w + 0.5f), (int)(go_h + 0.5f), digit_pic, 0.99f * card_alpha);
-		}
-		else
-		{
-			float dsz = card_h * (0.51f + 0.06f * pop);
-			float dx = cx - dsz * 0.5f;
-			float dy = top_y + card_h * 0.570f - dsz * 0.5f;
-			re.DrawStretchPicAlpha ((int)(dx + 0.5f), (int)(dy + 0.5f),
-				(int)(dsz + 0.5f), (int)(dsz + 0.5f), digit_pic, 0.99f * card_alpha);
-		}
+		float	pop_sc = 1.0f + 0.08f * pop;
+		int		nw_i = (int)(96.0f * u * pop_sc + 0.5f);
+		int		nh_i = (int)(64.0f * u * pop_sc + 0.5f);
+		int		nx_i = (int)(mcx - (float)nw_i * 0.5f + 0.5f);
+		int		ny_i = (int)(mcy - (float)nh_i * 0.5f + 0.5f);
+
+		re.DrawStretchPicAlpha (nx_i, ny_i, nw_i, nh_i, digit_pic, 0.99f * card_alpha);
 	}
 	else if (re.DrawCharScoreboard)
 	{
-		float	dsc = (is_go ? (1.15f + 0.16f * pop) : (1.75f + 0.22f * pop)) * u;
-		float	half_w = is_go ? (14.5f * dsc) : (8.5f * dsc);
-		int		dx = (int)(cx - half_w + 0.5f);
-		int		dy = (int)(top_y + card_h * 0.570f - 9.0f * dsc + 0.5f);
+		const float	*col = is_urgent ? urg_col : dig_col;
+		float		dsc = (is_go ? (1.10f + 0.12f * pop) : (1.60f + 0.16f * pop)) * u;
+		float		half_w = is_go ? (14.5f * dsc) : (8.5f * dsc);
+		int			dx = (int)(mcx - half_w + 0.5f);
+		int			dy = (int)(mcy - 9.0f * dsc + 0.5f);
 		CL_KPX_DrawScoreText (dx + 2, dy + 2, digit_str, sh_col, dsc, 0.85f * card_alpha, false, false, false);
-		CL_KPX_DrawScoreText (dx, dy, digit_str, dig_col, dsc, 0.99f * card_alpha, false, false, false);
+		CL_KPX_DrawScoreText (dx, dy, digit_str, col, dsc, 0.99f * card_alpha, false, false, false);
 	}
 	else
 	{
-		CL_KPX_DrawCenteredStringColor ((int)cx, (int)(top_y + card_h * 0.55f), digit_str, 6, step, dig_col);
-	}
-
-	/* 4. Smooth depleting beveled antique-gold fuse bar inside Option 1's bottom recessed trough */
-	{
-		float	bar_x = card_x + card_w * (70.0f / 648.0f);
-		float	bar_w = card_w * ((578.0f - 70.0f) / 648.0f);
-		float	bar_y = top_y + card_h * ((324.0f - 53.0f) / 324.0f);
-		float	bar_h = card_h * (12.0f / 324.0f);
-		if (bar_h < 3.0f) bar_h = 3.0f;
-		if (!has_card_art)
-			CL_KPX_DrawRectRGBA (bar_x - 1.0f, bar_y - 1.0f, bar_w + 2.0f, bar_h + 2.0f, 0.04f, 0.02f, 0.01f, 0.88f * card_alpha);
-		if (!is_go && frac > 0.002f)
-		{
-			float fw = bar_w * frac;
-			CL_KPX_DrawVertGradRectRGBA (bar_x, bar_y, fw, bar_h,
-				bar_r * 1.04f, bar_g * 1.06f, bar_b * 1.12f, 0.97f * card_alpha,
-				bar_r * 0.84f, bar_g * 0.78f, bar_b * 0.66f, 0.97f * card_alpha);
-			CL_KPX_DrawRectRGBA (bar_x, bar_y, fw, 1.0f, 1.00f, 0.96f, 0.76f, 0.88f * card_alpha);
-			CL_KPX_DrawRectRGBA (bar_x, bar_y + bar_h - 1.0f, fw, 1.0f, 0.47f, 0.32f, 0.08f, 0.82f * card_alpha);
-		}
+		CL_KPX_DrawCenteredStringColor ((int)(mcx + 0.5f), (int)(mcy - 4.0f * u + 0.5f),
+			digit_str, 6, step, is_urgent ? urg_col : dig_col);
 	}
 }
 

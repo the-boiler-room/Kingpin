@@ -14,6 +14,8 @@ of the License, or (at your option) any later version.
 #include "client.h"
 #include "../qcommon/cl_votecore.h"
 #include "../qcommon/kp_svopts.h"
+#include "../qcommon/kp_features.h"
+#include "cl_hudcore.h"
 #include "cl_vote.h"
 
 #include <ctype.h>
@@ -173,6 +175,130 @@ typedef struct
 
 static cl_vote_state_t	cl_vote;
 static cvar_t			*cl_vote_menu = NULL;
+static cvar_t			*cl_vote_key_cvars[CL_VKEY_COUNT] = { NULL, NULL, NULL, NULL };
+
+static const char *const cl_vote_key_cvar_names[CL_VKEY_COUNT] = {
+	"cl_vote_key_menu",
+	"cl_vote_key_yes",
+	"cl_vote_key_no",
+	"cl_vote_key_abstain"
+};
+
+static const char *const cl_vote_key_defaults[CL_VKEY_COUNT] = {
+	"F4",
+	"F1",
+	"F2",
+	"F3"
+};
+
+static void CL_Vote_EnsureKeyCvars (void)
+{
+	int i;
+
+	for (i = 0; i < CL_VKEY_COUNT; i++)
+	{
+		if (!cl_vote_key_cvars[i])
+			cl_vote_key_cvars[i] = Cvar_Get ((char *)cl_vote_key_cvar_names[i],
+				(char *)cl_vote_key_defaults[i], CVAR_ARCHIVE);
+	}
+}
+
+int CL_Vote_GetKey (int slot)
+{
+	const char *s;
+	int k;
+
+	if (slot < 0 || slot >= CL_VKEY_COUNT)
+		return -1;
+	CL_Vote_EnsureKeyCvars ();
+	if (!cl_vote_key_cvars[slot] || !cl_vote_key_cvars[slot]->string)
+		return -1;
+	s = cl_vote_key_cvars[slot]->string;
+	while (*s == ' ' || *s == '\t')
+		s++;
+	if (!s[0])
+		return -1;
+	k = Key_StringToKeynum ((char *)s);
+	return CL_VoteKey_Normalize (k);
+}
+
+qboolean CL_Vote_SetKey (int slot, int keynum, qboolean *out_clear_regular)
+{
+	int cur[CL_VKEY_COUNT];
+	int clear_reg = 0;
+	const char *kstr;
+	int i;
+
+	if (out_clear_regular)
+		*out_clear_regular = false;
+	if (slot < 0 || slot >= CL_VKEY_COUNT)
+		return false;
+	CL_Vote_EnsureKeyCvars ();
+
+	for (i = 0; i < CL_VKEY_COUNT; i++)
+		cur[i] = CL_Vote_GetKey (i);
+
+	if (!CL_VoteKey_Assign (cur, slot, keynum, &clear_reg))
+		return false;
+
+	kstr = Key_KeynumToString (cur[slot]);
+	if (!kstr || !kstr[0] || kstr[0] == '<')
+		return false;
+
+	for (i = 0; i < CL_VKEY_COUNT; i++)
+	{
+		if (i == slot)
+			Cvar_Set ((char *)cl_vote_key_cvar_names[i], (char *)kstr);
+		else if (cur[i] < 0 && cl_vote_key_cvars[i] && cl_vote_key_cvars[i]->string[0])
+			Cvar_Set ((char *)cl_vote_key_cvar_names[i], "");
+	}
+
+	if (out_clear_regular)
+		*out_clear_regular = clear_reg ? true : false;
+	return true;
+}
+
+void CL_Vote_ClearKey (int slot)
+{
+	if (slot < 0 || slot >= CL_VKEY_COUNT)
+		return;
+	CL_Vote_EnsureKeyCvars ();
+	Cvar_Set ((char *)cl_vote_key_cvar_names[slot], "");
+}
+
+void CL_Vote_OnRegularKeyBound (int keynum)
+{
+	int cur[CL_VKEY_COUNT];
+	int i;
+
+	CL_Vote_EnsureKeyCvars ();
+	for (i = 0; i < CL_VKEY_COUNT; i++)
+		cur[i] = CL_Vote_GetKey (i);
+	if (CL_VoteKey_OnRegularBound (cur, keynum))
+	{
+		if (cur[CL_VKEY_MENU] < 0)
+			Cvar_Set ((char *)cl_vote_key_cvar_names[CL_VKEY_MENU], "");
+	}
+}
+
+qboolean CL_Vote_ControlsVisible (void)
+{
+	return KP_OptEnabled ("cl_vote_menu") ? true : false;
+}
+
+static void CL_Vote_FormatSlotHudButton (int slot, const char *action_text, char *out, size_t out_sz)
+{
+	char klbl[16];
+	int k = CL_Vote_GetKey (slot);
+
+	klbl[0] = 0;
+	if (k > 0)
+		CL_VoteKey_FormatHudLabel (Key_KeynumToString (k), klbl, (int)sizeof(klbl));
+	if (klbl[0])
+		Com_sprintf (out, (int)out_sz, "%s %s", klbl, action_text);
+	else
+		Com_sprintf (out, (int)out_sz, "%s", action_text);
+}
 
 /* Persistent live public server cache (survives map changes / server transitions) */
 typedef struct
@@ -2902,6 +3028,7 @@ void CL_Vote_Init (void)
 {
 	if (!cl_vote_menu)
 		cl_vote_menu = Cvar_Get ("cl_vote_menu", "1", CVAR_ARCHIVE);
+	CL_Vote_EnsureKeyCvars ();
 	Cmd_AddCommand ("vote", CL_Vote_Console_f);
 	Cmd_AddCommand ("votecommands", CL_Vote_Commands_f);
 	Cmd_AddCommand ("votecmds", CL_Vote_Commands_f);
@@ -4062,35 +4189,41 @@ qboolean CL_Vote_KeyEvent (int key, qboolean down)
 {
 	vote_layout_t L;
 	int total_items;
+	int norm_key = CL_VoteKey_Normalize (key);
+	int k_menu = CL_Vote_GetKey (CL_VKEY_MENU);
+	int k_yes = CL_Vote_GetKey (CL_VKEY_YES);
+	int k_no = CL_Vote_GetKey (CL_VKEY_NO);
+	int k_abstain = CL_Vote_GetKey (CL_VKEY_ABSTAIN);
 
-	/* Outside the menu: intercept F4 (open menu) and F1/F2/F3 (when a vote is active) */
+	/* Outside the menu: intercept configured Vote Menu key (default F4) and
+	   situational Yes/No/Abstain keys (default F1/F2/F3, only when a vote is active) */
 	if (!cl_vote.menu_open)
 	{
 		if (!down || cls.state != ca_active || cls.key_dest != key_game)
 			return false;
-		if (cl_vote_menu && !cl_vote_menu->value)
+		if ((cl_vote_menu && !cl_vote_menu->value) || !KP_OptEnabled ("cl_vote_menu"))
 			return false;
 
-		if (key == K_F4)
+		if (norm_key > 0 && k_menu > 0 && norm_key == k_menu)
 		{
 			if (CL_Vote_IsSingleplayer ())
 				return false;
 			CL_Vote_OpenMenu ();
 			return true;
 		}
-		if (KP_Vote_ShouldInterceptVoteKey (cl_vote.status, cl_vote.my_vote))
+		if (norm_key > 0 && KP_Vote_ShouldInterceptVoteKey (cl_vote.status, cl_vote.my_vote))
 		{
-			if (key == K_F1)
+			if (k_yes > 0 && norm_key == k_yes)
 			{
 				CL_Vote_CastChoice (KP_VOTE_YES);
 				return true;
 			}
-			if (key == K_F2)
+			if (k_no > 0 && norm_key == k_no)
 			{
 				CL_Vote_CastChoice (KP_VOTE_NO);
 				return true;
 			}
-			if (key == K_F3)
+			if (k_abstain > 0 && norm_key == k_abstain)
 			{
 				CL_Vote_CastChoice (KP_VOTE_ABSTAIN);
 				return true;
@@ -4107,45 +4240,58 @@ qboolean CL_Vote_KeyEvent (int key, qboolean down)
 	if (key == K_F11)
 		return false;
 
-	if (key == K_F4)
 	{
-		CL_Vote_CloseMenu ();
-		return true;
-	}
-	if (key == K_ESCAPE)
-	{
-		if (cl_vote.num_edit_active)
+		qboolean typing_text = (cl_vote.num_edit_active
+			|| cl_vote.screen == VMENU_MAP
+			|| cl_vote.screen == VMENU_SERVER
+			|| cl_vote.screen == VMENU_SETTINGS
+			|| cl_vote.screen == VMENU_ADDBOT) ? true : false;
+		qboolean is_printable = (key >= 32 && key < 127) ? true : false;
+
+		if (norm_key > 0 && k_menu > 0 && norm_key == k_menu && !(typing_text && is_printable))
 		{
-			CL_Vote_ClearNumEdit ();
+			CL_Vote_CloseMenu ();
 			return true;
 		}
-		if (cl_vote.screen != VMENU_MAIN)
+		if (key == K_ESCAPE)
 		{
-			CL_Vote_ClearNumEdit ();
-			if (cl_vote.screen == VMENU_ADDBOT)
+			if (cl_vote.num_edit_active)
 			{
-				cl_vote.screen = VMENU_BOTS;
-				cl_vote.filter[0] = 0;
-				cl_vote.filter_len = 0;
+				CL_Vote_ClearNumEdit ();
+				return true;
+			}
+			if (cl_vote.screen != VMENU_MAIN)
+			{
+				CL_Vote_ClearNumEdit ();
+				if (cl_vote.screen == VMENU_ADDBOT)
+				{
+					cl_vote.screen = VMENU_BOTS;
+					cl_vote.filter[0] = 0;
+					cl_vote.filter_len = 0;
+				}
+				else
+				{
+					cl_vote.screen = VMENU_MAIN;
+				}
+				cl_vote.sel = 0;
+				cl_vote.scroll = 0;
 			}
 			else
-			{
-				cl_vote.screen = VMENU_MAIN;
-			}
-			cl_vote.sel = 0;
-			cl_vote.scroll = 0;
+				CL_Vote_CloseMenu ();
+			return true;
 		}
-		else
-			CL_Vote_CloseMenu ();
-		return true;
-	}
 
-	if (KP_Vote_ShouldInterceptVoteKey (cl_vote.status, cl_vote.my_vote)
-		&& (key == K_F1 || key == K_F2 || key == K_F3))
-	{
-		CL_Vote_CastChoice (key == K_F1 ? KP_VOTE_YES : (key == K_F2 ? KP_VOTE_NO : KP_VOTE_ABSTAIN));
-		CL_Vote_CloseMenu ();
-		return true;
+		if (norm_key > 0 && !(typing_text && is_printable)
+			&& KP_Vote_ShouldInterceptVoteKey (cl_vote.status, cl_vote.my_vote)
+			&& ((k_yes > 0 && norm_key == k_yes)
+				|| (k_no > 0 && norm_key == k_no)
+				|| (k_abstain > 0 && norm_key == k_abstain)))
+		{
+			CL_Vote_CastChoice ((k_yes > 0 && norm_key == k_yes) ? KP_VOTE_YES
+				: ((k_no > 0 && norm_key == k_no) ? KP_VOTE_NO : KP_VOTE_ABSTAIN));
+			CL_Vote_CloseMenu ();
+			return true;
+		}
 	}
 
 	CL_Vote_GetLayout (&L);
@@ -5248,7 +5394,12 @@ void CL_Vote_DrawHud (void)
 		int x2 = x1 + bw1 + gap;
 		int x3 = x2 + bw2 + gap;
 
-		/* F1 Yes */
+		char yes_lbl[24], no_lbl[24], abs_lbl[24];
+		CL_Vote_FormatSlotHudButton (CL_VKEY_YES, "Yes", yes_lbl, sizeof(yes_lbl));
+		CL_Vote_FormatSlotHudButton (CL_VKEY_NO, "No", no_lbl, sizeof(no_lbl));
+		CL_Vote_FormatSlotHudButton (CL_VKEY_ABSTAIN, "Abstain", abs_lbl, sizeof(abs_lbl));
+
+		/* Vote Yes */
 		if (cl_vote.my_vote == KP_VOTE_YES)
 		{
 			VoteDrawBox (x1, by, bw1, bh, 0.14f, 0.34f, 0.14f, 0.92f, 0.42f, 0.86f, 0.40f, 0.96f);
@@ -5257,10 +5408,10 @@ void CL_Vote_DrawHud (void)
 		}
 		else
 			VoteDrawBox (x1, by, bw1, bh, 0.11f, 0.09f, 0.072f, 0.82f, 0.48f, 0.36f, 0.20f, 0.78f);
-		VoteDrawText (x1 + 4, by + 2, "F1 Yes", (bw1 - 6) / step,
+		VoteDrawText (x1 + 4, by + 2, yes_lbl, (bw1 - 6) / step,
 			cl_vote.my_vote == KP_VOTE_YES ? col_green : (cl_vote.my_vote ? col_dim : col_white));
 
-		/* F2 No */
+		/* Vote No */
 		if (cl_vote.my_vote == KP_VOTE_NO)
 		{
 			VoteDrawBox (x2, by, bw2, bh, 0.44f, 0.12f, 0.095f, 0.92f, 0.90f, 0.66f, 0.26f, 0.96f);
@@ -5269,10 +5420,10 @@ void CL_Vote_DrawHud (void)
 		}
 		else
 			VoteDrawBox (x2, by, bw2, bh, 0.11f, 0.09f, 0.072f, 0.82f, 0.48f, 0.36f, 0.20f, 0.78f);
-		VoteDrawText (x2 + 4, by + 2, "F2 No", (bw2 - 6) / step,
+		VoteDrawText (x2 + 4, by + 2, no_lbl, (bw2 - 6) / step,
 			cl_vote.my_vote == KP_VOTE_NO ? col_red : (cl_vote.my_vote ? col_dim : col_white));
 
-		/* F3 Abstain */
+		/* Vote Abstain */
 		if (cl_vote.my_vote == KP_VOTE_ABSTAIN)
 		{
 			VoteDrawBox (x3, by, bw3, bh, 0.36f, 0.24f, 0.10f, 0.92f, 0.90f, 0.68f, 0.28f, 0.96f);
@@ -5281,7 +5432,7 @@ void CL_Vote_DrawHud (void)
 		}
 		else
 			VoteDrawBox (x3, by, bw3, bh, 0.11f, 0.09f, 0.072f, 0.82f, 0.48f, 0.36f, 0.20f, 0.78f);
-		VoteDrawText (x3 + 4, by + 2, "F3 Abstain", (bw3 - 6) / step,
+		VoteDrawText (x3 + 4, by + 2, abs_lbl, (bw3 - 6) / step,
 			cl_vote.my_vote == KP_VOTE_ABSTAIN ? col_amber : (cl_vote.my_vote ? col_dim : col_white));
 	}
 
@@ -5466,10 +5617,27 @@ void CL_Vote_DrawMenu (void)
 			re.DrawFillRGBAlpha (left_sh_x0, sh_cy + 3, len_out, 1, 0.75f, 0.56f, 0.23f, 0.90f);
 		}
 
-		/* Right shoulder: F4 / Esc: Close (gracefully compact on classic 8px font if narrow) */
+		/* Right shoulder: <MenuKey> / Esc: Close (gracefully compact on classic 8px font if narrow) */
 		{
-			const char *close_hint = "F4 / Esc: Close";
-			int hw = (int)strlen (close_hint) * step;
+			char hint_buf[32];
+			char klbl[16];
+			const char *close_hint;
+			int mk = CL_Vote_GetKey (CL_VKEY_MENU);
+			int hw;
+
+			klbl[0] = 0;
+			if (mk > 0)
+				CL_VoteKey_FormatHudLabel (Key_KeynumToString (mk), klbl, (int)sizeof(klbl));
+			if (klbl[0])
+			{
+				Com_sprintf (hint_buf, sizeof(hint_buf), "%s / Esc: Close", klbl);
+				close_hint = hint_buf;
+			}
+			else
+			{
+				close_hint = "Esc: Close";
+			}
+			hw = (int)strlen (close_hint) * step;
 			if (hw + 4 > (right_sh_x1 - right_sh_x0))
 			{
 				close_hint = "Esc: Close";

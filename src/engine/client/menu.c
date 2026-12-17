@@ -20,6 +20,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #define KPLOG_AREA	LA_CLIENT		// this file's prints are in this log area (qcommon.h, kplog.h)
 #include <ctype.h>
 #include "client.h"
+#include "cl_hudcore.h"
 #include "cl_vote.h"
 #include "cl_kpxmenu.h"
 #include "../client/qmenu.h"
@@ -693,12 +694,21 @@ char *bindnames[][2] =
 {"use grenade launcher", "grenade launcher"},
 {"use bazooka", "bazooka"},
 {"use flamethrower", "flamethrower"},
-{"demo_nextmap", "demo: next map"},
-{"menu_demomaps", "demo: map picker"},
 { 0, 0 }
 };
 
 #define NUM_BINDNAMES	( sizeof( bindnames ) / sizeof( bindnames[0] ) - 1 )
+
+/* KPX voting binds shown below the regular Kingpin controls gap when cl_vote_menu is enabled */
+static const char *const vote_bindnames[][2] =
+{
+	{"votemenu",     "vote menu"},
+	{"vote_yes",     "vote yes"},
+	{"vote_no",      "vote no"},
+	{"vote_abstain", "vote abstain"},
+	{ NULL, NULL }
+};
+#define NUM_VOTE_BINDNAMES	( sizeof( vote_bindnames ) / sizeof( vote_bindnames[0] ) - 1 )
 
 /* Crash-only weapon binds shown in Options -> Customize Controls when cl_crash_controls is enabled */
 static const char *const crash_bindnames[][2] =
@@ -709,11 +719,25 @@ static const char *const crash_bindnames[][2] =
 	{ NULL, NULL }
 };
 #define NUM_CRASH_BINDNAMES	( sizeof( crash_bindnames ) / sizeof( crash_bindnames[0] ) - 1 )
-#define MAX_ACTIVE_BINDNAMES	( NUM_BINDNAMES + NUM_CRASH_BINDNAMES )
+
+/* KPX demo playback binds shown in the KPX binds section */
+static const char *const kpx_demo_bindnames[][2] =
+{
+	{"demo_nextmap", "demo: next map"},
+	{"menu_demomaps", "demo: map picker"},
+	{ NULL, NULL }
+};
+#define NUM_KPX_DEMO_BINDNAMES	( sizeof( kpx_demo_bindnames ) / sizeof( kpx_demo_bindnames[0] ) - 1 )
+
+#define MAX_ACTIVE_BINDNAMES	( NUM_BINDNAMES + 1 + NUM_VOTE_BINDNAMES + NUM_CRASH_BINDNAMES + NUM_KPX_DEMO_BINDNAMES )
+
+static const char *const k_keys_statusbar_default = "enter to change, backspace to clear";
+static const char *const k_keys_statusbar_shared  = "enter to change, backspace to clear (shared while voting)";
 
 int				keys_cursor;
 static int		bind_grab;
-static int		keys_pitch = 10;		// line pitch: 10 as the community patch, 9 (the original) when the screen is too low for 10
+static int		keys_pitch = 10;		// line pitch: 10 as the community patch, 9 when the screen is shorter
+static int		keys_scroll_row = 0;	// vertical row scroll offset on compact virtual screens (e.g. 640x480)
 
 static const char		*s_keys_active[MAX_ACTIVE_BINDNAMES][2];
 static int				s_keys_active_count;
@@ -721,10 +745,28 @@ static menuframework_s	s_keys_menu;
 static menuaction_s		s_keys_actions[MAX_ACTIVE_BINDNAMES];
 static menuseparator_s	s_keys_blanklines[MAX_ACTIVE_BINDNAMES];
 
+static void Keys_RestoreStatusBars( void )
+{
+	int i;
+
+	Menu_SetStatusBar( &s_keys_menu, k_keys_statusbar_default );
+	for ( i = 0; i < s_keys_active_count; i++ )
+	{
+		if ( !s_keys_active[i][0][0] )
+			continue;
+		if ( CL_VoteKey_IsSituational( CL_VoteKey_SlotFromCmd( s_keys_active[i][0] ) ) )
+			s_keys_actions[i].generic.statusbar = k_keys_statusbar_shared;
+		else
+			s_keys_actions[i].generic.statusbar = NULL;
+	}
+}
+
 static void Keys_MenuInit( void )
 {
 	int i, j;
+	qboolean show_vote_binds = CL_Vote_ControlsVisible();
 	qboolean show_crash_binds = CL_CrashControlsEnabled();
+	qboolean have_kpx_binds = ( show_vote_binds || show_crash_binds || NUM_KPX_DEMO_BINDNAMES > 0 ) ? true : false;
 
 	if ( show_crash_binds )
 		CL_ApplyCrashDefaultBinds( false );
@@ -732,7 +774,28 @@ static void Keys_MenuInit( void )
 	s_keys_active_count = 0;
 	for ( i = 0; i < (int)NUM_BINDNAMES; i++ )
 	{
-		if ( show_crash_binds && !Q_stricmp( bindnames[i][0], "demo_nextmap" ) )
+		s_keys_active[s_keys_active_count][0] = bindnames[i][0];
+		s_keys_active[s_keys_active_count][1] = bindnames[i][1];
+		s_keys_active_count++;
+	}
+
+	/* Visual gap separating stock Kingpin key binds from KPX key binds */
+	if ( have_kpx_binds )
+	{
+		s_keys_active[s_keys_active_count][0] = "";
+		s_keys_active[s_keys_active_count][1] = "";
+		s_keys_active_count++;
+
+		if ( show_vote_binds )
+		{
+			for ( j = 0; j < (int)NUM_VOTE_BINDNAMES; j++ )
+			{
+				s_keys_active[s_keys_active_count][0] = vote_bindnames[j][0];
+				s_keys_active[s_keys_active_count][1] = vote_bindnames[j][1];
+				s_keys_active_count++;
+			}
+		}
+		if ( show_crash_binds )
 		{
 			for ( j = 0; j < (int)NUM_CRASH_BINDNAMES; j++ )
 			{
@@ -740,23 +803,17 @@ static void Keys_MenuInit( void )
 				s_keys_active[s_keys_active_count][1] = crash_bindnames[j][1];
 				s_keys_active_count++;
 			}
-			show_crash_binds = false;
 		}
-		s_keys_active[s_keys_active_count][0] = bindnames[i][0];
-		s_keys_active[s_keys_active_count][1] = bindnames[i][1];
-		s_keys_active_count++;
-	}
-	if ( show_crash_binds )
-	{
-		for ( j = 0; j < (int)NUM_CRASH_BINDNAMES; j++ )
+		for ( j = 0; j < (int)NUM_KPX_DEMO_BINDNAMES; j++ )
 		{
-			s_keys_active[s_keys_active_count][0] = crash_bindnames[j][0];
-			s_keys_active[s_keys_active_count][1] = crash_bindnames[j][1];
+			s_keys_active[s_keys_active_count][0] = kpx_demo_bindnames[j][0];
+			s_keys_active[s_keys_active_count][1] = kpx_demo_bindnames[j][1];
 			s_keys_active_count++;
 		}
 	}
 
-	keys_pitch = M_VH() >= 560 ? 10 : 9;
+	keys_pitch = M_VH() >= 600 ? 10 : 9;
+	keys_scroll_row = 0;
 
 	s_keys_menu.x = M_VW() * 0.50;
 	s_keys_menu.nitems = 0;
@@ -774,6 +831,7 @@ static void Keys_MenuInit( void )
 			Menu_AddItem( &s_keys_menu, ( void * ) &s_keys_blanklines[i] );
 			continue;
 		}
+		memset( &s_keys_actions[i], 0, sizeof( s_keys_actions[i] ) );
 		s_keys_actions[i].generic.type	= MTYPE_ACTION;
 		s_keys_actions[i].generic.flags	= QMF_GRAYED;
 		s_keys_actions[i].generic.x		= 0;
@@ -786,16 +844,17 @@ static void Keys_MenuInit( void )
 	if ( s_keys_menu.cursor >= s_keys_menu.nitems )
 		s_keys_menu.cursor = 0;
 
-	Menu_SetStatusBar( &s_keys_menu, "enter to change, backspace to clear" );
+	Keys_RestoreStatusBars();
 	Menu_Center( &s_keys_menu );
 }
 
 static void KeyCursorDrawFunc( menuframework_s *menu )
 {
+	int cy = menu->y + ( menu->cursor - keys_scroll_row ) * keys_pitch;
 	if ( bind_grab )
-		re.DrawChar( M_VW() / 5 + menu->x, menu->y + menu->cursor * keys_pitch, '=' );
+		re.DrawChar( M_VW() / 5 + menu->x, cy, '=' );
 	else
-		re.DrawChar( M_VW() / 5 + menu->x, menu->y + menu->cursor * keys_pitch, 12 + ( ( int ) ( Sys_Milliseconds() / 250 ) & 1 ) );
+		re.DrawChar( M_VW() / 5 + menu->x, cy, 12 + ( ( int ) ( Sys_Milliseconds() / 250 ) & 1 ) );
 }
 
 static void DrawKeyBindingFunc( void *self )
@@ -803,12 +862,23 @@ static void DrawKeyBindingFunc( void *self )
 	int keys[2];
 	menuaction_s *a = ( menuaction_s * ) self;
 	int bidx = a->generic.localdata[0];
+	int vslot;
 
 	if ( bidx < 0 || bidx >= s_keys_active_count )
 		return;
 
-	M_FindKeysForCommand( (char *)s_keys_active[bidx][0], keys);
-		
+	vslot = CL_VoteKey_SlotFromCmd( s_keys_active[bidx][0] );
+	if ( vslot >= 0 )
+	{
+		int vk = CL_Vote_GetKey( vslot );
+		keys[0] = ( vk > 0 ) ? vk : -1;
+		keys[1] = -1;
+	}
+	else
+	{
+		M_FindKeysForCommand( (char *)s_keys_active[bidx][0], keys );
+	}
+
 	if (keys[0] == -1)
 	{
 		Menu_DrawString( a->generic.x + a->generic.parent->x + 16, a->generic.y + a->generic.parent->y, "???" );
@@ -858,8 +928,67 @@ static void M_FindKeysForCommand (char *command, int *twokeys)
 
 static void Keys_MenuDraw (void)
 {
+	int avail_h = M_VH() - 28;
+	int total_h = s_keys_active_count * keys_pitch;
+
 	Menu_AdjustCursor( &s_keys_menu, 1 );
-	Menu_Draw( &s_keys_menu );
+
+	if ( total_h <= avail_h || avail_h <= keys_pitch )
+	{
+		keys_scroll_row = 0;
+		Menu_Draw( &s_keys_menu );
+		return;
+	}
+
+	/* Compact virtual screen (e.g. 640x480 or 1280x720 scaled): keep cursor in view cleanly */
+	{
+		int max_vis = avail_h / keys_pitch;
+		int max_scroll = s_keys_active_count - max_vis;
+		int i;
+		menucommon_s *item;
+
+		if ( max_vis < 4 )
+			max_vis = 4;
+		if ( max_scroll < 0 )
+			max_scroll = 0;
+		if ( s_keys_menu.cursor < keys_scroll_row )
+			keys_scroll_row = s_keys_menu.cursor;
+		else if ( s_keys_menu.cursor >= keys_scroll_row + max_vis )
+			keys_scroll_row = s_keys_menu.cursor - max_vis + 1;
+		if ( keys_scroll_row < 0 )
+			keys_scroll_row = 0;
+		if ( keys_scroll_row > max_scroll )
+			keys_scroll_row = max_scroll;
+
+		s_keys_menu.y = 8;
+
+		M_Main_Draw();
+		re.DrawFillRGBAlpha( 0, 0, M_VW(), M_VH(), 0, 0, 0, 0.75f );
+
+		for ( i = keys_scroll_row; i < s_keys_active_count && i < keys_scroll_row + max_vis; i++ )
+		{
+			if ( !s_keys_active[i][0][0] )
+				continue;
+			s_keys_actions[i].generic.y = ( i - keys_scroll_row ) * keys_pitch;
+			Menu_DrawStringR2LDark( s_keys_actions[i].generic.x + s_keys_menu.x - 16,
+				s_keys_actions[i].generic.y + s_keys_menu.y,
+				s_keys_actions[i].generic.name );
+			DrawKeyBindingFunc( &s_keys_actions[i] );
+		}
+
+		if ( keys_scroll_row > 0 )
+			Menu_DrawString( s_keys_menu.x + 16, 0, "^" );
+		if ( keys_scroll_row < max_scroll )
+			Menu_DrawString( s_keys_menu.x + 16, s_keys_menu.y + max_vis * keys_pitch, "v" );
+
+		KeyCursorDrawFunc( &s_keys_menu );
+
+		item = ( menucommon_s * ) Menu_ItemAtCursor( &s_keys_menu );
+		if ( item && item->statusbar )
+			Menu_DrawStatusBar( item->statusbar );
+		else
+			Menu_DrawStatusBar( s_keys_menu.statusbar );
+	}
 }
 
 static const char *Keys_MenuKey( int key )
@@ -873,23 +1002,39 @@ static const char *Keys_MenuKey( int key )
 			int bidx = item->generic.localdata[0];
 			if ( bidx >= 0 && bidx < s_keys_active_count )
 			{
-				// the new key replaces the command's old keys (as in MonkeyHarris's community patch)
-				// Apply immediately (no Cbuf_InsertText defer) and persist right away.
+				int vslot = CL_VoteKey_SlotFromCmd( s_keys_active[bidx][0] );
+				if ( vslot >= 0 )
 				{
+					qboolean clear_regular = false;
+					if ( CL_Vote_SetKey( vslot, key, &clear_regular ) )
+					{
+						if ( clear_regular && key >= 0 && key < 256 && keybindings[key] && keybindings[key][0] )
+						{
+							CL_ModBinds_OnCommandRelocated( key, keybindings[key] );
+							Key_SetBinding( key, "" );
+						}
+						CL_WriteConfiguration();
+					}
+				}
+				else
+				{
+					// the new key replaces the command's old keys (as in MonkeyHarris's community patch)
+					// Apply immediately (no Cbuf_InsertText defer) and persist right away.
 					int j;
 					for ( j = 0; j < 256; j++ )
 					{
 						if ( keybindings[j] && !Q_stricmp( keybindings[j], (char *)s_keys_active[bidx][0] ) )
 							CL_ModBinds_OnCommandRelocated( j, s_keys_active[bidx][0] );
 					}
+					Key_SetBinding ( key, (char *)s_keys_active[bidx][0] );
+					CL_Vote_OnRegularKeyBound( key );
+					CL_WriteConfiguration();
 				}
-				Key_SetBinding ( key, (char *)s_keys_active[bidx][0] );
-				CL_WriteConfiguration();
 			}
 		}
 		
-		Menu_SetStatusBar( &s_keys_menu, "enter to change, backspace to clear" );
 		bind_grab = false;
+		Keys_RestoreStatusBars();
 		return menu_out_sound;
 	}
 
@@ -910,9 +1055,18 @@ static const char *Keys_MenuKey( int key )
 			int bidx = item->generic.localdata[0];
 			if ( bidx >= 0 && bidx < s_keys_active_count )
 			{
-				M_UnbindCommand( (char *)s_keys_active[bidx][0] );
-				CL_ModBinds_OnCrashCmdCleared( s_keys_active[bidx][0] );
-				CL_WriteConfiguration();
+				int vslot = CL_VoteKey_SlotFromCmd( s_keys_active[bidx][0] );
+				if ( vslot >= 0 )
+				{
+					CL_Vote_ClearKey( vslot );
+					CL_WriteConfiguration();
+				}
+				else
+				{
+					M_UnbindCommand( (char *)s_keys_active[bidx][0] );
+					CL_ModBinds_OnCrashCmdCleared( s_keys_active[bidx][0] );
+					CL_WriteConfiguration();
+				}
 			}
 		}
 		return menu_out_sound;
@@ -936,11 +1090,27 @@ static void M_UnbindCommand (char *command)
 	}
 }
 
-static void KeyBindingFunc( void *unused )
+static void KeyBindingFunc( void *self )
 {
+	menuaction_s *item = ( menuaction_s * ) self;
+	int bidx = item ? item->generic.localdata[0] : -1;
+	int vslot = ( bidx >= 0 && bidx < s_keys_active_count )
+		? CL_VoteKey_SlotFromCmd( s_keys_active[bidx][0] ) : -1;
+
 	bind_grab = true;
 
-	Menu_SetStatusBar( &s_keys_menu, "press a key or button for this action" );
+	if ( CL_VoteKey_IsSituational( vslot ) )
+	{
+		if ( item )
+			item->generic.statusbar = "press key for vote action (keeps existing bind)";
+		Menu_SetStatusBar( &s_keys_menu, "press key for vote action (keeps existing bind)" );
+	}
+	else
+	{
+		if ( item )
+			item->generic.statusbar = NULL;
+		Menu_SetStatusBar( &s_keys_menu, "press a key or button for this action" );
+	}
 }
 
 
