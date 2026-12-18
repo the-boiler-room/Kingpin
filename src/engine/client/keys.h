@@ -164,6 +164,7 @@ void Key_WriteStartupBindings (FILE *f);
 qboolean Key_QueueBindings (const char *path);	// unbindall and the file's bind lines, after the commands already queued
 void Key_SetBinding (int keynum, char *binding);
 void Key_SetBindingTransient (int keynum, char *binding);
+void Key_RestoreServerBindings (void);
 int Key_StringToKeynum (char *str);
 char *Key_KeynumToString (int keynum);
 void Key_ClearStates (void);

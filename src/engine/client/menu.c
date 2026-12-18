@@ -3178,19 +3178,9 @@ void StartServer_LoadMapList( void );
 
 
 
-/* StartServer_LoadMapList: the maps.lst loader that Quake II has inline at the top of StartServer_MenuInit; Kingpin
-   moved it out, frees the previous list and reads maps.lst or (rules box = 1) teammaps.lst. */
-void StartServer_LoadMapList( void )
+static void StartServer_FreeMapList( void )
 {
-	char *listnames[2] = { "maps", "teammaps" };
-	char mapsname[1024];
-	char *buffer;
-	char *s;
-	int length;
 	int i;
-	int k;		/* the scan loop's counter */
-	int found;
-	FILE *fp;
 
 	if ( mapnames )
 	{
@@ -3200,6 +3190,23 @@ void StartServer_LoadMapList( void )
 	}
 	mapnames = 0;
 	nummaps = 0;
+}
+
+/* StartServer_LoadMapList: the maps.lst loader that Quake II has inline at the top of StartServer_MenuInit; Kingpin
+   moved it out and reads maps.lst or (rules box = 1) teammaps.lst. The previous list is freed only once the new one is
+   read. */
+void StartServer_LoadMapList( void )
+{
+	char *listnames[2] = { "maps", "teammaps" };
+	char mapsname[1024];
+	char *buffer;
+	char *s;
+	char **newnames = 0;
+	char **grown;
+	int length;
+	int count = 0;
+	int capacity = 0;
+	FILE *fp;
 
 	Com_sprintf( mapsname, sizeof( mapsname ), "%s/%s.lst", FS_Gamedir(), listnames[s_rules_box.curvalue] );
 	/* the list is read into a block with a zero byte after it: COM_Parse stops only at a zero byte */
@@ -3224,34 +3231,7 @@ void StartServer_LoadMapList( void )
 
 	s = buffer;
 
-	k = 0;
-	found = 0;
-	while ( k < length )
-	{
-		if ( s[k] >= 'a' && s[k] <= 'z' )
-			found = 1;
-		if ( s[k] >= 'A' && s[k] <= 'A' )
-			found = 1;
-		if ( ( s[k] == '\r' || k == length - 1 ) && found )
-		{
-			nummaps++;
-			found = 0;
-		}
-		k++;
-	}
-
-	if ( nummaps == 0 )
-	{
-		free( buffer );
-		Com_Error( ERR_DROP, "no maps in %s.lst\n", listnames[s_rules_box.curvalue] );
-	}
-
-	mapnames = malloc( sizeof( char * ) * ( nummaps + 1 ) );
-	memset( mapnames, 0, sizeof( char * ) * ( nummaps + 1 ) );
-
-	s = buffer;
-
-	for ( i = 0; i < nummaps; i++ )
+	for ( ;; )
 	{
 		char  shortname[MAX_TOKEN_CHARS];
 		char  longname[MAX_TOKEN_CHARS];
@@ -3259,18 +3239,37 @@ void StartServer_LoadMapList( void )
 		int		j, l;
 
 		strcpy( shortname, COM_Parse( &s ) );
+		if ( !shortname[0] )
+			break;
 		l = strlen(shortname);
 		for (j=0 ; j<l ; j++)
 			shortname[j] = toupper(shortname[j]);
 		strcpy( longname, COM_Parse( &s ) );
 		Com_sprintf( scratch, sizeof( scratch ), "%s\n%s", longname, shortname );
 
-		mapnames[i] = malloc( strlen( scratch ) + 1 );
-		strcpy( mapnames[i], scratch );
+		if ( count + 1 >= capacity )
+		{
+			capacity = capacity ? capacity * 2 : 32;
+			if ( ( grown = realloc( newnames, sizeof( char * ) * capacity ) ) == 0 )
+				Com_Error( ERR_FATAL, "out of memory reading the map list" );
+			newnames = grown;
+		}
+		newnames[count] = malloc( strlen( scratch ) + 1 );
+		strcpy( newnames[count], scratch );
+		count++;
+		newnames[count] = 0;
 	}
-	mapnames[nummaps] = 0;
-
 	free( buffer );
+
+	if ( count == 0 )
+	{
+		free( newnames );
+		Com_Error( ERR_DROP, "no maps in %s.lst\n", listnames[s_rules_box.curvalue] );
+	}
+
+	StartServer_FreeMapList();
+	mapnames = newnames;
+	nummaps = count;
 }
 
 /* RulesChangeFunc: Kingpin's rules box only reloads the map list (maps.lst / teammaps.lst) and restarts the map spinner,
@@ -3462,18 +3461,7 @@ void StartServer_MenuDraw(void)
 const char *StartServer_MenuKey( int key )
 {
 	if ( key == K_ESCAPE )
-	{
-		if ( mapnames )
-		{
-			int i;
-
-			for ( i = 0; i < nummaps; i++ )
-				free( mapnames[i] );
-			free( mapnames );
-		}
-		mapnames = 0;
-		nummaps = 0;
-	}
+		StartServer_FreeMapList();
 
 	return Default_MenuKey( &s_startserver_menu, key );
 }

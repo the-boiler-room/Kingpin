@@ -264,6 +264,8 @@ rowsdone:
 		CHECK (SRVL_GSSecKey (val, sizeof(val), "ABCDEFG", "QFWxY2") == 12, "7 characters: 3 groups of 4: %s", val);
 
 		CHECK (SRVL_MasterChallenge (greet, (int)strlen (greet), ch, sizeof(ch)) && !strcmp (ch, "TXKOAT"), "challenge: %s", ch);
+		CHECK (!SRVL_MasterChallenge ("\\basic\\\\secure\\TXK", 18, ch, sizeof(ch)), "partial 3-char challenge waits for next read");
+		CHECK (SRVL_MasterChallenge ("\\basic\\\\secure\\TXK\\final\\", 25, ch, sizeof(ch)) && !strcmp (ch, "TXK"), "short challenge ended by backslash accepted");
 		CHECK (!SRVL_MasterChallenge ("\\basic\\", 7, ch, sizeof(ch)), "a greeting without a challenge");
 		CHECK (!SRVL_MasterChallenge ("", 0, ch, sizeof(ch)) && !SRVL_MasterChallenge (NULL, 5, ch, sizeof(ch)), "empty greeting");
 		CHECK (!SRVL_MasterChallenge ("\\basic\\\\secure\\", 15, ch, sizeof(ch)), "an empty challenge");
@@ -294,10 +296,24 @@ rowsdone:
 
 		msgs[0] = 0;
 		nmsgs = 0;
-		reply = "\\queryid\\1.1\\ip\\1.2.3.4\\ip\\999.1.1.1:5\\ip\\\\ip\\ok.example.com:31500\\ip\\x y:1\\junk\\z\\ip\\9.9.9.9:0\\final\\";
+		reply = "\\queryid\\1.1\\ip\\1.2.3.4\\ip\\999.1.1.1:5\\ip\\\\ip\\ok.example.com:31500\\ip\\x y:1\\junk\\z\\ip\\9.9.9.9:0\\ip\\10.20.30.40:31500\\final\\";
 		n = SRVL_MasterParseList (reply, (int)strlen (reply), e, 8, &total, &fin, Report, NULL);
-		CHECK (n == 1 && !strcmp (e[0].text, "ok.example.com:31500") && fin == 1, "bad entries skipped: %i", n);
-		CHECK (nmsgs == 5, "each bad entry is reported: %i\n%s", nmsgs, msgs);
+		CHECK (n == 1 && !strcmp (e[0].text, "10.20.30.40:31500") && fin == 1, "only IPv4:port accepted, hostname & bad entries skipped: %i", n);
+		CHECK (nmsgs == 6 && strstr (msgs, "host name"), "each bad entry (including hostname) is reported: %i\n%s", nmsgs, msgs);
+
+		// 64-char and 71-char values must be refused without overflowing srvl_entry_t.text[64]
+		{
+			char	longreply[256];
+			char	a64[65], a71[72];
+			memset (a64, '1', 64); a64[64] = 0;
+			memset (a71, '2', 71); a71[71] = 0;
+			sprintf (longreply, "\\ip\\%s\\ip\\%s\\ip\\1.2.3.4:31500\\final\\", a64, a71);
+			msgs[0] = 0;
+			nmsgs = 0;
+			memset (e, 0x5a, sizeof(e));
+			n = SRVL_MasterParseList (longreply, (int)strlen (longreply), e, 8, &total, &fin, Report, NULL);
+			CHECK (n == 1 && !strcmp (e[0].text, "1.2.3.4:31500") && nmsgs == 2 && fin == 1, "64/71-char addresses refused safely (%i, msgs=%i)", n, nmsgs);
+		}
 
 		n = SRVL_MasterParseList ("not a list", 10, e, 8, &total, &fin, NULL, NULL);
 		CHECK (n == 0 && fin == 0, "not a list");

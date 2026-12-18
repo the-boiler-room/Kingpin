@@ -613,6 +613,8 @@ void SV_SpawnServer (char *server, char *spawnpoint, server_state_t serverstate,
 			if (svs.clients[i].state > cs_connected)
 				svs.clients[i].state = cs_connected;
 			svs.clients[i].lastframe = -1;
+			svs.clients[i].spawn_stage = spawn_none;
+			svs.clients[i].spawn_sent = 0;
 		}
 
 		sv.time = 1000;

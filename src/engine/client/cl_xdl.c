@@ -137,7 +137,22 @@ int XDL_Chunk (xdl_t *x, int idx, const unsigned char *data, int len, int now, x
 		return XDL_ERROR;
 	}
 	if (x->reqtime[idx])
-		x->rtt = now - x->reqtime[idx] + 50;
+	{
+		int		sample = now - x->reqtime[idx];
+
+		if (sample < 0)
+			sample = 0;
+		if (!x->rtt)
+			x->rtt = sample + 50;
+		else
+		{
+			int		target = sample + 50 + sample / 4;
+
+			if (target < 60)
+				target = 60;
+			x->rtt = (x->rtt * 3 + target) / 4;
+		}
+	}
 	memcpy (x->data + idx * XDL_CHUNK, data, len);
 	x->got[idx] = 1;
 	x->recvd++;
@@ -330,7 +345,7 @@ int XDL_ParsePatchCmd (const char *s, xdl_pcmd_t *p)
 		return p->kind = XDL_P_SNP;
 	// KPX sideband: synced server options and client visuals (the words are checked whole, "optsend" before "opts")
 	{
-		static const char	*fxwords[] = { "itmc", "itm", "escale", "bmwin", "cradar", "sndofs", "ckick", "ckickend", "autobal", "chold", NULL };
+		static const char	*fxwords[] = { "itmc", "itm", "escale", "bmwin", "cradar", "sndofs", "ckick", "ckickend", "ckicklock", "autobal", "chold", NULL };
 		int					k;
 
 		for (n = 0; w[n] && w[n] != ' ' && w[n] != '\n' && w[n] != '\r'; n++)

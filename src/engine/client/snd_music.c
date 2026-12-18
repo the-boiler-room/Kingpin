@@ -571,8 +571,8 @@ void S_MusicFill (int endtime)
 			r = mus.channels == 2 ? mus.out[i * 2 + 1] * vol : l;
 			l = l > 1 ? 1 : l < -1 ? -1 : l;
 			r = r > 1 ? 1 : r < -1 ? -1 : r;
-			s_rawsamples[c].left = (int)(l * 32767.0f) << 8;
-			s_rawsamples[c].right = (int)(r * 32767.0f) << 8;
+			s_rawsamples[c].left = (int)(l * 32767.0f) * 256;
+			s_rawsamples[c].right = (int)(r * 32767.0f) * 256;
 			s_rawend++;
 		}
 	}

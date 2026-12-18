@@ -311,10 +311,18 @@ Mod_DiscardRefused
 
 A load that a loader refuses leaves the model's slot (named, no size recorded) and the file's block taken, because the
 refusal does not return. Whatever asks for models next gives them back first, so that a refused model is not found as loaded.
+A map refused while one of its lumps was copied (Mod_LumpItems) leaves the copy too.
 ===============
 */
 static model_t	*mod_loading;			// the model of a load that has not finished
 static void		*mod_loadingfile;		// its file, until a loader takes it over
+static void		*mod_lumpcopy;			// the map lump being loaded, copied when it does not start on a 4-byte boundary
+
+static void Mod_FreeLumpCopy (void)
+{
+	free (mod_lumpcopy);
+	mod_lumpcopy = NULL;
+}
 
 static void Mod_DiscardRefused (void)
 {
@@ -326,6 +334,7 @@ static void Mod_DiscardRefused (void)
 	if (mod_loadingfile)
 		ri.FS_FreeFile (mod_loadingfile);
 	mod_loadingfile = NULL;
+	Mod_FreeLumpCopy ();
 	Mod_Free (model);
 }
 
@@ -481,27 +490,52 @@ byte	*mod_base;
 
 /*
 =================
+Mod_LumpFits
+
+A lump (offset and length in native byte order) of a file filesize bytes long: inside the file and a whole number of
+items of size bytes. The overlay checks the lumps it reads with this before the map's own loaders run.
+=================
+*/
+qboolean Mod_LumpFits (int fileofs, int filelen, int size, int filesize)
+{
+	return fileofs >= 0 && filelen >= 0 && fileofs <= filesize - filelen && !(filelen % size);
+}
+
+
+/*
+=================
 Mod_LumpItems
 
 The count items of size bytes in a lump of the map being loaded (modfilelen: the file's length). A lump that is not inside
-the file, is not a whole number of items, or holds more than max items (what: of these) refuses the map.
+the file, is not a whole number of items, or holds more than max items (what: of these) refuses the map. Records (items of
+more than one byte) at an offset that is not a multiple of 4, as some community maps have them, are returned in a copy,
+kept until the next call or the end of the load.
 =================
 */
 static void *Mod_LumpItems (const lump_t *l, int size, int max, const char *what, int *count)
 {
 	int		limit = max;
 
+	Mod_FreeLumpCopy ();
 	if (mod_is_qbsp || (kp_extlimits_world && kp_extlimits_world->value != 0))
 	{
 		int	ext = (size == 1) ? KPX_MAX_MAP_VISIBILITY : KPX_MAX_MAP_LUMP_ELEMS;
 		if (ext > limit)
 			limit = ext;
 	}
-	if (l->fileofs < 0 || l->filelen < 0 || l->fileofs > modfilelen - l->filelen || l->filelen % size)
+	if (!Mod_LumpFits (l->fileofs, l->filelen, size, modfilelen))
 		ri.Sys_Error (ERR_DROP, "MOD_LoadBmodel: funny lump size in %s", loadmodel->name);
 	*count = l->filelen / size;
 	if (*count > limit)
 		ri.Sys_Error (ERR_DROP, "MOD_LoadBmodel: too many %s in %s: %i", what, loadmodel->name, *count);
+	if (size > 1 && *count && (l->fileofs & 3))
+	{
+		mod_lumpcopy = malloc (l->filelen);
+		if (!mod_lumpcopy)
+			ri.Sys_Error (ERR_DROP, "MOD_LoadBmodel: no memory for the %s of %s", what, loadmodel->name);
+		memcpy (mod_lumpcopy, mod_base + l->fileofs, l->filelen);
+		return mod_lumpcopy;
+	}
 	return mod_base + l->fileofs;
 }
 
@@ -703,8 +737,6 @@ void Mod_LoadEdges (lump_t *l)
 Mod_LoadTexinfo
 =================
 */
-// set while a wall texture is loaded: the image gets a specular alpha channel (read by the image upload)
-int		tex_spec_alpha;
 
 // gl_test_specular 1: the textures (matched anywhere in the name) that get the specular flag
 static const char	*spec_alpha_names[] =
@@ -801,13 +833,12 @@ int Mod_LoadTexinfo (lump_t *lump)
 
 		dst->flags = Mod_TestSpecular (dst->flags, texName);
 
-		if (!(dst->flags & (SURF_ALPHA | SURF_NOLIGHTMAP)))
-			tex_spec_alpha = 1;
 		if (dst->flags & SURF_ALPHA)
 			dst->image = GL_FindImage (imageName, IT_ALPHA_WALL);
-		else
+		else if (dst->flags & SURF_NOLIGHTMAP)
 			dst->image = GL_FindImage (imageName, it_wall);
-		tex_spec_alpha = 0;
+		else
+			dst->image = GL_FindWorldImage (imageName);
 		if (!dst->image)
 		{
 			R_Printf (PRINT_ALL, "Couldn't load %s\n", imageName);
@@ -994,22 +1025,21 @@ static void Mod_FitFenceTile (msurface_t *surf)
 Mod_FaceSamples
 
 The lighting samples of a face, at lightOffset in the lightdata (-1: none, NULL). A surface with a lightmap is refused when its
-extents do not fit the lightmap pages, or its lightmap (one for each of its styles) is not inside the lighting. A surface
-without a lightmap has no samples when its offset is outside the lighting. A map without lighting has no samples on any face.
+extents do not fit the lightmap pages, with or without samples, or its lightmap (one for each of its styles) is not inside the
+lighting. A surface without a lightmap has no samples when its offset is outside the lighting. A map without lighting has no
+samples on any face.
 =================
 */
 static byte *Mod_FaceSamples (const msurface_t *surf, int lightOffset, int faceNum)
 {
 	int		nummaps, luxels;
 
-	if (lightOffset == -1)
-		return NULL;
 	if (surf->texinfo->flags & SURF_NOLIGHTMAP)
 		return (lightOffset >= 0 && lightOffset <= loadmodel->lightsize) ? loadmodel->lightdata + lightOffset : NULL;
 
 	if (surf->extents[0] < 0 || surf->extents[1] < 0 || !GL_LightmapFits ((surf->extents[0] >> 4) + 1, (surf->extents[1] >> 4) + 1))
 		ri.Sys_Error (ERR_DROP, "Bad surface extents of face %i in %s", faceNum, loadmodel->name);
-	if (!loadmodel->lightdata)
+	if (lightOffset == -1 || !loadmodel->lightdata)
 		return NULL;
 	luxels = ((surf->extents[0] >> 4) + 1) * ((surf->extents[1] >> 4) + 1);
 	for (nummaps = 0; nummaps < MAXLIGHTMAPS && surf->styles[nummaps] != 255; nummaps++)
@@ -1652,6 +1682,7 @@ static void Mod_LoadBrushModel (model_t *mod, void *buffer)
 	Mod_LoadNodes (&header->lumps[LUMP_NODES]);
 	Mod_BuildClusterLeafIndex (loadmodel);
 	Mod_LoadSubmodels (&header->lumps[LUMP_MODELS]);
+	Mod_FreeLumpCopy ();
 	mod->numframes = 2;		// regular and alternate animation
 
 	free (mod_inline);
@@ -2647,6 +2678,7 @@ void R_BeginRegistration (char *mapName)
 	// every model goes, the old world included, so the world is always the first slot
 	Mod_FreeAll ();
 	r_worldmodel = NULL;
+	GL_ClearImageNegCache ();
 
 	// "pawn" maps keep the images of the previous sequence
 	if (!strstr (mapName, "pawn"))

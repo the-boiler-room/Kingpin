@@ -462,10 +462,12 @@ static void TestPicker (void)
 static void TestController (void)
 {
 	dls_ctl_t	c;
-	int			t, batches;
+	int			t, batches, chunks, got;
 
 	DLS_CtlInit (&c, 0);
 	CHECK (DLS_CtlRate (&c) == DLS_START_KB, "starts at %d KB/s", DLS_START_KB);
+	// Fixed 4 KB pacing check at 100 KB/s (legacy DLS_CtlDue contract)
+	c.rate = 100;
 	for (t = 1, batches = 0; t <= 10000; t++)
 		batches += DLS_CtlDue (&c, t);
 	CHECK (batches >= 249 && batches <= 251, "100 KB/s: a 4 KB batch every 40 ms: %d in 10 s", batches);
@@ -477,33 +479,74 @@ static void TestController (void)
 	c.user_cap = 20;
 	CHECK (DLS_CtlRate (&c) == 20 && DLS_CtlWindow (&c, 1) == 15 && DLS_CtlWindow (&c, 0) == 20, "user cap and windows");
 
-	// a long pause gives one batch, not a burst
+	// Dynamic byte-budget pacing (DLS_CtlAvail / DLS_CtlSpend) hits 1000 KB/s and 4000 KB/s accurately at 100 pps
 	DLS_CtlInit (&c, 0);
-	DLS_CtlDue (&c, 100000);
-	CHECK (!DLS_CtlDue (&c, 100000) || !DLS_CtlDue (&c, 100000), "no burst after a pause");
+	c.server_cap = 4000;
+	c.rate = 1000;
+	for (t = 10, chunks = 0; t <= 10000; t += 10)
+	{
+		got = DLS_CtlAvail (&c, t, XDL_CHUNK, XDL_MAX_PER_PACKET);
+		DLS_CtlSpend (&c, got, XDL_CHUNK);
+		chunks += got;
+	}
+	CHECK (chunks * XDL_CHUNK / 10240.0 > 980 && chunks * XDL_CHUNK / 10240.0 < 1020,
+		"1000 KB/s dynamic budget over 10 s: %.1f KB/s (%d chunks)", chunks * XDL_CHUNK / 10240.0, chunks);
 
-	// growth without loss: x1.5 until the first loss, held to the server cap
 	DLS_CtlInit (&c, 0);
-	DLS_CtlCount (&c, 80, 0, 75);
-	CHECK (c.rate > 149 && c.rate < 151, "no loss: 100 -> 150 (%g)", c.rate);
-	DLS_CtlCount (&c, 120, 0, 112);
-	CHECK (c.rate == 225, "150 -> 225 (%g)", c.rate);
-	DLS_CtlCount (&c, 200, 0, 168);
-	CHECK (c.rate == 250, "held to the 250 KB/s server cap (%g)", c.rate);
-	// 30% loss: cut by 20% (the most), then the phase counts
+	c.server_cap = 4000;
+	c.rate = 4000;
+	for (t = 10, chunks = 0; t <= 10000; t += 10)
+	{
+		got = DLS_CtlAvail (&c, t, XDL_CHUNK, XDL_MAX_PER_PACKET);
+		DLS_CtlSpend (&c, got, XDL_CHUNK);
+		chunks += got;
+	}
+	CHECK (chunks * XDL_CHUNK / 10240.0 > 3850 && chunks * XDL_CHUNK / 10240.0 <= 4100,
+		"4000 KB/s dynamic budget over 10 s: %.1f KB/s (%d chunks)", chunks * XDL_CHUNK / 10240.0, chunks);
+
+	// a long pause caps burst credit (no flood)
+	DLS_CtlInit (&c, 0);
+	c.server_cap = 4000;
+	got = DLS_CtlAvail (&c, 100000, XDL_CHUNK, XDL_MAX_PER_PACKET);
+	CHECK (got >= 3 && got <= 10, "pause burst capped at ~50 ms of start rate (%d chunks)", got);
+	DLS_CtlSpend (&c, got, XDL_CHUNK);
+	CHECK (DLS_CtlAvail (&c, 100000, XDL_CHUNK, XDL_MAX_PER_PACKET) == 0, "no second burst at same timestamp");
+
+	// DLS_CtlPrime primes immediate chunk 1..N burst when chunk 0 arrives
+	DLS_CtlInit (&c, 1000);
+	c.server_cap = 4000;
+	DLS_CtlPrime (&c, 1000, XDL_CHUNK, XDL_MAX_PER_PACKET);
+	got = DLS_CtlAvail (&c, 1000, XDL_CHUNK, XDL_MAX_PER_PACKET);
+	CHECK (got >= 3 && got <= XDL_MAX_PER_PACKET, "DLS_CtlPrime primes %d chunks immediately", got);
+
+	// fast slow-start without loss: x1.75 per quarter-window, held to server cap
+	DLS_CtlInit (&c, 0);
+	c.server_cap = 4000;
+	DLS_CtlCount (&c, 50, 0, 187);
+	CHECK (c.rate > 437 && c.rate < 438, "no loss slow-start: 250 -> 437.5 (%g)", c.rate);
+	DLS_CtlCount (&c, 65, 0, 328);
+	CHECK (c.rate > 765 && c.rate < 766, "437.5 -> 765.6 (%g)", c.rate);
+	DLS_CtlCount (&c, 65, 0, 574);
+	DLS_CtlCount (&c, 65, 0, 1000);
+	DLS_CtlCount (&c, 65, 0, 1750);
+	CHECK (c.rate == 4000, "reaches 4000 KB/s server cap swiftly (%g)", c.rate);
+	// 30% loss: cut by 20% (the most), exits slow-start (phase = 0)
+	c.server_cap = 500;
+	c.rate = 250;
+	c.phase = -1;
 	DLS_CtlCount (&c, 100, 30, 99);
 	CHECK (c.rate == 200 && c.phase == 0, "30%% loss: 250 -> 200 (%g)", c.rate);
 	DLS_CtlCount (&c, 100, 0, 99);
-	CHECK (c.rate == 210, "after loss: +10 (%g)", c.rate);
+	CHECK (c.rate == 215, "after loss: +15 (%g)", c.rate);
 	DLS_CtlCount (&c, 100, 12, 99);
-	CHECK (c.rate > 188.9f && c.rate < 189.1f, "12%% loss after growth: cut by 10%% (%g)", c.rate);
+	CHECK (c.rate > 193.4f && c.rate < 193.6f, "12%% loss after growth: cut by 10%% (%g)", c.rate);
 	c.rate = 61;
 	DLS_CtlCount (&c, 100, 50, 99);
 	CHECK (c.rate == DLS_MIN_KB, "not below %d (%g)", DLS_MIN_KB, c.rate);
-	// many repeats trigger an early evaluation
+	// early loss evaluation (12+ repeats over 10%)
 	DLS_CtlInit (&c, 0);
-	DLS_CtlCount (&c, 30, 20, 75);
-	CHECK (c.sent == 0 && c.rate < 100, "20 repeats out of 30: evaluated at once (%g)", c.rate);
+	DLS_CtlCount (&c, 25, 14, 187);
+	CHECK (c.sent == 0 && c.rate < DLS_START_KB, "14 repeats out of 25: evaluated at once (%g)", c.rate);
 	CHECK (DLS_CtlTimeout (&c) == DLS_FIRST_TIMEOUT_MS, "first timeout");
 	c.rtt = 140;
 	CHECK (DLS_CtlTimeout (&c) == 140, "then the measured one");
@@ -549,7 +592,8 @@ the link carries link_kbps KB/s and takes owd ms each way; every loss_every-th c
 #define SIMQ	65536
 typedef struct { int t, chunk; } sev_t;
 
-static int SimXdl (int file_len, int owd, int link_kbps, int loss_every, int pps, int *packets, int *maxpps, int *requests)
+static int SimXdlEx (int file_len, int owd, int link_kbps, int loss_every, int pps, int server_cap, int legacy_mode,
+	int *packets, int *maxpps, int *requests)
 {
 	static sev_t			req[SIMQ], dat[SIMQ];
 	static unsigned char	*file;
@@ -566,6 +610,11 @@ static int SimXdl (int file_len, int owd, int link_kbps, int loss_every, int pps
 		file[now] = (unsigned char)Rand ();
 	memset (&x, 0, sizeof(x));
 	DLS_CtlInit (&c, 0);
+	c.server_cap = server_cap;
+	if (legacy_mode)
+		c.rate = 100;
+	else
+		DLS_CtlPrime (&c, 0, XDL_CHUNK, XDL_MAX_PER_PACKET);
 	HInit (&h, NULL, 0);
 	*packets = *maxpps = *requests = 0;
 	// the header with chunk 0 arrives first
@@ -603,12 +652,27 @@ static int SimXdl (int file_len, int owd, int link_kbps, int loss_every, int pps
 		// client: send at most pps packets a second
 		if (!DLS_PacketDue (now, last_sent, pps))
 			continue;
-		if (DLS_CtlDue (&c, now))
 		{
-			int		picks[XDL_PER_PACKET], resent, n, i, w = DLS_CtlWindow (&c, 1);
+			int		picks[XDL_MAX_PER_PACKET], resent, n = 0, i, w = DLS_CtlWindow (&c, 1), avail;
 
+			if (legacy_mode)
+			{
+				if (!DLS_CtlDue (&c, now))
+					continue;
+				avail = XDL_PER_PACKET;
+			}
+			else
+			{
+				avail = DLS_CtlAvail (&c, now, XDL_CHUNK, XDL_MAX_PER_PACKET);
+				if (avail <= 0)
+					continue;
+			}
 			c.rtt = x.rtt;
-			n = DLS_PickChunks (x.nchunks, x.got, x.reqtime, now, DLS_CtlTimeout (&c), w, XDL_PER_PACKET, 0, picks, &resent);
+			n = DLS_PickChunks (x.nchunks - x.next, x.got + x.next, x.reqtime + x.next, now, DLS_CtlTimeout (&c), w, avail, 1, picks, &resent);
+			for (i = 0; i < n; i++)
+				picks[i] += x.next;
+			if (!legacy_mode)
+				DLS_CtlSpend (&c, n, XDL_CHUNK);
 			DLS_CtlCount (&c, n, resent, w);
 			for (i = 0; i < n && nreq < SIMQ; i++)
 			{
@@ -638,26 +702,61 @@ static int SimXdl (int file_len, int owd, int link_kbps, int loss_every, int pps
 
 static void TestSimXdl (void)
 {
-	int		t, packets, maxpps, req, len = 2 * 1024 * 1024;
+	int		t_old, t_stock_srv, t_new, t, packets, maxpps, req;
+	int		len = 4 * 1024 * 1024;		// 4 MB BSP benchmark
 
-	t = SimXdl (len, 20, 4096, 0, 60, &packets, &maxpps, &req);
-	printf ("kpded2 transfer, 2 MB, 40 ms round trip, 4 MB/s link, 60 pps: %d ms (%.0f KB/s), %d packets, at most %d a second\n", t,
-		t > 0 ? len / 1.024 / t : 0, packets, maxpps);
-	CHECK (t > 0 && maxpps <= 60, "completes under 60 packets a second (%d)", maxpps);
-	CHECK (t > 0 && len / 1.024 / t > 150, "above 150 KB/s (%.0f)", t > 0 ? len / 1.024 / t : 0);
-	CHECK (t > 0 && len / 1.024 / t <= 3 * 1366 * 60 / 1024.0 * 1.02, "never above 3 chunks a packet at 60 packets a second");
-	t = SimXdl (len, 20, 4096, 25, 60, &packets, &maxpps, &req);
-	printf ("  with 4%% loss: %d ms (%.0f KB/s), %d requests for %d chunks\n", t, t > 0 ? len / 1.024 / t : 0, req, (len + XDL_CHUNK - 1) / XDL_CHUNK);
-	CHECK (t > 0 && maxpps <= 60, "with loss it completes, still under 60 packets a second");
-	t = SimXdl (len, 150, 4096, 0, 60, &packets, &maxpps, &req);
-	printf ("  300 ms round trip: %d ms (%.0f KB/s)\n", t, t > 0 ? len / 1.024 / t : 0);
-	CHECK (t > 0 && len / 1.024 / t > 100, "a far server still above 100 KB/s");
-	t = SimXdl (len, 20, 100, 0, 60, &packets, &maxpps, &req);
-	printf ("  100 KB/s link: %d ms (%.0f KB/s)\n", t, t > 0 ? len / 1.024 / t : 0);
-	CHECK (t > 0 && len / 1.024 / t > 70, "a slow link is filled (%.0f KB/s)", t > 0 ? len / 1.024 / t : 0);
-	t = SimXdl (len, 20, 4096, 0, 30, &packets, &maxpps, &req);
-	printf ("  30 pps: %d ms (%.0f KB/s), at most %d a second\n", t, t > 0 ? len / 1.024 / t : 0, maxpps);
-	CHECK (t > 0 && maxpps <= 30, "download_pps 30 holds");
+	// Before vs After on 4 MB transfer over 40 ms WAN, 4 MB/s link
+	t_old = SimXdlEx (len, 20, 4096, 0, 60, 1000, 1, &packets, &maxpps, &req);
+	t_stock_srv = SimXdlEx (len, 20, 4096, 0, DLS_DEFAULT_PPS, 1000, 0, &packets, &maxpps, &req);
+	t_new = SimXdlEx (len, 20, 4096, 0, DLS_DEFAULT_PPS, 4000, 0, &packets, &maxpps, &req);
+	printf ("4 MB BSP benchmark (40 ms RTT, 4 MB/s link):\n");
+	printf ("  BEFORE (60 pps x 3 chunks, 100 KB/s start):            %5d ms (%.0f KB/s)\n", t_old, t_old > 0 ? len / 1.024 / t_old : 0);
+	printf ("  AFTER vs stock kpded2 (dlr 1000, dynamic batch):       %5d ms (%.0f KB/s, %.1fx speedup)\n",
+		t_stock_srv, t_stock_srv > 0 ? len / 1.024 / t_stock_srv : 0, t_stock_srv > 0 ? (double)t_old / t_stock_srv : 0);
+	printf ("  AFTER vs upgraded kpded2 (dlr 4000, dynamic batch):    %5d ms (%.0f KB/s, %.1fx speedup, %d pkts, max %d pps)\n",
+		t_new, t_new > 0 ? len / 1.024 / t_new : 0, t_new > 0 ? (double)t_old / t_new : 0, packets, maxpps);
+
+	CHECK (t_old > 0 && t_stock_srv > 0 && t_new > 0, "all 4 MB benchmark runs complete");
+	CHECK (maxpps <= DLS_DEFAULT_PPS, "completes under %d packets/sec (%d)", DLS_DEFAULT_PPS, maxpps);
+	CHECK (t_old > 3 * t_stock_srv, "client speedup alone is >3x vs stock kpded2 (%d vs %d ms)", t_old, t_stock_srv);
+	CHECK (t_old > 6 * t_new, "client+kpded2 speedup is >6x (%d vs %d ms)", t_old, t_new);
+	CHECK (len / 1.024 / t_new > 1800, "4 MB WAN averages >1800 KB/s (%.0f KB/s)", len / 1.024 / t_new);
+
+	// LAN (2 ms RTT, 10 MB/s link, 4 MB transfer)
+	t = SimXdlEx (len, 1, 10240, 0, DLS_DEFAULT_PPS, 4000, 0, &packets, &maxpps, &req);
+	printf ("  LAN (2 ms RTT, 10 MB/s link, dlr 4000):                %5d ms (%.0f KB/s, max %d pps)\n",
+		t, t > 0 ? len / 1.024 / t : 0, maxpps);
+	CHECK (t > 0 && len / 1.024 / t > 2500 && maxpps <= DLS_DEFAULT_PPS, "LAN 4 MB averages >2500 KB/s (%.0f KB/s)", len / 1.024 / t);
+
+	// Legacy download_pps 60 user config still gets huge speedup via dynamic multi-chunk batching
+	t = SimXdlEx (len, 20, 4096, 0, 60, 4000, 0, &packets, &maxpps, &req);
+	printf ("  Legacy download_pps 60 (dynamic batch, dlr 4000):      %5d ms (%.0f KB/s, max %d pps)\n",
+		t, t > 0 ? len / 1.024 / t : 0, maxpps);
+	CHECK (t > 0 && maxpps <= 60 && len / 1.024 / t > 1200, "legacy 60 pps still >1200 KB/s (%.0f KB/s)", len / 1.024 / t);
+
+	// 4% packet loss: congestion backoff keeps transfer reliable without meltdown
+	t = SimXdlEx (2 * 1024 * 1024, 20, 4096, 25, DLS_DEFAULT_PPS, 4000, 0, &packets, &maxpps, &req);
+	printf ("  2 MB with 4%% loss (40 ms RTT):                         %5d ms (%.0f KB/s), %d reqs for %d chunks\n",
+		t, t > 0 ? (2 * 1024 * 1024) / 1.024 / t : 0, req, (2 * 1024 * 1024 + XDL_CHUNK - 1) / XDL_CHUNK);
+	CHECK (t > 0 && maxpps <= DLS_DEFAULT_PPS, "4%% loss completes under %d pps", DLS_DEFAULT_PPS);
+
+	// Far server (300 ms RTT)
+	t = SimXdlEx (2 * 1024 * 1024, 150, 4096, 0, DLS_DEFAULT_PPS, 4000, 0, &packets, &maxpps, &req);
+	printf ("  2 MB far WAN (300 ms RTT):                             %5d ms (%.0f KB/s)\n",
+		t, t > 0 ? (2 * 1024 * 1024) / 1.024 / t : 0);
+	CHECK (t > 0 && (2 * 1024 * 1024) / 1.024 / t > 500, "300 ms RTT averages >500 KB/s (%.0f KB/s)", (2 * 1024 * 1024) / 1.024 / t);
+
+	// Constrained 100 KB/s link: congestion controller backs off cleanly without starving
+	t = SimXdlEx (1 * 1024 * 1024, 20, 100, 0, DLS_DEFAULT_PPS, 4000, 0, &packets, &maxpps, &req);
+	printf ("  1 MB on slow 100 KB/s link:                            %5d ms (%.0f KB/s)\n",
+		t, t > 0 ? (1 * 1024 * 1024) / 1.024 / t : 0);
+	CHECK (t > 0 && (1 * 1024 * 1024) / 1.024 / t > 70, "slow 100 KB/s link filled cleanly (%.0f KB/s)", (1 * 1024 * 1024) / 1.024 / t);
+
+	// download_pps 30 cap respected
+	t = SimXdlEx (2 * 1024 * 1024, 20, 4096, 0, 30, 4000, 0, &packets, &maxpps, &req);
+	printf ("  2 MB at download_pps 30:                               %5d ms (%.0f KB/s, max %d pps)\n",
+		t, t > 0 ? (2 * 1024 * 1024) / 1.024 / t : 0, maxpps);
+	CHECK (t > 0 && maxpps <= 30, "download_pps 30 holds (%d)", maxpps);
 }
 
 static void TestModStackAndSecurity (void)
@@ -684,6 +783,12 @@ static void TestModStackAndSecurity (void)
 		"modstack clear parsed");
 	CHECK (XDL_ParsePatchCmd ("\x7fp rgt ragdoll.rgt\n", &p) == XDL_P_RGT && strcmp (p.text, "ragdoll.rgt") == 0,
 		"rgt command parsed");
+	CHECK (XDL_ParsePatchCmd ("\x7fp ckicklock 1\n", &p) == XDL_P_KPXFX
+		&& strcmp (p.text, "ckicklock") == 0 && p.args && atoi (p.args) == 1,
+		"ckicklock 1 command parsed");
+	CHECK (XDL_ParsePatchCmd ("\x7fp ckicklock 0\n", &p) == XDL_P_KPXFX
+		&& strcmp (p.text, "ckicklock") == 0 && p.args && atoi (p.args) == 0,
+		"ckicklock 0 command parsed");
 
 	CHECK (DLS_ModDirSafe ("kpx") && DLS_ModDirSafe ("ragdoll") && DLS_ModDirSafe ("packs/hd_v1"),
 		"safe moddirs accepted");

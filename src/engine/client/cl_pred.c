@@ -25,6 +25,79 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 /*
 ===================
+CL_UpdateKickAirlockFromFrame
+
+Tracks authoritative Crash kick air-control lock ("\x7Fp ckicklock <0|1>") across server frames:
+clears on death / non-PM_NORMAL or once PMF_ON_GROUND is restored after leaving ground.
+===================
+*/
+static void CL_UpdateKickAirlockFromFrame (void)
+{
+	if (!cl.kpx_kick_airlock)
+		return;
+	if (cl.frame.playerstate.pmove.pm_type != PM_NORMAL)
+	{
+		cl.kpx_kick_airlock = false;
+		cl.kpx_kick_airlock_airborne = false;
+	}
+	else if (!(cl.frame.playerstate.pmove.pm_flags & PMF_ON_GROUND))
+	{
+		cl.kpx_kick_airlock_airborne = true;
+	}
+	else if (cl.kpx_kick_airlock_airborne)
+	{
+		cl.kpx_kick_airlock = false;
+		cl.kpx_kick_airlock_airborne = false;
+	}
+}
+
+static void CL_ApplyKickAirlockPreStep (pmove_t *pm, qboolean *airlock, qboolean *airborne)
+{
+	if (!*airlock)
+		return;
+	if (pm->s.pm_type != PM_NORMAL)
+	{
+		*airlock = false;
+		*airborne = false;
+		return;
+	}
+	if (pm->s.pm_flags & PMF_ON_GROUND)
+	{
+		if (*airborne)
+		{
+			*airlock = false;
+			*airborne = false;
+		}
+		return;
+	}
+	*airborne = true;
+	pm->cmd.forwardmove = 0;
+	pm->cmd.sidemove = 0;
+	pm->cmd.upmove = 0;
+}
+
+static void CL_UpdateKickAirlockPostStep (const pmove_t *pm, qboolean *airlock, qboolean *airborne)
+{
+	if (!*airlock)
+		return;
+	if (pm->s.pm_type != PM_NORMAL)
+	{
+		*airlock = false;
+		*airborne = false;
+	}
+	else if (!(pm->s.pm_flags & PMF_ON_GROUND))
+	{
+		*airborne = true;
+	}
+	else if (*airborne)
+	{
+		*airlock = false;
+		*airborne = false;
+	}
+}
+
+/*
+===================
 CL_CheckPredictionError
 ===================
 */
@@ -35,6 +108,8 @@ void CL_CheckPredictionError (void)
 	int		i;
 	int		len;
 	frame_t	*oldframe;
+
+	CL_UpdateKickAirlockFromFrame ();
 
 	if (!cl_predict->value || (cl.frame.playerstate.pmove.pm_flags & PMF_NO_PREDICTION))
 		return;
@@ -379,9 +454,13 @@ void CL_PredictMovement (void)
 
 	int			cur_org[3];
 	int			cur_vel[3];
+	qboolean	pred_airlock;
+	qboolean	pred_airborne;
 
 	if (cls.state != ca_active)
 		return;
+
+	CL_UpdateKickAirlockFromFrame ();
 
 	if (cl_paused->value)
 		return;
@@ -420,6 +499,8 @@ void CL_PredictMovement (void)
 	frame = 0;
 
 	pm_snap_nearest = cls.snapfix;	// the server rounds this client's position the same way (kpded2's "snp")
+	pred_airlock = cl.kpx_kick_airlock;
+	pred_airborne = cl.kpx_kick_airlock_airborne;
 
 	// run frames
 	while (++ack < current)
@@ -430,7 +511,9 @@ void CL_PredictMovement (void)
 		cmd = &cl.cmds[frame];
 
 		pm.cmd = *cmd;
+		CL_ApplyKickAirlockPreStep (&pm, &pred_airlock, &pred_airborne);
 		PmoveEx (&pm, cur_org, cur_vel);
+		CL_UpdateKickAirlockPostStep (&pm, &pred_airlock, &pred_airborne);
 		frame_ran = 1;
 
 		// save for debug checking
@@ -468,7 +551,9 @@ void CL_PredictMovement (void)
 		CL_PendingCmd (&pending, cl_pending_msec);
 		oldz = cur_org[2];
 		pm.cmd = pending;
+		CL_ApplyKickAirlockPreStep (&pm, &pred_airlock, &pred_airborne);
 		PmoveEx (&pm, cur_org, cur_vel);
+		CL_UpdateKickAirlockPostStep (&pm, &pred_airlock, &pred_airborne);
 		frame_ran = 1;
 
 		if (pending_step_seq != current && CL_StepSmooth (cur_org[2] - oldz, &pm))
@@ -515,10 +600,7 @@ void CL_PredictMovement (void)
 				cl.predicted_angles[PITCH] -= 360;
 			else if (cl.predicted_angles[PITCH] < -180)
 				cl.predicted_angles[PITCH] += 360;
-			if (cl.predicted_angles[PITCH] > 89)
-				cl.predicted_angles[PITCH] = 89;
-			else if (cl.predicted_angles[PITCH] < -89)
-				cl.predicted_angles[PITCH] = -89;
+			cl.predicted_angles[PITCH] = PM_ClampPitch (cl.predicted_angles[PITCH]);
 		}
 	}
 }

@@ -66,10 +66,27 @@ static int SendAll (sys_socket_t s, const char *data, int len)
 	return 1;
 }
 
+// true when "\final\" ends in data[start..len), the bytes just read (it may begin in the read before)
+static int HasFinal (const char *data, int start, int len)
+{
+	static const char	mark[] = "\\final\\";
+	const int			n = (int)sizeof(mark) - 1;
+	int					i = start - (n - 1);
+
+	if (i < 0)
+		i = 0;
+	for ( ; i + n <= len ; i++)
+	{
+		if (!memcmp (data + i, mark, n))
+			return 1;
+	}
+	return 0;
+}
+
 static void MasterThread (void *arg)
 {
 	char			host[96], challenge[16], validate[40], hello[256], query[128], greeting[256];
-	int				port, glen = 0, r, i;
+	int				port, glen = 0, got = 0, r, i;
 	sys_socket_t	s;
 	unsigned		t0;
 
@@ -99,34 +116,36 @@ static void MasterThread (void *arg)
 	t0 = Sys_TickMs ();
 
 	// the master speaks first: "\basic\\secure\<challenge>"
-	challenge[0] = 0;
-	while (glen < (int)sizeof(greeting) - 1)
+	while (!got && glen < (int)sizeof(greeting) - 1)
 	{
-		r = Sys_TcpWaitRead (s, MASTER_GREETING_MS);
+		int		left = MASTER_GREETING_MS - (int)(Sys_TickMs () - t0);
+
+		if (left <= 0)
+			break;
+		r = Sys_TcpWaitRead (s, left);
 		if (r <= 0)
 			break;
 		r = Sys_TcpRecv (s, greeting + glen, sizeof(greeting) - 1 - glen);
 		if (r <= 0)
 			break;
 		glen += r;
-		if (SRVL_MasterChallenge (greeting, glen, challenge, sizeof(challenge)))
-			break;
+		got = SRVL_MasterChallenge (greeting, glen, challenge, sizeof(challenge));
 	}
-	if (!challenge[0])
+	if (!got)
 	{
 		Sys_TcpClose (s);
 		Fail (glen ? "the master's greeting has no challenge (unknown protocol)" : "the master sent no greeting");
 		return;
 	}
-	if (!SRVL_GSSecKey (validate, sizeof(validate), challenge, MASTER_GAMEKEY))
-	{
-		Sys_TcpClose (s);
-		Fail ("cannot answer the master's challenge");
-		return;
-	}
+	// a challenge has 1 to sizeof(challenge) - 1 letters (SRVL_MasterChallenge), so the answer and the two requests fit their buffers
+	_Static_assert (sizeof(validate) >= 4 * ((sizeof(challenge) - 1 + 2) / 3) + 1, "the answer to a challenge fits validate");
+	_Static_assert (sizeof("\\gamename\\" MASTER_GAMENAME "\\gamever\\\\location\\0\\validate\\\\final\\") + sizeof(m_gamever) - 1 + sizeof(validate) - 1 <= sizeof(hello),
+		"the hello fits its buffer");
+	_Static_assert (sizeof("\\list\\\\gamename\\" MASTER_GAMENAME "\\final\\") <= sizeof(query), "the list request fits its buffer");
+	SRVL_GSSecKey (validate, sizeof(validate), challenge, MASTER_GAMEKEY);
 	r = SRVL_MasterHello (hello, sizeof(hello), MASTER_GAMENAME, m_gamever, validate);
 	i = SRVL_MasterListQuery (query, sizeof(query), MASTER_GAMENAME);
-	if (r < 0 || i < 0 || !SendAll (s, hello, r) || !SendAll (s, query, i))
+	if (!SendAll (s, hello, r) || !SendAll (s, query, i))
 	{
 		Sys_TcpClose (s);
 		Fail ("cannot send the list request to the master");
@@ -147,8 +166,7 @@ static void MasterThread (void *arg)
 		if (r <= 0)
 			break;				// closed by the master: the end of the reply
 		m_len += r;
-		m_data[m_len] = 0;
-		if (m_len >= 7 && strstr (m_data, "\\final\\"))
+		if (HasFinal (m_data, m_len - r, m_len))
 			break;
 	}
 	Sys_TcpClose (s);
@@ -207,4 +225,9 @@ int CL_MasterResult (const char **data, int *len, char *err, int errsize)
 void CL_MasterDone (void)
 {
 	atomic_store (&m_state, 0);
+}
+
+const char *CL_MasterSpec (void)
+{
+	return m_spec;
 }

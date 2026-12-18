@@ -200,6 +200,7 @@ EOBJS = \
 	$(EOBJ)\snd_music.obj \
 	$(EOBJ)\snd_win.obj \
 	$(EOBJ)\sv_ccmds.obj \
+	$(EOBJ)\sv_deflate.obj \
 	$(EOBJ)\sv_demo.obj \
 	$(EOBJ)\sv_ents.obj \
 	$(EOBJ)\sv_game.obj \
@@ -482,6 +483,9 @@ $(EOBJ)\snd_win.obj: src\engine\win32\snd_win.c
 
 $(EOBJ)\sv_ccmds.obj: src\engine\server\sv_ccmds.c
 	cl $(ECFLAGS) /Fo$@ /c src\engine\server\sv_ccmds.c
+
+$(EOBJ)\sv_deflate.obj: src\engine\server\sv_deflate.c
+	cl $(ECFLAGS) /Fo$@ /c src\engine\server\sv_deflate.c
 
 $(EOBJ)\sv_demo.obj: src\engine\server\sv_demo.c
 	cl $(ECFLAGS) /Fo$@ /c src\engine\server\sv_demo.c
@@ -962,3 +966,14 @@ modbindstest: $(MBOUT)\modbinds_test.exe
 $(MBOUT)\modbinds_test.exe: tools\validate\modbinds_test.c src\engine\client\cl_modbinds.c src\engine\client\cl_modbinds.h
 	@if not exist $(MBOUT) mkdir $(MBOUT)
 	cl $(CFLAGS) /GL- $(GTX) /Isrc\engine\client /Fo$(MBOUT)\ /Fe$@ tools\validate\modbinds_test.c src\engine\client\cl_modbinds.c
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Offline regression test of remote mod auto-selection, pak mounting, exec precedence, and CVAR_LATCH hygiene.
+#   build-opt.cmd modswitchtest   ->   build-opt\modswitchtest\modswitch_test.exe
+MSWOUT = build-opt\modswitchtest
+
+modswitchtest: $(MSWOUT)\modswitch_test.exe
+
+$(MSWOUT)\modswitch_test.exe: tools\validate\modswitch_test.c src\engine\qcommon\files.c src\engine\qcommon\cvar.c src\engine\qcommon\cmd.c src\engine\game\q_shared.c src\engine\qcommon\qcommon.h
+	@if not exist $(MSWOUT) mkdir $(MSWOUT)
+	cl $(CFLAGS) /GL- $(GTX) /Isrc\engine\qcommon /Isrc\engine\game /Fo$(MSWOUT)\ /Fe$@ tools\validate\modswitch_test.c src\engine\qcommon\files.c src\engine\qcommon\cvar.c src\engine\qcommon\cmd.c src\engine\game\q_shared.c

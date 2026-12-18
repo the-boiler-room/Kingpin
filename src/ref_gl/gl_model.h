@@ -317,6 +317,7 @@ void	Mod_ClearAll (void);
 model_t *Mod_ForName (char *name, qboolean crash);
 extern model_t	*loadmodel;				// the model being loaded (gl_model.c)
 float	Mod_LinearToSrgb (float x);
+qboolean Mod_LumpFits (int fileofs, int filelen, int size, int filesize);	// a lump inside a file of filesize bytes, in whole items
 void	LP_LoadMapFile (model_t *map);		// the map's light paint file (maps/NAME.pnt)
 mleaf_t *Mod_PointInLeaf (vec3_t p, model_t *model);
 byte	*Mod_ClusterPVS (int cluster, model_t *model);

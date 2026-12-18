@@ -191,6 +191,11 @@ typedef struct
 	// Kingpin addition: CL_PredictMovement writes it from the pmove result when pm_type is PM_HOVERCAR_GROUND or
 	// PM_BIKE.
 	vec3_t		kp_vehicle_vec;
+
+	// KPX Crash kick air-control lock ("\x7Fp ckicklock <0|1>"): zero airborne WASD/jump in CL_PredictMovement
+	// until landing (after leaving ground), death/non-PM_NORMAL, server unlock, or CL_ClearState.
+	qboolean	kpx_kick_airlock;
+	qboolean	kpx_kick_airlock_airborne;
 } client_state_t;
 
 extern	client_state_t	cl;
@@ -620,6 +625,7 @@ extern cl_soundload_t	cl_soundload;
 extern int				cl_log_reconnect;	// cl_main.c: a map change's reconnect is under way (its events are debug)
 extern char				cl_startup_gamedir[MAX_QPATH];
 extern qboolean			cl_remote_gamedir_changed;
+qboolean CL_SameGamedir (const char *a, const char *b);
 extern qboolean			cl_config_loaded;
 void Key_LoadConHistory (void);
 void CL_SaveStartupCvars (void);

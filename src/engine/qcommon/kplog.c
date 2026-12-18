@@ -502,7 +502,7 @@ static int AddressAt (const char *s, int *part)
 		if (i && *p++ != '.')
 			return 0;
 		part[i] = 0;
-		for (digits = 0 ; isdigit ((unsigned char)*p) ; digits++)
+		for (digits = 0 ; digits < 4 && isdigit ((unsigned char)*p) ; digits++)
 			part[i] = part[i] * 10 + *p++ - '0';
 		if (!digits || digits > 3 || part[i] > 255)
 			return 0;

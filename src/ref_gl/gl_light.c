@@ -153,6 +153,25 @@ void R_TexAxisScale (const mtexinfo_t *texinfo, float *scale)
 	}
 }
 
+#define TEXAXIS_FAR	(1 << 30)
+
+/*
+=============
+R_TexAxisInt
+
+A position or distance along a texture axis truncated to an int; one beyond the range of an int, or not a
+number, gives TEXAXIS_FAR (with its sign), farther than any face's extents or any light's reach
+=============
+*/
+int R_TexAxisInt (double value)
+{
+	if (value <= -TEXAXIS_FAR)
+		return -TEXAXIS_FAR;
+	if (!(value < TEXAXIS_FAR))
+		return TEXAXIS_FAR;
+	return (int)value;
+}
+
 /*
 =============
 R_LightReaches
@@ -421,8 +440,8 @@ int RecursiveLightPoint (mnode_t *node, vec3_t segStart, vec3_t segEnd)
 
 		texinfo = surf->texinfo;
 
-		texS = DotProduct (crossPoint, texinfo->vecs[0]) + texinfo->vecs[0][3];
-		texT = DotProduct (crossPoint, texinfo->vecs[1]) + texinfo->vecs[1][3];
+		texS = R_TexAxisInt (DotProduct (crossPoint, texinfo->vecs[0]) + texinfo->vecs[0][3]);
+		texT = R_TexAxisInt (DotProduct (crossPoint, texinfo->vecs[1]) + texinfo->vecs[1][3]);
 
 		if (texS < surf->texturemins[0] || texT < surf->texturemins[1])
 			continue;
@@ -756,7 +775,7 @@ static int DlightAxisDist (float dist, float scale)
 
 	if (d >= 16 || scale < 1)
 		d *= scale;
-	return (int)d;
+	return R_TexAxisInt (d);
 }
 
 /*

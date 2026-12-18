@@ -628,7 +628,7 @@ void CL_PrepRefresh (void)
 			warn0 = sv_loadinfo.warn0;
 			err0 = sv_loadinfo.err0;
 		}
-		// the handshake (server data, then the configstrings and baselines: one round trip of a server frame per batch) and the
+		// the handshake (server data, then the configstrings and baselines: one round trip per batch) and the
 		// client's sound registration just before this load
 		sounds[0] = 0;
 		if (hs)

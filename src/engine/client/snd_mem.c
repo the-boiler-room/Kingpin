@@ -82,7 +82,7 @@ void ResampleSfx (sfx_t *sfx, int inrate, int inwidth, byte *data)
 			if (inwidth == 2)
 				sample = LittleShort ( ((short *)data)[srcsample] );
 			else
-				sample = (int)( (unsigned char)(data[srcsample]) - 128) << 8;
+				sample = (int)( (unsigned char)(data[srcsample]) - 128) * 256;
 			if (sc->width == 2)
 				((short *)sc->data)[i] = sample;
 			else
@@ -426,6 +426,21 @@ static sfxcache_t *S_LoadSound_ (sfx_t *s, snd_load_t *ld)
 		size = S_LdLoadFile (ld, namebuffer, (void **)&data);
 	}
 
+	// extensionless sound configstrings (e.g. "killa/oldelev"): fall back to ".wav" (and its .ogg/.mp3 replacement)
+	if (!data)
+	{
+		const char *slash = strrchr (namebuffer, '/');
+		const char *base = slash ? (slash + 1) : namebuffer;
+		if (base[0] && !strchr (base, '.') && strlen (namebuffer) + 4 < sizeof(namebuffer))
+		{
+			strcat (namebuffer, ".wav");
+			sc = S_LoadReplacement (ld, s, namebuffer);
+			if (sc)
+				return sc;
+			size = S_LdLoadFile (ld, namebuffer, (void **)&data);
+		}
+	}
+
 	if (!data)
 		return NULL;
 
@@ -687,13 +702,13 @@ static short GetLittleShort (wavwalk_t *wp)
 
 static int GetLittleLong (wavwalk_t *wp)
 {
-	int val = 0;
+	unsigned val = 0;
 	val = *wp->data_p;
 	val = val + (*(wp->data_p+1)<<8);
 	val = val + (*(wp->data_p+2)<<16);
-	val = val + (*(wp->data_p+3)<<24);
+	val = val + ((unsigned)*(wp->data_p+3)<<24);
 	wp->data_p += 4;
-	return val;
+	return (int)val;
 }
 
 static void FindNextChunk (wavwalk_t *wp, char *name)

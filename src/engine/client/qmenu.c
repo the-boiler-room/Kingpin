@@ -686,7 +686,10 @@ void SpinControl_DoSlide( menulist_s *s, int dir )
 
 void SpinControl_Draw( menulist_s *s )
 {
+	const char *name = s->itemnames[s->curvalue];
+	const char *newline = strchr( name, '\n' );
 	char buffer[100];
+	char *cut;
 
 	if ( s->generic.name )
 	{
@@ -694,16 +697,19 @@ void SpinControl_Draw( menulist_s *s )
 							s->generic.y + s->generic.parent->y, 
 							s->generic.name );
 	}
-	if ( !strchr( s->itemnames[s->curvalue], '\n' ) )
+	if ( !newline )
 	{
-		Menu_DrawString( RCOLUMN_OFFSET + s->generic.x + s->generic.parent->x, s->generic.y + s->generic.parent->y, s->itemnames[s->curvalue] );
+		Menu_DrawString( RCOLUMN_OFFSET + s->generic.x + s->generic.parent->x, s->generic.y + s->generic.parent->y, name );
 	}
 	else
 	{
-		strcpy( buffer, s->itemnames[s->curvalue] );
-		*strchr( buffer, '\n' ) = 0;
+		// two lines; a line longer than the buffer is drawn cut
+		buffer[sizeof( buffer ) - 1] = 0;
+		strncpy( buffer, name, sizeof( buffer ) - 1 );
+		if ( ( cut = strchr( buffer, '\n' ) ) != NULL )
+			*cut = 0;
 		Menu_DrawString( RCOLUMN_OFFSET + s->generic.x + s->generic.parent->x, s->generic.y + s->generic.parent->y, buffer );
-		strcpy( buffer, strchr( s->itemnames[s->curvalue], '\n' ) + 1 );
+		strncpy( buffer, newline + 1, sizeof( buffer ) - 1 );
 		Menu_DrawString( RCOLUMN_OFFSET + s->generic.x + s->generic.parent->x, s->generic.y + s->generic.parent->y + 10, buffer );
 	}
 }

@@ -619,7 +619,7 @@ void KP_Vote_ParseEntLump (const char *ents, int len, char *out_title, int title
 		*out_flags = flags;
 }
 
-int KP_Vote_ParseLegacyPrint (const char *msg, char *out_desc, int desc_size, int *out_yes, int *out_total)
+static int ParseLegacyPrintLine (const char *line, char *out_desc, int desc_size, int *out_yes, int *out_total)
 {
 	char clean[512];
 	const char *p;
@@ -632,18 +632,20 @@ int KP_Vote_ParseLegacyPrint (const char *msg, char *out_desc, int desc_size, in
 		*out_yes = 0;
 	if (out_total)
 		*out_total = 0;
-	if (!msg)
+	if (!line)
 		return KP_VLEG_NONE;
 
-	while (*msg && n + 1 < sizeof(clean))
+	while (*line && n + 1 < sizeof(clean))
 	{
-		unsigned char c = (unsigned char)(*msg++ & 0x7f);
+		unsigned char c = (unsigned char)(*line++ & 0x7f);
 		if (c == '\r' || c == '\n')
 			break;
 		if (c >= 32)
 			clean[n++] = (char)c;
 	}
 	clean[n] = 0;
+	if (n == 0)
+		return KP_VLEG_NONE;
 
 	/* "<player> has requested a map change to <map>. Please vote YES or NO" */
 	p = strstr (clean, " has requested a map change to ");
@@ -772,6 +774,189 @@ int KP_Vote_ParseLegacyPrint (const char *msg, char *out_desc, int desc_size, in
 		return KP_VLEG_FAILED;
 
 	return KP_VLEG_NONE;
+}
+
+int KP_Vote_ParseLegacyPrint (const char *msg, char *out_desc, int desc_size, int *out_yes, int *out_total)
+{
+	const char *p;
+	int best_ev = KP_VLEG_NONE;
+	char best_desc[KP_VOTE_DESC_LEN];
+	int best_yes = 0, best_total = 0;
+
+	if (out_desc && desc_size > 0)
+		out_desc[0] = 0;
+	if (out_yes)
+		*out_yes = 0;
+	if (out_total)
+		*out_total = 0;
+	if (!msg)
+		return KP_VLEG_NONE;
+
+	best_desc[0] = 0;
+	p = msg;
+	while (*p)
+	{
+		char line[512];
+		char ldesc[KP_VOTE_DESC_LEN];
+		size_t ln = 0;
+		int ly = 0, ltot = 0, lev;
+
+		while (*p && *p != '\n')
+		{
+			unsigned char c = (unsigned char)(*p++ & 0x7f);
+			if (c != '\r' && ln + 1 < sizeof(line))
+				line[ln++] = (char)c;
+		}
+		if (*p == '\n')
+			p++;
+		line[ln] = 0;
+		if (ln == 0)
+			continue;
+
+		lev = ParseLegacyPrintLine (line, ldesc, sizeof(ldesc), &ly, &ltot);
+		if (lev == KP_VLEG_NONE)
+			continue;
+
+		if (lev == KP_VLEG_START_MAP || lev == KP_VLEG_START_ADMIN)
+		{
+			best_ev = lev;
+			strncpy (best_desc, ldesc, sizeof(best_desc) - 1);
+			best_desc[sizeof(best_desc) - 1] = 0;
+			best_yes = 0;
+			best_total = 0;
+		}
+		else if (lev == KP_VLEG_PROGRESS)
+		{
+			best_yes = ly;
+			best_total = ltot;
+			if (best_ev == KP_VLEG_NONE || best_ev == KP_VLEG_PROGRESS)
+				best_ev = KP_VLEG_PROGRESS;
+		}
+		else if (lev == KP_VLEG_PASSED || lev == KP_VLEG_FAILED)
+		{
+			best_ev = lev;
+		}
+	}
+
+	if (out_desc && desc_size > 0 && best_desc[0])
+	{
+		strncpy (out_desc, best_desc, (size_t)(desc_size - 1));
+		out_desc[desc_size - 1] = 0;
+	}
+	if (out_yes)
+		*out_yes = best_yes;
+	if (out_total)
+		*out_total = best_total;
+	return best_ev;
+}
+
+int KP_Vote_ParseBotPrint (const char *msg, kp_vote_bot_print_t *out)
+{
+	const char *p;
+	int updated = 0;
+
+	if (out)
+		memset (out, 0, sizeof(*out));
+	if (!msg || !out)
+		return 0;
+
+	p = msg;
+	while (*p)
+	{
+		char clean[512];
+		size_t n = 0;
+		const char *m;
+
+		while (*p && *p != '\n')
+		{
+			unsigned char c = (unsigned char)(*p++ & 0x7f);
+			if (c == '\r')
+				continue;
+			if (c >= 32 && n + 1 < sizeof(clean))
+				clean[n++] = (char)c;
+		}
+		if (*p == '\n')
+			p++;
+		clean[n] = 0;
+		if (n == 0)
+			continue;
+
+		if (strstr (clean, "All bots have been removed by vote")
+			|| strstr (clean, "Bots have already been voted off"))
+		{
+			out->has_mode = 1;
+			out->mode = 1;
+			updated = 1;
+		}
+		else if (strstr (clean, "Bots set to level teams only by vote")
+			|| strstr (clean, "Bots are already set to level teams only"))
+		{
+			out->has_mode = 1;
+			out->mode = 2;
+			updated = 1;
+		}
+		else if (strstr (clean, "Bots have been re-enabled by vote")
+			|| strstr (clean, "Bots are already enabled")
+			|| strstr (clean, "all human players left; re-enabling bots")
+			|| strstr (clean, "all human players left; restoring default bot mode"))
+		{
+			out->has_mode = 1;
+			out->mode = 0;
+			updated = 1;
+		}
+
+		if ((m = strstr (clean, "The bot vote has passed (bot skill ")) != NULL)
+		{
+			float sk = 0.0f;
+			if (sscanf (m + 35, "%f", &sk) == 1 && sk >= 0.1f && sk <= 5.0f)
+			{
+				out->has_skill = 1;
+				out->skill = sk;
+				updated = 1;
+			}
+		}
+		else if (strstr (clean, "The bot vote has passed (bot chat OFF)"))
+		{
+			out->has_chat = 1;
+			out->chat = 0;
+			updated = 1;
+		}
+		else if (strstr (clean, "The bot vote has passed (bot chat ON)"))
+		{
+			out->has_chat = 1;
+			out->chat = 1;
+			updated = 1;
+		}
+		else if ((m = strstr (clean, "The bot vote has passed (target players = ")) != NULL)
+		{
+			int cnt = 0;
+			if (sscanf (m + 42, "%d", &cnt) == 1 && cnt >= 0)
+			{
+				out->has_target = 1;
+				out->target_count = cnt;
+				updated = 1;
+			}
+		}
+		else if (strstr (clean, "The bot vote has passed (bot count reset to auto)"))
+		{
+			out->has_target = 1;
+			out->target_count = 0;
+			updated = 1;
+		}
+	}
+
+	return updated;
+}
+
+int KP_Vote_ShouldExpireActive (int status, int rem_ms, int local_sim, int legacy_vote, int server_kpx)
+{
+	if (status != KP_VSTAT_ACTIVE)
+		return 0;
+	if (rem_ms <= 0 && (local_sim || legacy_vote || !server_kpx))
+		return 1;
+	if (rem_ms <= -KP_VOTE_KPX_EXPIRE_GRACE_MS)
+		return 1;
+	return 0;
 }
 
 static int LegacyMapTokenChar (unsigned char c)

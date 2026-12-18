@@ -168,12 +168,14 @@ static xdl_t		dl_xdl;			// the kpded2 transfer of the current file
 static dls_ctl_t	dl_ctl;			// request pacing
 static int			dl_lastok;		// "\x7Fp dlr" flags bit 0: the server takes a request for the last chunk while others are outstanding
 static qboolean		dl_cpacket_seen;	// a compressed packet arrived in this connection (said once on the console)
+static qboolean		dl_prime_send;		// chunk 0 of a multi-chunk file just arrived: send chunk 1..N immediately
 
 void CL_DownloadNewConnection (void)
 {
 	DLS_CtlInit (&dl_ctl, Sys_Milliseconds ());
 	dl_lastok = 0;
 	dl_cpacket_seen = false;
+	dl_prime_send = false;
 	XDL_Free (&dl_xdl);
 	CL_ResetServerRate ();
 }
@@ -644,7 +646,7 @@ static int CL_DownloadPps (void)
 	int				pps;
 
 	if (!download_pps)
-		download_pps = Cvar_Get ("download_pps", "60", CVAR_ARCHIVE);
+		download_pps = Cvar_Get ("download_pps", "100", CVAR_ARCHIVE);
 	pps = DLS_ClampPps (download_pps->value);
 	if (pps != (int)download_pps->value && download_pps->value != warned)
 	{
@@ -676,13 +678,15 @@ void CL_DownloadSetPending (qboolean on)
 }
 
 /*
-The chunk requests of one packet into buf (each a clc_stringcmd): on a kpded2 transfer one "nextdl2 a b c" (1366-byte chunks), else up to
-DLS_NATIVE_PER_PACKET "nextdl2 N" (1 KB chunks). Nothing when the controller holds the next batch back. Returns the bytes written.
+The chunk requests of one packet into buf (each a clc_stringcmd): on a kpded2 transfer one "nextdl2 c1 c2 ... cN" (1366-byte chunks,
+dynamically scaled up to XDL_MAX_PER_PACKET to match the controller's KB/s rate), else up to DLS_NATIVE_PER_PACKET "nextdl2 N" (1 KB chunks).
+Nothing when the controller holds the next batch back. Returns the bytes written.
 */
 static int CL_DownloadBuildRequests (byte *buf, int bufsize, int now)
 {
-	int		picks[DLS_NATIVE_PER_PACKET], n, resent, i, len = 0, xdl, window, start;
-	char	cmd[64];
+	int		picks[XDL_MAX_PER_PACKET], n, resent, i, len = 0, xdl, window, start, avail;
+	int		chunk_bytes, max_chunks;
+	char	cmd[320];
 
 	xdl = dl_xdl.active;
 	if (!xdl && !(cls.download && cls.dl_got && cls.dl_nblocks > 0))
@@ -690,7 +694,10 @@ static int CL_DownloadBuildRequests (byte *buf, int bufsize, int now)
 	dl_ctl.user_cap = CL_DownloadMaxRate () / 1024;
 	if (CL_DownloadMaxRate () > 0 && dl_ctl.user_cap < 1)
 		dl_ctl.user_cap = 1;
-	if (!DLS_CtlDue (&dl_ctl, now))
+	chunk_bytes = xdl ? XDL_CHUNK : DLS_CHUNK;
+	max_chunks = xdl ? XDL_MAX_PER_PACKET : DLS_NATIVE_PER_PACKET;
+	avail = DLS_CtlAvail (&dl_ctl, now, chunk_bytes, max_chunks);
+	if (avail <= 0)
 		return 0;
 	window = DLS_CtlWindow (&dl_ctl, xdl);
 	if (xdl)
@@ -698,16 +705,19 @@ static int CL_DownloadBuildRequests (byte *buf, int bufsize, int now)
 		dl_ctl.rtt = dl_xdl.rtt;
 		start = dl_xdl.next;		// every chunk before it is here: the search starts there (large files have many chunks)
 		n = DLS_PickChunks (dl_xdl.nchunks - start, dl_xdl.got + start, dl_xdl.reqtime + start, now, DLS_CtlTimeout (&dl_ctl), window,
-			XDL_PER_PACKET, dl_lastok, picks, &resent);
+			avail, dl_lastok, picks, &resent);
 		for (i = 0; i < n; i++)
 			picks[i] += start;
 		if (n)
 		{
 			int		l = XDL_FormatRequest (cmd, sizeof(cmd), picks, n);
 
-			buf[len++] = clc_stringcmd;
-			memcpy (buf + len, cmd, l + 1);
-			len += l + 1;
+			if (l > 0 && len + l + 2 <= bufsize)
+			{
+				buf[len++] = clc_stringcmd;
+				memcpy (buf + len, cmd, l + 1);
+				len += l + 1;
+			}
 		}
 	}
 	else
@@ -717,7 +727,7 @@ static int CL_DownloadBuildRequests (byte *buf, int bufsize, int now)
 		if (start < 0 || start > cls.dl_nblocks)
 			start = 0;
 		n = DLS_PickChunks (cls.dl_nblocks - start, (char *)cls.dl_got + start, (int *)cls.dl_reqtime + start, now, DLS_CtlTimeout (&dl_ctl),
-			window, DLS_NATIVE_PER_PACKET, dl_lastok, picks, &resent);
+			window, avail, dl_lastok, picks, &resent);
 		for (i = 0; i < n; i++)
 			picks[i] += start;
 		for (i = 0; i < n && len + 32 < bufsize; i++)
@@ -732,6 +742,7 @@ static int CL_DownloadBuildRequests (byte *buf, int bufsize, int now)
 			len += l + 1;
 		}
 	}
+	DLS_CtlSpend (&dl_ctl, n, chunk_bytes);
 	DLS_CtlCount (&dl_ctl, n, resent, window);
 	return len;
 }
@@ -756,8 +767,9 @@ not pace the main loop and CL_Frame renders only every CL_DL_RENDER_MS while thi
 */
 qboolean CL_DownloadPump (void)
 {
-	byte		req[256];
+	byte		req[512];
 	int			now, len;
+	qboolean	urgent;
 
 	if (!CL_DownloadActive ())
 		return false;
@@ -766,11 +778,15 @@ qboolean CL_DownloadPump (void)
 	CL_ReadPackets ();
 	if (!CL_DownloadActive ())
 		return false;
-	if (!DLS_PacketDue (now, cls.netchan.last_sent, CL_DownloadPps ()))
+	// Transmit immediately on file transitions (queued download5/precache) or chunk-0 prime to avoid inter-file dead stalls
+	urgent = (cls.netchan.message.cursize && Netchan_CanReliable (&cls.netchan)) || dl_prime_send;
+	if (!urgent && !DLS_PacketDue (now, cls.netchan.last_sent, CL_DownloadPps ()))
 		return true;
+	dl_prime_send = false;
 	CL_DownloadOldNext (now);
 	len = CL_DownloadBuildRequests (req, sizeof(req), now);
-	if (len || cls.netchan.message.cursize || now - cls.netchan.last_sent > 1000)
+	if (len || cls.netchan.message.cursize || cls.netchan.incoming_reliable_sequence != cls.netchan.incoming_reliable_sent
+		|| now - cls.netchan.last_sent > 1000)
 		Netchan_Transmit (&cls.netchan, len, req);
 	return true;
 }
@@ -1086,6 +1102,11 @@ void CL_ParseXDownload (void)
 			return;
 		}
 		xdl_start_ms = Sys_Milliseconds ();
+		if (dl_xdl.nchunks > 1)
+		{
+			DLS_CtlPrime (&dl_ctl, xdl_start_ms, XDL_CHUNK, XDL_MAX_PER_PACKET);
+			dl_prime_send = true;
+		}
 		// the in-game check of this feature: this line says the kpded2 transfer (and its compression) is in use
 		if (dl_xdl.compressed)
 			Com_Printf ("kpded2 download: %s, %i KB, compressed to %i KB%s\n", cls.downloadname, (dl_xdl.file_size + 1023) / 1024,
@@ -1192,6 +1213,24 @@ void CL_CheckUpdateRate (void)
 
 /*
 =====================
+CL_DemoStuffAllowed
+
+True when a demo's stuffed text may run: "play ..." (as in the community patch, MonkeyHarris) or "precache", which
+starts the load of the demo's map. The text must be one plain command: no ';', quote, '$' (a cvar's value), carriage
+return or line break before its end.
+=====================
+*/
+static qboolean CL_DemoStuffAllowed (const char *s)
+{
+	qboolean	play = !strncmp (s, "play ", 5);
+	qboolean	precache = !strncmp (s, "precache", 8) && (!s[8] || s[8] == ' ' || s[8] == '\n');
+	const char	*nl = strchr (s, '\n');
+
+	return (play || precache) && !strpbrk (s, ";\"$\r") && (!nl || !nl[1]);
+}
+
+/*
+=====================
 CL_ParsePatchCmd
 
 "\x7Fp ..." text a kpded2 server stuffs to a client that announced "cmp=1", "fps" or "snp" (cl_xdl.h). Never put in the command buffer:
@@ -1273,7 +1312,25 @@ static qboolean CL_ParsePatchCmd (const char *s)
 		break;
 	case XDL_P_KPXFX:			// KPX client visuals: item timers, Protocol 32 entity scale, Bagman winner, Crash radar (cl_kpx_fx.c)
 		CL_MarkServerExtended ();
-		if (!CL_KPX_HandlePatchCmd (s))
+		if (!strcmp (p.text, "ckicklock"))
+		{
+			int on = 0;
+			if (p.args && sscanf (p.args, "%d", &on) == 1)
+			{
+				if (on)
+				{
+					if (!cl.kpx_kick_airlock)
+						cl.kpx_kick_airlock_airborne = false;
+					cl.kpx_kick_airlock = true;
+				}
+				else
+				{
+					cl.kpx_kick_airlock = false;
+					cl.kpx_kick_airlock_airborne = false;
+				}
+			}
+		}
+		else if (!CL_KPX_HandlePatchCmd (s))
 			Com_DPrintf ("kpx command not used: %s\n", p.text);
 		break;
 	default:
@@ -1554,13 +1611,14 @@ void CL_ParseServerData (void)
 	}
 
 	// set gamedir
-	if ((*str && (!fs_gamedirvar->string || !*fs_gamedirvar->string || strcmp(fs_gamedirvar->string, str))) || (!*str && (fs_gamedirvar->string && *fs_gamedirvar->string)))
+	if (!CL_SameGamedir (fs_gamedirvar ? fs_gamedirvar->string : "", str))
 	{
 		qboolean returning_to_startup = false;
 		if (!Com_ServerState () && !cl.attractloop)
 		{
+			FS_SetRemoteModActive (true, false);
 			CL_ModBinds_Flush ();
-			returning_to_startup = (strcmp (str, cl_startup_gamedir) == 0);
+			returning_to_startup = CL_SameGamedir (str, cl_startup_gamedir);
 			if (!cl_remote_gamedir_changed)
 			{
 				if (!returning_to_startup)
@@ -1595,6 +1653,10 @@ void CL_ParseServerData (void)
 			}
 			CL_ApplyCrashDefaultBinds (false);
 		}
+	}
+	else if (!Com_ServerState () && !cl.attractloop)
+	{
+		FS_SetRemoteModActive (true, true);
 	}
 
 	/* Push full KPX/mod userinfo (pnas/clzs/crdr/gl_mode) over the 512-byte clc_userinfo
@@ -2452,7 +2514,7 @@ static void CL_ParseCompressedPacket (void)
 	if (!dl_cpacket_seen)
 	{
 		dl_cpacket_seen = true;
-		Com_Printf ("kpded2: the server sends compressed packets (net_compress)\n");
+		Com_Printf ("The server sends compressed packets (net_compress 0 turns them off).\n");
 	}
 
 	cl_parse_saved = net_message;
@@ -2587,19 +2649,25 @@ static void CL_ParseMessages (void)
 			s = MSG_ReadString (&net_message);
 			Com_DPrintf ("stufftext: %s\n", s);
 			// each batch of configstrings or baselines is one round trip to the server (map.load handshake_trips)
-			if (!strncmp (s, "cmd configstrings ", 18) || !strncmp (s, "cmd baselines ", 14))
+			if (!strncmp (s, "cmd configstrings ", 18) || !strncmp (s, "cmd baselines ", 14) || !strcmp (s, "cmd spawnack\n"))
 				cl_soundload.trips++;
 			if (!strncmp (s, "precache", 8))
 				SV_DemoMark (cls.netchan.incoming_sequence);		// a demo's frames begin after this packet (going back reads them again)
-			if (!CL_ParsePatchCmd (s) && !SV_DemoRewinding ())		// fast-downloads: kpded2's "\x7Fp ..." commands are not console commands
+			if (CL_ParsePatchCmd (s))		// fast-downloads: kpded2's "\x7Fp ..." commands are not console commands
+				break;
+			if (SV_DemoRewinding ())		// going back reads the frames again: nothing runs twice
+				break;
+			if ((cl.attractloop || SV_DemoPlaying ()) && !CL_DemoStuffAllowed (s))
 			{
-				if (KP_OptEnabled ("cl_zoom_sens"))
-					s = CL_FilterStuffedSensitivity (s);	// the user's sensitivity is FOV-scaled locally (in_win.c)
-				if (s[0])
-				{
-					CL_MarkStuffedQueued ();
-					Cbuf_AddStuffText (s);
-				}
+				Com_DPrintf ("demo: stuffed command not run: %s\n", s);
+				break;
+			}
+			if (KP_OptEnabled ("cl_zoom_sens"))
+				s = CL_FilterStuffedSensitivity (s);	// the user's sensitivity is FOV-scaled locally (in_win.c)
+			if (s[0])
+			{
+				CL_MarkStuffedQueued ();
+				Cbuf_AddStuffText (s);
 			}
 			break;
 			

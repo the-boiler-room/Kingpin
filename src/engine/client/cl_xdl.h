@@ -43,7 +43,8 @@ See the GNU General Public License for more details.
 #include "cl_inflate.h"
 
 #define XDL_CHUNK			1366			// bytes of one chunk
-#define XDL_PER_PACKET		3				// chunk numbers in one "nextdl2" (one per client packet)
+#define XDL_PER_PACKET		3				// baseline chunk numbers in one "nextdl2"
+#define XDL_MAX_PER_PACKET	30				// maximum chunk numbers packed into one "nextdl2" (fits in ~190 bytes UDP, <= kpded2 burst cap)
 #define XDL_CPACKET_MAX		65536			// output of one svc_cpacket (the patch's buffer is 8 KB; this is generous)
 #define XDL_MAX_STREAM		(1024 * 1024 * 1024)	// a transfer larger than this is refused (memory: the transfer is kept until it is written)
 #define XDL_CONNECT_CAP		" cmp=1"		// appended to the connect string

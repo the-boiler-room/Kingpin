@@ -181,9 +181,20 @@ void SV_New_f (void)
 		sv_client->edict = ent;
 		memset (&sv_client->lastcmd, 0, sizeof(sv_client->lastcmd));
 
-		// begin fetching configstrings
-		MSG_WriteByte (&sv_client->netchan.message, svc_stufftext);
-		MSG_WriteString (&sv_client->netchan.message, va("cmd configstrings %i 0\n",svs.spawncount) );
+		sv_client->spawn_stage = spawn_configstrings;
+		sv_client->spawn_next = 0;
+
+		// Kingpin: single player hands the client in this process the configstring table by pointer (only in Protocol 32
+		// fixed layout). The message carries 32 bits, so where a pointer is wider the configstrings are sent one by one.
+#if UINTPTR_MAX == 0xffffffffu
+		if (!deathmatch->value && !dedicated->value && sv_client->protocol != PROTOCOL_KPX
+			&& NET_IsLocalAddress (sv_client->netchan.remote_address))
+		{
+			MSG_WriteByte (&sv_client->netchan.message, svc_configstring_pointer);
+			MSG_WriteLong (&sv_client->netchan.message, (int)sv.configstrings);
+			sv_client->spawn_stage = spawn_baselines;
+		}
+#endif
 	}
 
 }
@@ -197,9 +208,6 @@ void SV_Configstrings_f (void)
 {
 	int			start;
 	int			max_cs = sv.kpx_active ? sv.kpx_caps.max_configstrings : MAX_CONFIGSTRINGS;
-	int			cs_images = sv.kpx_active ? sv.kpx_caps.cs_images : CS_IMAGES;
-	int			max_images = sv.kpx_active ? (int)sv.kpx_caps.max_images : MAX_IMAGES;
-	int			limit = (sv_client->protocol == PROTOCOL_KPX) ? (KPX_MAX_MSGLEN / 2) : (MAX_MSGLEN / 2);
 
 	Com_DPrintf ("Configstrings() from %s\n", sv_client->name);
 
@@ -217,20 +225,6 @@ void SV_Configstrings_f (void)
 		return;
 	}
 
-	// Kingpin: single player hands the client in this process the configstring table by pointer (only in Protocol 32
-	// fixed layout). The message carries 32 bits, so where a pointer is wider the configstrings are sent one by one.
-#if UINTPTR_MAX == 0xffffffffu
-	if (!deathmatch->value && !dedicated->value && sv_client->protocol != PROTOCOL_KPX
-		&& NET_IsLocalAddress (sv_client->netchan.remote_address))
-	{
-		MSG_WriteByte (&sv_client->netchan.message, svc_configstring_pointer);
-		MSG_WriteLong (&sv_client->netchan.message, (int)sv.configstrings);
-		MSG_WriteByte (&sv_client->netchan.message, svc_stufftext);
-		MSG_WriteString (&sv_client->netchan.message, va("cmd baselines %i 0\n",svs.spawncount) );
-		return;
-	}
-#endif
-
 	start = atoi(Cmd_Argv(2));
 	if (start < 0 || start > max_cs)
 	{
@@ -238,44 +232,10 @@ void SV_Configstrings_f (void)
 		return;
 	}
 
-	// write a packet full of data
-
-	while ( sv_client->netchan.message.cursize < limit 
-		&& start < max_cs)
+	if (sv_client->spawn_stage == spawn_none)
 	{
-		if (sv.num_dlnames && sv.dlnames && start >= cs_images && start < cs_images + max_images)
-		{	// kpded2's download list (SV_DownloadIndex) in place of the image names, which follow at begin (SV_Begin_f)
-			if (start - cs_images >= sv.num_dlnames)
-			{
-				start = cs_images + max_images;
-				continue;
-			}
-			MSG_WriteByte (&sv_client->netchan.message, svc_configstring);
-			MSG_WriteShort (&sv_client->netchan.message, start);
-			MSG_WriteString (&sv_client->netchan.message, sv.dlnames[start - cs_images]);
-			start++;
-			continue;
-		}
-		if (sv.configstrings[start][0])
-		{
-			MSG_WriteByte (&sv_client->netchan.message, svc_configstring);
-			MSG_WriteShort (&sv_client->netchan.message, start);
-			MSG_WriteString (&sv_client->netchan.message, sv.configstrings[start]);
-		}
-		start++;
-	}
-
-	// send next command
-
-	if (start == max_cs)
-	{
-		MSG_WriteByte (&sv_client->netchan.message, svc_stufftext);
-		MSG_WriteString (&sv_client->netchan.message, va("cmd baselines %i 0\n",svs.spawncount) );
-	}
-	else
-	{
-		MSG_WriteByte (&sv_client->netchan.message, svc_stufftext);
-		MSG_WriteString (&sv_client->netchan.message, va("cmd configstrings %i %i\n",svs.spawncount, start) );
+		sv_client->spawn_stage = spawn_configstrings;
+		sv_client->spawn_next = start;
 	}
 }
 
@@ -288,10 +248,6 @@ void SV_Baselines_f (void)
 {
 	int		start;
 	int		max_edicts = sv.kpx_active ? (int)sv.kpx_caps.max_edicts : MAX_EDICTS;
-	int		limit = (sv_client->protocol == PROTOCOL_KPX) ? (KPX_MAX_MSGLEN / 2) : (MAX_MSGLEN / 2);
-	int		prev_proto;
-	entity_state_t	nullstate;
-	entity_state_t	*base;
 
 	Com_DPrintf ("Baselines() from %s\n", sv_client->name);
 
@@ -316,39 +272,323 @@ void SV_Baselines_f (void)
 		return;
 	}
 
-	memset (&nullstate, 0, sizeof(nullstate));
-
-	prev_proto = MSG_GetWriteProtocol ();
-	MSG_SetWriteProtocol (sv_client->protocol);
-
-	// write a packet full of data
-
-	while ( sv_client->netchan.message.cursize < limit
-		&& start < max_edicts)
+	if (sv_client->spawn_stage == spawn_none)
 	{
-		base = &sv.baselines[start];
-		if (base->modelindex || base->sound || base->effects)
+		sv_client->spawn_stage = spawn_baselines;
+		sv_client->spawn_next = start;
+	}
+}
+
+/*
+==================
+SV_WriteSpawnItem
+
+Appends item to dest if dest then holds at most end bytes, or if dest is empty. False when it does not fit.
+==================
+*/
+static qboolean SV_WriteSpawnItem (sizebuf_t *dest, sizebuf_t *item, int end)
+{
+	if (dest->cursize && dest->cursize + item->cursize > end)
+		return false;
+	SZ_Write (dest, item->data, item->cursize);
+	return true;
+}
+
+/*
+==================
+SV_WriteConfigstring
+
+Appends configstring index with the text s to dest as SV_WriteSpawnItem does. False when it does not fit.
+==================
+*/
+static qboolean SV_WriteConfigstring (sizebuf_t *dest, int index, char *s, int end)
+{
+	byte		buf[MAX_MSGLEN];
+	sizebuf_t	item;
+
+	SZ_Init (&item, buf, sizeof(buf));
+	MSG_WriteByte (&item, svc_configstring);
+	MSG_WriteShort (&item, index);
+	MSG_WriteString (&item, s);
+	return SV_WriteSpawnItem (dest, &item, end);
+}
+
+/*
+==================
+SV_WriteConfigstrings
+
+Writes the configstrings from start on into dest while they fit in end bytes, and returns the
+next one to write (max_cs: all are written). kpded2's download list (SV_DownloadIndex) takes the place of the
+image names, which follow at begin (SV_Begin_f).
+==================
+*/
+static int SV_WriteConfigstrings (sizebuf_t *dest, int start, int end)
+{
+	int			max_cs = sv.kpx_active ? sv.kpx_caps.max_configstrings : MAX_CONFIGSTRINGS;
+	int			cs_images = sv.kpx_active ? sv.kpx_caps.cs_images : CS_IMAGES;
+	int			max_images = sv.kpx_active ? (int)sv.kpx_caps.max_images : MAX_IMAGES;
+	char		*s;
+
+	while (start < max_cs)
+	{
+		s = sv.configstrings[start];
+		if (sv.num_dlnames && sv.dlnames && start >= cs_images && start < cs_images + max_images)
 		{
-			MSG_WriteByte (&sv_client->netchan.message, svc_spawnbaseline);
-			MSG_WriteDeltaEntity (&nullstate, base, &sv_client->netchan.message, true, true, 0, 100);
+			if (start - cs_images >= sv.num_dlnames)
+			{
+				start = cs_images + max_images;
+				continue;
+			}
+			s = sv.dlnames[start - cs_images];
 		}
+		else if (!s[0])
+		{
+			start++;
+			continue;
+		}
+
+		if (!SV_WriteConfigstring (dest, start, s, end))
+			break;
 		start++;
 	}
+	return start;
+}
 
-	MSG_SetWriteProtocol (prev_proto);
+/*
+==================
+SV_WriteImageNames
 
-	// send next command
+As SV_WriteConfigstrings for the image names that kpded2's download list put off until begin (SV_Begin_f): the image
+configstrings from start on, and the empty ones below the length of the list, which the list replaced. Returns the
+next one to write (max_images: all are written).
+==================
+*/
+static int SV_WriteImageNames (sizebuf_t *dest, int start, int end)
+{
+	int		cs_images = sv.kpx_active ? sv.kpx_caps.cs_images : CS_IMAGES;
+	int		max_images = sv.kpx_active ? (int)sv.kpx_caps.max_images : MAX_IMAGES;
 
-	if (start == max_edicts)
+	for ( ; start < max_images; start++)
 	{
-		MSG_WriteByte (&sv_client->netchan.message, svc_stufftext);
-		MSG_WriteString (&sv_client->netchan.message, va("precache %i\n", svs.spawncount) );
+		if (!sv.configstrings[cs_images + start][0] && start >= sv.num_dlnames)
+			continue;
+		if (!SV_WriteConfigstring (dest, cs_images + start, sv.configstrings[cs_images + start], end))
+			break;
+	}
+	return start;
+}
+
+/*
+==================
+SV_WriteBaselines
+
+As SV_WriteConfigstrings for the entity baselines.
+==================
+*/
+static int SV_WriteBaselines (client_t *cl, sizebuf_t *dest, int start, int end)
+{
+	int				max_edicts = sv.kpx_active ? (int)sv.kpx_caps.max_edicts : MAX_EDICTS;
+	int				prev_proto;
+	byte			buf[MAX_MSGLEN];
+	sizebuf_t		item;
+	entity_state_t	nullstate;
+	entity_state_t	*base;
+
+	SZ_Init (&item, buf, sizeof(buf));
+	memset (&nullstate, 0, sizeof(nullstate));
+	prev_proto = MSG_GetWriteProtocol ();
+	MSG_SetWriteProtocol (cl->protocol);
+	for ( ; start < max_edicts; start++)
+	{
+		base = &sv.baselines[start];
+		if (!base->modelindex && !base->sound && !base->effects)
+			continue;
+
+		SZ_Clear (&item);
+		MSG_WriteByte (&item, svc_spawnbaseline);
+		MSG_WriteDeltaEntity (&nullstate, base, &item, true, true, 0, 100);
+		if (!SV_WriteSpawnItem (dest, &item, end))
+			break;
+	}
+	MSG_SetWriteProtocol (prev_proto);
+	return start;
+}
+
+// the most spawn data a compressed datagram is tried with (the compressed data must still fit the datagram). The
+// community patch's client decompresses at most 8192 bytes from one svc_cpacket
+#define SPAWN_RAW_MAX		8000
+// the room the command that ends the last datagram of image names takes: its svc_stufftext and its longest text
+#define SPAWN_CLOSE_BEGIN	(1 + (int)sizeof("cmd begin -2147483648 -2147483648\n"))
+
+/*
+==================
+SV_WriteSpawnData
+
+Writes the next configstrings, then baselines, into dest while they fit in end bytes, and moves the client's cursor. For
+a client that sent begin to a server with a download list: the next image names, and spawn_begin after the last.
+==================
+*/
+static void SV_WriteSpawnData (client_t *cl, sizebuf_t *dest, int end)
+{
+	int		max_cs = sv.kpx_active ? sv.kpx_caps.max_configstrings : MAX_CONFIGSTRINGS;
+	int		max_images = sv.kpx_active ? (int)sv.kpx_caps.max_images : MAX_IMAGES;
+	int		max_edicts = sv.kpx_active ? (int)sv.kpx_caps.max_edicts : MAX_EDICTS;
+
+	if (cl->spawn_stage == spawn_images)
+	{
+		cl->spawn_next = SV_WriteImageNames (dest, cl->spawn_next, end);
+		if (cl->spawn_next == max_images)
+			cl->spawn_stage = spawn_begin;
+	}
+	if (cl->spawn_stage == spawn_configstrings)
+	{
+		cl->spawn_next = SV_WriteConfigstrings (dest, cl->spawn_next, end);
+		if (cl->spawn_next == max_cs)
+		{
+			cl->spawn_stage = spawn_baselines;
+			cl->spawn_next = 0;
+		}
+	}
+	if (cl->spawn_stage == spawn_baselines)
+	{
+		cl->spawn_next = SV_WriteBaselines (cl, dest, cl->spawn_next, end);
+		if (cl->spawn_next == max_edicts)
+			cl->spawn_stage = spawn_none;
+	}
+}
+
+/*
+==================
+SV_WriteCompressedSpawnData
+
+For a client that sent "cmp=1": the spawn data of a datagram as one svc_cpacket, a raw DEFLATE stream of the messages
+(client/cl_xdl.h). The data is written for as many bytes as then compress to fit in end; a try that does not fit is
+taken back and made smaller. False when nothing could be written that way (the data goes out as it is).
+==================
+*/
+static qboolean SV_WriteCompressedSpawnData (client_t *cl, int end)
+{
+	byte			raw[SPAWN_RAW_MAX], packed[MAX_MSGLEN];
+	sizebuf_t		buf;
+	sizebuf_t		*message = &cl->netchan.message;
+	spawn_stage_t	stage = cl->spawn_stage;
+	int				next = cl->spawn_next;
+	int				limit, room, max_room, n;
+
+	room = end - message->cursize - 3;
+	max_room = (int)sizeof(packed);
+	// On PROTOCOL_KPX, keep each compressed spawn packet within a single unfragmented UDP packet (KPX_FRAG_MTU)
+	if (cl->protocol == PROTOCOL_KPX)
+	{
+		int unfrag_room = KPX_FRAG_MTU - SPAWN_CLOSE_BEGIN - message->cursize - 3;
+		if (max_room > unfrag_room)
+			max_room = unfrag_room;
+	}
+	if (room > max_room)
+		room = max_room;
+	if (room < 1)
+		return false;
+
+	for (limit = SPAWN_RAW_MAX; limit >= 256; limit -= limit / 4)
+	{
+		SZ_Init (&buf, raw, sizeof(raw));
+		cl->spawn_stage = stage;
+		cl->spawn_next = next;
+		SV_WriteSpawnData (cl, &buf, limit);
+		n = SV_Deflate (raw, buf.cursize, packed, room);
+		if (n >= 0 && n < buf.cursize)
+		{
+			MSG_WriteByte (message, svc_cpacket);
+			MSG_WriteShort (message, n);
+			SZ_Write (message, packed, n);
+			return true;
+		}
+	}
+	cl->spawn_stage = stage;
+	cl->spawn_next = next;
+	return false;
+}
+
+/*
+==================
+SV_PushSpawn
+
+Sends the spawn data of a connecting client that sent new: whenever its last reliable message has been acknowledged, the
+next configstrings, then baselines, that fit in a datagram, ending in cmd spawnack, and after the last of them precache.
+A client that sent "cmp=1" gets them compressed (sv_compress). The same for the image names a client that sent begin to a
+server with a download list is sent (SV_Begin_f), the last datagram ending in cmd begin instead of precache.
+==================
+*/
+void SV_PushSpawn (client_t *cl)
+{
+	int		close_room = cl->spawn_stage == spawn_images ? SPAWN_CLOSE_BEGIN : SPAWN_CLOSE;
+	int		max_end = cl->netchan.message.maxsize;
+	int		end;
+
+	if (cl->state != cs_connected || cl->spawn_stage == spawn_none || !Netchan_CanReliable (&cl->netchan))
+		return;
+
+	// On PROTOCOL_KPX, keep the initial packet carrying svc_serverdata unfragmented so the client parses PROTOCOL_KPX
+	// and enables fragmentation before receiving any fragmented spawn packets.
+	if (cl->protocol == PROTOCOL_KPX)
+	{
+		if (cl->netchan.message.cursize > 0)
+			max_end = KPX_FRAG_MTU;
+		else if (max_end > KPX_MAX_MSGLEN / 2)
+			max_end = KPX_MAX_MSGLEN / 2;
+	}
+	end = max_end - close_room;
+
+	// the acknowledgement of the last datagram, if it was not sent twice, tells the round trip
+	if (cl->spawn_sent && curtime - cl->spawn_sent < RESEND_WAIT_MAX)
+		cl->spawn_rtt = cl->spawn_rtt ? (3 * cl->spawn_rtt + curtime - cl->spawn_sent) / 4 : curtime - cl->spawn_sent;
+
+	if (!(cl->compress && sv_compress && sv_compress->value && SV_WriteCompressedSpawnData (cl, end)))
+		SV_WriteSpawnData (cl, &cl->netchan.message, end);
+
+	MSG_WriteByte (&cl->netchan.message, svc_stufftext);
+	if (cl->spawn_stage == spawn_none)
+		MSG_WriteString (&cl->netchan.message, va("precache %i\n", svs.spawncount));
+	else if (cl->spawn_stage == spawn_begin)
+	{	// the client sends begin again, with the index past the images: ClientBegin then writes to an empty message
+		int		max_images = sv.kpx_active ? (int)sv.kpx_caps.max_images : MAX_IMAGES;
+		MSG_WriteString (&cl->netchan.message, va("cmd begin %i %i\n", svs.spawncount, max_images));
+		cl->spawn_stage = spawn_none;
 	}
 	else
-	{
-		MSG_WriteByte (&sv_client->netchan.message, svc_stufftext);
-		MSG_WriteString (&sv_client->netchan.message, va("cmd baselines %i %i\n",svs.spawncount, start) );
-	}
+		MSG_WriteString (&cl->netchan.message, "cmd spawnack\n");
+	// the last datagram is not timed, so the next handshake (a new level) does not time its first one from it
+	cl->spawn_sent = cl->spawn_stage == spawn_none ? 0 : curtime;
+}
+
+/*
+==================
+SV_ResendWait
+
+How long a connecting client's datagram may stay unacknowledged before the server sends it again: the round trip the
+spawn data has shown, and the margin the client takes to answer; at most RESEND_WAIT_MAX, which is also the wait where
+the round trip is not known.
+==================
+*/
+int SV_ResendWait (const client_t *cl)
+{
+	int		wait;
+
+	if (cl->state != cs_connected || cl->spawn_stage == spawn_none || !cl->spawn_rtt)
+		return RESEND_WAIT_MAX;
+	wait = cl->spawn_rtt + SPAWN_RESEND_MARGIN;
+	return wait < RESEND_WAIT_MAX ? wait : RESEND_WAIT_MAX;
+}
+
+/*
+==================
+SV_SpawnAck_f
+
+The answer to the cmd spawnack that ends a datagram of spawn data: nothing to do.
+==================
+*/
+static void SV_SpawnAck_f (void)
+{
 }
 
 /*
@@ -370,37 +610,31 @@ void SV_Begin_f (void)
 		return;
 	}
 
-	// kpded2's download list took the place of the image names (SV_Configstrings_f): the real ones go out first, a packet at a
-	// time ("cmd begin <spawncount> <next>")
+	// kpded2's download list took the place of the image names (SV_Configstrings_f): the real ones go out first, in full
+	// datagrams (SV_PushSpawn), the last of which has the client send "cmd begin <spawncount> <max_images>" so that
+	// ClientBegin writes to an empty message. While the names go out, a begin from the client is ignored.
 	if (sv.num_dlnames && sv_client->state == cs_connected)
 	{
-		int		cs_images = sv.kpx_active ? sv.kpx_caps.cs_images : CS_IMAGES;
 		int		max_images = sv.kpx_active ? (int)sv.kpx_caps.max_images : MAX_IMAGES;
-		int		limit = (sv_client->protocol == PROTOCOL_KPX) ? (KPX_MAX_MSGLEN / 2) : (MAX_MSGLEN / 2);
 		int		start = Cmd_Argc () > 2 ? atoi (Cmd_Argv (2)) : 0;
-		int		size0 = sv_client->netchan.message.cursize;
 
 		if (start < 0)
 			start = 0;
-		while (sv_client->netchan.message.cursize < limit && start < max_images)
+		if (start < max_images)
 		{
-			if (sv.configstrings[cs_images + start][0] || start < sv.num_dlnames)
+			if (sv_client->spawn_stage == spawn_none)
 			{
-				MSG_WriteByte (&sv_client->netchan.message, svc_configstring);
-				MSG_WriteShort (&sv_client->netchan.message, cs_images + start);
-				MSG_WriteString (&sv_client->netchan.message, sv.configstrings[cs_images + start]);
+				sv_client->spawn_stage = spawn_images;
+				sv_client->spawn_next = start;
 			}
-			start++;
-		}
-		// another round trip also after the last batch, so that ClientBegin writes to an empty message
-		if (start < max_images || sv_client->netchan.message.cursize != size0)
-		{
-			MSG_WriteByte (&sv_client->netchan.message, svc_stufftext);
-			MSG_WriteString (&sv_client->netchan.message, va ("cmd begin %i %i\n", svs.spawncount, start));
 			return;
 		}
 	}
 	sv_client->state = cs_spawned;
+
+	// the file of a finished download stays loaded until here, for a chunk the client asks for again
+	SV_FreeDownload (sv_client);
+
 	SV_AutoRecordCheckHumans ();
 
 	// call the game begin function
@@ -481,12 +715,6 @@ void SV_NextDownloadChunk_f (void)
 		Netchan_Transmit (&sv_client->netchan, sv_client->netchan.message2.cursize, sv_client->netchan.message2_buf);
 		SZ_Clear (&sv_client->netchan.message2);
 	}
-
-	if (sv_client->downloadcount != sv_client->downloadsize)
-		return;
-
-	FS_FreeFile (sv_client->download);
-	sv_client->download = NULL;
 }
 
 /*
@@ -538,8 +766,7 @@ void SV_BeginDownload5_f (void)
 		return;
 	}
 
-	if (sv_client->download)
-		FS_FreeFile (sv_client->download);
+	SV_FreeDownload (sv_client);
 
 	sv_client->downloadsize = FS_LoadFile (name, (void **)&sv_client->download);
 	sv_client->downloadid = kpval;
@@ -550,10 +777,7 @@ void SV_BeginDownload5_f (void)
 		|| (SV_NameInDir (name, "maps/") && file_from_pak))
 	{
 		Com_DPrintf ("Couldn't download %s to %s\n", name, sv_client->name);
-		if (sv_client->download) {
-			FS_FreeFile (sv_client->download);
-			sv_client->download = NULL;
-		}
+		SV_FreeDownload (sv_client);
 
 		MSG_WriteByte (&sv_client->netchan.message, 24 /* Kingpin svc_download */);
 		MSG_WriteShort (&sv_client->netchan.message, -1);
@@ -601,8 +825,7 @@ void SV_NextDownload_f (void)
 	if (sv_client->downloadcount != sv_client->downloadsize)
 		return;
 
-	FS_FreeFile (sv_client->download);
-	sv_client->download = NULL;
+	SV_FreeDownload (sv_client);
 }
 
 /*
@@ -647,8 +870,7 @@ void SV_BeginDownload_f(void)
 	}
 
 
-	if (sv_client->download)
-		FS_FreeFile (sv_client->download);
+	SV_FreeDownload (sv_client);
 
 	sv_client->downloadsize = FS_LoadFile (name, (void **)&sv_client->download);
 	sv_client->downloadcount = offset;
@@ -661,10 +883,7 @@ void SV_BeginDownload_f(void)
 		|| offset < 0 || offset > sv_client->downloadsize)
 	{
 		Com_DPrintf ("Couldn't download %s to %s\n", name, sv_client->name);
-		if (sv_client->download) {
-			FS_FreeFile (sv_client->download);
-			sv_client->download = NULL;
-		}
+		SV_FreeDownload (sv_client);
 
 		MSG_WriteByte (&sv_client->netchan.message, svc_download);
 		MSG_WriteShort (&sv_client->netchan.message, -1);
@@ -776,6 +995,7 @@ ucmd_t ucmds[] =
 	{"configstrings", SV_Configstrings_f},
 	{"baselines", SV_Baselines_f},
 	{"begin", SV_Begin_f},
+	{"spawnack", SV_SpawnAck_f},
 
 	{"nextserver", SV_Nextserver_f},
 

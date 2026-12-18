@@ -132,15 +132,16 @@ void SRVL_FormatRow (char *out, int outsize, const srvl_layout_t *lay, const cha
 /* the validate string for a challenge; dstsize >= 4 * ((strlen(challenge) + 2) / 3) + 1. Returns the length, 0 on a bad challenge (empty or over 65). */
 int SRVL_GSSecKey (char *dst, int dstsize, const char *challenge, const char *key);
 
-/* the 6 letters after "\secure\" in the master's first message; returns 1 and fills out, or 0 when the greeting has no challenge */
+/* the 6 letters after "\secure\" in the master's first message; returns 1 and fills out with 1 to outsize - 1 letters (at most 65), or 0 when the greeting has no challenge yet:
+   letters that run to the end of the data are taken only once there are 6 */
 int SRVL_MasterChallenge (const char *data, int len, char *out, int outsize);
 
 /* "\gamename\<g>\gamever\<v>\location\0\validate\<val>\final\" and "\list\gamename\<g>\final\"; return the length, -1 when it does not fit */
 int SRVL_MasterHello (char *out, int outsize, const char *gamename, const char *gamever, const char *validate);
 int SRVL_MasterListQuery (char *out, int outsize, const char *gamename);
 
-/* the list reply (all of it, in one buffer). Entries "host:port" are stored like SRVL_Parse does (an entry without a port, a bad address or a
-   repeat is reported and skipped). *final tells that "\final\" was seen: a reply without it was cut off. Returns the stored count. */
+/* the list reply (all of it, in one buffer). Entries are "a.b.c.d:port", an IPv4 address and a port; anything
+   else, a repeat included, is reported and skipped. *final tells that "\final\" was seen: a reply without it was cut off. Returns the stored count. */
 int SRVL_MasterParseList (const char *data, int len, srvl_entry_t *out, int maxout, int *total, int *final, srvl_report_t report, void *ctx);
 
 /* "host[:port]" -> host and port (defport when none); returns 0 when it is not valid */

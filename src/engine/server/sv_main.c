@@ -67,6 +67,7 @@ cvar_t	*sv_features;			// kpded2's game-feature extensions (server.h)
 cvar_t	*g_features;
 cvar_t	*g_idle;
 cvar_t	*sv_uptime;
+cvar_t	*sv_compress;
 cvar_t	*sv_snap_nearest;
 cvar_t	*sv_kpx_force;
 cvar_t	*sv_require_kpx;
@@ -78,6 +79,22 @@ void Master_Shutdown (void);
 
 //============================================================================
 
+
+/*
+=====================
+SV_FreeDownload
+
+Frees the file the client is being sent, if there is one
+=====================
+*/
+void SV_FreeDownload (client_t *cl)
+{
+	if (cl->download)
+	{
+		FS_FreeFile (cl->download);
+		cl->download = NULL;
+	}
+}
 
 /*
 =====================
@@ -102,11 +119,7 @@ void SV_DropClient (client_t *drop)
 		ge->ClientDisconnect (drop->edict);
 	}
 
-	if (drop->download)
-	{
-		FS_FreeFile (drop->download);
-		drop->download = NULL;
-	}
+	SV_FreeDownload (drop);
 
 	SV_Vote_ClientDrop (drop);
 	drop->state = cs_zombie;		// become free in a few seconds
@@ -364,6 +377,7 @@ void SVC_DirectConnect (void)
 	int			version;
 	int			qport;
 	int			challenge;
+	int			rtt;
 	int			kpx_req = 0;
 
 	adr = net_from;
@@ -456,6 +470,7 @@ void SVC_DirectConnect (void)
 	}
 
 	// see if the challenge is valid
+	rtt = 0;
 	if (!NET_IsLocalAddress (adr))
 	{
 		for (i=0 ; i<MAX_CHALLENGES ; i++)
@@ -473,6 +488,7 @@ void SVC_DirectConnect (void)
 			Netchan_OutOfBandPrint (NS_SERVER, adr, "print\nNo challenge for address.\n");
 			return;
 		}
+		rtt = curtime - svs.challenges[i].time;		// from the challenge to the connect: a first guess of the round trip
 	}
 
 	newcl = &temp;
@@ -499,6 +515,7 @@ void SVC_DirectConnect (void)
 					cl->edict->client->ping = -1;
 				ge->ClientDisconnect (cl->edict);
 			}
+			SV_FreeDownload (cl);
 			newcl = cl;
 			goto gotnewcl;
 		}
@@ -532,6 +549,8 @@ gotnewcl:
 	ent = EDICT_NUM(edictnum);
 	newcl->edict = ent;
 	newcl->challenge = challenge; // save challenge for checksumming
+	if (rtt > 0 && rtt < RESEND_WAIT_MAX)
+		newcl->spawn_rtt = rtt;
 
 	// kpded2's connect words after the userinfo
 	newcl->vote_map_cursor = -1;
@@ -539,6 +558,8 @@ gotnewcl:
 	{
 		if (!strcmp (Cmd_Argv (i), "snp") && sv_snap_nearest && sv_snap_nearest->value)
 			newcl->snapfix = true;
+		else if (!strncmp (Cmd_Argv (i), "cmp=", 4) && atoi (Cmd_Argv (i) + 4) > 0)
+			newcl->compress = true;
 		else if (!strcmp (Cmd_Argv (i), "vote=1"))
 			newcl->vote_proto = true;
 		else if (!strcmp (Cmd_Argv (i), "vmapcat=1"))
@@ -839,6 +860,7 @@ void SV_ReadPackets (void)
 				{
 					cl->lastmessage = svs.realtime;	// don't timeout
 					SV_ExecuteClientMessage (cl);
+					SV_PushSpawn (cl);
 
 					if (cl->state == cs_connected && cl->netchan.message.cursize)
 						Netchan_Transmit (&cl->netchan, 0, NULL);
@@ -1341,6 +1363,7 @@ void SV_Init (void)
 	g_features = Cvar_Get ("g_features", "0", CVAR_NOSET);
 	g_idle = Cvar_Get ("g_idle", "0", CVAR_NOSET);
 	sv_uptime = Cvar_Get ("sv_uptime", "0", 0);
+	sv_compress = Cvar_Get ("sv_compress", "1", 0);			// 1: compressed spawn data for clients that sent "cmp=1" (kpded2)
 	sv_snap_nearest = Cvar_Get ("sv_snap_nearest", "0", 0);	// 1: round the positions of clients that sent "snp" (as kpded2)
 	sv_kpx_force = Cvar_Get ("sv_kpx_force", "0", CVAR_SERVERINFO);	// 1: force KPX-only protocol even on standard IBSP maps
 	sv_require_kpx = Cvar_Get ("sv_require_kpx", "0", CVAR_SERVERINFO | CVAR_ARCHIVE);	// 1: require Full KPX clients without forcing Protocol 33
@@ -1439,7 +1462,10 @@ void SV_Shutdown (char *finalmsg, qboolean reconnect)
 		int ci;
 		int max_ci = maxclients ? (int)maxclients->value : 0;
 		for (ci = 0; ci < max_ci; ci++)
+		{
+			SV_FreeDownload (&svs.clients[ci]);
 			SV_CleanupClientKPX (&svs.clients[ci]);
+		}
 		Z_Free (svs.clients);
 	}
 	if (svs.client_entities)

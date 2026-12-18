@@ -363,7 +363,7 @@ enum clc_ops_e
 #define	U_NUMPARTS		(1<<28)	// num_parts (byte)
 #define	U_MODELPARTS	(1<<29)	// part mask byte; per part: sub-mask 1 modelindex (byte), 2 invisible_objects (byte), 4 skinnum mask + bytes
 #define	U_MODELLIGHTING	(1<<30)	// long with up to three 10-bit (index+1) fields -> model_lighting_t light_indexes/vecs/colors/...
-#define	U_SCALE			(1<<31)	// byte b -> scale = b*0.007874016 - 1.0
+#define	U_SCALE			(1u<<31)	// byte b -> scale = b*0.007874016 - 1.0
 
 
 /*
@@ -655,6 +655,7 @@ typedef struct
 	int			incoming_reliable_acknowledged;	// single bit
 
 	int			incoming_reliable_sequence;		// single bit, maintained local
+	int			incoming_reliable_sent;			// incoming_reliable_sequence in the last packet sent; -1 before the first
 
 	int			outgoing_sequence;
 	int			reliable_sequence;			// single bit
@@ -790,6 +791,7 @@ extern float pm_airaccelerate;
 extern qboolean pm_snap_nearest;	// Pmove rounds the final position to the nearest eighth instead of towards 0 (kpded2's "snp")
 
 void Pmove (pmove_t *pmove);
+float PM_ClampPitch (float pitch);		// a pitch (-180 to 180, negative looks up) limited to +-89, the limit of Pmove, the client's view and its prediction
 
 extern int pm_trace_clip_ents;	// nonzero: CL_PMTrace clips against entities and SV_PointContents counts non-BSP entities
 extern vec3_t pm_vehicle_vec;	// vehicle pitch (0) and roll (2) from the ground probes; the client copies it to cl.kp_vehicle_vec
@@ -813,6 +815,7 @@ const char	*FS_DownloadBaseGamedir (void);
 const char	*FS_DownloadGamedir (void);
 void	FS_MountDownloadedPak (const char *packfile);
 void	FS_SetServerModStack (const char *stack_list);
+void	FS_SetRemoteModActive (qboolean active, qboolean rebuild_now);
 qboolean	FS_CrashTeamArmsPackAvailable (void);
 qboolean	FS_CrashTeamArmsActive (void);
 qboolean	FS_CrashGmanPackAvailable (void);

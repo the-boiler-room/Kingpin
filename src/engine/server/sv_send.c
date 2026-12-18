@@ -2097,8 +2097,10 @@ void SV_SendClientMessages (void)
 		else
 		{
 	// just update reliable	if needed
-			if (c->netchan.message2.cursize || c->netchan.message.cursize	|| curtime - c->netchan.last_sent > 1000 )
+			if (c->netchan.message2.cursize || c->netchan.message.cursize	|| curtime - c->netchan.last_sent > SV_ResendWait (c))
 			{
+				if (!Netchan_CanReliable (&c->netchan))
+					c->spawn_sent = 0;		// the acknowledgement may answer this datagram: not timed
 				Netchan_Transmit (&c->netchan, c->netchan.message2.cursize, c->netchan.message2_buf);
 				SZ_Clear (&c->netchan.message2);
 		}

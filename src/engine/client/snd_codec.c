@@ -234,6 +234,8 @@ const char *SND_WavInfo (const unsigned char *d, int len, snd_wavinfo_t *w)
 	w->frames = frames;
 	w->dataofs = datapos;
 	w->retail = (Le16 (fmt) == 1 && w->channels == 1 && (w->bits == 8 || w->bits == 16) && w->rate <= SND_RETAIL_MAX_RATE);
+	if (w->retail && (int)Le32 (d + 4) < 0)
+		return Reason ("the RIFF size (%u) is 0x80000000 or more: a mono 8 or 16 bit file with it cannot be read", Le32 (d + 4));
 	return NULL;
 }
 

@@ -19,6 +19,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 
 #define KPLOG_AREA	LA_FS		// this file's prints are in this log area (qcommon.h, kplog.h)
+#include <limits.h>
 #include "qcommon.h"
 #include "cl_votecore.h"
 #ifdef _WIN32
@@ -105,6 +106,7 @@ searchpath_t	*fs_searchpaths;
 searchpath_t	*fs_base_searchpaths;	// without gamedirs
 int				fs_gamedir_rank;		// rank handed to the last FS_AddGameDirectory
 int				fs_base_gamedir_rank;	// fs_gamedir_rank at the end of FS_InitFilesystem (what FS_SetGamedir returns to)
+int				fs_active_gamedir_rank;	// rank of the active gamedir itself (above main/packs when on a remote mod)
 qboolean		fs_gamedir_changed;		// the game directory has changed since the game started
 
 /*
@@ -209,19 +211,24 @@ The "game directory" is the first tree on the search path and directory that all
 /*
 ================
 FS_filelength
+
+The length of the open file, or -1 when it cannot be told or does not fit an int (the callers read the whole file into a block
+sized by it, and ftell's long is 32 bits on Windows and carries more than an int on 64-bit Unix).
 ================
 */
 int FS_filelength (FILE *f)
 {
-	int		pos;
-	int		end;
+	long	pos;
+	long	end;
 
 	pos = ftell (f);
 	fseek (f, 0, SEEK_END);
 	end = ftell (f);
 	fseek (f, pos, SEEK_SET);
 
-	return end;
+	if (end < 0 || end > INT_MAX)
+		return -1;
+	return (int)end;
 }
 
 
@@ -281,37 +288,52 @@ a seperate file.
 */
 int file_from_pak = 0;
 
+// FS_OpenFile's answer for a file it opened whose length FS_filelength cannot give: the file is closed and not used
+static int FS_RefuseFile (FILE **file, char *msg, int msgsize, const char *netpath)
+{
+	fclose (*file);
+	*file = NULL;
+	snprintf (msg, msgsize, "WARNING: %s is 2 GB or more, or its length cannot be told: it is not used\n", netpath);
+	return -3;
+}
+
 /*
 The search of FS_FOpenFile and FS_LoadFileThread: *file is the open file (NULL when none), *frompak says whether it is in
 a pak file (2: one of a downloaded pak's config files, which are found only when config is set), and msg gets the debug
 line to print ("" for none). Prints nothing and writes no global: the sound loader thread runs it. -1: not found, -2: the
-pak file cannot be opened again (msg is its name).
+pak file cannot be opened again (msg is its name), -3: the file is there but cannot be read (msg is the warning).
 */
-static int FS_OpenFile (char *filename, FILE **file, int *frompak, char *msg, int msgsize, qboolean config)
+static int FS_OpenFileMinRank (char *filename, FILE **file, int *frompak, char *msg, int msgsize, qboolean config, int min_rank)
 {
 	searchpath_t	*search;
 	char			netpath[MAX_OSPATH];
 	pack_t			*pak;
-	int				i;
+	int				i, len;
 	filelink_t		*link;
 
 	*file = NULL;
 	*frompak = 0;
 	msg[0] = 0;
 
-	// check for links first
-	for (link = fs_links ; link ; link=link->next)
+	// check for links first (rank 0)
+	if (min_rank <= 0)
 	{
-		if (!strncmp (filename, link->from, link->fromlength))
+		for (link = fs_links ; link ; link=link->next)
 		{
-			snprintf (netpath, sizeof(netpath), "%s%s",link->to, filename+link->fromlength);
-			*file = FS_fopen (netpath, "rb");
-			if (*file)
-			{		
-				snprintf (msg, msgsize, "link file: %s\n", netpath);
-				return FS_filelength (*file);
+			if (!strncmp (filename, link->from, link->fromlength))
+			{
+				snprintf (netpath, sizeof(netpath), "%s%s",link->to, filename+link->fromlength);
+				*file = FS_fopen (netpath, "rb");
+				if (*file)
+				{
+					len = FS_filelength (*file);
+					if (len < 0)
+						return FS_RefuseFile (file, msg, msgsize, netpath);
+					snprintf (msg, msgsize, "link file: %s\n", netpath);
+					return len;
+				}
+				return -1;
 			}
-			return -1;
 		}
 	}
 
@@ -320,6 +342,8 @@ static int FS_OpenFile (char *filename, FILE **file, int *frompak, char *msg, in
 //
 	for (search = fs_searchpaths ; search ; search = search->next)
 	{
+		if (min_rank > 0 && search->gamedir_rank < min_rank)
+			continue;
 	// is the element a pak file?
 		if (search->pack)
 		{
@@ -352,15 +376,23 @@ static int FS_OpenFile (char *filename, FILE **file, int *frompak, char *msg, in
 			*file = FS_fopen (netpath, "rb");
 			if (!*file)
 				continue;
-			
+
+			len = FS_filelength (*file);
+			if (len < 0)
+				return FS_RefuseFile (file, msg, msgsize, netpath);
 			snprintf (msg, msgsize, "FindFile: %s\n", netpath);
-			return FS_filelength (*file);
+			return len;
 		}
 		
 	}
 
 	snprintf (msg, msgsize, "FindFile: can't find %s\n", filename);
 	return -1;
+}
+
+static int FS_OpenFile (char *filename, FILE **file, int *frompak, char *msg, int msgsize, qboolean config)
+{
+	return FS_OpenFileMinRank (filename, file, frompak, msg, msgsize, config, 0);
 }
 
 int FS_FOpenFile (char *filename, FILE **file, int warn)
@@ -375,6 +407,11 @@ int FS_FOpenFile (char *filename, FILE **file, int warn)
 	len = FS_OpenFile (filename, file, &file_from_pak, msg, sizeof(msg), false);
 	if (len == -2)
 		Com_Error (ERR_FATAL, "Couldn't reopen %s", msg);
+	if (len == -3)
+	{
+		Com_Printf ("%s", msg);
+		return -1;
+	}
 	if (len >= 0 || warn)
 		Com_DPrintf ("%s", msg);
 	return len;
@@ -489,14 +526,27 @@ int FS_LoadExecFile (char *path, void **buffer, qboolean *fromserver)
 {
 	char	msg[MAX_OSPATH * 2 + 64];
 	FILE	*h;
-	int		len, pak;
+	int		len = -1, pak = 0;
 
 	*buffer = NULL;
-	len = FS_OpenFile (path, &h, &pak, msg, sizeof(msg), false);
-	if (len < 0)
+	if (Cmd_FromServer () && fs_active_gamedir_rank > fs_base_gamedir_rank)
+	{
+		/* When a remote mod server (or a script inside its downloaded pak) executes
+		 * a mod script like pak.cfg / crash_xmas.run, check the active mod's own layer
+		 * first (non-config before downloaded-pak config) so lower-rank packs or stray
+		 * files in main cannot shadow the active mod's downloaded pak configs. */
+		len = FS_OpenFileMinRank (path, &h, &pak, msg, sizeof(msg), false, fs_active_gamedir_rank);
+		if (len == -1)
+			len = FS_OpenFileMinRank (path, &h, &pak, msg, sizeof(msg), true, fs_active_gamedir_rank);
+	}
+	if (len == -1)
+		len = FS_OpenFile (path, &h, &pak, msg, sizeof(msg), false);
+	if (len == -1)
 		len = FS_OpenFile (path, &h, &pak, msg, sizeof(msg), true);
 	if (len == -2)
 		Com_Error (ERR_FATAL, "Couldn't reopen %s", msg);
+	if (len == -3)
+		Com_Printf ("%s", msg);
 	if (len < 0)
 		return -1;
 	Com_DPrintf ("%s", msg);
@@ -1326,10 +1376,17 @@ CL_GamedirChange.
 */
 static char		fs_server_modstack[512];
 static qboolean	fs_server_modstack_active = false;
+static qboolean	fs_remote_mod_active = false;
 static qboolean	fs_crash_arms_mounted = false;
 static qboolean	fs_crash_gman_mounted = false;
-static void		FS_MountPackList (const char *pack_str);
+static void		FS_MountPackList (const char *pack_str, qboolean asset_packs_only);
+static void		FS_AddRemoteAssetPackDirs (void);
 static void		FS_RebuildGameSearchPaths (const char *dir);
+
+static qboolean FS_IsBaseGamedirName (const char *dir)
+{
+	return (!dir || !*dir || !Q_stricmp ((char *)dir, BASEDIRNAME) || !strcmp (dir, "-")) ? true : false;
+}
 
 static qboolean FS_IsCrashGamedir (const char *dir)
 {
@@ -1546,13 +1603,14 @@ void FS_SetGamedir (char *dir)
 	}
 
 	fs_gamedir_rank = fs_base_gamedir_rank;
+	fs_active_gamedir_rank = fs_base_gamedir_rank;
 
-	// an empty name is the base game directory
-	name = *dir ? dir : BASEDIRNAME;
+	// an empty name (or "main", or kpded2's ClientLoadNewPAK "-" sentinel) is the base game directory
+	name = FS_IsBaseGamedirName (dir) ? BASEDIRNAME : dir;
 	FS_CheckPathLength ("basedir", fs_basedir->string, 1 + (int)strlen (name));
 	Com_sprintf (fs_gamedir, sizeof(fs_gamedir), "%s/%s", fs_basedir->string, name);
 
-	if (!strcmp(dir,BASEDIRNAME) || (*dir == 0))
+	if (FS_IsBaseGamedirName (dir))
 	{
 		fs_crash_arms_mounted = false;
 		fs_crash_gman_mounted = false;
@@ -1571,6 +1629,27 @@ void FS_SetGamedir (char *dir)
 		Cvar_FullSet ("game", "", CVAR_LATCH|CVAR_SERVERINFO);
 		if (!fs_writedir_norm[0] && Sys_HomeDir ()[0])
 			Com_sprintf (fs_gamedir, sizeof(fs_gamedir), "%s", FS_BaseGamedir ());
+		if (fs_server_modstack_active)
+			FS_MountPackList (fs_server_modstack, false);
+		else
+			FS_AddPackDirs ();
+	}
+	else if (fs_remote_mod_active && !fs_server_modstack_active)
+	{
+		/* Connected to a remote non-KPX mod server (e.g. crash_xmas on kpded 2.3):
+		 * mount only pure client asset packs (packs/*) BELOW the remote server's mod
+		 * and skip top-level mods checked in kp_packdirs so e.g. crash/pak1.pak cannot
+		 * shadow crash_xmas/pak1.pak or its pak.cfg. */
+		FS_AddRemoteAssetPackDirs ();
+		FS_CheckPathLength ("basedir", fs_basedir->string, 1 + (int)strlen (dir));
+		Cvar_FullSet ("gamedir", dir, CVAR_SERVERINFO|CVAR_NOSET);
+		if (fs_cddir->string[0])
+			FS_AddGameDirectory (va("%s/%s", fs_cddir->string, dir) );
+		FS_AddBaseAndWriteGameDir (dir);
+		if (!fs_writedir_norm[0])
+			FS_AddHomeDirectory (dir);
+		FS_MaybeMountCrashOptionalPacks (dir);
+		fs_active_gamedir_rank = fs_gamedir_rank;
 	}
 	else
 	{
@@ -1582,11 +1661,12 @@ void FS_SetGamedir (char *dir)
 		if (!fs_writedir_norm[0])
 			FS_AddHomeDirectory (dir);
 		FS_MaybeMountCrashOptionalPacks (dir);
+		fs_active_gamedir_rank = fs_gamedir_rank;
+		if (fs_server_modstack_active)
+			FS_MountPackList (fs_server_modstack, false);
+		else
+			FS_AddPackDirs ();
 	}
-	if (fs_server_modstack_active)
-		FS_MountPackList (fs_server_modstack);
-	else
-		FS_AddPackDirs ();
 	KPLOG (LA_FS, LL_INFO, "fs.gamedir", "game=%s", KPLog_Q (name));
 }
 
@@ -1674,7 +1754,7 @@ void FS_MountDownloadedPak (const char *packfile)
 		return;
 
 	curgame = (fs_gamedirvar && fs_gamedirvar->string[0]) ? fs_gamedirvar->string : "";
-	if (curgame[0] && strcmp (curgame, BASEDIRNAME) != 0)
+	if (!FS_IsBaseGamedirName (curgame))
 		FS_RebuildGameSearchPaths (curgame);
 
 	Com_sprintf (norm, sizeof(norm), "%s", packfile);
@@ -1691,7 +1771,7 @@ void FS_MountDownloadedPak (const char *packfile)
 		return;
 	sp = Z_Malloc (sizeof(searchpath_t));
 	sp->pack = pak;
-	sp->gamedir_rank = fs_gamedir_rank;
+	sp->gamedir_rank = (fs_active_gamedir_rank > 0) ? fs_active_gamedir_rank : fs_gamedir_rank;
 	sp->next = fs_searchpaths;
 	fs_searchpaths = sp;
 }
@@ -1729,7 +1809,7 @@ qboolean FS_ModDirSafe (const char *dir)
 	return true;
 }
 
-static void FS_MountPackList (const char *pack_str)
+static void FS_MountPackList (const char *pack_str, qboolean asset_packs_only)
 {
 	char		saved_gamedir[MAX_OSPATH];
 	char		saved_read_gamedir[MAX_OSPATH];
@@ -1771,6 +1851,11 @@ static void FS_MountPackList (const char *pack_str)
 			p = semi;
 			continue;
 		}
+		if (asset_packs_only && Q_strncasecmp (p, "packs/", 6) != 0)
+		{
+			p = semi;
+			continue;
+		}
 		for (i = 0; i < nmounted; i++)
 		{
 			if (!Q_strcasecmp (mounted[i], p))
@@ -1794,6 +1879,18 @@ static void FS_MountPackList (const char *pack_str)
 	Com_sprintf (fs_read_gamedir, sizeof(fs_read_gamedir), "%s", saved_read_gamedir);
 }
 
+static void FS_AddRemoteAssetPackDirs (void)
+{
+	cvar_t	*packs;
+
+	if (fs_server_modstack_active)
+		return;
+	packs = Cvar_Get ("kp_packdirs", "", 0);
+	if (!packs || !packs->string[0])
+		return;
+	FS_MountPackList (packs->string, true);
+}
+
 static void FS_RebuildGameSearchPaths (const char *dir)
 {
 	searchpath_t	*next;
@@ -1814,8 +1911,9 @@ static void FS_RebuildGameSearchPaths (const char *dir)
 	}
 
 	fs_gamedir_rank = fs_base_gamedir_rank;
+	fs_active_gamedir_rank = fs_base_gamedir_rank;
 
-	if (!dir || !*dir || !strcmp (dir, BASEDIRNAME))
+	if (FS_IsBaseGamedirName (dir))
 	{
 		fs_crash_arms_mounted = false;
 		fs_crash_gman_mounted = false;
@@ -1830,6 +1928,21 @@ static void FS_RebuildGameSearchPaths (const char *dir)
 		{
 			Com_sprintf (fs_gamedir, sizeof(fs_gamedir), "%s", fs_read_gamedir);
 		}
+		if (fs_server_modstack_active)
+			FS_MountPackList (fs_server_modstack, false);
+		else
+			FS_AddPackDirs ();
+	}
+	else if (fs_remote_mod_active && !fs_server_modstack_active)
+	{
+		FS_AddRemoteAssetPackDirs ();
+		if (fs_cddir->string[0])
+			FS_AddGameDirectory (va ("%s/%s", fs_cddir->string, dir));
+		FS_AddBaseAndWriteGameDir (dir);
+		if (!fs_writedir_norm[0])
+			FS_AddHomeDirectory ((char *)dir);
+		FS_MaybeMountCrashOptionalPacks (dir);
+		fs_active_gamedir_rank = fs_gamedir_rank;
 	}
 	else
 	{
@@ -1837,14 +1950,33 @@ static void FS_RebuildGameSearchPaths (const char *dir)
 			FS_AddGameDirectory (va ("%s/%s", fs_cddir->string, dir));
 		FS_AddBaseAndWriteGameDir (dir);
 		if (!fs_writedir_norm[0])
-			FS_AddHomeDirectory (dir);
+			FS_AddHomeDirectory ((char *)dir);
 		FS_MaybeMountCrashOptionalPacks (dir);
+		fs_active_gamedir_rank = fs_gamedir_rank;
+		if (fs_server_modstack_active)
+			FS_MountPackList (fs_server_modstack, false);
+		else
+			FS_AddPackDirs ();
 	}
+}
 
-	if (fs_server_modstack_active)
-		FS_MountPackList (fs_server_modstack);
-	else
-		FS_AddPackDirs ();
+void FS_SetRemoteModActive (qboolean active, qboolean rebuild_now)
+{
+	const char	*curgame;
+	cvar_t		*packs;
+
+	if (fs_remote_mod_active == active)
+		return;
+	fs_remote_mod_active = active;
+	if (!rebuild_now || fs_server_modstack_active)
+		return;
+	curgame = (fs_gamedirvar && fs_gamedirvar->string[0]) ? fs_gamedirvar->string : "";
+	if (FS_IsBaseGamedirName (curgame))
+		return;
+	packs = Cvar_FindVar ("kp_packdirs");
+	if (!packs || !packs->string[0])
+		return;
+	FS_RebuildGameSearchPaths (curgame);
 }
 
 /*
@@ -1928,7 +2060,7 @@ void FS_AddPackDirs (void)
 	packs = Cvar_Get ("kp_packdirs", "", 0);
 	if (!packs || !packs->string[0])
 		return;
-	FS_MountPackList (packs->string);
+	FS_MountPackList (packs->string, false);
 }
 
 
@@ -2433,6 +2565,8 @@ void FS_InitFilesystem (void)
 	// any set gamedirs will be freed up to here
 	fs_base_searchpaths = fs_searchpaths;
 	fs_base_gamedir_rank = fs_gamedir_rank;
+	fs_active_gamedir_rank = fs_base_gamedir_rank;
+	fs_remote_mod_active = false;
 
 	// check for game override
 	fs_gamedirvar = Cvar_Get ("game", "", CVAR_LATCH|CVAR_SERVERINFO);

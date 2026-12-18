@@ -78,13 +78,14 @@ int DLS_BucketTake (dls_bucket_t *b, int now, int bytes);
  *  - A chunk not here after the last measured round trip + 50 ms (2 s before the first measurement) is asked for again.
  *  - The last chunk waits until no other is outstanding, unless the server allows it ("dlr" flags bit 0).
  */
-#define DLS_START_KB			100
+#define DLS_START_KB			250
 #define DLS_MIN_KB				60
-#define DLS_SERVER_CAP_KB		250
+#define DLS_SERVER_CAP_KB		500
 #define DLS_NATIVE_PER_PACKET	4
-#define DLS_DEFAULT_PPS			60
+#define DLS_DEFAULT_PPS			100
 #define DLS_MIN_PPS				10
 #define DLS_MAX_PPS				250
+#define DLS_MAX_CTL_WINDOW		4096
 #define DLS_FIRST_TIMEOUT_MS	2000
 
 typedef struct
@@ -94,14 +95,18 @@ typedef struct
 	int		user_cap;		// KB/s, from max_download_rate (0 = none)
 	int		sent, resent;	// requests since the last evaluation, and how many of them were repeats
 	int		phase;			// -1 until the first loss, then counts the low-loss evaluations
-	double	acc;			// ms gathered toward the next batch
-	int		last;			// ms of the last DLS_CtlDue
-	int		rtt;			// ms (round trip + 50), 0 = not measured
+	double	acc;			// ms gathered toward the next fixed batch (DLS_CtlDue)
+	double	budget;			// bytes gathered toward the next dynamic batch (DLS_CtlAvail)
+	int		last;			// ms of the last DLS_CtlDue / DLS_CtlAvail
+	int		rtt;			// ms (round trip + margin), 0 = not measured
 } dls_ctl_t;
 
 void DLS_CtlInit (dls_ctl_t *c, int now);
 float DLS_CtlRate (dls_ctl_t *c);						// the KB/s in force (the rate held to the caps)
-int DLS_CtlDue (dls_ctl_t *c, int now);					// a batch may be asked for now
+int DLS_CtlDue (dls_ctl_t *c, int now);					// a fixed 4 KB batch may be asked for now
+int DLS_CtlAvail (dls_ctl_t *c, int now, int chunk_bytes, int max_chunks);	// dynamic chunks allowed right now at current rate
+void DLS_CtlSpend (dls_ctl_t *c, int chunks, int chunk_bytes);				// deducts chunks actually requested
+void DLS_CtlPrime (dls_ctl_t *c, int now, int chunk_bytes, int max_chunks);	// primes initial burst when a new file begins
 int DLS_CtlWindow (dls_ctl_t *c, int xdl);				// chunks in flight
 int DLS_CtlTimeout (const dls_ctl_t *c);				// ms before a chunk is asked for again
 /* requests went out (resent of them repeats); window as DLS_CtlWindow; adapts the rate when it is time */
@@ -123,6 +128,10 @@ int DLS_RootOnly (const char *name);			// no '/' or '\': the file lives in the r
 int DLS_ModDirSafe (const char *dir);			// safe single folder or packs/<name>, never "main" or "packs"
 int DLS_SplitModPath (const char *name, char *moddir, int moddir_size, const char **relpath_out);
 int DLS_DownloadPathSafe (const char *name);		// rejects .., :, \, leading /, executables/scripts
+
+/* Normalizes an extensionless sound/ download path ("sound/killa/oldelev" -> "sound/killa/oldelev.wav")
+   without weakening FS_DownloadAllowed. Returns 1 and writes out if normalized, 0 otherwise. */
+int DLS_NormalizeSoundPath (const char *path, char *out, int outsize);
 
 /* the .pak names among n strings (each at most 63 characters), in list order, repeats (any case) dropped, at most maxout; returns how many */
 int DLS_CollectPaks (const char strs[][64], int n, char out[][64], int maxout);

@@ -214,25 +214,33 @@ cvar_t *Cvar_Set2 (char *var_name, char *value, qboolean force)
 
 		if (var->flags & CVAR_LATCH)
 		{
-			if (var->latched_string)
-			{
-				if (strcmp(value, var->latched_string) == 0)
-					return var;
-				Z_Free (var->latched_string);
-			}
-			else
-			{
-				if (strcmp(value, var->string) == 0)
-					return var;
-			}
-
 			if (Com_ServerState())
 			{
+				if (var->latched_string)
+				{
+					if (strcmp(value, var->latched_string) == 0)
+						return var;
+					Z_Free (var->latched_string);
+					var->latched_string = NULL;
+				}
+				else
+				{
+					if (strcmp(value, var->string) == 0)
+						return var;
+				}
 				Com_Printf ("%s will be changed for next game.\n", var_name);
 				var->latched_string = CopyString(value);
 			}
 			else
 			{
+				if (var->latched_string)
+				{
+					Z_Free (var->latched_string);
+					var->latched_string = NULL;
+				}
+				if (strcmp(value, var->string) == 0)
+					return var;
+				Z_Free (var->string);
 				var->string = CopyString(value);
 				var->value = atof (var->string);
 				if (!strcmp(var->name, "game"))

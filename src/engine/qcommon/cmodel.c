@@ -136,6 +136,12 @@ cvar_t		*map_noareas;
 void	CM_InitBoxHull (void);
 void	FloodAreaConnections (void);
 
+// the box hull: CM_InitBoxHull builds it after the planes, nodes and brushes of the map; box_planes is NULL until then
+cplane_t	*box_planes;
+int			box_headnode;
+cbrush_t	*box_brush;
+cleaf_t		*box_leaf;
+
 static qboolean CM_ExtEnabled (void)
 {
 	return kp_extlimits_world && kp_extlimits_world->value != 0;
@@ -236,19 +242,40 @@ int		c_traces, c_brush_traces;
 byte	*cmod_base;
 int		cmod_length;			// the bytes of the map file at cmod_base
 static void	*cmod_file;			// the map file, while a load of it has not finished (a refused load does not return)
+static void	*cmod_copy;			// the lump being loaded, copied when it does not start on a 4-byte boundary
+
+static void CMod_FreeCopy (void)
+{
+	if (cmod_copy)
+	{
+		free (cmod_copy);
+		cmod_copy = NULL;
+	}
+}
 
 /*
 =================
 CMod_LumpItems
 
-The count items of size bytes in a lump: the lump must be inside the map file and a whole number of items.
+The count items of size bytes in a lump: the lump must be inside the map file and a whole number of items. Records
+(items of more than one byte) at an offset that is not a multiple of 4, as some community maps have them, are returned
+in a copy, kept until the next call or the end of the load.
 =================
 */
 static void *CMod_LumpItems (const lump_t *l, int size, int *count)
 {
+	CMod_FreeCopy ();
 	if (l->fileofs < 0 || l->filelen < 0 || l->fileofs > cmod_length - l->filelen || l->filelen % size)
 		Com_Error (ERR_DROP, "MOD_LoadBmodel: funny lump size");
 	*count = l->filelen / size;
+	if (size > 1 && *count && (l->fileofs & 3))
+	{
+		cmod_copy = malloc (l->filelen);
+		if (!cmod_copy)
+			Com_Error (ERR_DROP, "MOD_LoadBmodel: out of memory copying unaligned lump");
+		memcpy (cmod_copy, cmod_base + l->fileofs, l->filelen);
+		return cmod_copy;
+	}
 	return cmod_base + l->fileofs;
 }
 
@@ -895,6 +922,7 @@ cmodel_t *CM_LoadMap (char *name, qboolean clientload, unsigned *checksum)
 	}
 
 	// the file of a load that was refused
+	CMod_FreeCopy ();
 	if (cmod_file)
 	{
 		FS_FreeFile (cmod_file);
@@ -903,6 +931,8 @@ cmodel_t *CM_LoadMap (char *name, qboolean clientload, unsigned *checksum)
 
 	// free old stuff
 	CM_FreeMapData ();
+	// the box hull lived in the arrays of the old map: CM_HeadnodeForBox builds it again where the next map ends
+	box_planes = NULL;
 	numbrushsides = 0;
 	numtexinfo = 0;
 	numplanes = 0;
@@ -994,6 +1024,7 @@ cmodel_t *CM_LoadMap (char *name, qboolean clientload, unsigned *checksum)
 	CMod_LoadSubmodels (&header.lumps[LUMP_MODELS]);
 	CMod_LoadEntityString (&header.lumps[LUMP_ENTITIES]);
 
+	CMod_FreeCopy ();
 	FS_FreeFile (buf);
 	cmod_file = NULL;
 
@@ -1082,11 +1113,6 @@ int		CM_LeafArea (int leafnum)
 //=======================================================================
 
 
-cplane_t	*box_planes;
-int			box_headnode;
-cbrush_t	*box_brush;
-cleaf_t		*box_leaf;
-
 /*
 ===================
 CM_InitBoxHull
@@ -1102,6 +1128,44 @@ void CM_InitBoxHull (void)
 	cnode_t		*c;
 	cplane_t	*p;
 	cbrushside_t	*s;
+
+	// before any map has loaded (or after an empty cinematic map), allocate empty-map room for the box hull
+	if (!map_nodes && numnodes == 0)
+	{
+		cap_nodes = 6;
+		map_nodes = (cnode_t *)CM_Calloc (cap_nodes, sizeof(*map_nodes), "map_nodes");
+	}
+	if (!map_planes && numplanes == 0)
+	{
+		cap_planes = 12;
+		map_planes = (cplane_t *)CM_Calloc (cap_planes, sizeof(*map_planes), "map_planes");
+	}
+	if (!map_brushes && numbrushes == 0)
+	{
+		cap_brushes = 1;
+		map_brushes = (cbrush_t *)CM_Calloc (cap_brushes, sizeof(*map_brushes), "map_brushes");
+	}
+	if (!map_leafbrushes && numleafbrushes == 0)
+	{
+		cap_leafbrushes = 1;
+		map_leafbrushes = (unsigned int *)CM_Calloc (cap_leafbrushes, sizeof(*map_leafbrushes), "map_leafbrushes");
+	}
+	if (!map_brushsides && numbrushsides == 0)
+	{
+		cap_brushsides = 6;
+		map_brushsides = (cbrushside_t *)CM_Calloc (cap_brushsides, sizeof(*map_brushsides), "map_brushsides");
+	}
+	if (numleafs + 1 > cap_leafs && numnodes == 0 && numplanes == 0)
+	{
+		cleaf_t *grown = (cleaf_t *)realloc (map_leafs, (size_t)(numleafs + 1) * sizeof(*map_leafs));
+		if (!grown)
+			Com_Error (ERR_FATAL, "cmodel: out of memory allocating box leaf");
+		memset (grown + cap_leafs, 0, (size_t)(numleafs + 1 - cap_leafs) * sizeof(*map_leafs));
+		map_leafs = grown;
+		cap_leafs = numleafs + 1;
+		if (emptyleaf >= cap_leafs)
+			emptyleaf = 0;
+	}
 
 	box_headnode = numnodes;
 	box_planes = &map_planes[numplanes];
@@ -1165,10 +1229,14 @@ CM_HeadnodeForBox
 
 To keep everything totally uniform, bounding boxes are turned into small
 BSP trees instead of being compared directly.
+Before any map has loaded, the hull is built in the empty arrays.
 ===================
 */
 int	CM_HeadnodeForBox (vec3_t mins, vec3_t maxs)
 {
+	if (!box_planes)
+		CM_InitBoxHull ();
+
 	box_planes[0].dist = maxs[0];
 	box_planes[1].dist = -maxs[0];
 	box_planes[2].dist = mins[0];

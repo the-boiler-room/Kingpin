@@ -501,10 +501,10 @@ void SV_WritePlayerstateToClient (client_frame_t *from, client_frame_t *to, size
 	statbits = 0;
 	for (k0=0 ; k0<MAX_STATS ; k0++)
 		if (ps7->stats[k0] != ops5->stats[k0])
-			statbits |= 1<<k0;
+			statbits |= 1u<<k0;
 	MSG_WriteLong (msg, statbits);
 	for (k0=0 ; k0<MAX_STATS ; k0++)
-		if (statbits & (1<<k0) )
+		if (statbits & (1u<<k0) )
 			MSG_WriteShort (msg, ps7->stats[k0]);
 }
 

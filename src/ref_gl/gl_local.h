@@ -246,7 +246,6 @@ extern cvar_t	*gl_test_specular;
 // textures
 extern cvar_t	*gl_maxtexsize;
 extern cvar_t	*r_detail_alpha;
-extern int		tex_spec_alpha;		// the texture being loaded gets a specular alpha channel
 
 extern float	framerate;		// frames per second, from the last R_RenderView
 
@@ -691,6 +690,7 @@ struct image_s *R_RegisterSkin (char *name);
 void LoadPCX (char *filename, byte **pic, byte **palette, int *width, int *height);
 image_t *GL_LoadPic (char *name, byte *pic, int width, int height, imagetype_t type, int bits);
 image_t	*GL_FindImage (char *name, imagetype_t type);
+image_t	*GL_FindWorldImage (char *name);				// GL_FindImage of an it_wall image with the world's upload rule (specular alpha)
 image_t	*GL_TintBase (image_t *image);	// the picture's brightness copy (grey = largest channel, same alpha), made on first use
 image_t *GL_LoadPicPalette (char *name, byte *pic, int width, int height, imagetype_t type, int bits, byte *palette);
 qboolean GL_UploadAlphaWall (unsigned *data, int width, int height, image_t *image);
@@ -703,6 +703,7 @@ void	GL_ShutdownImages (void);
 
 void	GL_FreeUnusedImages (void);
 void	GL_FreeImages (void);	// refexport slot 39
+void	GL_ClearImageNegCache (void);
 
 void GL_TextureAlphaMode( char *string );
 void GL_TextureSolidMode( char *string );
@@ -720,6 +721,7 @@ extern const entity_t	*r_dlight_ent;		// the brush entity being drawn (its surfa
 void R_BrushEntitySpace (const entity_t *ent, const vec3_t point, vec3_t out);
 void R_DlightOrigin (const dlight_t *light, vec3_t origin);
 void R_TexAxisScale (const mtexinfo_t *texinfo, float *scale);
+int R_TexAxisInt (double value);
 void R_MarkLineLight (dlight_t *light, unsigned bit);
 void LP_MarkSurfaces (lightpaint_t *paint, mnode_t *node, model_t *model);
 

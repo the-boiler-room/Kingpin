@@ -4911,121 +4911,48 @@ qboolean CL_Vote_HandlePatchCmd (const char *s)
 	return false;
 }
 
-qboolean CL_Vote_ObservePrint (int print_level, const char *msg)
+static void CL_Vote_ObservePrintLine (const char *line)
 {
 	char desc[KP_VOTE_DESC_LEN];
 	int yes = 0, total = 0;
 	int ev;
+	kp_vote_bot_print_t bp;
 
-	if (!msg)
-		return false;
-	if (cl_vote_menu && !cl_vote_menu->value)
-		return false;
-
-	/* Track bot mode state from server broadcasts even on servers without vbots sync */
-	if (strstr (msg, "All bots have been removed by vote")
-		|| strstr (msg, "Bots have already been voted off"))
+	/* Track bot mode/skill/chat/target state from server broadcasts even on servers without vbots sync */
+	if (KP_Vote_ParseBotPrint (line, &bp))
 	{
-		cl_vote.bot_mode = 1;
-		cl_vote.bot_state_known = true;
-	}
-	else if (strstr (msg, "Bots set to level teams only by vote")
-		|| strstr (msg, "Bots are already set to level teams only"))
-	{
-		cl_vote.bot_mode = 2;
-		cl_vote.bot_state_known = true;
-	}
-	else if (strstr (msg, "Bots have been re-enabled by vote")
-		|| strstr (msg, "Bots are already enabled")
-		|| strstr (msg, "all human players left; re-enabling bots")
-		|| strstr (msg, "all human players left; restoring default bot mode"))
-	{
-		cl_vote.bot_mode = 0;
-		cl_vote.bot_state_known = true;
-	}
-	{
-		const char *p;
-		if ((p = strstr (msg, "The bot vote has passed (bot skill ")) != NULL)
+		if (bp.has_mode)
 		{
-			float sk = 0.0f;
-			if (sscanf (p + 35, "%f", &sk) == 1 && sk >= 0.1f && sk <= 5.0f)
-			{
-				cl_vote.bot_skill = sk;
-				cl_vote.bot_skill_known = true;
-				cl_vote.bot_state_known = true;
-			}
+			cl_vote.bot_mode = bp.mode;
+			cl_vote.bot_state_known = true;
 		}
-		else if (strstr (msg, "The bot vote has passed (bot chat OFF)"))
+		if (bp.has_skill)
 		{
-			cl_vote.bot_chat = 0;
+			cl_vote.bot_skill = bp.skill;
+			cl_vote.bot_skill_known = true;
+			cl_vote.bot_state_known = true;
+		}
+		if (bp.has_chat)
+		{
+			cl_vote.bot_chat = bp.chat;
 			cl_vote.bot_chat_known = true;
 			cl_vote.bot_state_known = true;
 		}
-		else if (strstr (msg, "The bot vote has passed (bot chat ON)"))
+		if (bp.has_target)
 		{
-			cl_vote.bot_chat = 1;
-			cl_vote.bot_chat_known = true;
-			cl_vote.bot_state_known = true;
-		}
-		else if ((p = strstr (msg, "The bot vote has passed (target players = ")) != NULL)
-		{
-			int cnt = 0;
-			if (sscanf (p + 42, "%d", &cnt) == 1 && cnt >= 0)
-			{
-				cl_vote.bot_target_count = cnt;
-				cl_vote.bot_target_known = true;
-				cl_vote.bot_state_known = true;
-			}
-		}
-		else if (strstr (msg, "The bot vote has passed (bot count reset to auto)"))
-		{
-			cl_vote.bot_target_count = 0;
+			cl_vote.bot_target_count = bp.target_count;
 			cl_vote.bot_target_known = true;
 			cl_vote.bot_state_known = true;
 		}
 	}
 
-	/* Capture silent "cmd maplist" reply from legacy MonkeyMod / CompBots servers
-	   (handles multi-line chunks and interleaved PRINT_HIGH deposits/kills cleanly) */
-	if (!cl_vote.server_kpx && cl_vote.legacy_ml_state != 0 && print_level == PRINT_HIGH)
-	{
-		static char parsed[64][KP_VOTE_BSP_LEN];
-		int saw_header = 0, saw_anymap = 0, consume = 0;
-		int prev_state = cl_vote.legacy_ml_state;
-		int n = KP_Vote_ParseLegacyMapChunk (msg, &cl_vote.legacy_ml_state,
-			parsed, 64, &saw_header, &saw_anymap, &consume);
-
-		if (saw_anymap)
-		{
-			CL_Vote_PopulateLocalFallbackMaps ();
-			return consume ? true : false;
-		}
-		if (saw_header)
-		{
-			cl_vote.map_count = 0;
-			cl_vote.maps_ready = false;
-			cl_vote.maps_from_fallback = false;
-			cl_vote.legacy_ml_last_ms = cls.realtime;
-		}
-		if (n > 0)
-		{
-			int k;
-			for (k = 0; k < n; k++)
-				CL_Vote_AddLegacyMap (parsed[k]);
-			cl_vote.legacy_ml_last_ms = cls.realtime;
-			CL_Vote_RebuildFilteredMaps ();
-		}
-		if (consume || (prev_state == 1 && saw_header))
-			return true;
-	}
-
 	if (cl_vote.local_sim)
-		return false;
+		return;
 
 	/* Unlock F1 immediately if server says we already voted or spectators are excluded */
 	if (cl_vote.status == KP_VSTAT_ACTIVE && cl_vote.legacy_vote && cl_vote.my_vote == KP_VOTE_NONE
-		&& (strstr (msg, "You have already voted")
-			|| strstr (msg, "Spectators are excluded from active-game votes")))
+		&& (strstr (line, "You have already voted")
+			|| strstr (line, "Spectators are excluded from active-game votes")))
 	{
 		cl_vote.my_vote = KP_VOTE_ABSTAIN;
 		cl_vote.my_vote_realtime = cls.realtime;
@@ -5034,11 +4961,11 @@ qboolean CL_Vote_ObservePrint (int print_level, const char *msg)
 
 	/* Do not let MonkeyMod chat parsing clobber an active authoritative KPX server vote */
 	if (cl_vote.status == KP_VSTAT_ACTIVE && !cl_vote.legacy_vote)
-		return false;
+		return;
 
-	ev = KP_Vote_ParseLegacyPrint (msg, desc, sizeof(desc), &yes, &total);
+	ev = KP_Vote_ParseLegacyPrint (line, desc, sizeof(desc), &yes, &total);
 	if (ev == KP_VLEG_NONE)
-		return false;
+		return;
 
 	if (ev == KP_VLEG_START_MAP || ev == KP_VLEG_START_ADMIN)
 	{
@@ -5053,7 +4980,7 @@ qboolean CL_Vote_ObservePrint (int print_level, const char *msg)
 			players = 2;
 
 		if (cl.playernum >= 0 && cl.playernum < MAX_CLIENTS && cl.clientinfo[cl.playernum].name[0])
-			is_caller = KP_Vote_IsLegacyCaller (msg, cl.clientinfo[cl.playernum].name) ? true : false;
+			is_caller = KP_Vote_IsLegacyCaller (line, cl.clientinfo[cl.playernum].name) ? true : false;
 
 		cl_vote.legacy_vote = true;
 		cl_vote.server_legacy_vote = true;
@@ -5102,7 +5029,78 @@ qboolean CL_Vote_ObservePrint (int print_level, const char *msg)
 		cl_vote.msec_left = 0;
 		cl_vote.end_realtime = cls.realtime;
 	}
-	return false;
+}
+
+qboolean CL_Vote_ObservePrint (int print_level, const char *msg)
+{
+	qboolean maplist_consume = false;
+	const char *p;
+
+	if (!msg)
+		return false;
+	if (cl_vote_menu && !cl_vote_menu->value)
+		return false;
+
+	/* Capture silent "cmd maplist" reply from legacy MonkeyMod / CompBots servers
+	   (handles multi-line chunks and interleaved PRINT_HIGH deposits/kills cleanly) */
+	if (!cl_vote.server_kpx && cl_vote.legacy_ml_state != 0 && print_level == PRINT_HIGH)
+	{
+		static char parsed[64][KP_VOTE_BSP_LEN];
+		int saw_header = 0, saw_anymap = 0, consume = 0;
+		int prev_state = cl_vote.legacy_ml_state;
+		int n = KP_Vote_ParseLegacyMapChunk (msg, &cl_vote.legacy_ml_state,
+			parsed, 64, &saw_header, &saw_anymap, &consume);
+
+		if (saw_anymap)
+		{
+			CL_Vote_PopulateLocalFallbackMaps ();
+			if (consume)
+				maplist_consume = true;
+		}
+		else
+		{
+			if (saw_header)
+			{
+				cl_vote.map_count = 0;
+				cl_vote.maps_ready = false;
+				cl_vote.maps_from_fallback = false;
+				cl_vote.legacy_ml_last_ms = cls.realtime;
+			}
+			if (n > 0)
+			{
+				int k;
+				for (k = 0; k < n; k++)
+					CL_Vote_AddLegacyMap (parsed[k]);
+				cl_vote.legacy_ml_last_ms = cls.realtime;
+				CL_Vote_RebuildFilteredMaps ();
+			}
+			if (consume || (prev_state == 1 && saw_header))
+				maplist_consume = true;
+		}
+	}
+
+	/* kpded2 coalesces consecutive non-chat svc_print calls within the same server frame
+	   into a single multi-line string; observe every '\n'-separated line in order. */
+	p = msg;
+	while (*p)
+	{
+		char line[512];
+		size_t ln = 0;
+
+		while (*p && *p != '\n')
+		{
+			unsigned char c = (unsigned char)(*p++ & 0x7f);
+			if (c != '\r' && ln + 1 < sizeof(line))
+				line[ln++] = (char)c;
+		}
+		if (*p == '\n')
+			p++;
+		line[ln] = 0;
+		if (ln > 0)
+			CL_Vote_ObservePrintLine (line);
+	}
+
+	return maplist_consume;
 }
 
 /* ---- Rendering: Lower-Left Slide-In Active Vote Panel ---- */
@@ -5161,16 +5159,15 @@ void CL_Vote_DrawHud (void)
 		if (cl_vote.status == KP_VSTAT_ACTIVE)
 		{
 			rem_ms = cl_vote.msec_left - (cls.realtime - cl_vote.update_realtime);
-			if (rem_ms <= 0)
+			if (KP_Vote_ShouldExpireActive (cl_vote.status, rem_ms,
+				cl_vote.local_sim ? 1 : 0, cl_vote.legacy_vote ? 1 : 0, cl_vote.server_kpx ? 1 : 0))
 			{
-				rem_ms = 0;
-				if (cl_vote.local_sim || !cl_vote.server_kpx)
-				{
-					cl_vote.status = KP_VSTAT_TIMEOUT;
-					cl_vote.msec_left = 0;
-					cl_vote.end_realtime = cls.realtime;
-				}
+				cl_vote.status = KP_VSTAT_TIMEOUT;
+				cl_vote.msec_left = 0;
+				cl_vote.end_realtime = cls.realtime;
 			}
+			if (rem_ms < 0)
+				rem_ms = 0;
 		}
 		else if (is_server_move_countdown)
 		{

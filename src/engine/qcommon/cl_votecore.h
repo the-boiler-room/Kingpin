@@ -228,6 +228,28 @@ int KP_Vote_MapMatchesMode (const kp_vote_map_t *m, int dm, int tp, const char *
 
 int KP_Vote_ParseLegacyPrint (const char *msg, char *out_desc, int desc_size, int *out_yes, int *out_total);
 
+/* Parsed bot-mode / skill / chat / target-count updates from server print broadcasts (supports multi-line coalesced svc_print). */
+typedef struct
+{
+	int		has_mode;
+	int		mode;			/* 0=enabled, 1=removed/off, 2=level teams */
+	int		has_skill;
+	float	skill;
+	int		has_chat;
+	int		chat;			/* 0=off, 1=on */
+	int		has_target;
+	int		target_count;	/* 0=auto, >0=target player count */
+} kp_vote_bot_print_t;
+
+int KP_Vote_ParseBotPrint (const char *msg, kp_vote_bot_print_t *out);
+
+/* Safety grace period (ms) past 0s left before even an authoritative KPX server vote
+   auto-expires locally so a lost final vst packet can never permanently wedge the F4 menu. */
+#define KP_VOTE_KPX_EXPIRE_GRACE_MS	5000
+
+/* Returns 1 if an active vote should transition locally to KP_VSTAT_TIMEOUT given remaining ms. */
+int KP_Vote_ShouldExpireActive (int status, int rem_ms, int local_sim, int legacy_vote, int server_kpx);
+
 /* Parses an indented MonkeyMod/CompBots "maplist" response line (e.g. "   team_fucked_2018   team_japan")
    into 0..4 map BSP tokens. Returns number of tokens parsed (0 if line is not a maplist entry). */
 int KP_Vote_ParseLegacyMapLine (const char *line, char out_maps[4][KP_VOTE_BSP_LEN]);

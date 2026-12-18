@@ -53,7 +53,6 @@ unsigned	own_palette_rgba[256];
 
 // state of the image being loaded
 char		gl_loading_name[64];	// its name as the caller gave it to GL_FindImage
-static int	gl_load_scaled = 1;		// 0 while a sprite image loads: the upload then applies gamma only
 
 // the largest texture the upload functions produce. 256 for everything the original loaders
 // (LoadTGA, LoadPCX) decode, as in retail; GL_FindImage raises it while it uploads an image GL_DecodeImage decoded.
@@ -72,8 +71,9 @@ static int gl_upload_decoded, gl_upload_hires, gl_upload_modern, gl_upload_npot;
 // the tables GL_LightScaleTexture runs over an image whose .props leaves `texture scale` auto, as the community patch picks them
 typedef enum
 {
-	LIGHT_CLASS_DEFAULT,	// intensity and gamma; gamma only when not mipmapped, or a sprite
+	LIGHT_CLASS_DEFAULT,	// intensity and gamma; gamma only when not mipmapped
 	LIGHT_CLASS_NONE,		// one of the unscaled_pics: neither table
+	LIGHT_CLASS_SPRITE,		// an it_sprite image (sprite frames, player and MDX skins): gamma only
 	LIGHT_CLASS_SKY			// an it_sky image (the sky faces, and the effect pictures loaded as it_sky): skytable only
 } lightclass_t;
 
@@ -94,6 +94,8 @@ static lightclass_t GL_LightClass (const image_t *image)
 		return LIGHT_CLASS_DEFAULT;
 	if (image->type == it_sky)
 		return LIGHT_CLASS_SKY;
+	if (image->type == it_sprite)
+		return LIGHT_CLASS_SPRITE;
 	if (image->type == it_pic)
 	{
 		if (Q_strncasecmp ((char *)image->name, "pics/kpx_cd_", 12) == 0
@@ -998,6 +1000,7 @@ lighting range
 */
 static int	gl_upload_raw;		// 1 = the texture being uploaded is data (glTF metallicRoughness), not colour: no gamma / intensity scaling
 static int	gl_upload_single;	// set by the upload: only the first level was uploaded
+static int	gl_upload_spec;		// the image gets a specular alpha channel (gl_test_specular): the upload rule of a world texture
 static int	gl_upload_scale;	// the image's `texture scale`: 0 auto (by type, as 1999), 1 intensity + gamma, 2 gamma only, 3 raw
 static int	gl_upload_maxsize;	// the image's `texture max size` (0: the default cap of its kind)
 
@@ -1005,6 +1008,8 @@ void GL_LightScaleTexture (unsigned *in, int inwidth, int inheight, qboolean onl
 {
 	if ( gl_upload_raw || gl_upload_scale == 3 || (!gl_upload_scale && gl_upload_lightclass == LIGHT_CLASS_NONE) )
 		return;
+	if ( gl_upload_lightclass == LIGHT_CLASS_SPRITE )
+		only_gamma = 1;
 	if ( gl_upload_scale == 1 )
 		only_gamma = 0;
 	else if ( gl_upload_scale == 2 )
@@ -1319,7 +1324,7 @@ static qboolean GL_Upload32 (unsigned *data, int width, int height, qboolean mip
 		GL_ResampleTexture (data, width, height, scaled, scaled_width, scaled_height);
 
 	// specular test: an opaque world texture gets an alpha channel from its brightness
-	if (gl_test_specular && gl_test_specular->value && tex_spec_alpha && samples == gl_solid_format)
+	if (gl_test_specular && gl_test_specular->value && gl_upload_spec && samples == gl_solid_format)
 	{
 		texelcount = scaled_width * scaled_height;
 		for (texelindex = 0, texel = (byte *)scaled ; texelindex < texelcount ; texelindex++, texel += 4)
@@ -1338,8 +1343,7 @@ static qboolean GL_Upload32 (unsigned *data, int width, int height, qboolean mip
 	if (gl_upload_clarity_scope)
 		GL_UploadClarity (scaled, scaled_width, scaled_height);
 
-	// a sprite image gets gamma only
-	GL_LightScaleTexture (scaled, scaled_width, scaled_height, !gl_load_scaled || !mipmap);
+	GL_LightScaleTexture (scaled, scaled_width, scaled_height, !mipmap);
 
 	if (samples == gl_alpha_format && mipmap && qglMTexCoord2fSGIS && width > 8 && height > 8)
 	{
@@ -1854,6 +1858,25 @@ r_hires 0 skips it (takes effect for images loaded afterwards: vid_restart). NUL
 */
 cvar_t	*r_hires;
 
+/*
+What GL_FindImage_ is loading: the image's .props and its decoded pixels/palette. An error during the load leaves it with
+a long jump, past the frees after it, so they are kept here, and the next load (GL_LoadRelease at its start) and the
+shutdown free what the last one left.
+*/
+static rm_propset_t	*gl_load_props;
+static byte			*gl_load_pic;
+static byte			*gl_load_palette;
+
+static void GL_LoadRelease (void)
+{
+	free (gl_load_props);
+	gl_load_props = NULL;
+	free (gl_load_pic);
+	gl_load_pic = NULL;
+	free (gl_load_palette);
+	gl_load_palette = NULL;
+}
+
 static image_t *GL_FindHires (char *name, int len, imagetype_t type)
 {
 	static const char	*exts[3] = { ".tga", ".png", ".jpg" };
@@ -1915,13 +1938,15 @@ static image_t *GL_FindHires (char *name, int len, imagetype_t type)
 					alt, alpha ? "has" : "has no", name, oalpha ? "has alpha" : "has none");
 		}
 
+		gl_load_pic = pixels;
 		gl_upload_hires = 1;
 		if (k == 0)
 			image = GL_LoadPic (name, pixels, w, h, type, 32);
 		else
 			image = GL_LoadDecoded (name, pixels, w, h, w, h, type);
 		gl_upload_hires = 0;
-		free (pixels);
+		free (gl_load_pic);
+		gl_load_pic = NULL;
 		image->hires = true;
 		image->width = have_orig ? ow : w;
 		image->height = have_orig ? oh : h;
@@ -1962,7 +1987,12 @@ image_t *GL_LoadEmbedded (char *name, const byte *data, int len)
 // decoded-image size cap; registered under the given name (every call makes an image)
 image_t *GL_LoadDecodedWall (char *name, byte *pixels, int w, int h)
 {
-	return GL_LoadDecoded (name, pixels, w, h, w, h, it_wall);
+	image_t	*image;
+
+	gl_upload_spec = 1;
+	image = GL_LoadDecoded (name, pixels, w, h, w, h, it_wall);
+	gl_upload_spec = 0;
+	return image;
 }
 
 // a wall image of a map overlay's emissive material: emitted light, uploaded with gamma only (no intensity), as gl_model.c uploads model emission
@@ -1971,7 +2001,7 @@ image_t *GL_LoadDecodedEmissive (char *name, byte *pixels, int w, int h)
 	image_t	*image;
 
 	gl_upload_scale = 2;
-	image = GL_LoadDecoded (name, pixels, w, h, w, h, it_wall);
+	image = GL_LoadDecodedWall (name, pixels, w, h);
 	gl_upload_scale = 0;
 	return image;
 }
@@ -2390,39 +2420,181 @@ GL_FindImage
 Finds or loads the given image
 ===============
 */
-static image_t *GL_FindImage_ (char *name, imagetype_t type);
-image_t	*GL_FindImage (char *name, imagetype_t type)
+// Bounded negative cache for failed GL_FindImage_ lookups (e.g. 0-byte or missing intermission
+// map preview PCX/TGA files probed every frame via Draw_FindPic). Prevents per-frame disk I/O
+// and repeated "Bad pcx file" console spam; cleared on map registration, gamedir switch, and shutdown.
+#define GL_NEGCACHE_SIZE	256
+
+typedef struct
+{
+	char		name[MAX_QPATH];
+	imagetype_t	type;
+	unsigned	hash;
+} gl_negcache_entry_t;
+
+static gl_negcache_entry_t	gl_negcache[GL_NEGCACHE_SIZE];
+static int					gl_negcache_count = 0;
+static int					gl_negcache_next = 0;
+
+static unsigned GL_NegCacheHash (const char *name, imagetype_t type)
+{
+	unsigned h = 2166136261u ^ (unsigned)type;
+	while (*name)
+	{
+		unsigned char c = (unsigned char)*name++;
+		if (c >= 'A' && c <= 'Z')
+			c = (unsigned char)(c - 'A' + 'a');
+		h ^= c;
+		h *= 16777619u;
+	}
+	return h;
+}
+
+static qboolean GL_NegCacheFind (const char *name, imagetype_t type)
+{
+	unsigned	h;
+	int			i;
+
+	if (!name || !name[0] || gl_negcache_count <= 0)
+		return false;
+	h = GL_NegCacheHash (name, type);
+	for (i = 0; i < gl_negcache_count; i++)
+	{
+		if (gl_negcache[i].hash == h && gl_negcache[i].type == type
+			&& !Q_stricmp (gl_negcache[i].name, (char *)name))
+			return true;
+	}
+	return false;
+}
+
+static void GL_NegCacheAdd (const char *name, imagetype_t type)
+{
+	unsigned	h;
+	int			i, slot;
+	size_t		len;
+
+	if (!name || !name[0])
+		return;
+	len = strlen (name);
+	if (len >= MAX_QPATH)
+		return;
+	h = GL_NegCacheHash (name, type);
+	for (i = 0; i < gl_negcache_count; i++)
+	{
+		if (gl_negcache[i].hash == h && gl_negcache[i].type == type
+			&& !Q_stricmp (gl_negcache[i].name, (char *)name))
+			return;
+	}
+	if (gl_negcache_count < GL_NEGCACHE_SIZE)
+	{
+		slot = gl_negcache_count++;
+	}
+	else
+	{
+		slot = gl_negcache_next;
+		gl_negcache_next = (gl_negcache_next + 1) % GL_NEGCACHE_SIZE;
+	}
+	memcpy (gl_negcache[slot].name, name, len + 1);
+	gl_negcache[slot].type = type;
+	gl_negcache[slot].hash = h;
+}
+
+void GL_ClearImageNegCache (void)
+{
+	gl_negcache_count = 0;
+	gl_negcache_next = 0;
+}
+
+// the upload settings between loads: what GL_UploadSetup starts from, and what the uploads that do not go through it use
+// (a glTF image, a map overlay's wall)
+static void GL_UploadClear (void)
+{
+	gl_upload_scale = 0;
+	gl_upload_maxsize = 0;
+	gl_upload_cap = 256;
+	gl_upload_clarity_scope = 0;
+	gl_upload_spec = 0;
+	gl_upload_decoded = gl_upload_hires = gl_upload_raw = 0;
+}
+
+// The upload settings of an image, from its own .props, the texture clarity settings and the rule it was asked for with (spec:
+// a specular alpha channel): set before it is uploaded, cleared after
+static void GL_UploadSetup (rm_propset_t *props, imagetype_t type, int spec)
+{
+	int		clarityset;
+
+	GL_UploadClear ();
+	gl_upload_spec = spec;
+
+	// the image's own .props: upload scaling and size
+	if (props)
+	{
+		RM_ImagePropsUpload (props, &gl_upload_scale, &gl_upload_maxsize);
+		if (gl_upload_maxsize)
+			gl_upload_cap = gl_upload_maxsize;
+	}
+
+	// texture clarity: the session's values, unless the .props sets them
+	gl_upload_clarity = gl_clarity_value;
+	gl_upload_clarity_radius = gl_clarity_radius;
+	gl_upload_clarity_sharpen = gl_clarity_sharpen;
+	if (props)
+	{
+		clarityset = RM_ImagePropsClarity (props, &gl_upload_clarity, &gl_upload_clarity_radius, &gl_upload_clarity_sharpen);
+		if (clarityset)
+		{
+			if (!(clarityset & 1) && gl_upload_clarity <= 0)
+				gl_upload_clarity = GL_CLARITY_PRESET;
+			gl_upload_clarity_scope = gl_upload_clarity > 0 ? 2 : 0;	// a strength of 0 opts the image out
+		}
+	}
+	if (!gl_upload_clarity_scope && type == it_wall && gl_upload_clarity > 0)
+		gl_upload_clarity_scope = 1;
+}
+
+static image_t *GL_FindImage_ (char *name, imagetype_t type, int spec);
+static image_t *GL_FindImageSpec (char *name, imagetype_t type, int spec)
 {
 	image_t	*r, *im;
 	int		i, known = 0;
 	double	t0;
 
 	if (!Lag_Active () || !name)
-		return GL_FindImage_ (name, type);
+		return GL_FindImage_ (name, type, spec);
 	for (i = 0, im = gltextures; i < numgltextures; i++, im++)
 		if (!strcmp (name, im->name))
 		{
 			known = 1;
 			break;
 		}
-	if (known)
-		return GL_FindImage_ (name, type);
+	if (known || GL_NegCacheFind (name, type))
+		return GL_FindImage_ (name, type, spec);
 	t0 = Prof_NowMs ();
 	PROF_BEGIN (PROF_IMGLOAD);
-	r = GL_FindImage_ (name, type);
+	r = GL_FindImage_ (name, type, spec);
 	PROF_END (PROF_IMGLOAD);
 	PROF_COUNT (PROFC_IMAGE_LOADS, 1);
 	Lag_Event ("image", name, Prof_NowMs () - t0);
 	return r;
 }
 
-static image_t *GL_FindImage_ (char *name, imagetype_t type)
+image_t	*GL_FindImage (char *name, imagetype_t type)
+{
+	return GL_FindImageSpec (name, type, 0);
+}
+
+// a texture of the world: a wall image that gets the specular alpha channel the world's upload rule gives (a texinfo without
+// the alpha or the no-lightmap flag, as Mod_LoadTexinfo and the map overlays ask for it)
+image_t	*GL_FindWorldImage (char *name)
+{
+	return GL_FindImageSpec (name, it_wall, 1);
+}
+
+static image_t *GL_FindImage_ (char *name, imagetype_t type, int spec)
 {
 	image_t			*image;
-	rm_propset_t	*props;
-	byte			*pic, *palette;
 	char			*extension;
-	int				slot, namelen, width, height, logical_width, logical_height, clarityset;
+	int				slot, namelen, width, height, logical_width, logical_height;
 
 	if (!name)
 		return NULL;
@@ -2446,91 +2618,63 @@ static image_t *GL_FindImage_ (char *name, imagetype_t type)
 		}
 	}
 
+	if (GL_NegCacheFind (name, type))
+		return NULL;
+
+	GL_LoadRelease ();
 	CR_Asset (name);
-	if (type == it_sprite)
-		gl_load_scaled = 0;
-
-	// the image's own .props: upload scaling and size
-	props = RM_ImagePropsLoad (name);
-	if (props)
-	{
-		RM_ImagePropsUpload (props, &gl_upload_scale, &gl_upload_maxsize);
-		if (gl_upload_maxsize)
-			gl_upload_cap = gl_upload_maxsize;
-	}
-
-	// texture clarity: the session's values, unless the .props sets them
-	gl_upload_clarity_scope = 0;
-	gl_upload_clarity = gl_clarity_value;
-	gl_upload_clarity_radius = gl_clarity_radius;
-	gl_upload_clarity_sharpen = gl_clarity_sharpen;
-	if (props)
-	{
-		clarityset = RM_ImagePropsClarity (props, &gl_upload_clarity, &gl_upload_clarity_radius, &gl_upload_clarity_sharpen);
-		if (clarityset)
-		{
-			if (!(clarityset & 1) && gl_upload_clarity <= 0)
-				gl_upload_clarity = GL_CLARITY_PRESET;
-			gl_upload_clarity_scope = gl_upload_clarity > 0 ? 2 : 0;	// a strength of 0 opts the image out
-		}
-	}
-	if (!gl_upload_clarity_scope && type == it_wall && gl_upload_clarity > 0)
-		gl_upload_clarity_scope = 1;
+	gl_load_props = RM_ImagePropsLoad (name);
+	GL_UploadSetup (gl_load_props, type, spec);
 
 	// load it: a PNG / JPEG standing in for the file, the hires overlay, then the file itself
 	image = NULL;
-	pic = palette = NULL;
 	extension = name + namelen - 4;
 	if ((!strcmp (extension, ".pcx") || !strcmp (extension, ".tga"))
-		&& (pic = GL_FindReplacement (name, namelen, &width, &height, &logical_width, &logical_height)) != NULL)
-		image = GL_LoadDecoded (name, pic, width, height, logical_width, logical_height, type);
+		&& (gl_load_pic = GL_FindReplacement (name, namelen, &width, &height, &logical_width, &logical_height)) != NULL)
+		image = GL_LoadDecoded (name, gl_load_pic, width, height, logical_width, logical_height, type);
 	else if ((!strcmp (extension, ".pcx") || !strcmp (extension, ".tga"))
 		&& (image = GL_FindHires (name, namelen, type)) != NULL)
 		;
 	else if (!strcmp (extension, ".png") || !strcmp (extension, ".jpg"))
 	{
-		pic = GL_DecodeFile (name, &width, &height);
-		if (pic)
-			image = GL_LoadDecoded (name, pic, width, height, width, height, type);
+		gl_load_pic = GL_DecodeFile (name, &width, &height);
+		if (gl_load_pic)
+			image = GL_LoadDecoded (name, gl_load_pic, width, height, width, height, type);
 	}
 	else if (!strcmp (extension, ".pcx"))
 	{
-		LoadPCX (name, &pic, &palette, &width, &height);
-		if (pic)
-			image = GL_LoadPicPalette (name, pic, width, height, type, 8, palette);
+		LoadPCX (name, &gl_load_pic, &gl_load_palette, &width, &height);
+		if (gl_load_pic)
+			image = GL_LoadPicPalette (name, gl_load_pic, width, height, type, 8, gl_load_palette);
 	}
 	else if (!strcmp (extension, ".tga"))
 	{
-		LoadTGA (name, &pic, &width, &height);
-		if (pic)
-			image = GL_LoadPic (name, pic, width, height, type, 32);
+		LoadTGA (name, &gl_load_pic, &width, &height);
+		if (gl_load_pic)
+			image = GL_LoadPic (name, gl_load_pic, width, height, type, 32);
 	}
 
-	gl_upload_scale = 0;
-	gl_upload_maxsize = 0;
-	gl_upload_cap = 256;
-	gl_upload_clarity_scope = 0;
-
-	if (pic)
-		free (pic);
-	if (palette)
-		free (palette);
+	GL_UploadClear ();
+	free (gl_load_pic);
+	gl_load_pic = NULL;
+	free (gl_load_palette);
+	gl_load_palette = NULL;
 
 	if (!image)
 	{
-		if (props)
-			free (props);
+		GL_LoadRelease ();
+		GL_NegCacheAdd (name, type);
 		return NULL;
 	}
 
-	image->props = props;
-	if (props && RM_ImagePropsWrap (props))
+	image->props = gl_load_props;
+	gl_load_props = NULL;
+	if (image->props && RM_ImagePropsWrap ((rm_propset_t *)image->props))
 	{
 		GL_Bind (image->texnum);
 		qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, 0x812F /* GL_CLAMP_TO_EDGE */);
 		qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F);
 	}
-	gl_load_scaled = 1;
 	return image;
 }
 
@@ -2756,6 +2900,8 @@ void GL_FreeUnusedImages (void)
 	int		i;
 	image_t	*image;
 
+	GL_ClearImageNegCache ();
+
 	// never free r_notexture, the particle texture or the rail trail texture
 	r_notexture->registration_sequence = registration_sequence;
 	r_particletexture->registration_sequence = registration_sequence;
@@ -2794,6 +2940,7 @@ void GL_FreeImages (void)
 	int		i;
 	image_t	*image;
 
+	GL_ClearImageNegCache ();
 	R_FlushPainSkinCache ();
 	for (i = 0, image = gltextures; i < numgltextures; i++, image++)
 	{
@@ -2875,6 +3022,7 @@ void	GL_InitImages (void)
 	int		i, j;
 	float	g;
 
+	GL_ClearImageNegCache ();
 	registration_sequence = 1;
 	free (gltextures);
 	max_gltextures = (kp_extlimits_world && kp_extlimits_world->value != 0) ? 32768 : MAX_GLTEXTURES;
@@ -2926,6 +3074,8 @@ void	GL_ShutdownImages (void)
 	int		i;
 	image_t	*image;
 
+	GL_LoadRelease ();
+	GL_ClearImageNegCache ();
 	if (gltextures)
 	{
 		for (i = 0, image = gltextures; i < numgltextures; i++, image++)

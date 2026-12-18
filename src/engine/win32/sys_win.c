@@ -636,7 +636,7 @@ Print text to the dedicated console
 void Sys_ConsoleOutput (char *string)
 {
 	int		dummy;
-	char	text[256];
+	char	text[sizeof(console_text) + 3];		// \r, a space for each typed character, \r, the zero
 
 	if (!dedicated || !dedicated->value)
 		return;

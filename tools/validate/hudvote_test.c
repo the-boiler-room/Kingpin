@@ -692,6 +692,86 @@ static void Test_Voting (void)
 			desc, sizeof(desc), &y, &tot) == KP_VLEG_PASSED, "legacy pass");
 		CHECK (KP_Vote_ParseLegacyPrint ("The map change request has been voted down\n",
 			desc, sizeof(desc), &y, &tot) == KP_VLEG_FAILED, "legacy fail");
+
+		/* Coalesced multi-line kpded2 svc_print payloads (progress + terminal + bot-mode line) */
+		{
+			kp_vote_bot_print_t bp;
+			const char *coalesced_pass =
+				"2 out of 2 have voted YES\n"
+				"The bot vote has passed (re-enabling bots)\n"
+				"Bots have been re-enabled by vote\n";
+			const char *coalesced_fail =
+				"1 out of 3 have voted YES\n"
+				"The map change request has been voted down\n";
+			const char *coalesced_skill =
+				"2 out of 2 have voted YES\n"
+				"The bot vote has passed (bot skill 1.25)\n";
+			const char *coalesced_chat_target =
+				"3 out of 3 have voted YES\n"
+				"The bot vote has passed (bot chat OFF)\n"
+				"The bot vote has passed (target players = 8)\n";
+			const char *coalesced_start_pass =
+				"Joyeuse has called a vote to re-enable bots. Please vote YES or NO\n"
+				"1 out of 1 have voted YES\n"
+				"The bot vote has passed (re-enabling bots)\n"
+				"Bots have been re-enabled by vote\n";
+			const char *coalesced_reset =
+				"2 out of 2 have voted YES\n"
+				"The bot vote has passed (bot count reset to auto)\n"
+				"All bots have been removed by vote\n";
+
+			CHECK (KP_Vote_ParseLegacyPrint (coalesced_pass, desc, sizeof(desc), &y, &tot) == KP_VLEG_PASSED
+				&& y == 2 && tot == 2,
+				"coalesced progress+pass+botmode yields PASSED with tally 2/2 (got y=%d tot=%d)", y, tot);
+			CHECK (KP_Vote_ParseBotPrint (coalesced_pass, &bp) == 1
+				&& bp.has_mode == 1 && bp.mode == 0,
+				"coalesced bot-mode line after pass updates bot_mode=0");
+
+			CHECK (KP_Vote_ParseLegacyPrint (coalesced_fail, desc, sizeof(desc), &y, &tot) == KP_VLEG_FAILED
+				&& y == 1 && tot == 3,
+				"coalesced progress+fail yields FAILED with tally 1/3 (got y=%d tot=%d)", y, tot);
+
+			CHECK (KP_Vote_ParseLegacyPrint (coalesced_skill, desc, sizeof(desc), &y, &tot) == KP_VLEG_PASSED
+				&& y == 2 && tot == 2,
+				"coalesced progress+skill pass yields PASSED");
+			CHECK (KP_Vote_ParseBotPrint (coalesced_skill, &bp) == 1
+				&& bp.has_skill == 1 && NearF (bp.skill, 1.25f, 0.001f),
+				"coalesced bot skill line parsed as 1.25");
+
+			CHECK (KP_Vote_ParseLegacyPrint (coalesced_chat_target, desc, sizeof(desc), &y, &tot) == KP_VLEG_PASSED,
+				"coalesced chat+target pass yields PASSED");
+			CHECK (KP_Vote_ParseBotPrint (coalesced_chat_target, &bp) == 1
+				&& bp.has_chat == 1 && bp.chat == 0
+				&& bp.has_target == 1 && bp.target_count == 8,
+				"coalesced multi-line bot chat OFF + target players = 8 both parsed");
+
+			CHECK (KP_Vote_ParseLegacyPrint (coalesced_start_pass, desc, sizeof(desc), &y, &tot) == KP_VLEG_PASSED
+				&& strcmp (desc, "Re-enable bots") == 0 && y == 1 && tot == 1,
+				"coalesced start+progress+pass preserves desc and yields PASSED: '%s'", desc);
+
+			CHECK (KP_Vote_ParseBotPrint (coalesced_reset, &bp) == 1
+				&& bp.has_target == 1 && bp.target_count == 0
+				&& bp.has_mode == 1 && bp.mode == 1,
+				"coalesced bot count reset + bots removed both parsed");
+
+			/* Active vote expiry rules (including legacy JoyBots vote on a KPX server + 5s KPX safety grace) */
+			CHECK (KP_Vote_ShouldExpireActive (KP_VSTAT_ACTIVE, 100, 0, 1, 1) == 0,
+				"legacy vote on KPX server does not expire while rem_ms > 0");
+			CHECK (KP_Vote_ShouldExpireActive (KP_VSTAT_ACTIVE, 0, 0, 1, 1) == 1,
+				"legacy vote on KPX server expires immediately at rem_ms == 0");
+			CHECK (KP_Vote_ShouldExpireActive (KP_VSTAT_ACTIVE, 0, 1, 0, 1) == 1,
+				"local sim vote expires at rem_ms == 0");
+			CHECK (KP_Vote_ShouldExpireActive (KP_VSTAT_ACTIVE, 0, 0, 0, 0) == 1,
+				"non-KPX server vote expires at rem_ms == 0");
+			CHECK (KP_Vote_ShouldExpireActive (KP_VSTAT_ACTIVE, 0, 0, 0, 1) == 0,
+				"authoritative KPX server vote waits at rem_ms == 0 for server vst");
+			CHECK (KP_Vote_ShouldExpireActive (KP_VSTAT_ACTIVE, -4999, 0, 0, 1) == 0,
+				"authoritative KPX server vote waits inside 5s grace window");
+			CHECK (KP_Vote_ShouldExpireActive (KP_VSTAT_ACTIVE, -5000, 0, 0, 1) == 1,
+				"authoritative KPX server vote auto-expires at -5000ms grace timeout");
+			CHECK (KP_Vote_ShouldExpireActive (KP_VSTAT_PASSED, -6000, 0, 1, 1) == 0,
+				"non-active vote is not expired");
+		}
 	}
 
 	/* Legacy MonkeyMod "cmd maplist" row parser & 4096 map cap */

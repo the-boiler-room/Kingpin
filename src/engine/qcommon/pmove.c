@@ -1755,6 +1755,22 @@ void PM_InitialSnapPosition(void)
 
 /*
 ================
+PM_ClampPitch
+
+The limit of looking up or down, in degrees from the horizontal (negative is up)
+================
+*/
+float PM_ClampPitch (float pitch)
+{
+	if (pitch > 89)
+		return 89;
+	if (pitch < -89)
+		return -89;
+	return pitch;
+}
+
+/*
+================
 PM_ClampAngles
 
 ================
@@ -1780,10 +1796,7 @@ void PM_ClampAngles (void)
 		}
 
 		// don't let the player look up or down more than 90 degrees
-		if (pm->viewangles[PITCH] > 89 && pm->viewangles[PITCH] < 180)
-			pm->viewangles[PITCH] = 89;
-		else if (pm->viewangles[PITCH] < 271 && pm->viewangles[PITCH] >= 180)
-			pm->viewangles[PITCH] = 271;
+		pm->viewangles[PITCH] = PM_ClampPitch (pm->viewangles[PITCH]);
 	}
 	AngleVectors (pm->viewangles, pml.forward, pml.right, pml.up);
 }

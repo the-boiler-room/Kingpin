@@ -1223,6 +1223,13 @@ static double	cl_connected_t;		// KPLog_Time when the server accepted (0: not co
 int				cl_log_reconnect;	// set by a map change's reconnect (cl_parse.c svc_reconnect, CL_Reconnect_f): its events are debug
 char			cl_startup_gamedir[MAX_QPATH];
 qboolean		cl_remote_gamedir_changed = false;
+
+qboolean CL_SameGamedir (const char *a, const char *b)
+{
+	const char *na = (a && a[0] && Q_stricmp ((char *)a, BASEDIRNAME) != 0) ? a : "";
+	const char *nb = (b && b[0] && Q_stricmp ((char *)b, BASEDIRNAME) != 0) ? b : "";
+	return (Q_stricmp ((char *)na, (char *)nb) == 0) ? true : false;
+}
 cvar_t			*cl_redownload_cvar;
 cvar_t			*download_rate;
 qboolean		cl_redl_saw_pak_kick = false;
@@ -1509,6 +1516,8 @@ void CL_Disconnect (void)
 	if (!M_IsServerBrowserOpen ())
 		M_ForceMenuOff ();
 
+	Key_RestoreServerBindings ();
+
 	cls.connect_time = 0;
 
 	SCR_StopCinematic ();
@@ -1536,14 +1545,20 @@ void CL_Disconnect (void)
 	}
 	if (!Com_ServerState ())
 	{
+		qboolean restoring_local = (!cl_redl_reconnecting &&
+			(!cl_log_reconnect || (com_drop_reason && !strcmp (com_drop_reason, "user")))) ? true : false;
+		qboolean will_switch_game = (restoring_local && cl_remote_gamedir_changed && fs_gamedirvar
+			&& !CL_SameGamedir (fs_gamedirvar->string, cl_startup_gamedir)) ? true : false;
+
+		if (restoring_local)
+			FS_SetRemoteModActive (false, !will_switch_game);
 		FS_SetServerModStack (NULL);
-		if (!cl_redl_reconnecting &&
-			(!cl_log_reconnect || (com_drop_reason && !strcmp (com_drop_reason, "user"))))
+		if (restoring_local)
 		{
 			CL_ModBinds_Flush ();
 			if (cl_remote_gamedir_changed)
 			{
-				if (fs_gamedirvar && strcmp (fs_gamedirvar->string, cl_startup_gamedir) != 0)
+				if (will_switch_game)
 					Cvar_Set ("game", cl_startup_gamedir);
 				cl_remote_gamedir_changed = false;
 			}
@@ -2084,7 +2099,7 @@ static void CL_MasterPoll (void)
 	r = CL_MasterResult (&data, &len, err, sizeof(err));
 	if (!r)
 		return;
-	spec = cl_master ? cl_master->string : "";
+	spec = CL_MasterSpec ();
 	if (r < 0)
 	{
 		if (!cl_vote_quiet_ping)
@@ -2848,18 +2863,28 @@ void CL_RequestNextDownload (void)
 			// per-gender player sounds (sound/actors/player/male/ and female/, as S_RegisterSexedSound looks them up), "#" names
 			// are full paths (S_RegisterSound)
 			char	*s = cl.configstrings[precache_check];
+			char	snd_raw[MAX_OSPATH];
+			char	snd_norm[MAX_OSPATH];
 			char	*name;
 
 			if (s[0] == '*') {
-				name = va ("sound/actors/player/%s/%s", dl_gender ? "female" : "male", s + 1);
+				Com_sprintf (snd_raw, sizeof(snd_raw), "sound/actors/player/%s/%s", dl_gender ? "female" : "male", s + 1);
 				if (++dl_gender == 2) {
 					dl_gender = 0;
 					precache_check++;
 				}
 			} else {
-				name = s[0] == '#' ? s + 1 : va ("sound/%s", s);
+				if (s[0] == '#')
+					Com_sprintf (snd_raw, sizeof(snd_raw), "%s", s + 1);
+				else
+					Com_sprintf (snd_raw, sizeof(snd_raw), "sound/%s", s);
 				precache_check++;
 			}
+			name = snd_raw;
+			// Extensionless sound configstrings (e.g. "killa/oldelev") resolve to ".wav"
+			// so they download cleanly without weakening FS_DownloadAllowed's extension check.
+			if (FS_LoadFile (snd_raw, NULL) == -1 && DLS_NormalizeSoundPath (snd_raw, snd_norm, sizeof(snd_norm)))
+				name = snd_norm;
 			if (!CL_CheckOrDownloadFile(name))
 				return; // started a download
 		}
@@ -3423,7 +3448,7 @@ void CL_InitLocal (void)
 	cl_maxfps = Cvar_Get ("cl_maxfps", "90", 0);
 	max_download_rate = Cvar_Get ("max_download_rate", "0", CVAR_ARCHIVE);		// bytes per second for downloads, 0 = unlimited (patch readme: "Faster downloading")
 	download_rate = Cvar_Get ("download_rate", "0", CVAR_ARCHIVE);			// community patch KB/s download cap, 0 = unlimited
-	download_pps = Cvar_Get ("download_pps", "60", CVAR_ARCHIVE);		// fast-downloads: packets per second the client sends while downloading (kpded2's sv_maxpps kicks above its limit)
+	download_pps = Cvar_Get ("download_pps", "100", CVAR_ARCHIVE);		// fast-downloads: packets per second the client sends while downloading (kpded2's sv_maxpps kicks above its limit)
 	net_compress = Cvar_Get ("net_compress", "1", 0);		// fast-downloads (community patch name and default): 0 = do not announce "cmp=1" to kpded2 servers
 	cl_updaterate = Cvar_Get ("cl_updaterate", "0", CVAR_ARCHIVE);		// kpded2: snapshots a second to ask a server above 10 for; 0 = its rate
 	Cvar_Get ("nocurse", "0", CVAR_ARCHIVE);	// kpded2 reads it (with the parental lock): 1 = no cursing sounds from mods that have them
@@ -5301,6 +5326,7 @@ void CL_Shutdown(void)
 	isdown = true;
 
 	CL_ModBinds_Flush ();
+	FS_SetRemoteModActive (false, false);
 	if (cl_remote_gamedir_changed)
 	{
 		FS_SetGamedir (cl_startup_gamedir);

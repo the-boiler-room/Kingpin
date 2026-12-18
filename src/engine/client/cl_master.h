@@ -27,4 +27,7 @@ int CL_MasterResult (const char **data, int *len, char *err, int errsize);
 /* the reply of a result of 1 has been used */
 void CL_MasterDone (void);
 
+/* the master the last fetch was started for ("host[:port]"): what a result is about, whatever cl_master says by then */
+const char *CL_MasterSpec (void);
+
 #endif

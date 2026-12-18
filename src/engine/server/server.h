@@ -96,6 +96,19 @@ typedef enum
 	cs_spawned		// client is fully in game
 } sv_clientstate_t;
 
+#define	RESEND_WAIT_MAX			1000	// ms of silence before an unacknowledged reliable datagram is sent again
+#define	SPAWN_RESEND_MARGIN		100		// ms the client may take to answer after the round trip: a connecting client runs a frame every 100 ms
+
+// the spawn data a client that sent new is sent (SV_PushSpawn)
+typedef enum
+{
+	spawn_none,
+	spawn_configstrings,
+	spawn_baselines,
+	spawn_images,		// the image names that follow kpded2's download list, sent to a client that sent begin
+	spawn_begin			// the last datagram of them is written: it ends in cmd begin
+} spawn_stage_t;
+
 /* as Quake II 3.19 */
 typedef struct
 {
@@ -157,6 +170,7 @@ typedef struct client_s
 	int				challenge;			// challenge of this user, randomly generated
 
 	netchan_t		netchan;
+	qboolean		compress;			// connect word "cmp=1" (kpded2): the spawn data may go in an svc_cpacket
 	qboolean		snapfix;			// connect word "snp" (kpded2): positions are rounded to the nearest eighth, as this client predicts
 	qboolean		vote_proto;			// connect word "vote=1": client supports KPX "\x7fp" vote messages
 	qboolean		vote_mapcat;		// connect word "vmapcat=1" or "vmaps 2": client has baked map catalog & delta wire support
@@ -165,6 +179,11 @@ typedef struct client_s
 	qboolean		kpx_advertised;		// one-time KPX upgrade notice already sent to this legacy client
 	int				vote_map_cursor;	// next maplist entry to stream to this client (-1 = idle)
 	unsigned int	vote_map_req_hash;	// client's cached maplist CRC32 sent with "\x7fp vmaps 2 <hash>" (0 = none)
+
+	spawn_stage_t	spawn_stage;		// what SV_PushSpawn sends next
+	int				spawn_next;			// the next configstring or baseline it sends
+	int				spawn_sent;			// curtime when the datagram of spawn data now unacknowledged went out; 0: not timed
+	int				spawn_rtt;			// milliseconds from a datagram of spawn data to its acknowledgement, smoothed; 0: not known
 } client_t;
 
 // a client can leave the server in one of four ways:
@@ -267,6 +286,7 @@ extern	cvar_t		*voice_test;
 extern	cvar_t		*sv_features;			// kpded2's game-feature extensions: what this server has (read only)
 extern	cvar_t		*g_features;			// set by the game DLL: what it uses
 extern	cvar_t		*g_idle;				// set to 1 by the game DLL: suspend the game while the server is empty
+extern	cvar_t		*sv_compress;			// 1: the spawn data of a client that sent "cmp=1" is compressed
 extern	cvar_t		*sv_snap_nearest;		// 1: positions of clients that sent "snp" are rounded to the nearest eighth
 extern	cvar_t		*sv_uptime;				// 1: the server's uptime in the server browser replies
 extern	cvar_t		*sv_kpx_force;			// 1: force KPX-only protocol on all maps (even standard IBSP maps)
@@ -284,6 +304,7 @@ extern	char		sv_demopath[MAX_OSPATH];
 //
 void SV_FinalMessage (char *message, qboolean reconnect);
 void SV_DropClient (client_t *drop);
+void SV_FreeDownload (client_t *cl);
 int SV_Rand (void);
 void SV_StepClientRand (void);
 
@@ -339,6 +360,12 @@ void SV_PrepWorldFrame (void);
 typedef enum {RD_NONE, RD_CLIENT, RD_PACKET} redirect_t;
 #define	SV_OUTPUTBUF_LENGTH	(MAX_MSGLEN - 16)
 
+// the room the command that ends a datagram of spawn data takes: its svc_stufftext and its longest text
+#define	SPAWN_CLOSE			(1 + (int)sizeof("precache -2147483648\n"))
+// the longest configstring that fits an empty reliable message beside that command, with svc_configstring, a 2-byte
+// index and the NUL
+#define	SV_MAX_CONFIGSTRING	(MAX_MSGLEN - 16 - SPAWN_CLOSE - 4)
+
 extern	char	sv_outputbuf[SV_OUTPUTBUF_LENGTH];
 
 void SV_FlushRedirect (int sv_redirected, char *outputbuf);
@@ -373,6 +400,11 @@ void SV_ItemTimers_SyncClient (client_t *cl);
 //
 void SV_Nextserver (void);
 void SV_ExecuteClientMessage (client_t *cl);
+void SV_PushSpawn (client_t *cl);
+int  SV_ResendWait (const client_t *cl);		// milliseconds without a datagram after which an unacknowledged reliable datagram is sent again
+
+// sv_deflate.c
+int SV_Deflate (const byte *in, int inlen, byte *out, int outmax);
 
 //
 // sv_ccmds.c

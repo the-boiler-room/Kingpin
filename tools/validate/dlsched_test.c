@@ -104,15 +104,19 @@ static void ClientRequest (client_t *c, sim_t *s, int now, int window, int burst
 
 static int	sim_maxpps;		// the engine loop's most packets in one second of the last Run
 
-/* the engine's loop: a packet at most every 1000 / pps ms, up to DLS_NATIVE_PER_PACKET requests in it when the pacing allows */
+/* the engine's loop: a packet at most every 1000 / pps ms, up to DLS_NATIVE_PER_PACKET requests in it when the byte-budget pacing allows */
 static void ClientPaced (client_t *c, sim_t *s, int now, int pps, dls_ctl_t *ctl, int *last_sent, int *sec, int *insec)
 {
-	int		picks[DLS_NATIVE_PER_PACKET], resent, n, i, w;
+	int		picks[DLS_NATIVE_PER_PACKET], resent, n, i, w, avail;
 
-	if (!DLS_PacketDue (now, *last_sent, pps) || !DLS_CtlDue (ctl, now))
+	if (!DLS_PacketDue (now, *last_sent, pps))
+		return;
+	avail = DLS_CtlAvail (ctl, now, DLS_CHUNK, DLS_NATIVE_PER_PACKET);
+	if (avail <= 0)
 		return;
 	w = DLS_CtlWindow (ctl, 0);
-	n = DLS_PickChunks (NBLOCKS, c->got, c->reqtime, now, DLS_CtlTimeout (ctl), w, DLS_NATIVE_PER_PACKET, 0, picks, &resent);
+	n = DLS_PickChunks (NBLOCKS, c->got, c->reqtime, now, DLS_CtlTimeout (ctl), w, avail, 0, picks, &resent);
+	DLS_CtlSpend (ctl, n, DLS_CHUNK);
 	DLS_CtlCount (ctl, n, resent, w);
 	if (!n)
 		return;
@@ -339,6 +343,38 @@ static void TestOrder (void)
 	CHECK (requested == 1, "one request");
 }
 
+static void TestSoundNormalize (void)
+{
+	char	out[64];
+
+	CHECK (DLS_NormalizeSoundPath ("sound/killa/oldelev", out, sizeof(out)) == 1
+		&& !strcmp (out, "sound/killa/oldelev.wav"),
+		"extensionless sound path appends .wav: '%s'", out);
+	CHECK (DLS_NormalizeSoundPath ("sound/v1.2/oldelev", out, sizeof(out)) == 1
+		&& !strcmp (out, "sound/v1.2/oldelev.wav"),
+		"dot in parent directory does not suppress .wav normalization: '%s'", out);
+	CHECK (DLS_NormalizeSoundPath ("SOUND/actors/player/male/jump1", out, sizeof(out)) == 1
+		&& !strcmp (out, "SOUND/actors/player/male/jump1.wav"),
+		"case-insensitive sound/ prefix normalized: '%s'", out);
+
+	CHECK (DLS_NormalizeSoundPath ("sound/killa/oldelev.wav", out, sizeof(out)) == 0,
+		"existing .wav extension left unchanged");
+	CHECK (DLS_NormalizeSoundPath ("sound/killa/oldelev.ogg", out, sizeof(out)) == 0,
+		"existing .ogg extension left unchanged");
+	CHECK (DLS_NormalizeSoundPath ("sound/killa/bad.exe", out, sizeof(out)) == 0,
+		"blocked executable extension rejected");
+	CHECK (DLS_NormalizeSoundPath ("maps/xmas_tower", out, sizeof(out)) == 0,
+		"non-sound/ directory not normalized");
+	CHECK (DLS_NormalizeSoundPath ("sound/../evil", out, sizeof(out)) == 0,
+		"traversal path rejected");
+	CHECK (DLS_NormalizeSoundPath ("sound/killa/", out, sizeof(out)) == 0,
+		"trailing slash empty basename rejected");
+	CHECK (DLS_NormalizeSoundPath ("sound/killa\\oldelev", out, sizeof(out)) == 0,
+		"backslash path rejected");
+	CHECK (DLS_NormalizeSoundPath ("sound/killa/oldelev", out, 10) == 0,
+		"insufficient output buffer rejected safely");
+}
+
 int main (void)
 {
 	TestWindow ();
@@ -347,6 +383,7 @@ int main (void)
 	TestPaks ();
 	TestBackup ();
 	TestOrder ();
+	TestSoundNormalize ();
 	TestSim ();
 	printf ("%i checks, %i failures\n", checks, failures);
 	return failures ? 1 : 0;

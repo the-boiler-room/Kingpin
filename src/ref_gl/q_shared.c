@@ -1040,7 +1040,7 @@ int    LongSwap (int l)
 	b3 = (l>>16)&255;
 	b4 = (l>>24)&255;
 
-	return ((int)b1<<24) + ((int)b2<<16) + ((int)b3<<8) + b4;
+	return (int)(((unsigned)b1<<24) + (b2<<16) + (b3<<8) + b4);
 }
 
 int	LongNoSwap (int l)

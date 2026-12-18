@@ -515,9 +515,11 @@ SOCKET NET_IPSocket (char *net_interface, int port)
 
 	// a 256 KB receive buffer, so a download at several MB/s survives a slow frame (the default is 8 to 64 KB); not fatal if refused
 	{
-		int		rcvbuf = 256 * 1024;
+		int		rcvbuf = 1024 * 1024;
+		int		sndbuf = 256 * 1024;
 
 		setsockopt (newsocket, SOL_SOCKET, SO_RCVBUF, (char *)&rcvbuf, sizeof(rcvbuf));
+		setsockopt (newsocket, SOL_SOCKET, SO_SNDBUF, (char *)&sndbuf, sizeof(sndbuf));
 	}
 
 	// Disable Windows SIO_UDP_CONNRESET (KB263823) so ICMP Port Unreachable from offline

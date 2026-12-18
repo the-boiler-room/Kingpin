@@ -411,6 +411,31 @@ static void test_classic_mode_unchanged (void)
 		"classic mode S backpedal stays at vanilla <= 30 u/s air cap (|vx|=%.1f)", fabsf (pm_vel (&pm, 0)));
 }
 
+static void test_symmetric_pitch_clamp (void)
+{
+	pmove_t	pm;
+
+	/* Direct PM_ClampPitch checks (SilentDuck #491) */
+	CHECK (PM_ClampPitch (0.0f) == 0.0f, "pitch 0 unchanged");
+	CHECK (PM_ClampPitch (89.0f) == 89.0f && PM_ClampPitch (-89.0f) == -89.0f, "pitch +-89 unchanged");
+	CHECK (PM_ClampPitch (120.0f) == 89.0f, "looking down > 89 clamped to 89 (got %.1f)", PM_ClampPitch (120.0f));
+	CHECK (PM_ClampPitch (-120.0f) == -89.0f, "looking up < -89 clamped to -89 (got %.1f)", PM_ClampPitch (-120.0f));
+
+	/* Through full Pmove: looking up past -89 degrees (e.g. -120) must clamp symmetrically to -89 */
+	g_easy_ladders = 0;
+	g_has_ladder = 0;
+	g_has_floor = 1;
+	init_pmove (&pm, 0.0f, 0.0f, 24.0f, 0.0f, 0.0f, 0.0f);
+	step_pmove (&pm, 0.0f, -120.0f, 0, 0, 0, 16);
+	CHECK (fabsf (pm.viewangles[PITCH] - (-89.0f)) < 0.05f,
+		"Pmove clamps upward pitch -120 to -89 (got %.2f)", pm.viewangles[PITCH]);
+
+	init_pmove (&pm, 0.0f, 0.0f, 24.0f, 0.0f, 0.0f, 0.0f);
+	step_pmove (&pm, 0.0f, 120.0f, 0, 0, 0, 16);
+	CHECK (fabsf (pm.viewangles[PITCH] - 89.0f) < 0.05f,
+		"Pmove clamps downward pitch +120 to +89 (got %.2f)", pm.viewangles[PITCH]);
+}
+
 int main (void)
 {
 	test_angled_w_approach_and_climb ();
@@ -419,6 +444,7 @@ int main (void)
 	test_ground_pass_by_does_not_glue ();
 	test_airborne_side_glance_and_no_back_grab ();
 	test_classic_mode_unchanged ();
+	test_symmetric_pitch_clamp ();
 
 	if (g_fails == 0)
 	{

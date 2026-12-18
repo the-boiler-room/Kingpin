@@ -585,6 +585,8 @@ int SRVL_GSSecKey (char *dst, int dstsize, const char *challenge, const char *ke
 	return o;
 }
 
+#define MASTER_CHALLENGE_LEN	6
+
 int SRVL_MasterChallenge (const char *data, int len, char *out, int outsize)
 {
 	int		i, n = 0;
@@ -601,7 +603,7 @@ int SRVL_MasterChallenge (const char *data, int len, char *out, int outsize)
 				n++;
 			}
 			out[n] = 0;
-			return n > 0;
+			return n >= MASTER_CHALLENGE_LEN || (n > 0 && i + n < len);
 		}
 	return 0;
 }
@@ -656,7 +658,7 @@ int SRVL_MasterParseList (const char *data, int len, srvl_entry_t *out, int maxo
 	pos = 1;
 	while (pos < len)
 	{
-		char	key[24], val[SRVL_MAX_ADDR + 8];
+		char	key[24], val[SRVL_MAX_ADDR];
 		int		ks = pos, ke, vs, ve;
 
 		item++;
@@ -695,12 +697,17 @@ int SRVL_MasterParseList (const char *data, int len, srvl_entry_t *out, int maxo
 		val[ve - vs] = 0;
 		{
 			const char	*why = CheckAddr (val);
+			const char	*colon = strchr (val, ':');
 
-			if (why || !strchr (val, ':'))
+			if (!why && !colon)
+				why = "no port";
+			else if (!why && strspn (val, "0123456789.") != (size_t)(colon - val))
+				why = "a host name, not an IPv4 address";
+			if (why)
 			{
 				char	msg[200];
 
-				sprintf (msg, "\"%.64s\": %s; ignored", val, why ? why : "no port");
+				sprintf (msg, "\"%.64s\": %s; ignored", val, why);
 				Say (report, ctx, item, msg);
 				continue;
 			}

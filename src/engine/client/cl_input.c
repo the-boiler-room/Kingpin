@@ -442,6 +442,7 @@ void CL_ClampPitch (void)
 		&& cl.frame.playerstate.pmove.pm_type != PM_BIKE)
 	{
 		float	sum = cl.viewangles[PITCH] + pitch;
+		float	limited;
 
 		if (CL_ViewDragging ())
 			return;		// the view is turned by hand in a demo: CL_CalcViewValues holds it to +-89
@@ -452,10 +453,10 @@ void CL_ClampPitch (void)
 			cl.viewangles[PITCH] -= 360 * ceil ((sum - 180) / 360);
 		else if (sum < -180)
 			cl.viewangles[PITCH] += 360 * ceil ((-180 - sum) / 360);
-		if (cl.viewangles[PITCH] + pitch > 89)
-			cl.viewangles[PITCH] = 89 - pitch;
-		if (cl.viewangles[PITCH] + pitch < -89)
-			cl.viewangles[PITCH] = -89 - pitch;
+		sum = cl.viewangles[PITCH] + pitch;
+		limited = PM_ClampPitch (sum);
+		if (limited != sum)
+			cl.viewangles[PITCH] = limited - pitch;
 		return;
 	}
 
@@ -847,17 +848,12 @@ void CL_SendCmd (void)
 	{
 		// fast-downloads: while a download runs, CL_DownloadPump sends every packet (the chunk requests, the queued message and the
 		// keep-alive) so the client's packet rate stays under download_pps; otherwise the usual keep-alive / queued message
-		static int	acked_reliable = -1;	// incoming_reliable_sequence when a packet last went out
-
 		if (CL_DownloadActive ())
 			return;
 		// a new reliable message is acknowledged at once: kpded2 sends the next configstrings / baselines only after that
 		if (cls.netchan.message.cursize	|| curtime - cls.netchan.last_sent > 1000
-			|| cls.netchan.incoming_reliable_sequence != acked_reliable)
-		{
+			|| cls.netchan.incoming_reliable_sequence != cls.netchan.incoming_reliable_sent)
 			Netchan_Transmit (&cls.netchan, 0, NULL);
-			acked_reliable = cls.netchan.incoming_reliable_sequence;
-		}
 		return;
 	}
 

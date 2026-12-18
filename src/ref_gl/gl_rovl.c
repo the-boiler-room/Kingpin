@@ -226,11 +226,10 @@ static struct
 	int				nhide;
 	int				*hideset;		// the union, each id once
 	int				nhideset;
-	int				bspfaces;
 	ovl_matref_t	*refs;
 	int				nrefs, refcap;
 	// built
-	msurface_t		*surfs;			// model->surfaces + bspfaces
+	msurface_t		*surfs;			// model->surfaces + the map's face count
 	int				nsurfs;
 	msurface_t		*surfarray;		// the whole (BSP + overlay) surface array, malloc'd: freed with the model
 	mtexinfo_t		*texinfos;
@@ -883,15 +882,51 @@ static int OVL_NodeWater (const cgltf_node *node)
 	return 0;
 }
 
-// a piece's extras.kingpin
-static int OVL_PieceKeys (const cgltf_node *node, ovl_piece_t *pc, const byte *bsp, int *hidecap)
+// what the overlay reads of the map: its faces and texinfo, and the face range of model 0 (the world)
+typedef struct
+{
+	const dface_t	*faces;
+	const texinfo_t	*tinfo;
+	int				nfaces, ntinfo, first0, num0;
+} ovl_bsp_t;
+
+// the map's lumps, checked against the file before anything is read from them (the map's own loaders run later, and the
+// renderer also loads in Kingpin 1.21, which has not checked them either); 0 and the reason noted if one is not sound
+static int OVL_BspLumps (const byte *bsp, int bsplen, ovl_bsp_t *b)
 {
 	const dheader_t	*hdr = (const dheader_t *)bsp;
-	const dface_t	*faces = (const dface_t *)(bsp + LittleLong (hdr->lumps[LUMP_FACES].fileofs));
-	const texinfo_t	*tinfo = (const texinfo_t *)(bsp + LittleLong (hdr->lumps[LUMP_TEXINFO].fileofs));
-	int				ntinfo = LittleLong (hdr->lumps[LUMP_TEXINFO].filelen) / (int)sizeof(texinfo_t);
-	const dmodel_t	*models = (const dmodel_t *)(bsp + LittleLong (hdr->lumps[LUMP_MODELS].fileofs));
-	int				first0 = LittleLong (models[0].firstface), num0 = LittleLong (models[0].numfaces);
+	const dmodel_t	*models;
+	int				ofs[3], len[3], i;
+	static const struct { int lump, size; const char *name; } want[3] = {
+		{ LUMP_FACES, sizeof(dface_t), "faces" },
+		{ LUMP_TEXINFO, sizeof(texinfo_t), "texinfo" },
+		{ LUMP_MODELS, sizeof(dmodel_t), "models" }
+	};
+
+	for (i = 0; i < 3; i++)
+	{
+		ofs[i] = LittleLong (hdr->lumps[want[i].lump].fileofs);
+		len[i] = LittleLong (hdr->lumps[want[i].lump].filelen);
+		if (!Mod_LumpFits (ofs[i], len[i], want[i].size, bsplen))
+			return OVL_Refuse ("the map's %s lump is not inside the file, or not a whole number of records", want[i].name);
+	}
+	if (len[2] < (int)sizeof(dmodel_t))
+		return OVL_Refuse ("the map has no models lump");
+	b->faces = (const dface_t *)(bsp + ofs[0]);
+	b->nfaces = len[0] / (int)sizeof(dface_t);
+	b->tinfo = (const texinfo_t *)(bsp + ofs[1]);
+	b->ntinfo = len[1] / (int)sizeof(texinfo_t);
+	models = (const dmodel_t *)(bsp + ofs[2]);
+	b->first0 = LittleLong (models[0].firstface);
+	b->num0 = LittleLong (models[0].numfaces);
+	if (b->first0 < 0 || b->num0 < 0 || b->num0 > b->nfaces - b->first0)
+		return OVL_Refuse ("the map's world model has faces outside the faces lump");
+	return 1;
+}
+
+// a piece's extras.kingpin
+static int OVL_PieceKeys (const cgltf_node *node, ovl_piece_t *pc, const ovl_bsp_t *b, int *hidecap)
+{
 	const char		*kp, *pos, *val;
 	char			key[64], lmpath[MAX_QPATH] = "";
 	int				bad, file[4] = { -1, -1, -1, -1 }, nslots = 0, have_styles = 0, k;
@@ -920,15 +955,15 @@ static int OVL_PieceKeys (const cgltf_node *node, ovl_piece_t *pc, const byte *b
 
 					if (!J_Int (ev, &id))
 						return OVL_Refuse ("piece '%s': hide_faces holds a value that is not an integer", pc->name);
-					if (id < 0 || id >= ovl.bspfaces)
-						return OVL_Refuse ("piece '%s': hide_faces: face %d is out of range (0..%d)", pc->name, id, ovl.bspfaces - 1);
-					if (id < first0 || id >= first0 + num0)
+					if (id < 0 || id >= b->nfaces)
+						return OVL_Refuse ("piece '%s': hide_faces: face %d is out of range (0..%d)", pc->name, id, b->nfaces - 1);
+					if (id < b->first0 || id >= b->first0 + b->num0)
 						return OVL_Refuse ("piece '%s': hide_faces: face %d belongs to an inline model (doors, lifts: not in this version)", pc->name, id);
-					k = LittleShort (faces[id].texinfo);
-					if (k >= 0 && k < ntinfo && (LittleLong (tinfo[k].flags) & SURF_SKY))
+					k = LittleShort (b->faces[id].texinfo);
+					if (k >= 0 && k < b->ntinfo && (LittleLong (b->tinfo[k].flags) & SURF_SKY))
 						return OVL_Refuse ("piece '%s': hide_faces: face %d is sky (sky faces cannot be hidden)", pc->name, id);
 					// water and translucent faces (warp, trans33, trans66) keep their 1999 pass unless a water piece replaces them
-					if (k >= 0 && k < ntinfo && (LittleLong (tinfo[k].flags) & (SURF_WARP | SURF_TRANS33 | SURF_TRANS66)))
+					if (k >= 0 && k < b->ntinfo && (LittleLong (b->tinfo[k].flags) & (SURF_WARP | SURF_TRANS33 | SURF_TRANS66)))
 					{
 						if (!OVL_NodeWater (node))
 							return OVL_Refuse ("piece '%s': hide_faces: face %d is water or translucent (only a piece with a water material may hide it)", pc->name, id);
@@ -1669,7 +1704,7 @@ static void OVL_FrameDir (const float *M, int identity, int normal, const float 
 }
 
 // the mesh nodes: pieces and their triangles in game space
-static int OVL_Pieces (const byte *bsp)
+static int OVL_Pieces (const ovl_bsp_t *b)
 {
 	cgltf_data	*d = ovl.data;
 	cgltf_size	ni, pi;
@@ -1697,7 +1732,7 @@ static int OVL_Pieces (const byte *bsp)
 		Ovl_Copy (pc->name, node->name ? node->name : "(unnamed)", sizeof(pc->name));
 		if (node->skin || node->mesh->target_names_count || node->weights_count)
 			return OVL_Refuse ("piece '%s': skins and morph targets are not supported on an overlay", pc->name);
-		if (!OVL_PieceKeys (node, pc, bsp, &hidecap))
+		if (!OVL_PieceKeys (node, pc, b, &hidecap))
 			return 0;
 		cgltf_node_transform_world (node, M);
 		identity = 1;
@@ -2071,6 +2106,7 @@ void OVL_Begin (model_t *mod, const byte *bsp, int bsplen)
 {
 	char			path[MAX_QPATH], hex[SHA256_HEX], key[64], val_s[80];
 	int				len, rb, ro, i, bad, have_hash = 0;
+	ovl_bsp_t		lumps;
 	cgltf_options	opt;
 	cgltf_result	res;
 	const char		*kp, *pos, *val;
@@ -2243,19 +2279,13 @@ void OVL_Begin (model_t *mod, const byte *bsp, int bsplen)
 	ovl.nlights = (int)ovl.data->lights_count;
 	OVL_Lights ();
 
-	// the map's face count, from the lump (the faces are loaded later)
+	// the map's lumps the overlay reads (the map's own loaders run later)
+	if (!OVL_BspLumps (bsp, bsplen, &lumps))
 	{
-		const dheader_t	*hdr = (const dheader_t *)bsp;
-
-		ovl.bspfaces = LittleLong (hdr->lumps[LUMP_FACES].filelen) / (int)sizeof(dface_t);
-		if (LittleLong (hdr->lumps[LUMP_MODELS].filelen) < (int)sizeof(dmodel_t))
-		{
-			OVL_Refuse ("the map has no models lump");
-			OVL_Fail ();
-			return;
-		}
+		OVL_Fail ();
+		return;
 	}
-	if (!OVL_NodeKeys () || !OVL_Materials () || !OVL_Pieces (bsp))
+	if (!OVL_NodeKeys () || !OVL_Materials () || !OVL_Pieces (&lumps))
 	{
 		OVL_Fail ();
 		return;
@@ -2649,9 +2679,7 @@ static ovl_matref_t *OVL_MatRef (model_t *mod, int piece, int mat)
 			r->image = r->base->image;
 		else
 		{
-			tex_spec_alpha = 1;			// the world's upload rule for a texinfo without the alpha / specular flags (Mod_LoadTexinfo)
-			r->image = GL_FindImage (name, it_wall);
-			tex_spec_alpha = 0;
+			r->image = GL_FindWorldImage (name);
 			if (!r->image || r->image == r_notexture)
 			{
 				OVL_Refuse ("material '%s': texture %s not found", ovl.data->materials[mat].name ? ovl.data->materials[mat].name : "", name);
@@ -2712,17 +2740,13 @@ static ovl_matref_t *OVL_MatRef (model_t *mod, int piece, int mat)
 
 						px[i * 4 + k] = (byte)(v > 255 ? 255 : v);
 					}
-			tex_spec_alpha = 1;
 			r->image = om->emissive ? GL_LoadDecodedEmissive (name, px, w, h) : GL_LoadDecodedWall (name, px, w, h);
-			tex_spec_alpha = 0;
 			free (px);
 		}
 		else if (im->uri && OVL_SafePath (im->uri) && !strstr (im->uri, "data:"))
 		{
 			Com_sprintf (name, sizeof(name), "maps/%s", im->uri);
-			tex_spec_alpha = 1;
-			r->image = GL_FindImage (name, it_wall);
-			tex_spec_alpha = 0;
+			r->image = GL_FindWorldImage (name);
 			if (!r->image || r->image == r_notexture)
 			{
 				OVL_Refuse ("material '%s': image %s not found", ovl.data->materials[mat].name ? ovl.data->materials[mat].name : "", name);

@@ -304,13 +304,13 @@ void IN_Commands (void)
 	buttonstate = ji.dwButtons;
 	for (i=0 ; i < joy_numbuttons ; i++)
 	{
-		if ( (buttonstate & (1<<i)) && !(joy_oldbuttonstate & (1<<i)) )
+		if ( (buttonstate & (1u<<i)) && !(joy_oldbuttonstate & (1u<<i)) )
 		{
 			key_index = (i < 4) ? K_JOY1 : K_AUX1;
 			Key_Event (key_index + i, true, 0);
 		}
 
-		if ( !(buttonstate & (1<<i)) && (joy_oldbuttonstate & (1<<i)) )
+		if ( !(buttonstate & (1u<<i)) && (joy_oldbuttonstate & (1u<<i)) )
 		{
 			key_index = (i < 4) ? K_JOY1 : K_AUX1;
 			Key_Event (key_index + i, false, 0);

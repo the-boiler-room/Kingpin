@@ -140,11 +140,66 @@ int DLS_CtlDue (dls_ctl_t *c, int now)
 	return 1;
 }
 
+int DLS_CtlAvail (dls_ctl_t *c, int now, int chunk_bytes, int max_chunks)
+{
+	double	rate_bps, cap;
+	int		avail;
+
+	if (chunk_bytes <= 0 || max_chunks <= 0)
+		return 0;
+	rate_bps = DLS_CtlRate (c) * 1024.0;
+	if (now > c->last)
+		c->budget += (now - c->last) * (rate_bps / 1000.0);
+	c->last = now;
+	// cap stored credit at 50 ms of current rate (at least 3 chunks, at most max_chunks) so pauses never cause bursts
+	cap = rate_bps * 0.05;
+	if (cap < (double)chunk_bytes * 3.0)
+		cap = (double)chunk_bytes * 3.0;
+	if (cap > (double)chunk_bytes * max_chunks)
+		cap = (double)chunk_bytes * max_chunks;
+	if (c->budget > cap)
+		c->budget = cap;
+	avail = (int)(c->budget / chunk_bytes);
+	if (avail > max_chunks)
+		avail = max_chunks;
+	return avail < 0 ? 0 : avail;
+}
+
+void DLS_CtlSpend (dls_ctl_t *c, int chunks, int chunk_bytes)
+{
+	if (chunks <= 0 || chunk_bytes <= 0)
+		return;
+	c->budget -= (double)chunks * chunk_bytes;
+	if (c->budget < 0)
+		c->budget = 0;
+}
+
+void DLS_CtlPrime (dls_ctl_t *c, int now, int chunk_bytes, int max_chunks)
+{
+	double	prime;
+
+	if (chunk_bytes <= 0 || max_chunks <= 0)
+		return;
+	c->last = now;
+	// prime 20 ms of current rate (3..max_chunks chunks) so chunk 1..N fire immediately when chunk 0 arrives
+	prime = DLS_CtlRate (c) * 1024.0 * 0.02;
+	if (prime < (double)chunk_bytes * 3.0)
+		prime = (double)chunk_bytes * 3.0;
+	if (prime > (double)chunk_bytes * max_chunks)
+		prime = (double)chunk_bytes * max_chunks;
+	if (c->budget < prime)
+		c->budget = prime;
+}
+
 int DLS_CtlWindow (dls_ctl_t *c, int xdl)
 {
 	int		w = (int)(DLS_CtlRate (c) * (xdl ? 0.75f : 1.0f));
 
-	return w < 1 ? 1 : w;
+	if (w < 1)
+		w = 1;
+	if (w > DLS_MAX_CTL_WINDOW)
+		w = DLS_MAX_CTL_WINDOW;
+	return w;
 }
 
 int DLS_CtlTimeout (const dls_ctl_t *c)
@@ -155,18 +210,34 @@ int DLS_CtlTimeout (const dls_ctl_t *c)
 static void CtlGrow (dls_ctl_t *c)
 {
 	if (c->rate < 400)
-		c->rate += 10;
+		c->rate += 15;
 	else
-		c->rate *= 1.025f;
+		c->rate *= 1.05f;
 }
 
 void DLS_CtlCount (dls_ctl_t *c, int requested, int resent, int window)
 {
 	float	loss, cut;
+	int		eval_n;
 
 	c->sent += requested;
 	c->resent += resent;
-	if (!(c->sent > window || (c->resent >= 20 && c->resent > c->sent / 10)))
+	// during slow-start (before first loss), evaluate every quarter-window (16..64 chunks) to find link capacity swiftly
+	if (c->phase < 0)
+	{
+		eval_n = window / 4;
+		if (eval_n < 16)
+			eval_n = 16;
+		if (eval_n > 64)
+			eval_n = 64;
+		if (eval_n > window)
+			eval_n = window;
+	}
+	else
+	{
+		eval_n = window;
+	}
+	if (!(c->sent > eval_n || (c->resent >= 12 && c->resent > c->sent / 10)))
 		return;
 	loss = c->sent ? (float)c->resent / c->sent : 1.0f;
 	if (loss >= 0.1f)
@@ -180,9 +251,16 @@ void DLS_CtlCount (dls_ctl_t *c, int requested, int resent, int window)
 		c->phase = 0;
 	}
 	else if (loss >= 0.05f)
-		CtlGrow (c);
-	else if (c->phase < 0 || ++c->phase >= 5)
-		c->rate *= 1.5f;
+	{
+		if (c->phase < 0)
+			c->phase = 0;		// exit slow-start smoothly right near the link limit
+		else
+			CtlGrow (c);
+	}
+	else if (c->phase < 0)
+		c->rate *= (loss < 0.02f) ? 1.75f : 1.25f;
+	else if (++c->phase >= 5)
+		c->rate *= 1.35f;
 	else
 		CtlGrow (c);
 	DLS_CtlRate (c);			// held to the caps
@@ -384,6 +462,30 @@ int DLS_DownloadPathSafe (const char *name)
 		if (!rel || !rel[0] || rel[0] == '/' || DLS_IsBlockedExt (rel))
 			return 0;
 	}
+	return 1;
+}
+
+int DLS_NormalizeSoundPath (const char *path, char *out, int outsize)
+{
+	const char	*slash, *base;
+	size_t		len;
+
+	if (!path || !out || outsize <= 0)
+		return 0;
+	out[0] = 0;
+	if (!DLS_DownloadPathSafe (path))
+		return 0;
+	if (_strnicmp (path, "sound/", 6) != 0)
+		return 0;
+	slash = strrchr (path, '/');
+	base = slash ? (slash + 1) : path;
+	if (!base[0] || strchr (base, '.') != NULL)
+		return 0;
+	len = strlen (path);
+	if (len + 4 >= (size_t)outsize)
+		return 0;
+	memcpy (out, path, len);
+	memcpy (out + len, ".wav", 5);
 	return 1;
 }
 

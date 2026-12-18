@@ -61,11 +61,11 @@ qboolean LP_PaintSurface (lightpaint_t *paint, msurface_t *surf, float planeDist
 		origTexel = origStyleMap;
 		for (sampleT = 0, posT = 0; sampleT < sampleH; sampleT++, posT += 16)
 		{
-			distT = (int)(fabs (impactST[1] - posT) * axisScale[1]);
+			distT = R_TexAxisInt (fabs (impactST[1] - posT) * axisScale[1]);
 
 			for (sampleS = 0, posS = 0; sampleS < sampleW; sampleS++, posS += 16, texel += 3, origTexel = origTexel ? (origTexel + 3) : NULL)
 			{
-				distS = (int)(fabs (impactST[0] - posS) * axisScale[0]);
+				distS = R_TexAxisInt (fabs (impactST[0] - posS) * axisScale[0]);
 
 				// cheap distance estimate: the larger axis plus half the smaller
 				if (distS > distT)
