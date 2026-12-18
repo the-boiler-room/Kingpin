@@ -498,12 +498,62 @@ static void SV_Vote_Stuff (client_t *cl, const char *text)
 	MSG_WriteString (&cl->netchan.message, (char *)text);
 }
 
+static qboolean SV_Vote_ServerHasBots (void)
+{
+	if (Cvar_FindVar ("jb_enable") != NULL
+		|| Cvar_FindVar ("jb_skill") != NULL
+		|| Cvar_FindVar ("jb_min_players") != NULL
+		|| Cvar_FindVar ("jb_bot_mode") != NULL)
+		return true;
+	return false;
+}
+
+static void SV_Vote_SendBotState (client_t *cl)
+{
+	cvar_t	*cv_en;
+	cvar_t	*cv_mode;
+	cvar_t	*cv_sk;
+	cvar_t	*cv_ch;
+	int		mode_wire = 0;
+	float	skill = 1.0f;
+	int		chat_on = 1;
+
+	if (!cl || !SV_Vote_ServerHasBots ())
+		return;
+
+	cv_en   = Cvar_FindVar ("jb_enable");
+	cv_mode = Cvar_FindVar ("jb_bot_mode");
+	cv_sk   = Cvar_FindVar ("jb_skill");
+	cv_ch   = Cvar_FindVar ("jb_chat");
+
+	if ((cv_en && cv_en->string && cv_en->string[0] && atoi (cv_en->string) == 0)
+		|| (cv_mode && cv_mode->string && Q_stricmp (cv_mode->string, "off") == 0))
+		mode_wire = 1;
+	else if (cv_mode && cv_mode->string && Q_stricmp (cv_mode->string, "level") == 0)
+		mode_wire = 2;
+	else
+		mode_wire = 0;
+
+	if (cv_sk && cv_sk->string && cv_sk->string[0])
+	{
+		double v = atof (cv_sk->string);
+		if (v > 0.0)
+			skill = (float)v;
+	}
+
+	if (cv_ch && cv_ch->string && cv_ch->string[0] && atoi (cv_ch->string) == 0)
+		chat_on = 0;
+
+	SV_Vote_Stuff (cl, va ("\x7fp vbots %d %.2f %d\n", mode_wire, skill, chat_on));
+}
+
 static void SV_Vote_SendConfig (client_t *cl)
 {
 	int allow = (sv_allow_vote && sv_allow_vote->value != 0.0f) ? 1 : 0;
 	int allow_srv = (allow && sv_allow_vote_server && sv_allow_vote_server->value != 0.0f) ? 1 : 0;
 	unsigned int mhash = (allow && sv_vote_cache_valid) ? sv_vote_map_hash : 0u;
 	SV_Vote_Stuff (cl, va ("\x7fp vcfg %d %d %08x\n", allow, allow_srv, mhash));
+	SV_Vote_SendBotState (cl);
 }
 
 static void SV_Vote_BroadcastConfig (void)
@@ -2256,7 +2306,7 @@ static void SV_Vote_PrintCommands (client_t *cl)
 		"  vote set <cvar> <value>       Alias for voteset <cvar> <value>\n"
 		"  callvote <map|restart|kick|server|set> [args]\n"
 		"  vote bots | nobots | levelbots | morebots | lessbots\n"
-		"  vote botskill <easy|casual|normal|hard|brutal> | botcount <n|default>\n"
+		"  vote botskill <soft|easy|medium|hard|real> | botcount <n|default>\n"
 		"  vote addbot <persona> | botchat <on|off>\n"
 		"  yes | no | abstain            Cast your vote (or F1 / F2 / F3 in KPX)\n"
 		"  votecommands | votecmds       Show this list of vote commands\n\n");

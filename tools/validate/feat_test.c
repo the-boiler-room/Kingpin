@@ -130,6 +130,7 @@ static void test_presets_and_normalization (void)
             "cl_kill_stats",
             "cl_server_feed",
             "cl_bot_icon",
+            "cl_chat_glow",
             "sv_killer_armor",
             "sv_stealth_doors",
             "sv_pull_doors",
@@ -696,7 +697,8 @@ static void test_v0422_features_and_numerics (void)
         { "crash_bomb_retract",      KP_SYNC_SERVER_OPT },
         { "crash_weap_order",        KP_SYNC_SERVER_OPT },
         { "crash_round_hold",        KP_SYNC_SERVER_OPT },
-        { "cl_bot_icon",             KP_SYNC_CLIENT     }
+        { "cl_bot_icon",             KP_SYNC_CLIENT     },
+        { "cl_chat_glow",            KP_SYNC_CLIENT     }
     };
     static const struct {
         const char *cvar;
@@ -837,7 +839,8 @@ static int mock_local_cvar (const char *cvar, char *out, int out_size)
         { "crash_kick",        "1"    },
         { "crash_sniper_hs",   "1"    },
         { "cl_crash_radar",    "1"    },
-        { "cl_bot_icon",       "1"    }
+        { "cl_bot_icon",       "1"    },
+        { "cl_chat_glow",      "1"    }
     };
     int i;
     if (_stricmp(cvar, "kp_client_kpx_opts") == 0)
@@ -961,6 +964,7 @@ static void test_patched_preset_purity (void)
             "cl_kill_stats",
             "cl_server_feed",
             "cl_bot_icon",
+            "cl_chat_glow",
             "cl_hurt_indicator",
             "cl_flashlight_smooth",
             "cl_armor_puff",
@@ -1033,6 +1037,7 @@ static void test_patched_preset_purity (void)
             CHECK(strstr(buf, "set crash_weap_order \"0\"") != NULL, "Patched emits crash_weap_order 0");
             CHECK(strstr(buf, "set crash_round_hold \"0\"") != NULL, "Patched emits crash_round_hold 0");
             CHECK(strstr(buf, "set cl_vote_menu \"0\"") != NULL, "Patched emits cl_vote_menu 0");
+            CHECK(strstr(buf, "set cl_chat_glow \"0\"") != NULL, "Patched emits cl_chat_glow 0");
             CHECK(strstr(buf, "set s_spatial_eq \"0\"") != NULL, "Patched emits s_spatial_eq 0");
             CHECK(strstr(buf, "set s_doppler \"0\"") != NULL, "Patched emits s_doppler 0");
         }
@@ -1053,6 +1058,7 @@ static void test_patched_preset_purity (void)
             CHECK(strstr(buf, "set crash_weap_order \"1\"") != NULL, "Full KPX enables crash_weap_order 1");
             CHECK(strstr(buf, "set crash_round_hold \"1\"") != NULL, "Full KPX enables crash_round_hold 1");
             CHECK(strstr(buf, "set jb_crash_bot_bomb \"0\"") != NULL, "Full KPX defaults jb_crash_bot_bomb 0");
+            CHECK(strstr(buf, "set cl_chat_glow \"1\"") != NULL, "Full KPX enables cl_chat_glow 1");
             CHECK(strstr(buf, "set s_spatial_eq \"1\"") != NULL, "Full KPX enables s_spatial_eq 1");
             CHECK(strstr(buf, "set s_doppler \"1\"") != NULL, "Full KPX enables s_doppler 1");
         }
@@ -1093,6 +1099,7 @@ static void test_svopts_resolution (void)
     CHECK(KP_OptEnabled("cl_zoom_sens") == 1, "remote vanilla keeps client feature cl_zoom_sens ON");
     CHECK(KP_OptEnabled("cl_crash_radar") == 1, "remote vanilla keeps client feature cl_crash_radar ON");
     CHECK(KP_OptEnabled("cl_bot_icon") == 1, "remote vanilla keeps client feature cl_bot_icon ON");
+    CHECK(KP_OptEnabled("cl_chat_glow") == 1, "remote vanilla keeps client feature cl_chat_glow ON");
     CHECK(KP_OptEnabled("crash_quick_nade") == 0, "remote vanilla forces crash_quick_nade to stock 0");
     CHECK(KP_OptEnabled("crash_sniper_hs") == 0, "remote vanilla forces crash_sniper_hs to stock 0");
     CHECK(KP_OptEnabled("cl_bag_view") == 0, "remote vanilla keeps client feature cl_bag_view OFF");
@@ -1114,6 +1121,7 @@ static void test_svopts_resolution (void)
     CHECK(fabs((double)(KP_OptGetFloat("sv_respawn_armor", -1.0f) - 15.0f)) < 0.001, "remote KPX obeys server numeric sv_respawn_armor=15");
     CHECK(KP_OptEnabled("cl_armor_puff") == 1, "remote KPX keeps client feature cl_armor_puff");
     CHECK(KP_OptEnabled("cl_bot_icon") == 1, "remote KPX keeps client feature cl_bot_icon");
+    CHECK(KP_OptEnabled("cl_chat_glow") == 1, "remote KPX keeps client feature cl_chat_glow");
 
     /* 4. Live update overrides existing key cleanly, then KP_OptReset clears state on disconnect */
     KP_OptApplyLine("sv_killer_armor=1;sv_respawn_time=0.5\n");

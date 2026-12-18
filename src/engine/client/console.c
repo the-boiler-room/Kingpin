@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "cl_hudcore.h"
 #include "cl_vote.h"
 #include "cl_kpx_fx.h"
+#include "../qcommon/kp_svopts.h"
 
 float	con_notify_color[3] = {1, 1, 1};
 float	con_mul;
@@ -61,6 +62,7 @@ cvar_t		*cl_kill_highlight;	// highlight local kills (yellow) and deaths (pink),
 cvar_t		*cl_kill_teamcolor;	// color player names by team in teamplay death messages (except ones involving you)
 cvar_t		*cl_kill_stats;		// fold killer health & light/heavy armor inline on death messages
 cvar_t		*cl_server_feed;	// route non-death server messages to a feed above chat
+cvar_t		*cl_chat_glow;		// subtle dark outer glow behind in-game chat text
 
 #define CON_KILLSTATS_SLOTS	32
 typedef struct
@@ -1179,6 +1181,7 @@ void Con_Init (void)
 	cl_kill_teamcolor = Cvar_Get ("cl_kill_teamcolor", "1", CVAR_ARCHIVE);
 	cl_kill_stats = Cvar_Get ("cl_kill_stats", "1", CVAR_ARCHIVE);
 	cl_server_feed = Cvar_Get ("cl_server_feed", "1", CVAR_ARCHIVE);
+	cl_chat_glow = Cvar_Get ("cl_chat_glow", "1", CVAR_ARCHIVE);
 	Con_ClearKillerStats ();
 	Con_ClearObitColors ();
 	con_autosize = Cvar_Get ("con_autosize", "1", 0);
@@ -1706,14 +1709,231 @@ static int Con_WrapChat (const char *text, int len, int cols, chatrow_t *rows)
 	return n + 1;
 }
 
+#define CON_CHAT_GLOW_SZ	64
+
+static qboolean Con_ChatGlowEnabled (void)
+{
+	return (cl_chat_glow && cl_chat_glow->value != 0.0f && KP_OptEnabled ("cl_chat_glow")) ? true : false;
+}
+
+static struct image_s *Con_GetChatGlowImage (void)
+{
+	static byte				s_glow_rgba[CON_CHAT_GLOW_SZ * CON_CHAT_GLOW_SZ * 4];
+	static qboolean			s_glow_built = false;
+	static struct image_s	*s_glow_img = NULL;
+	static int				s_glow_frame = -1;
+	static struct image_s	*(*s_glow_reg_fn) (const char *, int, int, const byte *, qboolean) = NULL;
+
+	if (!re.RegisterRawRGBA || !re.DrawImageQuad)
+	{
+		s_glow_img = NULL;
+		s_glow_frame = -1;
+		s_glow_reg_fn = NULL;
+		return NULL;
+	}
+
+	if (!s_glow_built)
+	{
+		int x, y;
+		const float center = (float)(CON_CHAT_GLOW_SZ - 1) * 0.5f;
+		const float inv_rad = 1.0f / (center - 1.0f);
+
+		for (y = 0; y < CON_CHAT_GLOW_SZ; y++)
+		{
+			float ny = ((float)y - center) * inv_rad;
+			for (x = 0; x < CON_CHAT_GLOW_SZ; x++)
+			{
+				float nx = ((float)x - center) * inv_rad;
+				float d2 = nx * nx + ny * ny;
+				byte a = 0;
+				int idx = (y * CON_CHAT_GLOW_SZ + x) * 4;
+
+				if (d2 < 1.0f)
+				{
+					float g = (float)exp (-3.0 * (double)d2) * (1.0f - d2);
+					int ia = (int)(g * 255.0f + 0.5f);
+					if (ia < 0) ia = 0;
+					if (ia > 255) ia = 255;
+					a = (byte)ia;
+				}
+				s_glow_rgba[idx + 0] = 0;
+				s_glow_rgba[idx + 1] = 0;
+				s_glow_rgba[idx + 2] = 0;
+				s_glow_rgba[idx + 3] = a;
+			}
+		}
+		s_glow_built = true;
+	}
+
+	if (s_glow_frame != cls.framecount || s_glow_reg_fn != re.RegisterRawRGBA)
+	{
+		s_glow_img = re.RegisterRawRGBA ("kpx/chat_glow", CON_CHAT_GLOW_SZ, CON_CHAT_GLOW_SZ, s_glow_rgba, false);
+		s_glow_frame = cls.framecount;
+		s_glow_reg_fn = re.RegisterRawRGBA;
+	}
+	return s_glow_img;
+}
+
+static void Con_DrawChatGlowQuad (struct image_s *img, float x0, float y0, float x1, float y1,
+	float u0, float v0, float u1, float v1, float alpha)
+{
+	float xy[8], uv[8], rgba[4];
+
+	if (x1 <= x0 || y1 <= y0 || alpha <= 0.002f)
+		return;
+	xy[0] = x0; xy[1] = y0;
+	xy[2] = x1; xy[3] = y0;
+	xy[4] = x1; xy[5] = y1;
+	xy[6] = x0; xy[7] = y1;
+	uv[0] = u0; uv[1] = v0;
+	uv[2] = u1; uv[3] = v0;
+	uv[4] = u1; uv[5] = v1;
+	uv[6] = u0; uv[7] = v1;
+	rgba[0] = 0.0f; rgba[1] = 0.0f; rgba[2] = 0.0f; rgba[3] = alpha;
+	re.DrawImageQuad (img, xy, uv, rgba);
+}
+
+static void Con_DrawChatGlowBacking (float x, float y, float w, float glyph_scale, float fade_alpha)
+{
+	struct image_s	*img;
+	float			vis_y0, vis_y1, vis_h;
+	float			pad_x, pad_y;
+	float			gx0, gx1, gy0, gy1, gw, cap_w;
+	float			peak_a;
+
+	if (w <= 0.0f || glyph_scale <= 0.0f || fade_alpha <= 0.002f)
+		return;
+	if (fade_alpha > 1.0f)
+		fade_alpha = 1.0f;
+
+	vis_y0 = y + 2.0f * glyph_scale;
+	vis_y1 = y + 18.0f * glyph_scale;
+	vis_h = vis_y1 - vis_y0;
+	pad_x = 12.0f * glyph_scale;
+	pad_y = 5.5f * glyph_scale;
+
+	img = Con_GetChatGlowImage ();
+	if (img && re.DrawImageQuad)
+	{
+		peak_a = 0.34f * fade_alpha;
+		gx0 = x - pad_x;
+		gx1 = x + w + pad_x;
+		gy0 = vis_y0 - pad_y;
+		gy1 = vis_y1 + pad_y;
+		gw = gx1 - gx0;
+		cap_w = pad_x + 4.0f * glyph_scale;
+
+		if (gw <= 2.0f * cap_w)
+		{
+			Con_DrawChatGlowQuad (img, gx0, gy0, gx1, gy1, 0.0f, 0.0f, 1.0f, 1.0f, peak_a);
+		}
+		else
+		{
+			float mid_x0 = gx0 + cap_w;
+			float mid_x1 = gx1 - cap_w;
+			Con_DrawChatGlowQuad (img, gx0, gy0, mid_x0, gy1, 0.0f, 0.0f, 0.5f, 1.0f, peak_a);
+			Con_DrawChatGlowQuad (img, mid_x0, gy0, mid_x1, gy1, 0.5f, 0.0f, 0.5f, 1.0f, peak_a);
+			Con_DrawChatGlowQuad (img, mid_x1, gy0, gx1, gy1, 0.5f, 0.0f, 1.0f, 1.0f, peak_a);
+		}
+	}
+	else
+	{
+		Con_DrawRoundedPill (x - pad_x * 0.85f, vis_y0 - pad_y * 0.85f,
+			w + pad_x * 1.70f, vis_h + pad_y * 1.70f, 7.0f * glyph_scale,
+			0.0f, 0.0f, 0.0f, 0.14f * fade_alpha);
+		Con_DrawRoundedPill (x - pad_x * 0.40f, vis_y0 - pad_y * 0.40f,
+			w + pad_x * 0.80f, vis_h + pad_y * 0.80f, 5.0f * glyph_scale,
+			0.0f, 0.0f, 0.0f, 0.18f * fade_alpha);
+	}
+}
+
+static void Con_DrawChatGlyph (int x, int y, int c, const float *color, float scale, float alpha, qboolean glow_on)
+{
+	int ch = c & 127;
+
+	if (glow_on && ch > ' ')
+	{
+		static const float halo_col[3] = { 0.0f, 0.0f, 0.0f };
+		float halo_a = 0.36f * alpha;
+		int d = (int)(1.2f * scale + 0.5f);
+
+		if (d < 1)
+			d = 1;
+		if (halo_a > 0.002f)
+		{
+			Con_DrawGlyph (x - d, y - d, ch, halo_col, scale, halo_a);
+			Con_DrawGlyph (x + d, y - d, ch, halo_col, scale, halo_a);
+			Con_DrawGlyph (x - d, y + d, ch, halo_col, scale, halo_a);
+			Con_DrawGlyph (x + d, y + d, ch, halo_col, scale, halo_a);
+		}
+	}
+	Con_DrawGlyph (x, y, c, color, scale, alpha);
+}
+
+static void Con_ClassicRowSpan (const char *text, int start_x, int trim_len, int start_cnt,
+	int lim1, int lim2, qboolean bot_icon_on, int chat_pitch, int chat_icon_adv,
+	int *out_start_ofs, int *out_vis_w)
+{
+	int k, sim_cnt = start_cnt, cur_w = 0, first_ofs = -1, last_end = 0;
+
+	for (k = start_x; k < trim_len; k++)
+	{
+		int ch = text[k] & 0x7f;
+
+		if (k > start_x)
+		{
+			sim_cnt++;
+			if (k < trim_len - 1)
+			{
+				if (((text[k + 1] & 0x7f) != ' ' && sim_cnt > lim2)
+					|| (sim_cnt > lim1 && ch == ' ' && (text[k + 1] & 0x7f) != ' '))
+					break;
+			}
+		}
+		if (ch == ':' && k == 0)
+		{
+			if (k > start_x)
+				sim_cnt--;
+			continue;
+		}
+		if (bot_icon_on && ch == '+' && CL_KPX_IsBotPlusInText (text, k, trim_len))
+		{
+			if (first_ofs < 0)
+				first_ofs = cur_w;
+			cur_w += chat_icon_adv;
+			last_end = cur_w;
+		}
+		else
+		{
+			if (ch > ' ' && first_ofs < 0)
+				first_ofs = cur_w;
+			cur_w += chat_pitch;
+			if (ch > ' ')
+				last_end = cur_w;
+		}
+	}
+
+	if (first_ofs < 0 || last_end <= first_ofs)
+	{
+		*out_start_ofs = 0;
+		*out_vis_w = 0;
+	}
+	else
+	{
+		*out_start_ofs = first_ofs;
+		*out_vis_w = last_end - first_ofs;
+	}
+}
+
 static qboolean Con_DrawChat (void)
 {
 	char		text[CHAT_MAXTEXT + 1];
 	chatrow_t	rows[CHAT_MAXROWS];
 	const float	*color;
-	float		k, vh, age, alpha, notifytime;
+	float		k, vh, age, fade, alpha, notifytime;
 	int			j, i, r, x0, len, skip, nrows, cols, left, base, orig_base;
 	qboolean	bot_icon_on;
+	qboolean	glow_on;
 	int			ico_xo = 0, ico_yo = 0, ico_sz = 0, ico_adv_px = 0;
 
 	notifytime = con_notifytime->value * 1000;
@@ -1734,6 +1954,7 @@ static qboolean Con_DrawChat (void)
 	orig_base = base;
 
 	bot_icon_on = CL_KPX_BotIconEnabled ();
+	glow_on = Con_ChatGlowEnabled ();
 	if (bot_icon_on)
 	{
 		CL_KPX_RefreshClientCache ();
@@ -1754,8 +1975,12 @@ static qboolean Con_DrawChat (void)
 		color = con_colors[CON_COLOR (j)];
 		skip = text[0] == ':';		// the marker of a player's message is not drawn
 		nrows = Con_WrapChat (text + skip, len - skip, cols, rows);
-		alpha = 2 - age / notifytime;
-		alpha = (alpha > 1 ? 1 : alpha) * 0.75f;
+		fade = 2 - age / notifytime;
+		if (fade > 1.0f)
+			fade = 1.0f;
+		else if (fade < 0.0f)
+			fade = 0.0f;
+		alpha = fade * 0.75f;
 
 		base -= CHAT_ROW * nrows;
 		for (r = 0 ; r < nrows ; r++)
@@ -1765,6 +1990,28 @@ static qboolean Con_DrawChat (void)
 
 			x0 = r ? 2 * CHAT_ADVANCE : CHAT_ADVANCE;
 			cx_px = (int)(k * x0);
+			if (glow_on)
+			{
+				int row_w = 0, vis_w = 0;
+				for (i = 0 ; i < rows[r].len ; i++)
+				{
+					int pos = rows[r].start + i;
+					int ch = text[skip + pos];
+					if (bot_icon_on && ch == '+' && CL_KPX_IsBotPlusInText (text + skip, pos, len - skip))
+					{
+						row_w += ico_adv_px;
+						vis_w = row_w;
+					}
+					else
+					{
+						row_w += (int)(k * CHAT_ADVANCE);
+						if ((ch & 127) > ' ')
+							vis_w = row_w;
+					}
+				}
+				if (vis_w > 0)
+					Con_DrawChatGlowBacking ((float)cx_px, (float)cy_px, (float)vis_w, k, fade);
+			}
 			for (i = 0 ; i < rows[r].len ; i++)
 			{
 				int pos = rows[r].start + i;
@@ -1780,7 +2027,7 @@ static qboolean Con_DrawChat (void)
 				}
 				else
 				{
-					Con_DrawGlyph (cx_px, cy_px, ch, color, k, alpha);
+					Con_DrawChatGlyph (cx_px, cy_px, ch, color, k, alpha, glow_on);
 					cx_px += (int)(k * CHAT_ADVANCE);
 				}
 			}
@@ -1851,6 +2098,7 @@ static qboolean Con_DrawClassicChat (void)
 	if (lines > 0)
 	{
 		qboolean	bot_icon_on = CL_KPX_BotIconEnabled ();
+		qboolean	glow_on = Con_ChatGlowEnabled ();
 		int			chat_pitch = (int)(scale * 6.0f);
 		int			chat_icon_sz = (int)(scale * 8.0f + 0.5f);
 		int			chat_icon_xoff = (int)(scale * 0.5f + 0.5f);
@@ -1866,8 +2114,9 @@ static qboolean Con_DrawClassicChat (void)
 
 		for (i = first ; i <= con.current ; i++)
 		{
-			int	trim_len;
-			int	cx;
+			int			trim_len;
+			int			cx;
+			qboolean	row_glow_drawn = false;
 
 			if (i < 0)
 				continue;
@@ -1913,6 +2162,7 @@ static qboolean Con_DrawClassicChat (void)
 						y += (int)(scale * 9.0);
 						cnt = 1;
 						cx = chat_pitch;
+						row_glow_drawn = false;
 					}
 				}
 				if ((text[x] & 0x7f) == ':' && x == 0)
@@ -1923,6 +2173,16 @@ static qboolean Con_DrawClassicChat (void)
 				calpha = (con_notifytime->value * 1000 > age)
 					? alpha1
 					: (float)((1.0 - (time / (con_notifytime->value * 2000.0) - 0.5) * 2.0) * alpha1);
+				if (glow_on && !row_glow_drawn)
+				{
+					int start_ofs = 0, vis_w = 0;
+					float fade_a = (alpha1 > 0.001f) ? (calpha / alpha1) : 0.0f;
+					Con_ClassicRowSpan (text, x, trim_len, cnt, lim1, lim2,
+						bot_icon_on, chat_pitch, chat_icon_adv, &start_ofs, &vis_w);
+					if (vis_w > 0)
+						Con_DrawChatGlowBacking ((float)(cx + start_ofs), (float)y, (float)vis_w, scale * 0.5f, fade_a);
+					row_glow_drawn = true;
+				}
 				if (bot_icon_on && (text[x] & 0x7f) == '+'
 					&& CL_KPX_IsBotPlusInText (text, x, trim_len))
 				{
@@ -1934,7 +2194,10 @@ static qboolean Con_DrawClassicChat (void)
 				}
 				else
 				{
-					re.DrawCharScoreboard (cx, y, (unsigned char)text[x], con_notify_color, scale * 0.5f, calpha);
+					if (glow_on)
+						Con_DrawChatGlyph (cx, y, (unsigned char)text[x], con_notify_color, scale * 0.5f, calpha, true);
+					else
+						re.DrawCharScoreboard (cx, y, (unsigned char)text[x], con_notify_color, scale * 0.5f, calpha);
 					cx += chat_pitch;
 				}
 			}
@@ -2278,6 +2541,7 @@ void Con_DrawNotify (void)
 		const char	*prompt = chat_team ? "say_team:" : "say:";
 		int		adv, x0;
 		float	glyph;
+		qboolean glow_on = Con_ChatGlowEnabled ();
 
 		adv = SCR_ConAdvance () + 2;
 		if (adv < 11)
@@ -2289,7 +2553,6 @@ void Con_DrawNotify (void)
 		con_notify_color[1] = 1;
 		con_notify_color[2] = 1;
 		skip = (int)strlen (prompt) + 1;
-		Con_DrawText (7, y, prompt, skip, adv - 1, glyph, con_notify_color, false);
 		x0 = 7 + skip * (adv - 1);
 
 		// the line scrolls sideways to keep the cursor in view; the cursor is an underscore over the character it is on
@@ -2297,13 +2560,44 @@ void Con_DrawNotify (void)
 		cols = (viddef.width - x0 - 8) / adv;
 		chat_scroll = Con_InputScroll (chat_scroll, chat_bufferpos, 0, len, cols);
 		shown = Con_CursorShown ();
-		for (x=0 ; x<cols && chat_scroll+x <= len ; x++)
+
+		if (glow_on)
 		{
-			c = (unsigned char)chat_buffer[chat_scroll+x];
-			if (chat_scroll+x == chat_bufferpos && shown)
-				c = '_';
-			if (c)
-				re.DrawCharScoreboard (x0 + x*adv, y, c, con_notify_color, glyph, 1.0f);
+			int vis_cols = len - chat_scroll;
+			int cur_col = chat_bufferpos - chat_scroll + 1;
+			int end_x;
+
+			if (cur_col > vis_cols)
+				vis_cols = cur_col;
+			if (vis_cols > cols)
+				vis_cols = cols;
+			if (vis_cols < 1)
+				vis_cols = 1;
+			end_x = x0 + vis_cols * adv;
+			Con_DrawChatGlowBacking (7.0f, (float)y, (float)(end_x - 7), glyph, 1.0f);
+
+			for (x = 0 ; x < skip && prompt[x] ; x++)
+				Con_DrawChatGlyph (7 + x * (adv - 1), y, prompt[x], con_notify_color, glyph, 1.0f, true);
+			for (x = 0 ; x < cols && chat_scroll + x <= len ; x++)
+			{
+				c = (unsigned char)chat_buffer[chat_scroll + x];
+				if (chat_scroll + x == chat_bufferpos && shown)
+					c = '_';
+				if (c)
+					Con_DrawChatGlyph (x0 + x * adv, y, c, con_notify_color, glyph, 1.0f, true);
+			}
+		}
+		else
+		{
+			Con_DrawText (7, y, prompt, skip, adv - 1, glyph, con_notify_color, false);
+			for (x=0 ; x<cols && chat_scroll+x <= len ; x++)
+			{
+				c = (unsigned char)chat_buffer[chat_scroll+x];
+				if (chat_scroll+x == chat_bufferpos && shown)
+					c = '_';
+				if (c)
+					re.DrawCharScoreboard (x0 + x*adv, y, c, con_notify_color, glyph, 1.0f);
+			}
 		}
 		y += 2 * adv;		// the glyph's height
 	}

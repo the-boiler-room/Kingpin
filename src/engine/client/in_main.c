@@ -185,7 +185,7 @@ void IN_Frame (void)
 
 	IN_ActivateMouse ();
 	if (IN_IsUICursorActive () || CL_Vote_IsMenuOpen () || CL_KPXMenu_IsOpen ())
-		IN_ClearStates ();
+		IN_SyncUICursorMode ();
 }
 
 /*

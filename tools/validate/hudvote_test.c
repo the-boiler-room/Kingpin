@@ -1148,26 +1148,26 @@ static void Test_Voting (void)
 		CHECK (KP_Vote_ValidateNumericInput ("12345678", 0, 99999999, 1, &val) == 0, "overlong digits rejected");
 	}
 
-	/* Bot skill tier mapping (Easy / Casual / Normal / Hard / Brutal) & vbots parser */
+	/* Bot skill tier mapping (Soft / Easy / Medium / Hard / Real) & vbots parser */
 	{
 		int mode = -1, chat = -1, hs = 0, hc = 0;
 		float skill = 0.0f;
 
 		CHECK (KP_Vote_BotSkillTierFromFloat (0.65f) == 0
-			&& strcmp (KP_Vote_BotSkillTierLabel (0), "Easy") == 0
-			&& strcmp (KP_Vote_BotSkillTierArg (0), "easy") == 0, "0.65 -> Easy");
+			&& strcmp (KP_Vote_BotSkillTierLabel (0), "Soft") == 0
+			&& strcmp (KP_Vote_BotSkillTierArg (0), "soft") == 0, "0.65 -> Soft");
 		CHECK (KP_Vote_BotSkillTierFromFloat (0.85f) == 1
-			&& strcmp (KP_Vote_BotSkillTierLabel (1), "Casual") == 0
-			&& strcmp (KP_Vote_BotSkillTierArg (1), "casual") == 0, "0.85 -> Casual");
+			&& strcmp (KP_Vote_BotSkillTierLabel (1), "Easy") == 0
+			&& strcmp (KP_Vote_BotSkillTierArg (1), "easy") == 0, "0.85 -> Easy");
 		CHECK (KP_Vote_BotSkillTierFromFloat (1.00f) == 2
-			&& strcmp (KP_Vote_BotSkillTierLabel (2), "Normal") == 0
-			&& strcmp (KP_Vote_BotSkillTierArg (2), "normal") == 0, "1.00 -> Normal");
+			&& strcmp (KP_Vote_BotSkillTierLabel (2), "Medium") == 0
+			&& strcmp (KP_Vote_BotSkillTierArg (2), "medium") == 0, "1.00 -> Medium");
 		CHECK (KP_Vote_BotSkillTierFromFloat (1.25f) == 3
 			&& strcmp (KP_Vote_BotSkillTierLabel (3), "Hard") == 0
 			&& strcmp (KP_Vote_BotSkillTierArg (3), "hard") == 0, "1.25 -> Hard");
 		CHECK (KP_Vote_BotSkillTierFromFloat (1.50f) == 4
-			&& strcmp (KP_Vote_BotSkillTierLabel (4), "Brutal") == 0
-			&& strcmp (KP_Vote_BotSkillTierArg (4), "brutal") == 0, "1.50 -> Brutal");
+			&& strcmp (KP_Vote_BotSkillTierLabel (4), "Real") == 0
+			&& strcmp (KP_Vote_BotSkillTierArg (4), "real") == 0, "1.50 -> Real");
 
 		CHECK (KP_Vote_ParseBotStateCmd ("\x7fp vbots 2\n", &mode, &skill, &hs, &chat, &hc) == 1
 			&& mode == 2 && hs == 0 && hc == 0, "legacy 1-arg vbots parsed");
@@ -1949,17 +1949,29 @@ static void Test_VoteOMaticUi (void)
 	CHECK (NearF (fl.top_shade, 1.0f, 0.0001f) && fl.bot_shade >= 0.72f && fl.bot_shade <= 1.0f,
 		"UNFOLD_BOT keeps top fully lit while bottom flap settles");
 
-	/* Row 0 settled at >= 220ms -> REST with identical 1.0 top/bottom brightness */
+	/* Row 0 settled at >= KP_VOTE_FLAP_DURATION_MS -> REST with identical 1.0 top/bottom brightness */
 	KP_Vote_EvalSplitFlap (KP_VOTE_FLAP_DURATION_MS, 0, &fl);
-	CHECK (fl.active == 0 && fl.phase == KP_VOTE_FLAP_REST, "220ms row 0 settles to REST");
+	CHECK (fl.active == 0 && fl.phase == KP_VOTE_FLAP_REST, "row 0 settles to REST at duration");
 	CHECK (NearF (fl.top_shade, 1.0f, 0.0001f) && NearF (fl.bot_shade, 1.0f, 0.0001f),
 		"settled card top_shade == bot_shade == 1.0");
 
-	/* Staggered row 5 takes 5*22 + 220 = 330ms to settle */
+	/* Staggered row 5 takes 5*stagger + duration to settle */
 	KP_Vote_EvalSplitFlap (300, 5, &fl);
 	CHECK (fl.active == 1 && fl.phase == KP_VOTE_FLAP_UNFOLD_BOT, "row 5 still unfolding at 300ms");
 	KP_Vote_EvalSplitFlap (5 * KP_VOTE_FLAP_STAGGER_MS + KP_VOTE_FLAP_DURATION_MS, 5, &fl);
-	CHECK (fl.active == 0 && fl.phase == KP_VOTE_FLAP_REST, "row 5 settled at 330ms");
+	CHECK (fl.active == 0 && fl.phase == KP_VOTE_FLAP_REST, "row 5 settled at 5*stagger+duration");
+
+	/* Individual zero-stagger scroll-in reveal (150ms) transitions WAIT -> FOLD_TOP -> UNFOLD_BOT -> REST */
+	KP_Vote_EvalSplitFlapEx (0, 0, KP_VOTE_FLAP_SCROLL_MS, &fl);
+	CHECK (fl.active == 1 && fl.phase == KP_VOTE_FLAP_WAIT, "scroll-in t=0 starts blank WAIT");
+	KP_Vote_EvalSplitFlapEx (35, 0, KP_VOTE_FLAP_SCROLL_MS, &fl);
+	CHECK (fl.active == 1 && fl.phase == KP_VOTE_FLAP_FOLD_TOP, "scroll-in t=35ms in FOLD_TOP");
+	KP_Vote_EvalSplitFlapEx (110, 0, KP_VOTE_FLAP_SCROLL_MS, &fl);
+	CHECK (fl.active == 1 && fl.phase == KP_VOTE_FLAP_UNFOLD_BOT, "scroll-in t=110ms in UNFOLD_BOT");
+	KP_Vote_EvalSplitFlapEx (KP_VOTE_FLAP_SCROLL_MS, 0, KP_VOTE_FLAP_SCROLL_MS, &fl);
+	CHECK (fl.active == 0 && fl.phase == KP_VOTE_FLAP_REST
+		&& NearF (fl.top_shade, 1.0f, 0.0001f) && NearF (fl.bot_shade, 1.0f, 0.0001f),
+		"scroll-in settles cleanly at 150ms with even top/bottom shade");
 
 	/* Twin-cabinet category routing (6 top-level categories; BOT DEBUG & ADD BOT nested inside BOT OPTIONS) */
 	CHECK (KP_VCAT_MAIN_COUNT == 6, "left cabinet has exactly 6 top-level categories");
@@ -1976,19 +1988,41 @@ static void Test_VoteOMaticUi (void)
 	CHECK (KP_Vote_BotOptionCount (0) == 6, "BOT OPTIONS has 6 rows when botdbg disallowed");
 	CHECK (KP_Vote_BotOptionCount (1) == 7, "BOT OPTIONS adds nested Bot Debug row (7 total) when allowed");
 
-	/* Mechanical 3-digit rolling odometer formatting */
-	KP_Vote_FormatOdometer (-5, odom);
-	CHECK (strcmp (odom, "000") == 0, "odometer clamps negative to 000");
-	KP_Vote_FormatOdometer (0, odom);
-	CHECK (strcmp (odom, "000") == 0, "odometer 0 -> 000");
-	KP_Vote_FormatOdometer (7, odom);
-	CHECK (strcmp (odom, "007") == 0, "odometer 7 -> 007");
-	KP_Vote_FormatOdometer (42, odom);
-	CHECK (strcmp (odom, "042") == 0, "odometer 42 -> 042");
-	KP_Vote_FormatOdometer (516, odom);
-	CHECK (strcmp (odom, "516") == 0, "odometer 516 -> 516");
-	KP_Vote_FormatOdometer (1420, odom);
-	CHECK (strcmp (odom, "999") == 0, "odometer clamps >999 to 999");
+	/* Mechanical 3-digit & 4-digit split-flap odometer formatting */
+	{
+		char odom5[6];
+		KP_Vote_FormatOdometer (-5, odom);
+		CHECK (strcmp (odom, "000") == 0, "odometer clamps negative to 000");
+		KP_Vote_FormatOdometer (0, odom);
+		CHECK (strcmp (odom, "000") == 0, "odometer 0 -> 000");
+		KP_Vote_FormatOdometer (7, odom);
+		CHECK (strcmp (odom, "007") == 0, "odometer 7 -> 007");
+		KP_Vote_FormatOdometer (42, odom);
+		CHECK (strcmp (odom, "042") == 0, "odometer 42 -> 042");
+		KP_Vote_FormatOdometer (516, odom);
+		CHECK (strcmp (odom, "516") == 0, "odometer 516 -> 516");
+		KP_Vote_FormatOdometer (1420, odom);
+		CHECK (strcmp (odom, "999") == 0, "3-digit odometer clamps >999 to 999");
+
+		CHECK (KP_Vote_FormatOdometerEx (-10, odom5, sizeof(odom5)) == 3 && strcmp (odom5, "000") == 0,
+			"odometerEx -10 -> 000 (3 digits)");
+		CHECK (KP_Vote_FormatOdometerEx (0, odom5, sizeof(odom5)) == 3 && strcmp (odom5, "000") == 0,
+			"odometerEx 0 -> 000 (3 digits)");
+		CHECK (KP_Vote_FormatOdometerEx (46, odom5, sizeof(odom5)) == 3 && strcmp (odom5, "046") == 0,
+			"odometerEx 46 -> 046 (3 digits)");
+		CHECK (KP_Vote_FormatOdometerEx (999, odom5, sizeof(odom5)) == 3 && strcmp (odom5, "999") == 0,
+			"odometerEx 999 -> 999 (3 digits)");
+		CHECK (KP_Vote_FormatOdometerEx (1000, odom5, sizeof(odom5)) == 4 && strcmp (odom5, "1000") == 0,
+			"odometerEx 1000 -> 1000 (4 digits)");
+		CHECK (KP_Vote_FormatOdometerEx (1428, odom5, sizeof(odom5)) == 4 && strcmp (odom5, "1428") == 0,
+			"odometerEx 1428 -> 1428 (4 digits)");
+		CHECK (KP_Vote_FormatOdometerEx (9999, odom5, sizeof(odom5)) == 4 && strcmp (odom5, "9999") == 0,
+			"odometerEx 9999 -> 9999 (4 digits)");
+		CHECK (KP_Vote_FormatOdometerEx (12000, odom5, sizeof(odom5)) == 4 && strcmp (odom5, "9999") == 0,
+			"odometerEx 12000 clamps -> 9999 (4 digits)");
+		CHECK (KP_Vote_FormatOdometerEx (1428, odom, 4) == 3 && strcmp (odom, "999") == 0,
+			"odometerEx with max_digits=4 clamps 1428 -> 999 (3 digits)");
+	}
 }
 
 int main (void)

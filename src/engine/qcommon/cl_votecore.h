@@ -293,7 +293,7 @@ const char *KP_Vote_ToggleOppositeValue (int cur_on);
    Returns 1 and writes *out_val when valid, 0 otherwise. */
 int KP_Vote_ValidateNumericInput (const char *buf, int min_v, int max_v, int allow_zero, int *out_val);
 
-/* Bot difficulty tiers matching JoyBots (easy=0.65, casual=0.85, normal=1.00, hard=1.25, brutal=1.50). */
+/* Bot difficulty tiers matching Kingpin (soft=0.65, easy=0.85, medium=1.00, hard=1.25, real=1.50). */
 #define KP_VOTE_BOTSKILL_COUNT	5
 int KP_Vote_BotSkillTierFromFloat (float skill);
 const char *KP_Vote_BotSkillTierLabel (int tier);
@@ -329,8 +329,9 @@ float KP_Vote_ComputeMenuScale (int vid_w, int vid_h, float menusize_val, float 
 float KP_Vote_ComputeHudPanelScale (int vid_w, int vid_h, float gui_scale, int panel_w, int panel_h, int can_scale_2d);
 
 /* Vote-O-Matic 3D Pawn-O-Matic split-flap animation & twin-cabinet routing helpers */
-#define KP_VOTE_FLAP_DURATION_MS	220
-#define KP_VOTE_FLAP_STAGGER_MS		22
+#define KP_VOTE_FLAP_DURATION_MS	200
+#define KP_VOTE_FLAP_STAGGER_MS		24
+#define KP_VOTE_FLAP_SCROLL_MS		150
 
 #define KP_VOTE_FLAP_WAIT			0
 #define KP_VOTE_FLAP_FOLD_TOP		1
@@ -369,9 +370,11 @@ typedef struct
 } kp_vote_flap_t;
 
 void KP_Vote_EvalSplitFlap (int elapsed_ms, int row_idx, kp_vote_flap_t *out);
+void KP_Vote_EvalSplitFlapEx (int elapsed_ms, int delay_ms, int duration_ms, kp_vote_flap_t *out);
 int KP_Vote_LeftCategoryForScreen (int screen_id);
 int KP_Vote_BotOptionCount (int botdbg_allowed);
 void KP_Vote_FormatOdometer (int count, char out_digits[4]);
+int KP_Vote_FormatOdometerEx (int count, char *out_digits, int max_digits);
 
 #ifdef __cplusplus
 }

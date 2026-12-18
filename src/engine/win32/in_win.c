@@ -496,6 +496,30 @@ qboolean IN_ShouldDrawCustomUICursor (void)
 	return (ui_cursor_active && Cvar_VariableValue ("vid_fullscreen") != 0.0f) ? true : false;
 }
 
+qboolean IN_IsPrimaryMouseDown (void)
+{
+	int	vk = GetSystemMetrics (SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
+	return ((GetAsyncKeyState (vk) & 0x8000) != 0) ? true : false;
+}
+
+void IN_SyncUICursorMode (void)
+{
+	raw_dx = raw_dy = 0;
+	if (IN_WantsUICursor ())
+	{
+		if (mouseactive)
+			IN_ActivateUICursor ();
+		if (ui_cursor_active && (mouse_oldbuttonstate & 1) && !IN_IsPrimaryMouseDown ())
+			IN_MouseEvent (mouse_oldbuttonstate & ~1);
+	}
+	else if (ui_cursor_active)
+	{
+		IN_DeactivateUICursor ();
+		if (mouseactive)
+			IN_GrabGameplayMouse ();
+	}
+}
+
 void IN_ClearStates (void)
 {
 	raw_dx = raw_dy = 0;

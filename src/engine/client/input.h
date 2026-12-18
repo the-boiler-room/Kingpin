@@ -34,6 +34,8 @@ qboolean IN_IsMouseCaptured (void);
 qboolean IN_IsUICursorActive (void);
 qboolean IN_ShouldDrawCustomUICursor (void);
 void IN_ClearStates (void);
+void IN_SyncUICursorMode (void);
+qboolean IN_IsPrimaryMouseDown (void);
 
 /*
 ====================================================================

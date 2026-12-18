@@ -217,6 +217,14 @@ static const kp_feature_t kp_feature_table[] = {
         KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
     },
     {
+        "cl_chat_glow", "Chat Text Dark Outer Glow", "HUD & UI",
+        "Adds a subtle dark outer glow behind in-game chat text so messages stay legible over bright skies and walls.",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
         "cl_vote_menu", "On-Demand F4 Voting Menu & HUD", "HUD & UI",
         "Enables the mouse/keyboard F4 voting menu (maps, server moves, kicks, restart) and slide-in F1/F2/F3 vote HUD.",
         "Joyeuse",

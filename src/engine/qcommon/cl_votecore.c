@@ -1494,20 +1494,20 @@ int KP_Vote_ValidateNumericInput (const char *buf, int min_v, int max_v, int all
 int KP_Vote_BotSkillTierFromFloat (float skill)
 {
 	if (skill < 0.75f)
-		return 0;	/* Easy (0.65) */
+		return 0;	/* Soft (0.65) */
 	if (skill < 0.925f)
-		return 1;	/* Casual (0.85) */
+		return 1;	/* Easy (0.85) */
 	if (skill < 1.125f)
-		return 2;	/* Normal (1.00) */
+		return 2;	/* Medium (1.00) */
 	if (skill < 1.375f)
 		return 3;	/* Hard (1.25) */
-	return 4;		/* Brutal (1.50) */
+	return 4;		/* Real (1.50) */
 }
 
 const char *KP_Vote_BotSkillTierLabel (int tier)
 {
 	static const char *const labels[KP_VOTE_BOTSKILL_COUNT] = {
-		"Easy", "Casual", "Normal", "Hard", "Brutal"
+		"Soft", "Easy", "Medium", "Hard", "Real"
 	};
 	if (tier < 0)
 		tier = 0;
@@ -1519,7 +1519,7 @@ const char *KP_Vote_BotSkillTierLabel (int tier)
 const char *KP_Vote_BotSkillTierArg (int tier)
 {
 	static const char *const args[KP_VOTE_BOTSKILL_COUNT] = {
-		"easy", "casual", "normal", "hard", "brutal"
+		"soft", "easy", "medium", "hard", "real"
 	};
 	if (tier < 0)
 		tier = 0;
@@ -2205,7 +2205,7 @@ int KP_Vote_ApplyMapPlaysBatch (kp_vote_map_t *maps, int count, const char *payl
 	return updated;
 }
 
-void KP_Vote_EvalSplitFlap (int elapsed_ms, int row_idx, kp_vote_flap_t *out)
+void KP_Vote_EvalSplitFlapEx (int elapsed_ms, int delay_ms, int duration_ms, kp_vote_flap_t *out)
 {
 	int row_ms;
 	float t;
@@ -2222,10 +2222,10 @@ void KP_Vote_EvalSplitFlap (int elapsed_ms, int row_idx, kp_vote_flap_t *out)
 	out->flap_flare = 0.0f;
 	out->flap_shade = 1.0f;
 
-	if (elapsed_ms < 0 || row_idx < 0)
+	if (elapsed_ms < 0 || delay_ms < 0 || duration_ms <= 0)
 		return;
 
-	row_ms = elapsed_ms - row_idx * KP_VOTE_FLAP_STAGGER_MS;
+	row_ms = elapsed_ms - delay_ms;
 	if (row_ms <= 0)
 	{
 		out->active = 1;
@@ -2234,10 +2234,10 @@ void KP_Vote_EvalSplitFlap (int elapsed_ms, int row_idx, kp_vote_flap_t *out)
 		out->flap_scale = 1.0f;
 		return;
 	}
-	if (row_ms >= KP_VOTE_FLAP_DURATION_MS)
+	if (row_ms >= duration_ms)
 		return;
 
-	t = (float)row_ms / (float)KP_VOTE_FLAP_DURATION_MS;
+	t = (float)row_ms / (float)duration_ms;
 	out->active = 1;
 	out->local_t = t;
 	if (t < 0.5f)
@@ -2266,6 +2266,16 @@ void KP_Vote_EvalSplitFlap (int elapsed_ms, int row_idx, kp_vote_flap_t *out)
 	}
 }
 
+void KP_Vote_EvalSplitFlap (int elapsed_ms, int row_idx, kp_vote_flap_t *out)
+{
+	if (row_idx < 0)
+	{
+		KP_Vote_EvalSplitFlapEx (-1, 0, KP_VOTE_FLAP_DURATION_MS, out);
+		return;
+	}
+	KP_Vote_EvalSplitFlapEx (elapsed_ms, row_idx * KP_VOTE_FLAP_STAGGER_MS, KP_VOTE_FLAP_DURATION_MS, out);
+}
+
 int KP_Vote_LeftCategoryForScreen (int screen_id)
 {
 	switch (screen_id)
@@ -2289,14 +2299,35 @@ int KP_Vote_BotOptionCount (int botdbg_allowed)
 
 void KP_Vote_FormatOdometer (int count, char out_digits[4])
 {
-	if (!out_digits)
-		return;
+	KP_Vote_FormatOdometerEx (count, out_digits, 4);
+}
+
+int KP_Vote_FormatOdometerEx (int count, char *out_digits, int max_digits)
+{
+	if (!out_digits || max_digits < 4)
+	{
+		if (out_digits && max_digits > 0)
+			out_digits[0] = '\0';
+		return 0;
+	}
 	if (count < 0)
 		count = 0;
+	if (count > 9999)
+		count = 9999;
+	if (count >= 1000 && max_digits >= 5)
+	{
+		out_digits[0] = (char)('0' + (count / 1000) % 10);
+		out_digits[1] = (char)('0' + (count / 100) % 10);
+		out_digits[2] = (char)('0' + (count / 10) % 10);
+		out_digits[3] = (char)('0' + (count % 10));
+		out_digits[4] = '\0';
+		return 4;
+	}
 	if (count > 999)
 		count = 999;
 	out_digits[0] = (char)('0' + (count / 100) % 10);
 	out_digits[1] = (char)('0' + (count / 10) % 10);
 	out_digits[2] = (char)('0' + (count % 10));
 	out_digits[3] = '\0';
+	return 3;
 }

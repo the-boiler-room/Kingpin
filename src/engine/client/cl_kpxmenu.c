@@ -763,7 +763,11 @@ static void CL_KPXMenu_UpdateHover (void)
 {
 	kpxmenu_layout_t L;
 
-	if (!s_kpxm.open || !s_kpxm.cursor_valid)
+	if (!s_kpxm.open)
+		return;
+	if (s_kpxm.drag_sb && !IN_IsPrimaryMouseDown ())
+		s_kpxm.drag_sb = false;
+	if (!s_kpxm.cursor_valid)
 		return;
 
 	CL_KPXMenu_GetLayout (&L);
@@ -1291,6 +1295,9 @@ void CL_KPXMenu_Draw (void)
 
 	if (!s_kpxm.open || viddef.width <= 0 || viddef.height <= 0)
 		return;
+
+	if (s_kpxm.drag_sb && !IN_IsPrimaryMouseDown ())
+		s_kpxm.drag_sb = false;
 
 	s_kpxm.cursor_draw_custom = IN_ShouldDrawCustomUICursor ();
 
