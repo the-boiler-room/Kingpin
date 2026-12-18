@@ -12,6 +12,7 @@
 
 #include "cl_hudcore.h"
 #include "cl_votecore.h"
+#include "kp_vidmode.h"
 
 static int g_checks = 0;
 static int g_fails = 0;
@@ -1925,24 +1926,28 @@ static void Test_VoteOMaticUi (void)
 	CHECK (NearF (fl.top_shade, 1.0f, 0.0001f) && NearF (fl.bot_shade, 1.0f, 0.0001f),
 		"resting card top_shade == bot_shade == 1.0");
 
-	/* Row 2 at elapsed=20ms is still in stagger wait (2 * 22 = 44ms) */
-	KP_Vote_EvalSplitFlap (20, 2, &fl);
-	CHECK (fl.active == 1 && fl.phase == KP_VOTE_FLAP_WAIT, "row 2 at 20ms in stagger wait");
+	/* Slower Pawn-O-Matic split-flap cadence (>= 350ms duration, >= 40ms stagger) */
+	CHECK (KP_VOTE_FLAP_DURATION_MS >= 350 && KP_VOTE_FLAP_STAGGER_MS >= 40 && KP_VOTE_FLAP_SCROLL_MS >= 250,
+		"slower Pawn-O-Matic split-flap timings configured");
+
+	/* Row 2 at elapsed=40ms is still in stagger wait (2 * 45 = 90ms) */
+	KP_Vote_EvalSplitFlap (40, 2, &fl);
+	CHECK (fl.active == 1 && fl.phase == KP_VOTE_FLAP_WAIT, "row 2 at 40ms in stagger wait");
 	CHECK (NearF (fl.top_shade, 1.0f, 0.0001f) && NearF (fl.bot_shade, 1.0f, 0.0001f),
 		"stagger wait keeps evenly lit top/bottom halves");
 
-	/* Row 0 at mid-fold (elapsed=55ms = 25% of 220ms) -> FOLD_TOP with darkened moving top flap & flare */
-	KP_Vote_EvalSplitFlap (55, 0, &fl);
-	CHECK (fl.active == 1 && fl.phase == KP_VOTE_FLAP_FOLD_TOP, "55ms row 0 in FOLD_TOP");
+	/* Row 0 at mid-fold (25% of duration) -> FOLD_TOP with darkened moving top flap & flare */
+	KP_Vote_EvalSplitFlap (KP_VOTE_FLAP_DURATION_MS / 4, 0, &fl);
+	CHECK (fl.active == 1 && fl.phase == KP_VOTE_FLAP_FOLD_TOP, "25%% duration row 0 in FOLD_TOP");
 	CHECK (fl.flap_scale > 0.0f && fl.flap_scale < 1.0f, "FOLD_TOP foreshortens moving flap");
 	CHECK (fl.flap_flare > 0.0f && fl.flap_shade < 1.0f && fl.flap_shade >= 0.40f,
 		"FOLD_TOP applies perspective flare and angle shading only while folding");
 	CHECK (fl.top_shade >= 0.72f && fl.top_shade <= 1.0f && NearF (fl.bot_shade, 1.0f, 0.0001f),
 		"FOLD_TOP casts soft shadow on upper reveal while keeping bottom lit");
 
-	/* Row 0 at mid-unfold (elapsed=165ms = 75% of 220ms) -> UNFOLD_BOT unfolding down to flat */
-	KP_Vote_EvalSplitFlap (165, 0, &fl);
-	CHECK (fl.active == 1 && fl.phase == KP_VOTE_FLAP_UNFOLD_BOT, "165ms row 0 in UNFOLD_BOT");
+	/* Row 0 at mid-unfold (75% of duration) -> UNFOLD_BOT unfolding down to flat */
+	KP_Vote_EvalSplitFlap ((KP_VOTE_FLAP_DURATION_MS * 3) / 4, 0, &fl);
+	CHECK (fl.active == 1 && fl.phase == KP_VOTE_FLAP_UNFOLD_BOT, "75%% duration row 0 in UNFOLD_BOT");
 	CHECK (fl.flap_scale > 0.0f && fl.flap_scale < 1.0f, "UNFOLD_BOT scales bottom flap toward flat");
 	CHECK (fl.flap_flare > 0.0f && fl.flap_shade > 0.45f && fl.flap_shade < 1.0f,
 		"UNFOLD_BOT brightens moving bottom flap as it settles");
@@ -1956,22 +1961,34 @@ static void Test_VoteOMaticUi (void)
 		"settled card top_shade == bot_shade == 1.0");
 
 	/* Staggered row 5 takes 5*stagger + duration to settle */
-	KP_Vote_EvalSplitFlap (300, 5, &fl);
-	CHECK (fl.active == 1 && fl.phase == KP_VOTE_FLAP_UNFOLD_BOT, "row 5 still unfolding at 300ms");
+	KP_Vote_EvalSplitFlap (5 * KP_VOTE_FLAP_STAGGER_MS + (KP_VOTE_FLAP_DURATION_MS * 3) / 4, 5, &fl);
+	CHECK (fl.active == 1 && fl.phase == KP_VOTE_FLAP_UNFOLD_BOT, "row 5 still unfolding at 5*stagger+75%%dur");
 	KP_Vote_EvalSplitFlap (5 * KP_VOTE_FLAP_STAGGER_MS + KP_VOTE_FLAP_DURATION_MS, 5, &fl);
 	CHECK (fl.active == 0 && fl.phase == KP_VOTE_FLAP_REST, "row 5 settled at 5*stagger+duration");
 
-	/* Individual zero-stagger scroll-in reveal (150ms) transitions WAIT -> FOLD_TOP -> UNFOLD_BOT -> REST */
+	/* Individual zero-stagger scroll-in reveal transitions WAIT -> FOLD_TOP -> UNFOLD_BOT -> REST */
 	KP_Vote_EvalSplitFlapEx (0, 0, KP_VOTE_FLAP_SCROLL_MS, &fl);
 	CHECK (fl.active == 1 && fl.phase == KP_VOTE_FLAP_WAIT, "scroll-in t=0 starts blank WAIT");
-	KP_Vote_EvalSplitFlapEx (35, 0, KP_VOTE_FLAP_SCROLL_MS, &fl);
-	CHECK (fl.active == 1 && fl.phase == KP_VOTE_FLAP_FOLD_TOP, "scroll-in t=35ms in FOLD_TOP");
-	KP_Vote_EvalSplitFlapEx (110, 0, KP_VOTE_FLAP_SCROLL_MS, &fl);
-	CHECK (fl.active == 1 && fl.phase == KP_VOTE_FLAP_UNFOLD_BOT, "scroll-in t=110ms in UNFOLD_BOT");
+	KP_Vote_EvalSplitFlapEx (KP_VOTE_FLAP_SCROLL_MS / 4, 0, KP_VOTE_FLAP_SCROLL_MS, &fl);
+	CHECK (fl.active == 1 && fl.phase == KP_VOTE_FLAP_FOLD_TOP, "scroll-in 25%% in FOLD_TOP");
+	KP_Vote_EvalSplitFlapEx ((KP_VOTE_FLAP_SCROLL_MS * 3) / 4, 0, KP_VOTE_FLAP_SCROLL_MS, &fl);
+	CHECK (fl.active == 1 && fl.phase == KP_VOTE_FLAP_UNFOLD_BOT, "scroll-in 75%% in UNFOLD_BOT");
 	KP_Vote_EvalSplitFlapEx (KP_VOTE_FLAP_SCROLL_MS, 0, KP_VOTE_FLAP_SCROLL_MS, &fl);
 	CHECK (fl.active == 0 && fl.phase == KP_VOTE_FLAP_REST
 		&& NearF (fl.top_shade, 1.0f, 0.0001f) && NearF (fl.bot_shade, 1.0f, 0.0001f),
-		"scroll-in settles cleanly at 150ms with even top/bottom shade");
+		"scroll-in settles cleanly at KP_VOTE_FLAP_SCROLL_MS with even top/bottom shade");
+
+	/* Mechanical Pawn-O-Matic split-flap SFX pacing */
+	CHECK (KP_Vote_ShouldPlayFlapTick (1000, 0, 0, KP_VOTE_FLAP_SFX_INTERVAL_MS) == 0,
+		"flap SFX never plays when nothing is moving");
+	CHECK (KP_Vote_ShouldPlayFlapTick (1000, 0, 1, KP_VOTE_FLAP_SFX_INTERVAL_MS) == 1,
+		"flap SFX plays immediately on first moving frame");
+	CHECK (KP_Vote_ShouldPlayFlapTick (1050, 1000, 1, KP_VOTE_FLAP_SFX_INTERVAL_MS) == 0,
+		"flap SFX throttled within interval");
+	CHECK (KP_Vote_ShouldPlayFlapTick (1000 + KP_VOTE_FLAP_SFX_INTERVAL_MS, 1000, 1, KP_VOTE_FLAP_SFX_INTERVAL_MS) == 1,
+		"flap SFX fires again once interval elapses");
+	CHECK (KP_Vote_ShouldPlayFlapTick (50, 1000, 1, KP_VOTE_FLAP_SFX_INTERVAL_MS) == 1,
+		"flap SFX recovers cleanly across clock reset");
 
 	/* Twin-cabinet category routing (6 top-level categories; BOT DEBUG & ADD BOT nested inside BOT OPTIONS) */
 	CHECK (KP_VCAT_MAIN_COUNT == 6, "left cabinet has exactly 6 top-level categories");
@@ -2025,6 +2042,70 @@ static void Test_VoteOMaticUi (void)
 	}
 }
 
+static void Test_VidModeFallback (void)
+{
+	static const kp_vid_size_t office_1080p[] = {
+		{ 640, 480 }, { 800, 600 }, { 1024, 768 }, { 1280, 720 },
+		{ 1366, 768 }, { 1440, 900 }, { 1600, 900 }, { 1680, 1050 },
+		{ 1920, 1080 }
+	};
+	static const kp_vid_size_t crt_43[] = {
+		{ 640, 480 }, { 800, 600 }, { 1024, 768 }, { 1280, 960 }, { 1600, 1200 }
+	};
+	static const kp_vid_size_t equal_area[] = {
+		{ 1200, 900 }, /* 4:3, area 1,080,000 */
+		{ 1600, 675 }  /* ~21:9, area 1,080,000 */
+	};
+	int n1080 = (int)(sizeof(office_1080p) / sizeof(office_1080p[0]));
+	int n43 = (int)(sizeof(crt_43) / sizeof(crt_43[0]));
+	int w = 0, h = 0, x = 0, y = 0;
+
+	/* Exclusive fullscreen 2560x1440 & 3840x2160 on 1920x1080 monitor -> picks 1920x1080 */
+	CHECK (KP_VidMode_PickLargestFitting (office_1080p, n1080, 2560, 1440, 1920, 1080, &w, &h) == 1
+		&& w == 1920 && h == 1080, "FS 2560x1440 on 1080p picks 1920x1080 (got %dx%d)", w, h);
+	CHECK (KP_VidMode_PickLargestFitting (office_1080p, n1080, 3840, 2160, 1920, 1080, &w, &h) == 1
+		&& w == 1920 && h == 1080, "FS 4K on 1080p picks 1920x1080 (got %dx%d)", w, h);
+
+	/* Exclusive fullscreen 2560x1440 on 1600x1200 monitor -> picks 1600x1200 */
+	CHECK (KP_VidMode_PickLargestFitting (crt_43, n43, 2560, 1440, 1600, 1200, &w, &h) == 1
+		&& w == 1600 && h == 1200, "FS 2560x1440 on 1600x1200 picks 1600x1200 (got %dx%d)", w, h);
+
+	/* Equal-area tie-breaker picks aspect ratio closer to requested 16:9 */
+	CHECK (KP_VidMode_PickLargestFitting (equal_area, 2, 1920, 1080, 1920, 1080, &w, &h) == 1
+		&& w == 1200 && h == 900, "equal-area tie-breaker prefers closer aspect (got %dx%d)", w, h);
+
+	/* Windowed 2560x1440 on 1920x1080 monitor (work 1920x1040, chrome 16x39) -> largest fitting 1600x900 */
+	CHECK (KP_VidMode_FitWindowed (office_1080p, n1080, 2560, 1440, 1920, 1080, 1920, 1040, 16, 39, &w, &h) == 1
+		&& w == 1600 && h == 900, "Windowed 2560x1440 on 1080p steps down to 1600x900 (got %dx%d)", w, h);
+
+	/* Windowed 1920x1080 and 1280x720 on 1920x1080 monitor -> preserved untouched */
+	CHECK (KP_VidMode_FitWindowed (office_1080p, n1080, 1920, 1080, 1920, 1080, 1920, 1040, 16, 39, &w, &h) == 0
+		&& w == 1920 && h == 1080, "Windowed 1920x1080 on 1080p preserved untouched");
+	CHECK (KP_VidMode_FitWindowed (office_1080p, n1080, 1280, 720, 1920, 1080, 1920, 1040, 16, 39, &w, &h) == 0
+		&& w == 1280 && h == 720, "Windowed 1280x720 on 1080p preserved untouched");
+
+	/* Windowed fallback with empty mode list clamps proportionally inside work area minus chrome */
+	CHECK (KP_VidMode_FitWindowed (NULL, 0, 2560, 1440, 1920, 1080, 1920, 1040, 16, 39, &w, &h) == 1
+		&& w <= 1904 && h <= 1001 && w >= 640 && h >= 480 && (w & 1) == 0 && (h & 1) == 0,
+		"Windowed proportional clamp fits work area cleanly (got %dx%d)", w, h);
+
+	/* Off-screen window position pulled cleanly onto target monitor work area */
+	CHECK (KP_VidMode_ClampWindowPos (2600, 50, 1296, 759, 0, 0, 1920, 1040, &x, &y) == 1
+		&& x >= 0 && x + 1296 <= 1920 && y == 50, "Off-screen right window pulled back (%d,%d)", x, y);
+	CHECK (KP_VidMode_ClampWindowPos (-1500, -40, 1296, 759, 0, 0, 1920, 1040, &x, &y) == 1
+		&& x == 0 && y == 0, "Off-screen negative window pulled to (0,0) (%d,%d)", x, y);
+	CHECK (KP_VidMode_ClampWindowPos (100, 80, 1296, 759, 0, 0, 1920, 1040, &x, &y) == 0
+		&& x == 100 && y == 80, "On-screen window position untouched");
+
+	/* gl_mode guard: only valid classic modes (0..6) may clear vid_size */
+	CHECK (KP_VidMode_ShouldClearVidSizeOnGlMode (0, 7) == 1, "gl_mode 0 valid");
+	CHECK (KP_VidMode_ShouldClearVidSizeOnGlMode (3, 7) == 1, "gl_mode 3 valid");
+	CHECK (KP_VidMode_ShouldClearVidSizeOnGlMode (6, 7) == 1, "gl_mode 6 valid");
+	CHECK (KP_VidMode_ShouldClearVidSizeOnGlMode (-1, 7) == 0, "gl_mode -1 rejected (never clears vid_size)");
+	CHECK (KP_VidMode_ShouldClearVidSizeOnGlMode (7, 7) == 0, "gl_mode 7 rejected");
+	CHECK (KP_VidMode_ShouldClearVidSizeOnGlMode (99, 7) == 0, "gl_mode 99 rejected");
+}
+
 int main (void)
 {
 	Test_Flashlight ();
@@ -2035,6 +2116,7 @@ int main (void)
 	Test_BotIconDetection ();
 	Test_VoteKeyBinds ();
 	Test_VoteOMaticUi ();
+	Test_VidModeFallback ();
 
 	printf ("hudvote_test: %d checks, %d failed\n", g_checks, g_fails);
 	return g_fails ? 1 : 0;

@@ -2276,6 +2276,19 @@ void KP_Vote_EvalSplitFlap (int elapsed_ms, int row_idx, kp_vote_flap_t *out)
 	KP_Vote_EvalSplitFlapEx (elapsed_ms, row_idx * KP_VOTE_FLAP_STAGGER_MS, KP_VOTE_FLAP_DURATION_MS, out);
 }
 
+int KP_Vote_ShouldPlayFlapTick (int now_ms, int last_sfx_ms, int any_moving, int min_interval_ms)
+{
+	if (!any_moving)
+		return 0;
+	if (min_interval_ms < 1)
+		min_interval_ms = 1;
+	if (last_sfx_ms <= 0)
+		return 1;
+	if (now_ms < last_sfx_ms)
+		return 1;
+	return ((now_ms - last_sfx_ms) >= min_interval_ms) ? 1 : 0;
+}
+
 int KP_Vote_LeftCategoryForScreen (int screen_id)
 {
 	switch (screen_id)

@@ -33,6 +33,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "glw_win.h"
 #include "winquake.h"
 #include "../engine/win32/resource.h"
+#include "../engine/qcommon/kp_vidmode.h"
 
 static qboolean s_modeChanged;	// a display mode change is in effect and must be undone
 static DEVMODE  s_savedDevMode;	// saved legacy fullscreen DEVMODE for Alt-Tab restore
@@ -45,6 +46,145 @@ glwstate_t glw_state;
 // set-up and tear-down, defined below
 static qboolean GLimp_InitGL (void);
 static void GLimp_Shutdown_wgl( void );
+
+static int GLW_WindowedStyle( void )
+{
+	int style = WINDOW_STYLE;
+	if ( !ref_retail_host )		// window menu, close and minimize: kingpin.exe 1.21 does not run quit on close
+		style |= WS_SYSMENU | WS_MINIMIZEBOX;
+	if ( vid_nativefs->value )
+		style |= WS_THICKFRAME | WS_MAXIMIZEBOX;	// resizable
+	return style;
+}
+
+static int GLW_EnumDisplayModes( kp_vid_size_t *out, int max_out )
+{
+	DEVMODE dm;
+	int i, j, count = 0;
+
+	if ( !out || max_out <= 0 )
+		return 0;
+
+	memset( &dm, 0, sizeof( dm ) );
+	dm.dmSize = sizeof( dm );
+	for ( i = 0; EnumDisplaySettings( NULL, i, &dm ); i++ )
+	{
+		int w = (int)dm.dmPelsWidth;
+		int h = (int)dm.dmPelsHeight;
+		qboolean dup = false;
+
+		if ( dm.dmBitsPerPel < 16 || w < 640 || h < 480 )
+			continue;
+		for ( j = 0; j < count; j++ )
+		{
+			if ( out[j].width == w && out[j].height == h )
+			{
+				dup = true;
+				break;
+			}
+		}
+		if ( !dup && count < max_out )
+		{
+			out[count].width = w;
+			out[count].height = h;
+			count++;
+		}
+	}
+	return count;
+}
+
+static void GLW_GetPrimaryDesktopSize( int *out_w, int *out_h )
+{
+	DEVMODE dm;
+
+	memset( &dm, 0, sizeof( dm ) );
+	dm.dmSize = sizeof( dm );
+	if ( EnumDisplaySettings( NULL, ENUM_REGISTRY_SETTINGS, &dm ) && dm.dmPelsWidth >= 640 && dm.dmPelsHeight >= 480 )
+	{
+		*out_w = (int)dm.dmPelsWidth;
+		*out_h = (int)dm.dmPelsHeight;
+		return;
+	}
+	memset( &dm, 0, sizeof( dm ) );
+	dm.dmSize = sizeof( dm );
+	if ( EnumDisplaySettings( NULL, ENUM_CURRENT_SETTINGS, &dm ) && dm.dmPelsWidth >= 640 && dm.dmPelsHeight >= 480 )
+	{
+		*out_w = (int)dm.dmPelsWidth;
+		*out_h = (int)dm.dmPelsHeight;
+		return;
+	}
+	*out_w = GetSystemMetrics( SM_CXSCREEN );
+	*out_h = GetSystemMetrics( SM_CYSCREEN );
+}
+
+static void GLW_GetMonitorRects( int hint_x, int hint_y, RECT *out_mon, RECT *out_work )
+{
+	POINT pt;
+	HMONITOR hmon;
+	MONITORINFO mi;
+
+	pt.x = hint_x;
+	pt.y = hint_y;
+	hmon = MonitorFromPoint( pt, MONITOR_DEFAULTTONEAREST );
+	memset( &mi, 0, sizeof( mi ) );
+	mi.cbSize = sizeof( mi );
+	if ( hmon && GetMonitorInfo( hmon, &mi )
+		&& ( mi.rcMonitor.right - mi.rcMonitor.left ) >= 640
+		&& ( mi.rcMonitor.bottom - mi.rcMonitor.top ) >= 480 )
+	{
+		*out_mon = mi.rcMonitor;
+		*out_work = mi.rcWork;
+		return;
+	}
+
+	out_mon->left = 0;
+	out_mon->top = 0;
+	out_mon->right = GetSystemMetrics( SM_CXSCREEN );
+	out_mon->bottom = GetSystemMetrics( SM_CYSCREEN );
+	if ( !SystemParametersInfo( SPI_GETWORKAREA, 0, out_work, 0 ) )
+		*out_work = *out_mon;
+}
+
+static void GLW_FitWindowedToDisplay( int *pwidth, int *pheight )
+{
+	RECT mon, work, frame;
+	cvar_t *xposCvar, *yposCvar;
+	kp_vid_size_t modes[128];
+	int mode_count, style, frame_w, frame_h;
+	int mon_w, mon_h, work_w, work_h;
+	int req_w = *pwidth, req_h = *pheight;
+	int fit_w = req_w, fit_h = req_h;
+
+	xposCvar = ri.Cvar_Get( "vid_xpos", "0", 0 );
+	yposCvar = ri.Cvar_Get( "vid_ypos", "0", 0 );
+	GLW_GetMonitorRects( (int)xposCvar->value, (int)yposCvar->value, &mon, &work );
+
+	mon_w = mon.right - mon.left;
+	mon_h = mon.bottom - mon.top;
+	work_w = work.right - work.left;
+	work_h = work.bottom - work.top;
+	if ( req_w <= mon_w && req_h <= mon_h )
+		return;
+
+	style = GLW_WindowedStyle();
+	frame.left = 0;
+	frame.top = 0;
+	frame.right = 640;
+	frame.bottom = 480;
+	AdjustWindowRect( &frame, style, FALSE );
+	frame_w = ( frame.right - frame.left ) - 640;
+	frame_h = ( frame.bottom - frame.top ) - 480;
+
+	mode_count = GLW_EnumDisplayModes( modes, 128 );
+	if ( KP_VidMode_FitWindowed( modes, mode_count, req_w, req_h,
+		mon_w, mon_h, work_w, work_h, frame_w, frame_h, &fit_w, &fit_h ) )
+	{
+		R_Printf( PRINT_ALL, "...windowed size %dx%d exceeds display %dx%d; using largest fitting mode %dx%d\n",
+			req_w, req_h, mon_w, mon_h, fit_w, fit_h );
+		*pwidth = fit_w;
+		*pheight = fit_h;
+	}
+}
 
 
 /*
@@ -85,11 +225,7 @@ qboolean VID_CreateWindow( int width, int height, qboolean fullscreen )
 	else
 	{
 		exStyle = 0;
-		style = WINDOW_STYLE;
-		if ( !ref_retail_host )		// window menu, close and minimize: kingpin.exe 1.21 does not run quit on close
-			style |= WS_SYSMENU | WS_MINIMIZEBOX;
-		if ( vid_nativefs->value )
-			style |= WS_THICKFRAME | WS_MAXIMIZEBOX;	// resizable
+		style = GLW_WindowedStyle();
 	}
 
 	// outer size for the requested client area
@@ -108,10 +244,15 @@ qboolean VID_CreateWindow( int width, int height, qboolean fullscreen )
 	}
 	else
 	{
+		RECT mon, work;
+
 		xposCvar = ri.Cvar_Get( "vid_xpos", "0", 0 );
 		yposCvar = ri.Cvar_Get( "vid_ypos", "0", 0 );
 		left = (int)xposCvar->value;
 		top = (int)yposCvar->value;
+		GLW_GetMonitorRects( left, top, &mon, &work );
+		KP_VidMode_ClampWindowPos( left, top, outerWidth, outerHeight,
+			work.left, work.top, work.right, work.bottom, &left, &top );
 	}
 
 	glw_state.hWnd = CreateWindowEx( exStyle, WINDOW_CLASS_NAME, "Kingpin", style,
@@ -245,10 +386,51 @@ static rserr_t GLimp_SetMode_wgl( int *pwidth, int *pheight, int mode, qboolean 
 		}
 		else
 		{
+			kp_vid_size_t modes[128];
+			int mode_count, desk_w = 0, desk_h = 0, cap_w, cap_h, fit_w = 0, fit_h = 0;
+
 			*pwidth = width;
 			*pheight = height;
 
 			R_Printf ( PRINT_ALL, "failed\n" );
+
+			/* Step down to the largest monitor-supported fullscreen mode that fits before
+			   dropping out of fullscreen (e.g. saved 2560x1440 launched on a 1920x1080 display). */
+			GLW_GetPrimaryDesktopSize( &desk_w, &desk_h );
+			mode_count = GLW_EnumDisplayModes( modes, 128 );
+			cap_w = ( desk_w >= 640 && ( width > desk_w || height > desk_h ) ) ? desk_w : width;
+			cap_h = ( desk_h >= 480 && ( width > desk_w || height > desk_h ) ) ? desk_h : height;
+			if ( ( !KP_VidMode_PickLargestFitting( modes, mode_count, width, height, cap_w, cap_h, &fit_w, &fit_h )
+				|| ( fit_w == width && fit_h == height ) ) && desk_w >= 640 && desk_h >= 480 )
+			{
+				KP_VidMode_PickLargestFitting( modes, mode_count, width, height, desk_w, desk_h, &fit_w, &fit_h );
+			}
+			if ( fit_w >= 640 && fit_h >= 480 && ( fit_w != width || fit_h != height ) )
+			{
+				dm.dmPelsWidth  = fit_w;
+				dm.dmPelsHeight = fit_h;
+				dm.dmFields     = DM_PELSWIDTH | DM_PELSHEIGHT;
+				if ( gl_bitdepth->value != 0 )
+				{
+					dm.dmBitsPerPel = gl_bitdepth->value;
+					dm.dmFields |= DM_BITSPERPEL;
+				}
+				R_Printf ( PRINT_ALL, "...mode %dx%d unsupported; trying largest fitting fullscreen %dx%d: ",
+					width, height, fit_w, fit_h );
+				if ( ChangeDisplaySettings( &dm, CDS_FULLSCREEN ) == DISP_CHANGE_SUCCESSFUL )
+				{
+					s_modeChanged = true;
+					s_savedDevMode = dm;
+					*pwidth = fit_w;
+					*pheight = fit_h;
+					gl_state.fullscreen = true;
+					R_Printf ( PRINT_ALL, "ok\n" );
+					if ( !VID_CreateWindow (fit_w, fit_h, true) )
+						return rserr_invalid_mode;
+					return rserr_ok;
+				}
+				R_Printf ( PRINT_ALL, "failed\n" );
+			}
 
 			R_Printf ( PRINT_ALL, "...calling CDS assuming dual monitors:" );
 
@@ -275,6 +457,7 @@ static rserr_t GLimp_SetMode_wgl( int *pwidth, int *pheight, int mode, qboolean 
 				ChangeDisplaySettings( 0, 0 );
 				s_modeChanged = false;
 
+				GLW_FitWindowedToDisplay( &width, &height );
 				*pwidth = width;
 				*pheight = height;
 				gl_state.fullscreen = false;
@@ -305,6 +488,7 @@ static rserr_t GLimp_SetMode_wgl( int *pwidth, int *pheight, int mode, qboolean 
 			s_modeChanged = false;
 		}
 
+		GLW_FitWindowedToDisplay( &width, &height );
 		*pwidth = width;
 		*pheight = height;
 		gl_state.fullscreen = false;

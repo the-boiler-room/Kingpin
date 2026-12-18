@@ -899,7 +899,7 @@ HVOUT = build-opt\hudvotetest
 
 hudvotetest: $(HVOUT)\hudvote_test.exe
 
-$(HVOUT)\hudvote_test.exe: tools\validate\hudvote_test.c src\engine\client\cl_hudcore.c src\engine\client\cl_hudcore.h src\engine\qcommon\cl_votecore.c src\engine\qcommon\cl_votecore.h
+$(HVOUT)\hudvote_test.exe: tools\validate\hudvote_test.c src\engine\client\cl_hudcore.c src\engine\client\cl_hudcore.h src\engine\qcommon\cl_votecore.c src\engine\qcommon\cl_votecore.h src\engine\qcommon\kp_vidmode.h
 	@if not exist $(HVOUT) mkdir $(HVOUT)
 	cl $(CFLAGS) /GL- $(GTX) /Isrc\engine\client /Isrc\engine\qcommon /Fo$(HVOUT)\ /Fe$@ tools\validate\hudvote_test.c src\engine\client\cl_hudcore.c src\engine\qcommon\cl_votecore.c
 

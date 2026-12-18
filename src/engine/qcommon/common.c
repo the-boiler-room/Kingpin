@@ -2444,6 +2444,15 @@ void Qcommon_Init (int argc, char **argv)
 
 		Cbuf_AddText ("exec default.cfg\n");
 		Cbuf_Execute ();
+		/* Stock 1999 default.cfg sets gl_mode "0" (640x480); restore KPX's 1024x768 default
+		 * before user configs and CLI +set args execute so blank vid_size never drops to 640x480
+		 * while explicit gl_mode 0 in config.cfg/autoexec/+set still works. Clear modified so
+		 * VID_CheckChanges() never treats default.cfg as an explicit user gl_mode override. */
+		{
+			cvar_t *glm = Cvar_Set ("gl_mode", "3");
+			if (glm)
+				glm->modified = false;
+		}
 
 		if (base_cfg_buf)
 		{

@@ -329,9 +329,10 @@ float KP_Vote_ComputeMenuScale (int vid_w, int vid_h, float menusize_val, float 
 float KP_Vote_ComputeHudPanelScale (int vid_w, int vid_h, float gui_scale, int panel_w, int panel_h, int can_scale_2d);
 
 /* Vote-O-Matic 3D Pawn-O-Matic split-flap animation & twin-cabinet routing helpers */
-#define KP_VOTE_FLAP_DURATION_MS	200
-#define KP_VOTE_FLAP_STAGGER_MS		24
-#define KP_VOTE_FLAP_SCROLL_MS		150
+#define KP_VOTE_FLAP_DURATION_MS		420
+#define KP_VOTE_FLAP_STAGGER_MS			45
+#define KP_VOTE_FLAP_SCROLL_MS			300
+#define KP_VOTE_FLAP_SFX_INTERVAL_MS	95
 
 #define KP_VOTE_FLAP_WAIT			0
 #define KP_VOTE_FLAP_FOLD_TOP		1
@@ -371,6 +372,7 @@ typedef struct
 
 void KP_Vote_EvalSplitFlap (int elapsed_ms, int row_idx, kp_vote_flap_t *out);
 void KP_Vote_EvalSplitFlapEx (int elapsed_ms, int delay_ms, int duration_ms, kp_vote_flap_t *out);
+int KP_Vote_ShouldPlayFlapTick (int now_ms, int last_sfx_ms, int any_moving, int min_interval_ms);
 int KP_Vote_LeftCategoryForScreen (int screen_id);
 int KP_Vote_BotOptionCount (int botdbg_allowed);
 void KP_Vote_FormatOdometer (int count, char out_digits[4]);

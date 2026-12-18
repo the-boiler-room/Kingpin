@@ -1051,6 +1051,8 @@ qboolean VID_LoadRefresh( char *name )
 	return true;
 }
 
+#include "../qcommon/kp_vidmode.h"
+
 /*
 ============
 VID_CheckChanges
@@ -1068,12 +1070,14 @@ void VID_CheckChanges (void)
 	WIN_FocusFrame();
 
 	/*
-	** a changed gl_mode (with vid_size left alone) selects that classic mode again
+	** a changed valid classic gl_mode (with vid_size left alone) selects that classic mode again
+	** (ignore invalid sentinels like -1 so stray CLI flags never wipe a saved vid_size)
 	*/
 	{
 		cvar_t *glm = Cvar_FindVar( "gl_mode" );
 
-		if ( glm && glm->modified && vid_size && !vid_size->modified && vid_size->string[0] )
+		if ( glm && glm->modified && vid_size && !vid_size->modified && vid_size->string[0]
+			&& KP_VidMode_ShouldClearVidSizeOnGlMode( (int)glm->value, VID_NUM_MODES ) )
 			Cvar_Set( "vid_size", "" );
 	}
 

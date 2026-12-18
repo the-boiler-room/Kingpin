@@ -207,6 +207,13 @@ typedef struct
 	qboolean		sb_dragging;						/* true while dragging the machined scrollbar thumb */
 	float			sb_drag_offset;						/* cursor_y offset from thumb top when drag started */
 
+	/* Authentic Pawn-O-Matic mechanical SFX pacing state */
+	int				last_menu_sfx_ms;					/* throttle menu.wav clicks */
+	int				last_flap_sfx_ms;					/* throttle counter.wav split-flap/odometer ticks */
+	int				last_buzz_sfx_ms;					/* throttle menubuzz.wav error/locked buzz */
+	int				last_odo_count;						/* detect odometer count changes */
+	qboolean		odo_count_valid;					/* false until first drawn frame after menu open */
+
 	/* Mouse state in virtual ConScale coordinates */
 	float			cursor_x;
 	float			cursor_y;
@@ -2052,12 +2059,91 @@ static void CL_Vote_SimRecompute (void)
 	}
 }
 
+typedef enum
+{
+	VOM_SFX_MENU = 0,		/* world/pawnomatic/menu.wav — mechanical switch click */
+	VOM_SFX_COUNTER = 1,	/* world/pawnomatic/counter.wav — split-flap & odometer clack */
+	VOM_SFX_BUZZ = 2,		/* world/pawnomatic/menubuzz.wav — locked / invalid action buzz */
+	VOM_SFX_COUNT = 3
+} vom_sfx_kind_t;
+
+static qboolean		s_vom_sfx_probed[VOM_SFX_COUNT];
+static const char	*s_vom_sfx_path[VOM_SFX_COUNT];
+
+static void CL_Vote_ResetSfxCache (void)
+{
+	memset (s_vom_sfx_probed, 0, sizeof(s_vom_sfx_probed));
+	memset (s_vom_sfx_path, 0, sizeof(s_vom_sfx_path));
+}
+
+static const char *CL_Vote_ResolvePawnSfx (vom_sfx_kind_t kind)
+{
+	static const char *const primary[VOM_SFX_COUNT] = {
+		"world/pawnomatic/menu.wav",
+		"world/pawnomatic/counter.wav",
+		"world/pawnomatic/menubuzz.wav"
+	};
+	static const char *const fallback[VOM_SFX_COUNT] = {
+		"misc/menu1.wav",
+		"misc/menu2.wav",
+		"misc/menu3.wav"
+	};
+	char fullpath[MAX_QPATH];
+
+	if (kind < 0 || kind >= VOM_SFX_COUNT)
+		return NULL;
+	if (!s_vom_sfx_probed[kind])
+	{
+		s_vom_sfx_probed[kind] = true;
+		Com_sprintf (fullpath, sizeof(fullpath), "sound/%s", primary[kind]);
+		if (FS_LoadFile (fullpath, NULL) > 0)
+			s_vom_sfx_path[kind] = primary[kind];
+		else
+			s_vom_sfx_path[kind] = fallback[kind];
+	}
+	return s_vom_sfx_path[kind];
+}
+
+static void CL_Vote_PlayPawnSfx (vom_sfx_kind_t kind)
+{
+	const char *snd;
+	int now = (cls.realtime > 0) ? cls.realtime : Sys_Milliseconds ();
+
+	if (cls.state != ca_active)
+		return;
+	if (kind == VOM_SFX_MENU)
+	{
+		if (cl_vote.last_menu_sfx_ms > 0 && now >= cl_vote.last_menu_sfx_ms
+			&& (now - cl_vote.last_menu_sfx_ms) < 65)
+			return;
+		cl_vote.last_menu_sfx_ms = now;
+	}
+	else if (kind == VOM_SFX_COUNTER)
+	{
+		if (!KP_Vote_ShouldPlayFlapTick (now, cl_vote.last_flap_sfx_ms, 1, KP_VOTE_FLAP_SFX_INTERVAL_MS))
+			return;
+		cl_vote.last_flap_sfx_ms = now;
+	}
+	else if (kind == VOM_SFX_BUZZ)
+	{
+		if (cl_vote.last_buzz_sfx_ms > 0 && now >= cl_vote.last_buzz_sfx_ms
+			&& (now - cl_vote.last_buzz_sfx_ms) < 120)
+			return;
+		cl_vote.last_buzz_sfx_ms = now;
+	}
+	snd = CL_Vote_ResolvePawnSfx (kind);
+	if (snd && snd[0])
+		S_StartLocalSound ((char *)snd);
+}
+
 static void CL_Vote_CastChoice (int choice)
 {
 	if (cl_vote.status != KP_VSTAT_ACTIVE)
 		return;
 	if (cl_vote.my_vote != KP_VOTE_NONE)
 		return;
+
+	CL_Vote_PlayPawnSfx (VOM_SFX_MENU);
 
 	if (cl_vote.local_sim)
 	{
@@ -2106,6 +2192,7 @@ static void CL_Vote_CallServer (const vote_server_entry_t *entry)
 		return;
 	if (CL_Vote_IsCurrentServer (&entry->adr))
 	{
+		CL_Vote_PlayPawnSfx (VOM_SFX_BUZZ);
 		Com_Printf ("You are already connected to %s.\n", entry->info.addr);
 		return;
 	}
@@ -2577,6 +2664,7 @@ static qboolean CL_Vote_SubmitNumEdit (void)
 		s = &s_vote_settings[cl_vote.num_edit_idx];
 		if (!KP_Vote_ValidateNumericInput (cl_vote.num_buf, s->min_val, s->max_val, s->allow_zero, &parsed))
 		{
+			CL_Vote_PlayPawnSfx (VOM_SFX_BUZZ);
 			if (s->allow_zero)
 				Com_sprintf (cl_vote.num_err, sizeof(cl_vote.num_err), "Enter 0 (Unlimited) or %d..%d", s->min_val, s->max_val);
 			else
@@ -2591,6 +2679,7 @@ static qboolean CL_Vote_SubmitNumEdit (void)
 	{
 		if (!KP_Vote_ValidateNumericInput (cl_vote.num_buf, 2, 24, 1, &parsed))
 		{
+			CL_Vote_PlayPawnSfx (VOM_SFX_BUZZ);
 			Com_sprintf (cl_vote.num_err, sizeof(cl_vote.num_err), "Enter 0 (Auto) or 2..24 players");
 			return false;
 		}
@@ -3031,8 +3120,8 @@ static void CL_Vote_Test_f (void)
 			cl_vote.status = KP_VSTAT_IDLE;
 		}
 		cl_vote.left_flip_start_ms = 0;
-		cl_vote.flip_start_ms = want_flip ? (cls.realtime - 145) : 0;
-		cl_vote.flip_freeze_ms = want_flip ? 145 : 0;
+		cl_vote.flip_start_ms = want_flip ? (cls.realtime - 315) : 0;
+		cl_vote.flip_freeze_ms = want_flip ? 315 : 0;
 		return;
 	}
 
@@ -3160,6 +3249,9 @@ void CL_Vote_OpenMenu (void)
 	memset (cl_vote.row_flip_start_ms, 0, sizeof(cl_vote.row_flip_start_ms));
 	cl_vote.row_keys_valid = false;
 	cl_vote.row_prev_count = 0;
+	cl_vote.last_flap_sfx_ms = 0;
+	cl_vote.odo_count_valid = false;
+	CL_Vote_PlayPawnSfx (VOM_SFX_MENU);
 	cl_vote.left_hover = -1;
 	cl_vote.sb_dragging = false;
 	cl_vote.bot_skill_hover = -1;
@@ -3230,6 +3322,7 @@ void CL_Vote_CloseMenu (void)
 {
 	if (!cl_vote.menu_open)
 		return;
+	CL_Vote_PlayPawnSfx (VOM_SFX_MENU);
 	cl_vote.menu_open = false;
 	cl_vote.cursor_draw_custom = false;
 	cl_vote.bot_skill_hover = -1;
@@ -3474,7 +3567,10 @@ static void CL_Vote_SwitchTab (vote_menu_screen_t next_screen, qboolean animate)
 	cl_vote.set_choice_hover = -1;
 
 	if (animate)
+	{
+		CL_Vote_PlayPawnSfx (VOM_SFX_MENU);
 		CL_Vote_TriggerFlip ();
+	}
 	else
 		cl_vote.flip_start_ms = 0;
 
@@ -4417,6 +4513,7 @@ static void CL_Vote_ActivateCurrent (void)
 			}
 			else if (bi->kind == VBOT_ADDBOT)
 			{
+				CL_Vote_PlayPawnSfx (VOM_SFX_MENU);
 				CL_Vote_OpenAddBotScreen ();
 				CL_Vote_TriggerFlip ();
 			}
@@ -4507,6 +4604,7 @@ static void CL_Vote_HandleClick (void)
 		if (max_scroll > 0)
 		{
 			int ty, th;
+			int old_scroll = cl_vote.scroll;
 			CL_Vote_GetScrollThumbRect (&L, total_items, &ty, &th);
 			if (PtInRect (cl_vote.cursor_x, cl_vote.cursor_y, L.sb_x, L.sb_up_y, L.sb_w, L.sb_up_h))
 			{
@@ -4522,6 +4620,7 @@ static void CL_Vote_HandleClick (void)
 			{
 				cl_vote.sb_dragging = true;
 				cl_vote.sb_drag_offset = cl_vote.cursor_y - (float)ty;
+				CL_Vote_PlayPawnSfx (VOM_SFX_MENU);
 			}
 			else if (cl_vote.cursor_y < (float)ty)
 			{
@@ -4533,6 +4632,8 @@ static void CL_Vote_HandleClick (void)
 				cl_vote.scroll += L.vis_rows;
 				if (cl_vote.scroll > max_scroll) cl_vote.scroll = max_scroll;
 			}
+			if (cl_vote.scroll != old_scroll)
+				CL_Vote_PlayPawnSfx (VOM_SFX_MENU);
 		}
 		return;
 	}
@@ -4543,6 +4644,7 @@ static void CL_Vote_HandleClick (void)
 	{
 		if (cl_vote.screen == VMENU_MAP)
 		{
+			CL_Vote_PlayPawnSfx (VOM_SFX_MENU);
 			cl_vote.map_sort_mode = KP_Vote_NextMapSortMode (cl_vote.map_sort_mode);
 			if (cl_vote.map_sort_mode == KP_MAPSORT_DATE && cl_vote.maps_ready && !cl_vote.maps_have_server_dates)
 				CL_Vote_ApplyLocalMapDatesFallback ();
@@ -4553,6 +4655,7 @@ static void CL_Vote_HandleClick (void)
 		}
 		else if (cl_vote.screen == VMENU_SERVER)
 		{
+			CL_Vote_PlayPawnSfx (VOM_SFX_MENU);
 			CL_Vote_RefreshServers (true);
 		}
 		else if (cl_vote.screen == VMENU_ADDBOT)
@@ -4579,6 +4682,7 @@ static void CL_Vote_HandleClick (void)
 				if (PtInRect (cl_vote.cursor_x, cl_vote.cursor_y, btns[i].x, btns[i].y, btns[i].w, btns[i].h))
 				{
 					cl_vote.sel = i;
+					CL_Vote_PlayPawnSfx (VOM_SFX_MENU);
 					CL_Vote_ExecuteBotDbgBtn (&btns[i]);
 					return;
 				}
@@ -4617,9 +4721,15 @@ static void CL_Vote_HandleClick (void)
 					if (can_call)
 						CL_Vote_CallRestart ();
 					else if (!cl_vote.server_allow_vote)
+					{
+						CL_Vote_PlayPawnSfx (VOM_SFX_BUZZ);
 						Com_Printf ("Voting is disabled on this server.\n");
+					}
 					else
+					{
+						CL_Vote_PlayPawnSfx (VOM_SFX_BUZZ);
 						Com_Printf ("A vote is already in progress.\n");
+					}
 				}
 				else if (cl_vote.screen != cat_screens[i])
 				{
@@ -4675,6 +4785,7 @@ static void CL_Vote_HandleClick (void)
 			}
 			if (PtInRect (cl_vote.cursor_x, cl_vote.cursor_y, L.clear_x, L.clear_y, L.clear_w, L.clear_h))
 			{
+				CL_Vote_PlayPawnSfx (VOM_SFX_MENU);
 				cl_vote.filter[0] = 0;
 				cl_vote.filter_len = 0;
 				if (cl_vote.screen == VMENU_MAP)
@@ -4716,7 +4827,11 @@ static void CL_Vote_HandleClick (void)
 		{
 			int idx = cl_vote.scroll + row;
 			if (!can_call || idx < 0 || idx >= cl_vote.set_filtered_count)
+			{
+				if (!can_call && idx >= 0 && idx < cl_vote.set_filtered_count)
+					CL_Vote_PlayPawnSfx (VOM_SFX_BUZZ);
 				return;
+			}
 			{
 				int sidx = cl_vote.set_filtered_idx[idx];
 				const vote_setting_def_t *s = &s_vote_settings[sidx];
@@ -4736,6 +4851,7 @@ static void CL_Vote_HandleClick (void)
 					else if (!(cl_vote.num_edit_active && cl_vote.num_edit_screen == VMENU_SETTINGS
 						&& cl_vote.num_edit_idx == sidx))
 					{
+						CL_Vote_PlayPawnSfx (VOM_SFX_MENU);
 						CL_Vote_StartNumEdit (VMENU_SETTINGS, sidx);
 					}
 				}
@@ -4783,7 +4899,10 @@ static void CL_Vote_HandleClick (void)
 					return;
 				}
 				if (!can_call || !CL_Vote_ServerHasBots ())
+				{
+					CL_Vote_PlayPawnSfx (VOM_SFX_BUZZ);
 					return;
+				}
 
 				if (bi->kind == VBOT_MODE_BTNS)
 				{
@@ -4831,6 +4950,7 @@ static void CL_Vote_HandleClick (void)
 					}
 					else if (!(cl_vote.num_edit_active && cl_vote.num_edit_screen == VMENU_BOTS))
 					{
+						CL_Vote_PlayPawnSfx (VOM_SFX_MENU);
 						CL_Vote_StartNumEdit (VMENU_BOTS, 0);
 					}
 				}
@@ -4860,7 +4980,10 @@ static void CL_Vote_HandleClick (void)
 		else
 		{
 			CL_Vote_UpdateHover ();
-			CL_Vote_ActivateCurrent ();
+			if (!can_call && CL_Vote_CurrentListCount () > 0)
+				CL_Vote_PlayPawnSfx (VOM_SFX_BUZZ);
+			else
+				CL_Vote_ActivateCurrent ();
 		}
 	}
 }
@@ -5007,6 +5130,7 @@ qboolean CL_Vote_KeyEvent (int key, qboolean down)
 			CL_Vote_EnsureSelVisible (L.vis_rows, total_items);
 			if (cl_vote.screen == VMENU_SETTINGS)
 				CL_Vote_SyncSelectedSettingChoice ();
+			CL_Vote_PlayPawnSfx (VOM_SFX_MENU);
 		}
 		return true;
 
@@ -5019,6 +5143,7 @@ qboolean CL_Vote_KeyEvent (int key, qboolean down)
 			CL_Vote_EnsureSelVisible (L.vis_rows, total_items);
 			if (cl_vote.screen == VMENU_SETTINGS)
 				CL_Vote_SyncSelectedSettingChoice ();
+			CL_Vote_PlayPawnSfx (VOM_SFX_MENU);
 		}
 		return true;
 
@@ -5028,17 +5153,29 @@ qboolean CL_Vote_KeyEvent (int key, qboolean down)
 		{
 			vote_bot_kind_t k = s_vote_bot_items[cl_vote.sel].kind;
 			if (k == VBOT_MODE_BTNS)
+			{
 				cl_vote.bot_mode_sel = (cl_vote.bot_mode_sel + 2) % 3;
+				CL_Vote_PlayPawnSfx (VOM_SFX_MENU);
+			}
 			else if (k == VBOT_SKILL_BTNS)
+			{
 				cl_vote.bot_skill_sel = (cl_vote.bot_skill_sel - 1 + KP_VOTE_BOTSKILL_COUNT) % KP_VOTE_BOTSKILL_COUNT;
+				CL_Vote_PlayPawnSfx (VOM_SFX_MENU);
+			}
 			else if (k == VBOT_STEP_BTNS)
+			{
 				cl_vote.bot_step_sel = (cl_vote.bot_step_sel + 1) % 2;
+				CL_Vote_PlayPawnSfx (VOM_SFX_MENU);
+			}
 		}
 		else if (cl_vote.screen == VMENU_SETTINGS && cl_vote.sel >= 0 && cl_vote.sel < cl_vote.set_filtered_count)
 		{
 			const vote_setting_def_t *s = &s_vote_settings[cl_vote.set_filtered_idx[cl_vote.sel]];
 			if (s->kind == VSET_CHOICES && s->choice_count > 0)
+			{
 				cl_vote.set_choice_sel = (cl_vote.set_choice_sel - 1 + s->choice_count) % s->choice_count;
+				CL_Vote_PlayPawnSfx (VOM_SFX_MENU);
+			}
 		}
 		return true;
 
@@ -5048,17 +5185,29 @@ qboolean CL_Vote_KeyEvent (int key, qboolean down)
 		{
 			vote_bot_kind_t k = s_vote_bot_items[cl_vote.sel].kind;
 			if (k == VBOT_MODE_BTNS)
+			{
 				cl_vote.bot_mode_sel = (cl_vote.bot_mode_sel + 1) % 3;
+				CL_Vote_PlayPawnSfx (VOM_SFX_MENU);
+			}
 			else if (k == VBOT_SKILL_BTNS)
+			{
 				cl_vote.bot_skill_sel = (cl_vote.bot_skill_sel + 1) % KP_VOTE_BOTSKILL_COUNT;
+				CL_Vote_PlayPawnSfx (VOM_SFX_MENU);
+			}
 			else if (k == VBOT_STEP_BTNS)
+			{
 				cl_vote.bot_step_sel = (cl_vote.bot_step_sel + 1) % 2;
+				CL_Vote_PlayPawnSfx (VOM_SFX_MENU);
+			}
 		}
 		else if (cl_vote.screen == VMENU_SETTINGS && cl_vote.sel >= 0 && cl_vote.sel < cl_vote.set_filtered_count)
 		{
 			const vote_setting_def_t *s = &s_vote_settings[cl_vote.set_filtered_idx[cl_vote.sel]];
 			if (s->kind == VSET_CHOICES && s->choice_count > 0)
+			{
 				cl_vote.set_choice_sel = (cl_vote.set_choice_sel + 1) % s->choice_count;
+				CL_Vote_PlayPawnSfx (VOM_SFX_MENU);
+			}
 		}
 		return true;
 
@@ -5071,6 +5220,7 @@ qboolean CL_Vote_KeyEvent (int key, qboolean down)
 			CL_Vote_EnsureSelVisible (L.vis_rows, total_items);
 			if (cl_vote.screen == VMENU_SETTINGS)
 				CL_Vote_SyncSelectedSettingChoice ();
+			CL_Vote_PlayPawnSfx (VOM_SFX_MENU);
 		}
 		return true;
 
@@ -5083,6 +5233,7 @@ qboolean CL_Vote_KeyEvent (int key, qboolean down)
 			CL_Vote_EnsureSelVisible (L.vis_rows, total_items);
 			if (cl_vote.screen == VMENU_SETTINGS)
 				CL_Vote_SyncSelectedSettingChoice ();
+			CL_Vote_PlayPawnSfx (VOM_SFX_MENU);
 		}
 		return true;
 
@@ -5094,6 +5245,7 @@ qboolean CL_Vote_KeyEvent (int key, qboolean down)
 			CL_Vote_EnsureSelVisible (L.vis_rows, total_items);
 			if (cl_vote.screen == VMENU_SETTINGS)
 				CL_Vote_SyncSelectedSettingChoice ();
+			CL_Vote_PlayPawnSfx (VOM_SFX_MENU);
 		}
 		return true;
 
@@ -5105,6 +5257,7 @@ qboolean CL_Vote_KeyEvent (int key, qboolean down)
 			CL_Vote_EnsureSelVisible (L.vis_rows, total_items);
 			if (cl_vote.screen == VMENU_SETTINGS)
 				CL_Vote_SyncSelectedSettingChoice ();
+			CL_Vote_PlayPawnSfx (VOM_SFX_MENU);
 		}
 		return true;
 
@@ -6112,6 +6265,7 @@ void CL_Vote_InvalidateTextures (void)
 {
 	memset (s_vom_tex, 0, sizeof(s_vom_tex));
 	s_vom_tex_attempted = false;
+	CL_Vote_ResetSfxCache ();
 }
 
 static void CL_Vote_EnsureTextures (void)
@@ -6956,13 +7110,15 @@ static unsigned int VomHashRowKey (unsigned int salt, const char *s)
 }
 
 /* Resolves per-visible-row split-flap states:
-   - Active cascade (menu open / tab switch / sort / filter / cl_vote_test flip): staggered 24ms/200ms cascade
-   - Scroll brings a brand-new item key into view (not visible on previous frame, not dragging): crisp 150ms reveal
+   - Active cascade (menu open / tab switch / sort / filter / cl_vote_test flip): staggered 45ms/420ms cascade
+   - Scroll brings a brand-new item key into view (not visible on previous frame, not dragging): smooth 300ms reveal
      for ONLY the newly appeared slot(s), keeping existing visible rows rock-steady!
-   - Hover / selection changes: ZERO flip! */
+   - Hover / selection changes: ZERO flip!
+   - Plays authentic Pawn-O-Matic mechanical counter.wav clacks paced while any flap is mid-swing. */
 static void VomResolveRowFlaps (int flip_elapsed, int vis_cnt, const unsigned int *cur_keys, kp_vote_flap_t *out_flaps)
 {
 	int i, j;
+	qboolean any_moving = false;
 
 	if (vis_cnt > VOM_MAX_VIS_ROWS)
 		vis_cnt = VOM_MAX_VIS_ROWS;
@@ -6972,12 +7128,16 @@ static void VomResolveRowFlaps (int flip_elapsed, int vis_cnt, const unsigned in
 		for (i = 0; i < vis_cnt; i++)
 		{
 			KP_Vote_EvalSplitFlap (flip_elapsed, i, &out_flaps[i]);
+			if (out_flaps[i].phase == KP_VOTE_FLAP_FOLD_TOP || out_flaps[i].phase == KP_VOTE_FLAP_UNFOLD_BOT)
+				any_moving = true;
 			cl_vote.row_prev_key[i] = cur_keys[i];
 			cl_vote.row_flip_start_ms[i] = 0;
 		}
 		cl_vote.row_prev_count = vis_cnt;
 		cl_vote.row_prev_screen = (int)cl_vote.screen;
 		cl_vote.row_keys_valid = true;
+		if (any_moving && cl_vote.flip_freeze_ms == 0)
+			CL_Vote_PlayPawnSfx (VOM_SFX_COUNTER);
 		return;
 	}
 
@@ -7024,6 +7184,8 @@ static void VomResolveRowFlaps (int flip_elapsed, int vis_cnt, const unsigned in
 				else
 				{
 					KP_Vote_EvalSplitFlapEx (dt, 0, KP_VOTE_FLAP_SCROLL_MS, &out_flaps[i]);
+					if (out_flaps[i].phase == KP_VOTE_FLAP_FOLD_TOP || out_flaps[i].phase == KP_VOTE_FLAP_UNFOLD_BOT)
+						any_moving = true;
 				}
 			}
 			else
@@ -7034,6 +7196,8 @@ static void VomResolveRowFlaps (int flip_elapsed, int vis_cnt, const unsigned in
 		cl_vote.row_prev_count = vis_cnt;
 		cl_vote.row_prev_screen = (int)cl_vote.screen;
 		cl_vote.row_keys_valid = true;
+		if (any_moving && cl_vote.flip_freeze_ms == 0)
+			CL_Vote_PlayPawnSfx (VOM_SFX_COUNTER);
 	}
 }
 
@@ -7508,6 +7672,13 @@ void CL_Vote_DrawMenu (void)
 
 	CL_Vote_GetLayout (&L);
 	CL_Vote_GetHeaderInfo (&tab_title, &odo_label, &odo_count);
+	if (cl_vote.flip_freeze_ms == 0)
+	{
+		if (cl_vote.odo_count_valid && odo_count != cl_vote.last_odo_count)
+			CL_Vote_PlayPawnSfx (VOM_SFX_COUNTER);
+		cl_vote.last_odo_count = odo_count;
+		cl_vote.odo_count_valid = true;
+	}
 
 	det_title[0] = 0;
 	det_info[0] = 0;
@@ -7562,19 +7733,26 @@ void CL_Vote_DrawMenu (void)
 	VomDrawRivet (L.lx + L.lw - 11, L.ly + L.lh - 8, 12);
 
 	active_cat = KP_Vote_LeftCategoryForScreen ((int)cl_vote.screen);
-	for (i = 0; i < VOM_LEFT_TOTAL_ROWS; i++)
 	{
-		qboolean is_active = (i < VOM_LEFT_CAT_COUNT && i == active_cat);
-		qboolean is_hov = (cl_vote.left_hover == i);
-		qboolean lit = is_active || is_hov;
-		int ry = L.l_row_y[i];
-		kp_vote_flap_t lflap;
+		qboolean left_any_moving = false;
+		for (i = 0; i < VOM_LEFT_TOTAL_ROWS; i++)
+		{
+			qboolean is_active = (i < VOM_LEFT_CAT_COUNT && i == active_cat);
+			qboolean is_hov = (cl_vote.left_hover == i);
+			qboolean lit = is_active || is_hov;
+			int ry = L.l_row_y[i];
+			kp_vote_flap_t lflap;
 
-		KP_Vote_EvalSplitFlap (left_flip_elapsed, i, &lflap);
-		VomDrawRubySocket (L.l_ruby_x, ry + (L.l_row_h - L.l_ruby_sz) / 2, L.l_ruby_sz, lit);
-		VomDrawCenteredTextCard (L.l_card_x, ry, L.l_card_w, L.l_row_h, lit, &lflap,
-			VOM_FONT_TITLING, s_vom_left_labels[i], 15.8f,
-			is_active ? col_ivory : (is_hov ? col_gold : col_sage));
+			KP_Vote_EvalSplitFlap (left_flip_elapsed, i, &lflap);
+			if (lflap.phase == KP_VOTE_FLAP_FOLD_TOP || lflap.phase == KP_VOTE_FLAP_UNFOLD_BOT)
+				left_any_moving = true;
+			VomDrawRubySocket (L.l_ruby_x, ry + (L.l_row_h - L.l_ruby_sz) / 2, L.l_ruby_sz, lit);
+			VomDrawCenteredTextCard (L.l_card_x, ry, L.l_card_w, L.l_row_h, lit, &lflap,
+				VOM_FONT_TITLING, s_vom_left_labels[i], 15.8f,
+				is_active ? col_ivory : (is_hov ? col_gold : col_sage));
+		}
+		if (left_any_moving && cl_vote.flip_freeze_ms == 0)
+			CL_Vote_PlayPawnSfx (VOM_SFX_COUNTER);
 	}
 
 	/* =========================================================================
@@ -7761,7 +7939,7 @@ void CL_Vote_DrawMenu (void)
 			int col_bsp_x = L.card_x + 17;
 			int col_title_x = L.card_x + (L.card_w * 36) / 100;
 			int col_tag_right = L.card_x + L.card_w - 16;
-			int tag_w = 52;
+			int tag_w = 48;
 			float max_bsp_px = (float)(col_title_x - col_bsp_x - 8);
 			float max_title_px = (float)((col_tag_right - tag_w - 6) - col_title_x);
 			unsigned int row_keys[VOM_MAX_VIS_ROWS];
@@ -7807,17 +7985,17 @@ void CL_Vote_DrawMenu (void)
 				{
 					VoteCopyStr (tag_buf, "STOCK", sizeof(tag_buf));
 				}
-				tw_tag = VomFontMeasure (VOM_FONT_UI, tag_buf, 13.0f);
+				tw_tag = VomFontMeasure (VOM_FONT_UI, tag_buf, 12.5f);
 
 				VomDrawRubySocket (L.r_ruby_x, ry + (L.row_h - L.r_ruby_sz) / 2, L.r_ruby_sz, selected);
 				for (pass = VomCardPassBegin (&cp, L.card_x, ry, L.card_w, L.row_h, selected, &row_flaps[i]);
 					pass > 0; pass = VomCardPassNext (&cp))
 				{
-					VomFontDraw (VOM_FONT_UI, (float)col_bsp_x, cy, m->bsp, 14.0f,
+					VomFontDraw (VOM_FONT_UI, (float)col_bsp_x, cy, m->bsp, 13.2f,
 						selected ? col_gold : col_ivory, 1.0f, true, max_bsp_px);
 					VomFontDraw (VOM_FONT_TITLING, (float)col_title_x, cy, m->title[0] ? m->title : "(untitled)",
-						15.8f, selected ? col_ivory : col_sage, 1.0f, true, max_title_px);
-					VomFontDraw (VOM_FONT_UI, (float)col_tag_right - tw_tag, cy, tag_buf, 13.0f,
+						12.0f, selected ? col_ivory : col_sage, 1.0f, true, max_title_px);
+					VomFontDraw (VOM_FONT_UI, (float)col_tag_right - tw_tag, cy, tag_buf, 12.5f,
 						selected ? col_gold : col_muted, 1.0f, true, (float)tag_w);
 				}
 
