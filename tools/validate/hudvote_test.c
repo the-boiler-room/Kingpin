@@ -1914,6 +1914,83 @@ static void Test_VoteKeyBinds (void)
 	CHECK (lbl[0] == '\0', "hud label empty -> empty");
 }
 
+static void Test_VoteOMaticUi (void)
+{
+	kp_vote_flap_t fl;
+	char odom[4];
+
+	/* Resting card MUST have identical brightness on top & bottom halves (no lower-half darkening) */
+	KP_Vote_EvalSplitFlap (-1, 0, &fl);
+	CHECK (fl.active == 0 && fl.phase == KP_VOTE_FLAP_REST, "negative elapsed -> rest");
+	CHECK (NearF (fl.top_shade, 1.0f, 0.0001f) && NearF (fl.bot_shade, 1.0f, 0.0001f),
+		"resting card top_shade == bot_shade == 1.0");
+
+	/* Row 2 at elapsed=20ms is still in stagger wait (2 * 22 = 44ms) */
+	KP_Vote_EvalSplitFlap (20, 2, &fl);
+	CHECK (fl.active == 1 && fl.phase == KP_VOTE_FLAP_WAIT, "row 2 at 20ms in stagger wait");
+	CHECK (NearF (fl.top_shade, 1.0f, 0.0001f) && NearF (fl.bot_shade, 1.0f, 0.0001f),
+		"stagger wait keeps evenly lit top/bottom halves");
+
+	/* Row 0 at mid-fold (elapsed=55ms = 25% of 220ms) -> FOLD_TOP with darkened moving top flap & flare */
+	KP_Vote_EvalSplitFlap (55, 0, &fl);
+	CHECK (fl.active == 1 && fl.phase == KP_VOTE_FLAP_FOLD_TOP, "55ms row 0 in FOLD_TOP");
+	CHECK (fl.flap_scale > 0.0f && fl.flap_scale < 1.0f, "FOLD_TOP foreshortens moving flap");
+	CHECK (fl.flap_flare > 0.0f && fl.flap_shade < 1.0f && fl.flap_shade >= 0.40f,
+		"FOLD_TOP applies perspective flare and angle shading only while folding");
+	CHECK (fl.top_shade >= 0.72f && fl.top_shade <= 1.0f && NearF (fl.bot_shade, 1.0f, 0.0001f),
+		"FOLD_TOP casts soft shadow on upper reveal while keeping bottom lit");
+
+	/* Row 0 at mid-unfold (elapsed=165ms = 75% of 220ms) -> UNFOLD_BOT unfolding down to flat */
+	KP_Vote_EvalSplitFlap (165, 0, &fl);
+	CHECK (fl.active == 1 && fl.phase == KP_VOTE_FLAP_UNFOLD_BOT, "165ms row 0 in UNFOLD_BOT");
+	CHECK (fl.flap_scale > 0.0f && fl.flap_scale < 1.0f, "UNFOLD_BOT scales bottom flap toward flat");
+	CHECK (fl.flap_flare > 0.0f && fl.flap_shade > 0.45f && fl.flap_shade < 1.0f,
+		"UNFOLD_BOT brightens moving bottom flap as it settles");
+	CHECK (NearF (fl.top_shade, 1.0f, 0.0001f) && fl.bot_shade >= 0.72f && fl.bot_shade <= 1.0f,
+		"UNFOLD_BOT keeps top fully lit while bottom flap settles");
+
+	/* Row 0 settled at >= 220ms -> REST with identical 1.0 top/bottom brightness */
+	KP_Vote_EvalSplitFlap (KP_VOTE_FLAP_DURATION_MS, 0, &fl);
+	CHECK (fl.active == 0 && fl.phase == KP_VOTE_FLAP_REST, "220ms row 0 settles to REST");
+	CHECK (NearF (fl.top_shade, 1.0f, 0.0001f) && NearF (fl.bot_shade, 1.0f, 0.0001f),
+		"settled card top_shade == bot_shade == 1.0");
+
+	/* Staggered row 5 takes 5*22 + 220 = 330ms to settle */
+	KP_Vote_EvalSplitFlap (300, 5, &fl);
+	CHECK (fl.active == 1 && fl.phase == KP_VOTE_FLAP_UNFOLD_BOT, "row 5 still unfolding at 300ms");
+	KP_Vote_EvalSplitFlap (5 * KP_VOTE_FLAP_STAGGER_MS + KP_VOTE_FLAP_DURATION_MS, 5, &fl);
+	CHECK (fl.active == 0 && fl.phase == KP_VOTE_FLAP_REST, "row 5 settled at 330ms");
+
+	/* Twin-cabinet category routing (6 top-level categories; BOT DEBUG & ADD BOT nested inside BOT OPTIONS) */
+	CHECK (KP_VCAT_MAIN_COUNT == 6, "left cabinet has exactly 6 top-level categories");
+	CHECK (KP_Vote_LeftCategoryForScreen (KP_VSCR_MAP) == KP_VCAT_MAP, "MAP -> cat 0");
+	CHECK (KP_Vote_LeftCategoryForScreen (KP_VSCR_SERVER) == KP_VCAT_SERVER, "SERVER -> cat 1");
+	CHECK (KP_Vote_LeftCategoryForScreen (KP_VSCR_KICK) == KP_VCAT_KICK, "KICK -> cat 2");
+	CHECK (KP_Vote_LeftCategoryForScreen (KP_VSCR_RESTART) == KP_VCAT_RESTART, "RESTART -> cat 3");
+	CHECK (KP_Vote_LeftCategoryForScreen (KP_VSCR_BOTS) == KP_VCAT_BOTS, "BOTS -> cat 4");
+	CHECK (KP_Vote_LeftCategoryForScreen (KP_VSCR_ADDBOT) == KP_VCAT_BOTS, "ADDBOT nested under BOT OPTIONS");
+	CHECK (KP_Vote_LeftCategoryForScreen (KP_VSCR_BOTDBG) == KP_VCAT_BOTS, "BOTDBG nested under BOT OPTIONS");
+	CHECK (KP_Vote_LeftCategoryForScreen (KP_VSCR_SETTINGS) == KP_VCAT_SETTINGS, "SETTINGS -> cat 5");
+
+	/* Nested Bot Debug row count inside BOT OPTIONS */
+	CHECK (KP_Vote_BotOptionCount (0) == 6, "BOT OPTIONS has 6 rows when botdbg disallowed");
+	CHECK (KP_Vote_BotOptionCount (1) == 7, "BOT OPTIONS adds nested Bot Debug row (7 total) when allowed");
+
+	/* Mechanical 3-digit rolling odometer formatting */
+	KP_Vote_FormatOdometer (-5, odom);
+	CHECK (strcmp (odom, "000") == 0, "odometer clamps negative to 000");
+	KP_Vote_FormatOdometer (0, odom);
+	CHECK (strcmp (odom, "000") == 0, "odometer 0 -> 000");
+	KP_Vote_FormatOdometer (7, odom);
+	CHECK (strcmp (odom, "007") == 0, "odometer 7 -> 007");
+	KP_Vote_FormatOdometer (42, odom);
+	CHECK (strcmp (odom, "042") == 0, "odometer 42 -> 042");
+	KP_Vote_FormatOdometer (516, odom);
+	CHECK (strcmp (odom, "516") == 0, "odometer 516 -> 516");
+	KP_Vote_FormatOdometer (1420, odom);
+	CHECK (strcmp (odom, "999") == 0, "odometer clamps >999 to 999");
+}
+
 int main (void)
 {
 	Test_Flashlight ();
@@ -1923,6 +2000,7 @@ int main (void)
 	Test_CrashHudFx ();
 	Test_BotIconDetection ();
 	Test_VoteKeyBinds ();
+	Test_VoteOMaticUi ();
 
 	printf ("hudvote_test: %d checks, %d failed\n", g_checks, g_fails);
 	return g_fails ? 1 : 0;

@@ -2819,6 +2819,8 @@ static void R_FillExports (refexport_t *exports)
 	exports->BuildArmorWearSkin = R_BuildArmorWearSkin;
 	exports->SetKPXVisuals = R_SetKPXVisuals;
 	exports->DrawCharColorItalic = Draw_CharColorItalic;
+	exports->RegisterRawRGBA = GL_RegisterRawRGBA;
+	exports->DrawImageQuad = Draw_ImageQuad;
 	exports->Set2DScale = R_Set2DScale;
 	exports->ModelAnimDef = R_ModelAnimDef;
 	exports->SetEntityAnims = R_SetEntityAnims;

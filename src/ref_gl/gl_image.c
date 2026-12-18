@@ -1613,6 +1613,68 @@ image_t *GL_LoadPic (char *name, byte *pic, int width, int height, imagetype_t t
 }
 
 
+/*
+================
+GL_RegisterRawRGBA
+
+Refexport extension: registers (or retrieves by name) a 32-bit raw RGBA UI texture
+with no gamma/intensity scaling, full decoded/NPOT size cap, and linear filtering.
+Uses it_pic so GL_FreeUnusedImages never evicts it mid-session, while GL_FreeImages
+and GL_ShutdownImages release it cleanly.
+================
+*/
+image_t *GL_RegisterRawRGBA (const char *name, int width, int height, const byte *rgba, qboolean repeat)
+{
+	image_t	*image;
+	int		i;
+	int		saved_raw, saved_decoded, saved_cap;
+	int		wrap_mode;
+
+	if (!name || !name[0] || !rgba || width <= 0 || height <= 0)
+		return NULL;
+	if (strlen (name) >= sizeof(image->name))
+		return NULL;
+
+	for (i = 0, image = gltextures; i < numgltextures; i++, image++)
+	{
+		if (!image->registration_sequence)
+			continue;
+		if (image->type == it_pic && !image->pbr && !Q_stricmp (image->name, (char *)name))
+		{
+			image->registration_sequence = registration_sequence;
+			return image;
+		}
+	}
+
+	saved_raw = gl_upload_raw;
+	saved_decoded = gl_upload_decoded;
+	saved_cap = gl_upload_cap;
+
+	gl_upload_raw = 1;
+	gl_upload_decoded = 1;
+	gl_upload_cap = GL_DecodedCap ();
+
+	image = GL_LoadPic ((char *)name, (byte *)rgba, width, height, it_pic, 32);
+
+	gl_upload_raw = saved_raw;
+	gl_upload_decoded = saved_decoded;
+	gl_upload_cap = saved_cap;
+
+	if (image)
+	{
+		wrap_mode = repeat ? GL_REPEAT
+			: ((glcaps.version_major > 1 || (glcaps.version_major == 1 && glcaps.version_minor >= 2))
+				? 0x812F /* GL_CLAMP_TO_EDGE */ : GL_CLAMP);
+		GL_Bind (image->texnum);
+		qglTexParameterf (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (GLfloat)wrap_mode);
+		qglTexParameterf (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, (GLfloat)wrap_mode);
+		qglTexParameterf (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		qglTexParameterf (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	}
+	return image;
+}
+
+
 image_t *GL_LoadPicPalette (char *name, byte *pic, int width, int height, imagetype_t type, int bits, byte *palette)
 {
 	image_t		*image;

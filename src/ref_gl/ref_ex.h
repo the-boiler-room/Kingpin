@@ -229,6 +229,10 @@ typedef struct refexport_s
 	void	(*SetKPXVisuals) (int blood_lighting, int team_grenades, int hmg_muzzle, int hmg_flash_ms);
 	// DrawChar in a colour (r, g, b in 0..1) sheared into true italic (~2 px top-right slant in virtual 2D space)
 	void	(*DrawCharColorItalic) (int x, int y, int num, float r, float g, float b);
+	// Register (or retrieve by name) a 32-bit raw RGBA UI texture (unscaled, it_pic, repeat or clamp-to-edge)
+	struct image_s	*(*RegisterRawRGBA) (const char *name, int width, int height, const byte *rgba, qboolean repeat);
+	// Draw a textured 2D quad with arbitrary UV and uniform RGBA tint/alpha (xy[8], uv[8], rgba[4] or NULL=white)
+	void	(*DrawImageQuad) (struct image_s *img, const float *xy, const float *uv, const float *rgba);
 } refexport_t;
 
 typedef struct refimport_s

@@ -944,6 +944,34 @@ void Draw_QuadRGBA (const float *xy, const float *rgba)
 	qglEnable (GL_TEXTURE_2D);
 }
 
+void Draw_ImageQuad (struct image_s *img, const float *xy, const float *uv, const float *rgba)
+{
+	int	i;
+
+	if (!img || !img->texnum || !xy || !uv)
+		return;
+
+	GL_Bind (img->texnum);
+	Draw_BeginBlend ();
+	GL_TexEnv (GL_MODULATE);
+	if (rgba)
+		qglColor4f (rgba[0], rgba[1], rgba[2], rgba[3]);
+	else
+		qglColor4f (1.0f, 1.0f, 1.0f, 1.0f);
+
+	qglBegin (GL_QUADS);
+	for (i = 0; i < 4; i++)
+	{
+		qglTexCoord2f (uv[i * 2 + 0], uv[i * 2 + 1]);
+		qglVertex2f (xy[i * 2 + 0], xy[i * 2 + 1]);
+	}
+	qglEnd ();
+
+	qglDisable (GL_BLEND);
+	GL_TexEnv (GL_REPLACE);
+	qglColor4f (1.0f, 1.0f, 1.0f, 1.0f);
+}
+
 
 
 void Draw_FadeScreen (void)

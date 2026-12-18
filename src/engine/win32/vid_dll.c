@@ -862,6 +862,8 @@ void VID_NewWindow ( int width, int height)
 
 void VID_FreeReflib (void)
 {
+	extern void CL_Vote_InvalidateTextures (void);
+	CL_Vote_InvalidateTextures ();
 #ifdef KP_OPTIONAL_RAGDOLL
 	rd_joy_detach_renderer ();
 #endif

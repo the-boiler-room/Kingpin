@@ -355,7 +355,7 @@ $(EOBJ)\cl_kpxmenu.obj: src\engine\client\cl_kpxmenu.c src\engine\client\cl_kpxm
 $(EOBJ)\cl_kpxmenucore.obj: src\engine\client\cl_kpxmenucore.c src\engine\client\cl_kpxmenucore.h src\engine\qcommon\kp_features.h
 	cl $(ECFLAGS) /Fo$@ /c src\engine\client\cl_kpxmenucore.c
 
-$(EOBJ)\cl_vote.obj: src\engine\client\cl_vote.c src\engine\client\cl_vote.h src\engine\qcommon\cl_votecore.h
+$(EOBJ)\cl_vote.obj: src\engine\client\cl_vote.c src\engine\client\cl_vote.h src\engine\client\cl_vote_assets.h src\engine\client\cl_inflate.h src\engine\qcommon\cl_votecore.h
 	cl $(ECFLAGS) /Fo$@ /c src\engine\client\cl_vote.c
 
 $(EOBJ)\cl_votecore.obj: src\engine\qcommon\cl_votecore.c src\engine\qcommon\cl_votecore.h

@@ -13,6 +13,7 @@ of the License, or (at your option) any later version.
 #include "kp_vote_baseline.h"
 
 #include <ctype.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -2202,4 +2203,100 @@ int KP_Vote_ApplyMapPlaysBatch (kp_vote_map_t *maps, int count, const char *payl
 		}
 	}
 	return updated;
+}
+
+void KP_Vote_EvalSplitFlap (int elapsed_ms, int row_idx, kp_vote_flap_t *out)
+{
+	int row_ms;
+	float t;
+
+	if (!out)
+		return;
+
+	out->active = 0;
+	out->phase = KP_VOTE_FLAP_REST;
+	out->local_t = 1.0f;
+	out->top_shade = 1.0f;
+	out->bot_shade = 1.0f;
+	out->flap_scale = 0.0f;
+	out->flap_flare = 0.0f;
+	out->flap_shade = 1.0f;
+
+	if (elapsed_ms < 0 || row_idx < 0)
+		return;
+
+	row_ms = elapsed_ms - row_idx * KP_VOTE_FLAP_STAGGER_MS;
+	if (row_ms <= 0)
+	{
+		out->active = 1;
+		out->phase = KP_VOTE_FLAP_WAIT;
+		out->local_t = 0.0f;
+		out->flap_scale = 1.0f;
+		return;
+	}
+	if (row_ms >= KP_VOTE_FLAP_DURATION_MS)
+		return;
+
+	t = (float)row_ms / (float)KP_VOTE_FLAP_DURATION_MS;
+	out->active = 1;
+	out->local_t = t;
+	if (t < 0.5f)
+	{
+		float theta = t * 3.14159265f;
+		float c = (float)cos (theta);
+		float s = (float)sin (theta);
+		out->phase = KP_VOTE_FLAP_FOLD_TOP;
+		out->top_shade = 0.72f + 0.28f * s;
+		out->bot_shade = 1.0f;
+		out->flap_scale = c;
+		out->flap_flare = s;
+		out->flap_shade = 0.44f + 0.56f * c;
+	}
+	else
+	{
+		float phi = (t - 0.5f) * 3.14159265f;
+		float c = (float)cos (phi);
+		float s = (float)sin (phi);
+		out->phase = KP_VOTE_FLAP_UNFOLD_BOT;
+		out->top_shade = 1.0f;
+		out->bot_shade = 0.72f + 0.28f * s;
+		out->flap_scale = s;
+		out->flap_flare = c;
+		out->flap_shade = 0.56f + 0.44f * s;
+	}
+}
+
+int KP_Vote_LeftCategoryForScreen (int screen_id)
+{
+	switch (screen_id)
+	{
+	case KP_VSCR_SERVER:   return KP_VCAT_SERVER;
+	case KP_VSCR_KICK:     return KP_VCAT_KICK;
+	case KP_VSCR_RESTART:  return KP_VCAT_RESTART;
+	case KP_VSCR_BOTS:
+	case KP_VSCR_ADDBOT:
+	case KP_VSCR_BOTDBG:   return KP_VCAT_BOTS;
+	case KP_VSCR_SETTINGS: return KP_VCAT_SETTINGS;
+	case KP_VSCR_MAP:
+	default:               return KP_VCAT_MAP;
+	}
+}
+
+int KP_Vote_BotOptionCount (int botdbg_allowed)
+{
+	return botdbg_allowed ? 7 : 6;
+}
+
+void KP_Vote_FormatOdometer (int count, char out_digits[4])
+{
+	if (!out_digits)
+		return;
+	if (count < 0)
+		count = 0;
+	if (count > 999)
+		count = 999;
+	out_digits[0] = (char)('0' + (count / 100) % 10);
+	out_digits[1] = (char)('0' + (count / 10) % 10);
+	out_digits[2] = (char)('0' + (count % 10));
+	out_digits[3] = '\0';
 }

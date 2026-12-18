@@ -668,6 +668,7 @@ void	Draw_GetPicSize (int *w, int *h, char *name);
 void	Draw_Pic (int x, int y, char *name);
 void	Draw_PicColor (int x, int y, char *name, const float *rgba);	// refexport slot 38
 void	Draw_QuadRGBA (const float *xy, const float *rgba);	// refexport slot 39
+void	Draw_ImageQuad (struct image_s *img, const float *xy, const float *uv, const float *rgba);
 void	Draw_StretchPic (int x, int y, int w, int h, char *name);
 void	Draw_Char (int x, int y, int c);
 void	Draw_CharColor (int x, int y, int num, const float *rgb);	// refexport slot 36
@@ -689,6 +690,7 @@ struct image_s *R_RegisterSkin (char *name);
 
 void LoadPCX (char *filename, byte **pic, byte **palette, int *width, int *height);
 image_t *GL_LoadPic (char *name, byte *pic, int width, int height, imagetype_t type, int bits);
+image_t *GL_RegisterRawRGBA (const char *name, int width, int height, const byte *rgba, qboolean repeat);
 image_t	*GL_FindImage (char *name, imagetype_t type);
 image_t	*GL_FindWorldImage (char *name);				// GL_FindImage of an it_wall image with the world's upload rule (specular alpha)
 image_t	*GL_TintBase (image_t *image);	// the picture's brightness copy (grey = largest channel, same alpha), made on first use

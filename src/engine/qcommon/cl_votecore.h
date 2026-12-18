@@ -328,6 +328,51 @@ float KP_Vote_ComputeMenuScale (int vid_w, int vid_h, float menusize_val, float 
    44% of screen width and 22% of screen height. */
 float KP_Vote_ComputeHudPanelScale (int vid_w, int vid_h, float gui_scale, int panel_w, int panel_h, int can_scale_2d);
 
+/* Vote-O-Matic 3D Pawn-O-Matic split-flap animation & twin-cabinet routing helpers */
+#define KP_VOTE_FLAP_DURATION_MS	220
+#define KP_VOTE_FLAP_STAGGER_MS		22
+
+#define KP_VOTE_FLAP_WAIT			0
+#define KP_VOTE_FLAP_FOLD_TOP		1
+#define KP_VOTE_FLAP_UNFOLD_BOT		2
+#define KP_VOTE_FLAP_REST			3
+
+/* Canonical right-cabinet screen IDs for twin-cabinet category routing */
+#define KP_VSCR_MAP					1
+#define KP_VSCR_KICK				2
+#define KP_VSCR_SERVER				3
+#define KP_VSCR_BOTS				4
+#define KP_VSCR_SETTINGS			5
+#define KP_VSCR_BOTDBG				6
+#define KP_VSCR_ADDBOT				7
+#define KP_VSCR_RESTART				8
+
+/* 6 top-level left-cabinet categories (+ solid metal spacer + EXIT) */
+#define KP_VCAT_MAP					0
+#define KP_VCAT_SERVER				1
+#define KP_VCAT_KICK				2
+#define KP_VCAT_RESTART				3
+#define KP_VCAT_BOTS				4
+#define KP_VCAT_SETTINGS			5
+#define KP_VCAT_MAIN_COUNT			6
+
+typedef struct
+{
+	int		active;			/* 1 while animating, 0 when settled at rest */
+	int		phase;			/* KP_VOTE_FLAP_* */
+	float	local_t;		/* 0..1 progress for this row */
+	float	top_shade;		/* static upper-half shade (always 1.0 at rest) */
+	float	bot_shade;		/* static lower-half shade (always 1.0 at rest — identical to top!) */
+	float	flap_scale;		/* 0..1 vertical scale of moving half-flap */
+	float	flap_flare;		/* 0..1 subtle 3D perspective width flare toward camera */
+	float	flap_shade;		/* angle lighting of moving flap ONLY during phases 1 & 2 */
+} kp_vote_flap_t;
+
+void KP_Vote_EvalSplitFlap (int elapsed_ms, int row_idx, kp_vote_flap_t *out);
+int KP_Vote_LeftCategoryForScreen (int screen_id);
+int KP_Vote_BotOptionCount (int botdbg_allowed);
+void KP_Vote_FormatOdometer (int count, char out_digits[4]);
+
 #ifdef __cplusplus
 }
 #endif

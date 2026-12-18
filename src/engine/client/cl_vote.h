@@ -14,6 +14,7 @@ of the License, or (at your option) any later version.
 
 void CL_Vote_Init (void);
 void CL_Vote_ClearState (void);
+void CL_Vote_InvalidateTextures (void);
 
 qboolean CL_Vote_IsMenuOpen (void);
 qboolean CL_Vote_IsActive (void);

@@ -4078,6 +4078,7 @@ void CL_GamedirChange (void)
 	}
 	S_StopAllSounds ();
 	S_FreeSounds ();
+	CL_Vote_InvalidateTextures ();
 	if (re.FreeImages)
 		re.FreeImages ();
 	cl.refresh_prepped = false;
