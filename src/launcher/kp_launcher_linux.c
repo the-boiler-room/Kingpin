@@ -1964,6 +1964,7 @@ typedef struct {
     int  pack_sel;
     int  drag_sb;
     int  drag_sb_ofs;
+    int  show_about;
 
     int  filtered[KP_MAX_FEATURES];
     int  filtered_count;
@@ -1979,7 +1980,8 @@ typedef struct {
     int  toast_is_err;
 
     /* Computed hit rects per frame */
-    rect_t r_upd_btn, r_autoupd_chk, r_beta_chk;
+    rect_t r_upd_btn, r_info_btn, r_autoupd_chk, r_beta_chk;
+    rect_t r_about_box, r_about_close;
     rect_t r_gamedir, r_browse_btn;
     rect_t r_runner_dd, r_runner_custom;
     rect_t r_target_dd, r_base_dd, r_preset_dd;
@@ -2240,12 +2242,13 @@ static void RenderUI (canvas_t *c)
         DrawTextClip(c, sub, pad + KPX_BANNER_W + 14, 37, 360, 20, 11.5, 0, 0, 0xa8b0a8, 0);
     }
 
-    /* Update controls in header right (auto-size button so long beta strings never clip) */
+    /* Update & info controls in header right (auto-size button so long beta strings never clip) */
+    g_ui.r_info_btn = (rect_t){ W - pad - 26, 13, 26, 26 };
     {
         int upd_w = 134;
-        int max_upd_w = W - (pad + KPX_BANNER_W + 14 + 270) - pad;
+        int max_upd_w = W - (pad + KPX_BANNER_W + 14 + 270) - pad - 34;
         if (max_upd_w < 134) max_upd_w = 134;
-        if (max_upd_w > 280) max_upd_w = 280;
+        if (max_upd_w > 260) max_upd_w = 260;
         if (g_cairo.ok && c->cr)
         {
             kpx_cairo_text_extents_t ext;
@@ -2263,9 +2266,48 @@ static void RenderUI (canvas_t *c)
             if (est > upd_w) upd_w = est;
         }
         if (upd_w > max_upd_w) upd_w = max_upd_w;
-        g_ui.r_upd_btn = (rect_t){ W - pad - upd_w, 12, upd_w, 28 };
+        g_ui.r_upd_btn = (rect_t){ g_ui.r_info_btn.x - 8 - upd_w, 12, upd_w, 28 };
     }
     DrawButton(c, g_ui.r_upd_btn, upd_lbl, upd_avail, PtInRect(g_ui.mx, g_ui.my, g_ui.r_upd_btn));
+    {
+        int ihov = PtInRect(g_ui.mx, g_ui.my, g_ui.r_info_btn);
+        if (c->cr)
+        {
+            double cx = g_ui.r_info_btn.x + g_ui.r_info_btn.w * 0.5;
+            double cy = g_ui.r_info_btn.y + g_ui.r_info_btn.h * 0.5;
+            double rad = g_ui.r_info_btn.w * 0.5 - 1.5;
+            kpx_cairo_text_extents_t ext;
+            g_cairo.save(c->cr);
+            g_cairo.new_sub_path(c->cr);
+            g_cairo.arc(c->cr, cx, cy, rad, 0.0, 6.283185307179586);
+            g_cairo.close_path(c->cr);
+            if (ihov || g_ui.show_about)
+                g_cairo.set_source_rgba(c->cr, 0.24, 0.22, 0.16, 1.0);
+            else
+                g_cairo.set_source_rgba(c->cr, 0.16, 0.14, 0.11, 1.0);
+            g_cairo.fill(c->cr);
+
+            g_cairo.new_sub_path(c->cr);
+            g_cairo.arc(c->cr, cx, cy, rad, 0.0, 6.283185307179586);
+            g_cairo.close_path(c->cr);
+            g_cairo.set_source_rgba(c->cr, 0.85, 0.68, 0.38, ihov ? 1.0 : 0.90);
+            g_cairo.set_line_width(c->cr, 1.25);
+            g_cairo.stroke(c->cr);
+
+            g_cairo.select_font_face(c->cr, "Serif", 1, 1);
+            g_cairo.set_font_size(c->cr, 14.5);
+            g_cairo.text_extents(c->cr, "i", &ext);
+            g_cairo.set_source_rgba(c->cr, 0.95, 0.87, 0.60, 1.0);
+            g_cairo.move_to(c->cr, cx - ext.width * 0.5 - ext.x_bearing, cy + ext.height * 0.5 - 0.5);
+            g_cairo.show_text(c->cr, "i");
+            g_cairo.restore(c->cr);
+        }
+        else
+        {
+            DrawRoundBox(c, g_ui.r_info_btn, 13.0, ihov ? 0x3b3526 : 0x28231c, 0xd8ae60);
+            DrawTextClip(c, "i", g_ui.r_info_btn.x, g_ui.r_info_btn.y, g_ui.r_info_btn.w, g_ui.r_info_btn.h, 13.0, 1, 0, 0xf2df9a, 1);
+        }
+    }
 
     g_ui.r_autoupd_chk = (rect_t){ W - pad - 134, 46, 16, 16 };
     DrawCheckbox(c, g_ui.r_autoupd_chk, g_auto_update, PtInRect(g_ui.mx, g_ui.my, g_ui.r_autoupd_chk));
@@ -2655,6 +2697,60 @@ static void RenderUI (canvas_t *c)
     else
         g_ui.r_dd_popup = (rect_t){0, 0, 0, 0};
 
+    /* Attributions / About modal overlay */
+    if (g_ui.show_about)
+    {
+        int mw = 580, mh = 300;
+        int mx = (W - mw) / 2, my = (H - mh) / 2;
+        char hdr[96];
+        static const char *const lines[] = {
+            "Built on the work of the Kingpin community:",
+            "  - Engine Source: Steve Carratt, SilentDuck & community",
+            "  - kpded2 Dedicated Server: Monkey Harris (based on R1Q2)",
+            "  - Monkey Mod (v2.1 beta): Monkey Harris, Tical & Snap",
+            "  - C.R.A.S.H. (v0.6c2): TRAM Design, Monkey Harris & hypov8",
+            "  - Kingpin (1999): Xatrix Entertainment (id Tech 2 / id Software)",
+            NULL
+        };
+        int li, ly;
+
+        if (c->cr)
+        {
+            g_cairo.save(c->cr);
+            g_cairo.set_source_rgba(c->cr, 0.0, 0.0, 0.0, 0.62);
+            g_cairo.rectangle(c->cr, 0, 0, W, H);
+            g_cairo.fill(c->cr);
+            g_cairo.restore(c->cr);
+        }
+
+        g_ui.r_about_box = (rect_t){ mx, my, mw, mh };
+        DrawRoundBox(c, g_ui.r_about_box, 6.0, 0x1a1d1b, 0xd8ae60);
+        FillRectRGB(c, mx + 1, my + 44, mw - 2, 1, 0x3a3428);
+
+        snprintf(hdr, sizeof(hdr), "KPX (Kingpin Extended) v%s  -  Attributions", KPX_VERSION_STR);
+        DrawTextClip(c, hdr, mx + 18, my + 10, mw - 36, 26, 14.5, 1, 0, 0xf2df9a, 0);
+        DrawTextClip(c, "Created by Joyeuse", mx + 18, my + 54, mw - 36, 20, 12.5, 1, 0, 0xe8e3db, 0);
+
+        ly = my + 84;
+        for (li = 0; lines[li]; li++)
+        {
+            DrawTextClip(c, lines[li], mx + 18, ly, mw - 36, 20, 11.5, li == 0 ? 1 : 0, 0,
+                         li == 0 ? 0xd8ae60 : 0xc8cfc8, 0);
+            ly += (li == 0) ? 24 : 21;
+        }
+
+        DrawTextClip(c, "Website & downloads: " KPX_UPDATE_SITE_URL "kpx",
+                     mx + 18, my + mh - 64, mw - 36, 20, 11.5, 0, 0, 0x8eb8d8, 0);
+
+        g_ui.r_about_close = (rect_t){ mx + mw - 104, my + mh - 42, 86, 28 };
+        DrawButton(c, g_ui.r_about_close, "Close", 1, PtInRect(g_ui.mx, g_ui.my, g_ui.r_about_close));
+    }
+    else
+    {
+        g_ui.r_about_box   = (rect_t){0, 0, 0, 0};
+        g_ui.r_about_close = (rect_t){0, 0, 0, 0};
+    }
+
     if (c->surf) g_cairo.surface_flush(c->surf);
 }
 
@@ -2678,6 +2774,14 @@ static int DumpCanvasPPM (canvas_t *c, const char *path)
  * ------------------------------------------------------------------------- */
 static int HandleClick (int x, int y, int *should_quit)
 {
+    /* Attributions modal takes top priority */
+    if (g_ui.show_about)
+    {
+        if (PtInRect(x, y, g_ui.r_about_close) || !PtInRect(x, y, g_ui.r_about_box))
+            g_ui.show_about = 0;
+        return 1;
+    }
+
     /* Dropdown popup takes priority */
     if (g_ui.open_dd != DD_NONE)
     {
@@ -2694,7 +2798,13 @@ static int HandleClick (int x, int y, int *should_quit)
 
     g_ui.active_edit = EDIT_NONE;
 
-    /* Header update buttons */
+    /* Header update & info buttons */
+    if (PtInRect(x, y, g_ui.r_info_btn))
+    {
+        g_ui.open_dd = DD_NONE;
+        g_ui.show_about = !g_ui.show_about;
+        return 1;
+    }
     if (PtInRect(x, y, g_ui.r_upd_btn))
     {
         int is_apply;
@@ -3136,8 +3246,14 @@ static int RunGuiLoop (void)
                 kbuf[kn] = '\0';
                 if (ks == XK_Escape)
                 {
-                    if (g_ui.open_dd != DD_NONE) g_ui.open_dd = DD_NONE;
+                    if (g_ui.show_about) g_ui.show_about = 0;
+                    else if (g_ui.open_dd != DD_NONE) g_ui.open_dd = DD_NONE;
                     else g_ui.active_edit = EDIT_NONE;
+                    need_redraw = 1;
+                }
+                else if (g_ui.show_about && (ks == XK_Return || ks == XK_KP_Enter))
+                {
+                    g_ui.show_about = 0;
                     need_redraw = 1;
                 }
                 else if (g_ui.active_edit != EDIT_NONE)

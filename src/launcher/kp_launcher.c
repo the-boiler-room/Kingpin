@@ -55,6 +55,7 @@
 #define ID_EDIT_FEAT_VAL    137
 #define ID_BTN_FEAT_SET     138
 #define ID_BTN_FEAT_DEFAULT 139
+#define ID_BTN_INFO         140
 
 #define WM_KPX_UPDATE_CHECK_DONE (WM_APP + 10)
 #define WM_KPX_UPDATE_PROGRESS   (WM_APP + 11)
@@ -72,6 +73,8 @@ static HFONT g_font_byline;
 static HFONT g_font_sub;
 static HFONT g_font_btn;
 static HFONT g_font_arrow;
+static HFONT g_font_info;
+static HWND g_hwnd_tip;
 static HBITMAP g_logo_bmp;
 static HBRUSH g_brush_panel;
 static int g_active_tab = 0;
@@ -1910,9 +1913,9 @@ static DWORD WINAPI ApplyUpdateThreadProc (LPVOID param)
     return 0;
 }
 
-#define UPD_BTN_RIGHT_X 784
+#define UPD_BTN_RIGHT_X 754
 #define UPD_BTN_MIN_W   130
-#define UPD_BTN_MAX_W   300 /* Leaves >= 12px gap from header subtitle ending at x=472 */
+#define UPD_BTN_MAX_W   270 /* Leaves >= 12px gap from header subtitle ending at x=472 */
 
 static void SetUpdateButtonLabel (const char *txt, int bold)
 {
@@ -2073,6 +2076,26 @@ static void StartUpdateInstall (int auto_triggered)
         EnableWindow(GetDlgItem(g_hwnd, ID_BTN_UPDATE_MENU), TRUE);
         SetUpdateButtonLabel(g_beta_branch ? "Check Beta" : "Check Updates", 0);
     }
+}
+
+static void ShowAttributionsDialog (void)
+{
+    char msg[1024];
+    _snprintf(msg, sizeof(msg),
+              "KPX (Kingpin Extended) v%s\n"
+              "Created by Joyeuse\n"
+              "\n"
+              "Built on the work of the Kingpin community:\n"
+              "  - Engine Source: Steve Carratt, SilentDuck & community\n"
+              "  - kpded2 Dedicated Server: Monkey Harris (based on R1Q2)\n"
+              "  - Monkey Mod (v2.1 beta): Monkey Harris, Tical & Snap\n"
+              "  - C.R.A.S.H. (v0.6c2): TRAM Design, Monkey Harris & hypov8\n"
+              "  - Kingpin (1999): Xatrix Entertainment (id Tech 2 / id Software)\n"
+              "\n"
+              "Website & downloads: " KPX_UPDATE_SITE_URL "kpx",
+              KPX_VERSION_STR);
+    msg[sizeof(msg) - 1] = 0;
+    MessageBoxA(g_hwnd, msg, "KPX Attributions", MB_OK | MB_ICONINFORMATION);
 }
 
 static void HandleUpdateButton (void)
@@ -2341,6 +2364,7 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
         g_font_sub = CreateFontA(-12, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
         g_font_btn = CreateFontA(-15, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
         g_font_arrow = CreateFontA(-12, 0, 0, 0, FW_NORMAL, 0, 0, 0, SYMBOL_CHARSET, 0, 0, DEFAULT_QUALITY, 0, "Marlett");
+        g_font_info = CreateFontA(-15, 0, 0, 0, FW_BOLD, TRUE, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Georgia");
 
         hico = LoadIconA(GetModuleHandle(NULL), MAKEINTRESOURCEA(IDI_KPX_ICON));
         if (hico)
@@ -2352,11 +2376,29 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
         g_brush_panel = CreateSolidBrush(RGB(224, 224, 224));
 
         /* Header actions (right side of dark gold banner) */
-        MakeCtrl("BUTTON", "Check Updates", BS_PUSHBUTTON | WS_TABSTOP, 0, 654, 19, 130, 26, ID_BTN_UPDATE);
-        SendMessageA(MakeCtrl("BUTTON", "6", BS_PUSHBUTTON | WS_TABSTOP, 0, 784, 19, 20, 26, ID_BTN_UPDATE_MENU),
+        MakeCtrl("BUTTON", "Check Updates", BS_PUSHBUTTON | WS_TABSTOP, 0, 624, 19, 130, 26, ID_BTN_UPDATE);
+        SendMessageA(MakeCtrl("BUTTON", "6", BS_PUSHBUTTON | WS_TABSTOP, 0, 754, 19, 20, 26, ID_BTN_UPDATE_MENU),
                      WM_SETFONT, (WPARAM)g_font_arrow, TRUE);
-        MakeCtrl("BUTTON", "Load Profile...", BS_PUSHBUTTON | WS_TABSTOP, 0, 810, 19, 98, 26, ID_BTN_LOAD_PROF);
-        MakeCtrl("BUTTON", "Save Profile...", BS_PUSHBUTTON | WS_TABSTOP, 0, 914, 19, 98, 26, ID_BTN_SAVE_PROF);
+        MakeCtrl("BUTTON", "Load Profile...", BS_PUSHBUTTON | WS_TABSTOP, 0, 780, 19, 98, 26, ID_BTN_LOAD_PROF);
+        MakeCtrl("BUTTON", "Save Profile...", BS_PUSHBUTTON | WS_TABSTOP, 0, 884, 19, 98, 26, ID_BTN_SAVE_PROF);
+        {
+            HWND btn_info = MakeCtrl("BUTTON", "i", BS_OWNERDRAW | WS_TABSTOP, 0, 986, 19, 26, 26, ID_BTN_INFO);
+            g_hwnd_tip = CreateWindowExA(WS_EX_TOPMOST, TOOLTIPS_CLASSA, NULL,
+                                         WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
+                                         CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
+                                         hwnd, NULL, GetModuleHandle(NULL), NULL);
+            if (g_hwnd_tip && btn_info)
+            {
+                TOOLINFOA ti;
+                memset(&ti, 0, sizeof(ti));
+                ti.cbSize = sizeof(ti);
+                ti.uFlags = TTF_SUBCLASS | TTF_IDISHWND;
+                ti.hwnd = hwnd;
+                ti.uId = (UINT_PTR)btn_info;
+                ti.lpszText = "KPX Attributions & Credits";
+                SendMessageA(g_hwnd_tip, TTM_ADDTOOLA, 0, (LPARAM)&ti);
+            }
+        }
 
         /* Left column: essentials */
         MakeCtrl("STATIC", "Mode:", 0, 0, 14, 80, 294, 18, 0);
@@ -2643,6 +2685,8 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
             LoadProfileDialog();
         else if (id == ID_BTN_SAVE_PROF)
             SaveProfileDialog();
+        else if (id == ID_BTN_INFO && code == BN_CLICKED)
+            ShowAttributionsDialog();
         else if (id == ID_BTN_LAUNCH)
             LaunchGame();
         else if (id == ID_CHK_CLOSE_LAUNCH && code == BN_CLICKED)
@@ -2965,6 +3009,40 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
             }
             return TRUE;
         }
+        if (dis->CtlID == ID_BTN_INFO)
+        {
+            HDC hdc = dis->hDC;
+            RECT rc = dis->rcItem;
+            int pressed = (dis->itemState & ODS_SELECTED) != 0;
+            int focused = (dis->itemState & ODS_FOCUS) != 0;
+            HBRUSH b_bg = CreateSolidBrush(RGB(20, 18, 16));
+            HBRUSH b_circ = CreateSolidBrush(pressed ? RGB(64, 54, 38) : RGB(40, 35, 28));
+            HPEN p_ring = CreatePen(PS_SOLID, focused ? 2 : 1, pressed ? RGB(248, 214, 126) : RGB(221, 161, 62));
+            HBRUSH oldb;
+            HPEN oldp;
+            HFONT oldf;
+
+            FillRect(hdc, &rc, b_bg);
+            DeleteObject(b_bg);
+
+            oldb = (HBRUSH)SelectObject(hdc, b_circ);
+            oldp = (HPEN)SelectObject(hdc, p_ring);
+            Ellipse(hdc, rc.left + 2, rc.top + 2, rc.right - 2, rc.bottom - 2);
+            SelectObject(hdc, oldb);
+            SelectObject(hdc, oldp);
+            DeleteObject(b_circ);
+            DeleteObject(p_ring);
+
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, pressed ? RGB(255, 244, 198) : RGB(239, 223, 154));
+            oldf = (HFONT)SelectObject(hdc, g_font_info ? g_font_info : g_font_bold);
+            if (pressed)
+                OffsetRect(&rc, 0, 1);
+            rc.left -= 1; /* optically center italic serif 'i' inside circle */
+            DrawTextA(hdc, "i", 1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            SelectObject(hdc, oldf);
+            return TRUE;
+        }
         if (dis->CtlID == ID_CMB_PRESET && dis->itemID != (UINT)-1)
         {
             char text[256], title[128], desc[160];
@@ -3064,6 +3142,8 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
         if (g_font_sub) DeleteObject(g_font_sub);
         if (g_font_btn) DeleteObject(g_font_btn);
         if (g_font_arrow) DeleteObject(g_font_arrow);
+        if (g_font_info) DeleteObject(g_font_info);
+        if (g_hwnd_tip) { DestroyWindow(g_hwnd_tip); g_hwnd_tip = NULL; }
         if (g_logo_bmp) DeleteObject(g_logo_bmp);
         if (g_brush_panel) DeleteObject(g_brush_panel);
         PostQuitMessage(0);
