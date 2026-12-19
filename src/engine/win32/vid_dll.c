@@ -393,6 +393,15 @@ LONG WINAPI MainWndProc (
         return DefWindowProc (hWnd, uMsg, wParam, lParam);
 
 	case WM_SIZE:
+		if ( wParam == SIZE_MINIMIZED )
+		{
+			Minimized = true;
+			ActiveApp = false;
+		}
+		else
+		{
+			Minimized = false;
+		}
 		// the renderer follows the window's client size itself (GLimp_CheckResize); the mouse clip needs to follow too
 		if ( wParam != SIZE_MINIMIZED && !vid_fullscreen->value && ActiveApp )
 			IN_Activate (true);
@@ -660,6 +669,15 @@ void Sys_AppActivate (void)
 	SetForegroundWindow ( cl_hwnd );
 }
 
+qboolean Sys_IsMinimized (void)
+{
+	if ( Minimized )
+		return true;
+	if ( cl_hwnd && IsIconic (cl_hwnd) )
+		return true;
+	return false;
+}
+
 /*
 ============
 VID_Restart_f
@@ -891,6 +909,7 @@ qboolean VID_LoadRefresh( char *name )
 
 	if ( reflib_active )
 	{
+		reflib_active = false;	// avoid re-entrant re.AppActivate during DestroyWindow
 		re.Shutdown();
 		VID_FreeReflib ();
 	}
@@ -1183,6 +1202,7 @@ void VID_Shutdown (void)
 	WIN_FocusShutdown ();
 	if ( reflib_active )
 	{
+		reflib_active = false;
 		re.Shutdown ();
 		VID_FreeReflib ();
 	}

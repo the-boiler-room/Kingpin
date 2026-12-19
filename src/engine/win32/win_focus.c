@@ -331,7 +331,8 @@ void WIN_FocusInit( void )
 	Cmd_AddCommand ("vid_front", VID_Front_f);
 	Cmd_AddCommand ("vid_winstate", VID_WinState_f);
 	Cmd_AddCommand ("minimize", VID_Minimize_f);	/* as the community patch */
-	WIN_InstallKeyboardHook ();
+	if ( ActiveApp && !Minimized )
+		WIN_InstallKeyboardHook ();
 }
 
 void WIN_FocusShutdown( void )
@@ -365,6 +366,13 @@ void WIN_FocusFrame( void )
 */
 void WIN_FocusActivate( qboolean active )
 {
+	/* Only keep the global WH_KEYBOARD_LL hook installed while the game is focused so
+	   background sleep never stalls system-wide keyboard delivery in other apps. */
+	if ( active )
+		WIN_InstallKeyboardHook ();
+	else
+		WIN_RemoveKeyboardHook ();
+
 	if ( !win_allowalttab->value )
 	{
 		if ( active )

@@ -311,6 +311,7 @@ void GL_SetDefaultState (void)
 
 	qglBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
+	GL_ResetTexEnv ();
 	GL_TexEnv (GL_REPLACE);
 
 	if (qglPointParameterfEXT)

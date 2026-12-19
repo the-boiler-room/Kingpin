@@ -1302,7 +1302,11 @@ int WINAPI WinMain (HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLin
 			))
 		{
 			int bg_ms = bg_since_ms ? (Sys_Milliseconds () - bg_since_ms) : 0;
-			Sleep (bg_ms > 5000 ? 50 : 1);
+			DWORD sleep_ms = (DWORD)(bg_ms > 5000 ? 50 : 1);
+			if (dedicated && dedicated->value)
+				Sleep (sleep_ms);
+			else
+				MsgWaitForMultipleObjects (0, NULL, FALSE, sleep_ms, QS_ALLINPUT);
 			lag_t0 = Sys_MicroSeconds ();
 		}
 
@@ -1382,8 +1386,8 @@ int WINAPI WinMain (HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLin
 			{
 				newtime = Sys_Milliseconds ();
 				time = newtime - oldtime;
-				if (time < 1 && cpusleep && cpusleep->value)
-					Sleep (1);		// cpusleep 1: wait for the next millisecond asleep, not spinning
+				if (time < 1 && ((cpusleep && cpusleep->value) || Minimized || !ActiveApp))
+					Sleep (1);		// cpusleep 1 or background: wait asleep, not spinning
 			} while (time < 1);
 		}
 //			Con_Printf ("time:%5.2f - %5.2f = %5.2f\n", newtime, oldtime, time);

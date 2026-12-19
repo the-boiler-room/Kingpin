@@ -210,14 +210,20 @@ void GL_SelectTexture( GLenum texture )
 		qglSelectTextureSGIS( GL_TEXTURE1_SGIS );
 }
 
+static int gl_texenv_lastmodes[2] = { -1, -1 };
+
+void GL_ResetTexEnv( void )
+{
+	gl_texenv_lastmodes[0] = -1;
+	gl_texenv_lastmodes[1] = -1;
+}
+
 void GL_TexEnv( GLenum mode )
 {
-	static int lastmodes[2] = { -1, -1 };
-
-	if ( mode != lastmodes[gl_state.currenttmu] )
+	if ( mode != gl_texenv_lastmodes[gl_state.currenttmu] )
 	{
 		qglTexEnvf( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, mode );
-		lastmodes[gl_state.currenttmu] = mode;
+		gl_texenv_lastmodes[gl_state.currenttmu] = mode;
 	}
 }
 
@@ -1750,18 +1756,20 @@ PNG / JPEG replacements
 ===============
 */
 
+static int gl_decoded_cap = 0;
+
 // Largest texture a decoded image may be uploaded at: the driver's limit, at most 4096
 static int GL_DecodedCap (void)
 {
-	static int	m = 0;		// the driver's limit, asked once
-
-	if (!m)
-		qglGetIntegerv (GL_MAX_TEXTURE_SIZE, &m);
-	if (m > 4096)
-		m = 4096;
-	if (m < 256)
-		m = 256;
-	return m;
+	if (!gl_decoded_cap)
+	{
+		qglGetIntegerv (GL_MAX_TEXTURE_SIZE, &gl_decoded_cap);
+		if (gl_decoded_cap > 4096)
+			gl_decoded_cap = 4096;
+		if (gl_decoded_cap < 256)
+			gl_decoded_cap = 256;
+	}
+	return gl_decoded_cap;
 }
 
 // The original TGA / PCX named `name`: does it exist, its size and whether it has any non-opaque texel.
@@ -2789,7 +2797,14 @@ image_t *GL_TintBase (image_t *image)
 	all = (byte *) malloc ((size_t)texw * texh * 4);
 	if (!all)
 		return NULL;
+	while (qglGetError () != GL_NO_ERROR)
+		;
 	qglGetTexImage (GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, all);
+	if (qglGetError () != GL_NO_ERROR)
+	{
+		free (all);
+		return NULL;
+	}
 
 	if (image->scrap)
 	{
@@ -3091,6 +3106,9 @@ void	GL_InitImages (void)
 	gltextures = (image_t *)calloc ((size_t)max_gltextures, sizeof(*gltextures));
 	numgltextures = 0;
 	scrap_texnum = 0;
+	memset (scrap_allocated, 0, sizeof(scrap_allocated));
+	scrap_dirty = false;
+	gl_decoded_cap = 0;
 	if (!gltextures)
 		ri.Sys_Error (ERR_FATAL, "GL_InitImages: out of memory");
 

@@ -1013,6 +1013,7 @@ void	Sys_Init (void);
 void	Sys_StopCompatThreads (const char *when);	// ends Windows' Alt+Tab-blocking compatibility thread (win32)
 
 void	Sys_AppActivate (void);
+qboolean	Sys_IsMinimized (void);
 
 struct game_import_s;
 struct game_export_s;

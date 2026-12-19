@@ -3209,6 +3209,9 @@ void SCR_UpdateScreen (void)
 	if (!scr_initialized || !con.initialized)
 		return;				// not initialized yet
 
+	if (Sys_IsMinimized ())
+		return;				// never render/swap onto a minimized window
+
 	/*
 	** range check cl_camera_separation so we don't inadvertently fry someone's
 	** brain

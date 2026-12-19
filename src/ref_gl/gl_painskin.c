@@ -405,7 +405,14 @@ static byte *PS_ReadTexRGBA (GLuint texnum, int *out_w, int *out_h)
 	buf = (byte *)malloc ((size_t)w * (size_t)h * 4u);
 	if (!buf)
 		return NULL;
+	while (qglGetError () != GL_NO_ERROR)
+		;
 	qglGetTexImage (GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, buf);
+	if (qglGetError () != GL_NO_ERROR)
+	{
+		free (buf);
+		return NULL;
+	}
 	*out_w = (int)w;
 	*out_h = (int)h;
 	return buf;
@@ -477,6 +484,11 @@ image_t *R_BuildPainSkinOverlay (image_t *base_skin, int level)
 		GLuint tid = 0;
 		qglGenTextures (1, &tid);
 		ent->img.texnum = (int)tid;
+	}
+	if (!ent->img.texnum)
+	{
+		free (pix);
+		return NULL;
 	}
 
 	Com_sprintf (ent->img.name, sizeof(ent->img.name), "*painskin_%d_p%d", slot, level);
