@@ -119,12 +119,19 @@ def load_retail_patches():
     row_means = slat_clean.mean(axis=(1, 2), keepdims=True)
     slat_clean = np.clip(slat_clean * (row_means.mean() / np.maximum(row_means, 0.05)), 0.0, 1.0)
 
+    # Extract retail Pawn-O-Matic unlit & lit ruby textures (36x36 in menu_mdx_skin_frame.png)
+    # calibrated with kp_lift to match in-game OpenGL gamma appearance (media_1797611357907_2e42fc7b.jpg)
+    ruby_off_raw = kp_lift(sf[2:36, 178:213], gamma=0.52, gain=(1.04, 0.98, 0.92))
+    ruby_on_raw = kp_lift(sf[41:75, 178:213], gamma=0.54, gain=(1.04, 0.94, 0.90))
+
     return {
         "sf_a": kp_lift(sf[26:96, 114:160], gamma=0.49, gain=(1.05, 1.00, 0.89)),
         "sf_b": kp_lift(sf[30:92, 118:156], gamma=0.49, gain=(1.06, 0.99, 0.88)),
         "sf_c": kp_lift(sf[68:176, 36:52], gamma=0.50, gain=(1.08, 0.98, 0.86)),
         "sf_d": kp_lift(sf[26:46, 84:116], gamma=0.48, gain=(1.05, 0.99, 0.89)),
         "slat": slat_clean,
+        "ruby_off_raw": ruby_off_raw,
+        "ruby_on_raw": ruby_on_raw,
     }
 
 
@@ -205,28 +212,33 @@ def gen_vom_metal(patches, size=192):
 #    seam (NOT a harsh black strikethrough!), and authentic tiny vertical
 #    metallic hinge clips at far left & far right ends!
 # ---------------------------------------------------------------------------
-def draw_vertical_hinge_clips(arr_u8, x_positions, half_h, clip_half_h=7):
-    """Draw symmetric tiny retail Pawn-O-Matic vertical metallic hinge clips
-    straddling the horizontal split-flap center seam."""
+def draw_vertical_hinge_clips(arr_u8, x_positions, half_h, clip_half_h=6):
+    """Draw subtle, realistic oxidized-steel vertical hinge pins straddling the
+    split-flap center seam (calibrated to retail menu_mdx_slot8.png — low-contrast
+    dark iron hardware, ZERO bright cartoon outline halos)."""
     h, w, _ = arr_u8.shape
     y0 = max(2, half_h - clip_half_h)
     y1 = min(h - 3, half_h + clip_half_h - 1)
+    f = arr_u8.astype(np.float32)
     for cx in x_positions:
         if cx < 2 or cx > w - 3:
             continue
-        # Dark recessed vertical slot (3px wide, symmetric top & bottom)
-        arr_u8[y0 - 1:y1 + 2, cx - 1:cx + 2] = (18, 22, 18)
-        # Subtle outer bevel highlight on the slot edge (if in bounds)
-        if cx + 2 < w - 1:
-            arr_u8[y0:y1 + 1, cx + 2] = np.clip(arr_u8[y0:y1 + 1, cx + 2].astype(np.int16) + 16, 0, 255).astype(np.uint8)
-        # Crisp vertical silver-pewter metallic hinge pin inside slot (symmetric!)
+        # Soft multiplicative recessed vertical slot (no harsh flat black box)
+        f[y0 - 1:y1 + 2, cx - 1:cx + 2] *= 0.34
+        if cx - 2 >= 0:
+            f[y0:y1 + 1, cx - 2] *= 0.78
+        if cx + 2 < w:
+            f[y0:y1 + 1, cx + 2] *= 0.82
+        # Subtle oxidized pewter-iron pin inside the narrow slot (symmetric top & bottom)
         for y in range(y0, y1 + 1):
             d = abs((y + 0.5) - half_h) / max(1.0, float(clip_half_h))
-            # Slightly brighter pewter highlight in the middle of the pin, symmetric around seam
-            v = int(round(138 - 34 * (d * d)))
-            arr_u8[y, cx] = (v, min(255, v + 6), max(0, v - 8))
-        # Tiny dark seam tick cutting cleanly across center of pin
-        arr_u8[half_h - 1:half_h + 1, cx] = (46, 52, 44)
+            v = 94.0 - 24.0 * (d * d)
+            f[y, cx, 0] = v * 0.96
+            f[y, cx, 1] = v * 1.01
+            f[y, cx, 2] = v * 0.91
+        # Delicate dark hinge-cut across exact midpoint of pin
+        f[half_h - 1:half_h + 1, cx] *= 0.42
+    arr_u8[:] = np.clip(f, 0.0, 255.0).astype(np.uint8)
 
 
 def gen_vom_card(patches, selected=False, w=256, h=48):
@@ -236,7 +248,7 @@ def gen_vom_card(patches, selected=False, w=256, h=48):
     strip = np.concatenate([half_strip, half_strip[::-1, :]], axis=0)
 
     # Calibrate directly to retail Pawn-O-Matic muted sage-olive plate
-    target_sage = np.array([0.282, 0.318, 0.272], dtype=np.float32)
+    target_sage = np.array([0.280, 0.316, 0.270], dtype=np.float32)
     cur_m = strip.mean(axis=(0, 1))
     strip = np.clip(strip * (target_sage / np.maximum(cur_m, 0.04))[None, None, :], 0.0, 1.0)
 
@@ -245,40 +257,39 @@ def gen_vom_card(patches, selected=False, w=256, h=48):
     wear = np.concatenate([wear_half, wear_half[::-1, :]], axis=0)
 
     yy = np.arange(h, dtype=np.float32)[:, None]
+    xx_px = np.arange(w, dtype=np.float32)[None, :]
     dist_mid = np.abs(yy - (h - 1) * 0.5)
     fine_grain = 0.988 + 0.012 * np.cos(dist_mid * 1.35)
 
-    # Tiny symmetric 2px outer frame lip (identical top and bottom!)
-    edge_sym = np.minimum(yy, (h - 1) - yy)
-    rim_shade = np.clip(0.86 + 0.14 * (edge_sym / 2.5), 0.86, 1.0)
+    # Soft organic multiplicative recessed AO lip around perimeter (symmetric top/bottom,
+    # ZERO hard 1px black cartoon box outline!)
+    edge_y = np.minimum(yy, (h - 1) - yy)
+    edge_x = np.minimum(xx_px, (w - 1) - xx_px)
+    ao_y = np.clip(0.68 + 0.32 * np.power(np.clip(edge_y / 3.5, 0.0, 1.0), 0.75), 0.68, 1.0)
+    ao_x = np.clip(0.72 + 0.28 * np.power(np.clip(edge_x / 4.0, 0.0, 1.0), 0.75), 0.72, 1.0)
+    rim_shade = ao_y * ao_x
 
     col = strip * fine_grain[..., None] * (0.94 + 0.12 * wear[..., None]) * rim_shade[..., None]
 
     if selected:
         # Evenly lifted bright sage-pewter with warm ruby backlight spilling softly
         # rightward from the left ruby dome (ZERO vertical accent bar!)
-        col = col * np.array([1.20, 1.18, 1.10], dtype=np.float32)[None, None, :]
+        col = col * np.array([1.18, 1.16, 1.08], dtype=np.float32)[None, None, :]
         xx = np.linspace(0.0, 1.0, w, dtype=np.float32)[None, :]
-        glow = np.exp(-xx * 5.2) * 0.35
-        col[..., 0] = np.clip(col[..., 0] + glow * 0.96, 0.0, 1.0)
-        col[..., 1] = np.clip(col[..., 1] + glow * 0.14, 0.0, 1.0)
-        col[..., 2] = np.clip(col[..., 2] + glow * 0.08, 0.0, 1.0)
+        glow = np.exp(-xx * 5.0) * 0.34
+        col[..., 0] = np.clip(col[..., 0] + glow * 0.94, 0.0, 1.0)
+        col[..., 1] = np.clip(col[..., 1] + glow * 0.13, 0.0, 1.0)
+        col[..., 2] = np.clip(col[..., 2] + glow * 0.07, 0.0, 1.0)
 
-    # SUBTLE delicate 1px horizontal hairline center seam (~0.68x darkening, symmetric!)
-    # (At 48px texture drawn ~20px tall, rows 23..24 render as a crisp ~0.85px hairline)
-    col[half_h - 1, :, :] *= 0.68
-    col[half_h, :, :] *= 0.68
+    # Subtle weathered center split-flap hairline seam (~0.70x darkening, symmetric!)
+    seam_mod = 0.68 + 0.06 * wear[half_h, :, None]
+    col[half_h - 1, :, :] *= seam_mod
+    col[half_h, :, :] *= seam_mod
 
     arr = (np.clip(col, 0.0, 1.0) * 255.0).astype(np.uint8)
 
-    # Authentic retail tiny vertical metallic hinge clips tucked cleanly at far left & far right ends
-    draw_vertical_hinge_clips(arr, (3, w - 4), half_h, clip_half_h=7)
-
-    # Crisp 1px dark perimeter outline
-    arr[0, :, :] = (22, 26, 21)
-    arr[-1, :, :] = (22, 26, 21)
-    arr[:, 0, :] = (22, 26, 21)
-    arr[:, -1, :] = (22, 26, 21)
+    # Authentic retail subtle vertical dark-iron hinge clips tucked cleanly at left & right ends
+    draw_vertical_hinge_clips(arr, (4, w - 5), half_h, clip_half_h=6)
 
     # Verify strict resting top/bottom luminance parity!
     top_luma = float(arr[2:half_h - 2].mean())
@@ -288,77 +299,172 @@ def gen_vom_card(patches, selected=False, w=256, h=48):
 
 
 # ---------------------------------------------------------------------------
-# 3. RECESSED 3D RUBY INDICATOR SOCKETS (48x48 RGB, OFF & ON)
-#    Calibrated closely to retail Pawn-O-Matic (media_1797611357907_2e42fc7b.jpg
-#    & menu_mdx_skin_frame.png): deep 3D square pocket, glossy dark crimson dome
-#    when off, blazing warm crimson-red light filling entire square recess when on!
+# 3. REALISTIC 3D RECESSED PAWN-O-MATIC RUBY CUBBIES (48x48 RGB, OFF & ON)
+#    Photo-textured from Xatrix's retail menu_mdx_skin_frame.png rubies seated
+#    inside an authentic 3D perspective weathered-iron cubby (matching
+#    media_1797611357907_2e42fc7b.jpg — shadowed ceiling, gritty rusted left
+#    wall, sunlit weathered iron floor sill, ZERO flat cartoon borders!).
 # ---------------------------------------------------------------------------
-def gen_vom_ruby(lit=False, size=48):
+def gen_vom_ruby(patches, metal_rgb, lit=False, size=48):
     s = size * 2  # 96x96 supersampled
     y, x = np.mgrid[0:s, 0:s].astype(np.float32)
     xn = (x / (s - 1)) * 2.0 - 1.0
     yn = (y / (s - 1)) * 2.0 - 1.0
-    r = np.sqrt(xn * xn + yn * yn)
+
+    # Tile real weathered iron texture onto the 3D recessed cubby interior walls
+    m_src = cv2.resize(metal_rgb[12:120, 24:132], (s, s), interpolation=cv2.INTER_CUBIC).astype(np.float32) / 255.0
+    m_floor = cv2.resize(metal_rgb[64:164, 40:140], (s, s), interpolation=cv2.INTER_CUBIC).astype(np.float32) / 255.0
+    m_side = cv2.resize(np.rot90(metal_rgb[20:124, 52:156]), (s, s), interpolation=cv2.INTER_CUBIC).astype(np.float32) / 255.0
+
+    # Authentic Pawn-O-Matic asymmetric 3D perspective cubby (camera slightly above-left,
+    # matching media_1797611357907_2e42fc7b.jpg):
+    # Back recess square sits shifted slightly right & down inside the front opening
+    bx0, bx1 = -0.52, 0.78
+    by0, by1 = -0.60, 0.62
+
+    # Perspective rays from outer corners (-1,-1)..(1,1) to inner back corners (bx0,by0)..(bx1,by1)
+    # Parameterize wall planes via 2D cross-product half-spaces of the 4 miter lines
+    def cross_line(px, py, ax, ay, bx, by):
+        return (bx - ax) * (py - ay) - (by - ay) * (px - ax)
+
+    # Diagonal miter lines: TL=(-1,-1)->(bx0,by0), TR=(1,-1)->(bx1,by0), BR=(1,1)->(bx1,by1), BL=(-1,1)->(bx0,by1)
+    c_tl = cross_line(xn, yn, -1.0, -1.0, bx0, by0)  # >0 is below/left of TL miter
+    c_tr = cross_line(xn, yn,  1.0, -1.0, bx1, by0)  # >0 is left/above? Let's test analytically:
+    # At (0,-1): TR vector is (bx1-1, by0+1)=(-0.22, +0.40); p-a=(-1,0); cross=(-0.22)*0 - 0.40*(-1)=+0.40 > 0
+    c_br = cross_line(xn, yn,  1.0,  1.0, bx1, by1)  # At (0,1): vec=(-0.22,-0.38), p-a=(-1,0) -> cross=-0.38 < 0
+    c_bl = cross_line(xn, yn, -1.0,  1.0, bx0, by1)  # At (0,1): vec=(+0.48,-0.38), p-a=(+1,0) -> cross=+0.38 > 0
+
+    in_back = (xn >= bx0) & (xn <= bx1) & (yn >= by0) & (yn <= by1)
+    top_w = (~in_back) & (yn < by0) & (c_tl <= 0.0) & (c_tr >= 0.0)
+    bot_w = (~in_back) & (yn > by1) & (c_bl >= 0.0) & (c_br <= 0.0)
+    lft_w = (~in_back) & (xn < bx0) & (c_tl > 0.0) & (c_bl < 0.0)
+    rgt_w = (~in_back) & (xn > bx1) & (c_tr < 0.0) & (c_br > 0.0)
+
+    # Normalized depth 0 (front opening rim) -> 1 (back recess plane) for realistic AO falloff!
+    depth_top = np.clip((yn + 1.0) / max(1e-3, (by0 + 1.0)), 0.0, 1.0)
+    depth_bot = np.clip((1.0 - yn) / max(1e-3, (1.0 - by1)), 0.0, 1.0)
+    depth_lft = np.clip((xn + 1.0) / max(1e-3, (bx0 + 1.0)), 0.0, 1.0)
+    depth_rgt = np.clip((1.0 - xn) / max(1e-3, (1.0 - bx1)), 0.0, 1.0)
+
+    # Center of the ruby sphere tucked neatly inside the 3D perspective cubby
+    rcx, rcy = (bx0 + bx1) * 0.5, (by0 + by1) * 0.5 + 0.04
+    rad_orb = 0.58
+    dx = xn - rcx
+    dy = yn - rcy
+    r_orb = np.sqrt(dx * dx + dy * dy)
+
+    # Load & smoothly upscale Xatrix's real retail ruby texture as photo-realistic detail base
+    raw_src = patches["ruby_on_raw" if lit else "ruby_off_raw"]
+    raw_up = cv2.resize(raw_src, (s, s), interpolation=cv2.INTER_CUBIC)
+    for ch in range(3):
+        raw_up[..., ch] = gaussian_filter(raw_up[..., ch], sigma=0.7)
 
     img = np.zeros((s, s, 3), dtype=np.float32)
-    # Deep 45-degree mitered interior walls of the square socket pocket
-    top_w = (yn < -0.62) & (np.abs(xn) < -yn)
-    bot_w = (yn > 0.62) & (np.abs(xn) < yn)
-    lft_w = (xn < -0.62) & (np.abs(yn) <= -xn)
-    rgt_w = (xn > 0.62) & (np.abs(yn) <= xn)
-
-    # Subtle weathered metal grain inside the socket walls
-    wall_grain = 0.88 + 0.24 * periodic_fbm(s, s, [(4, 4, 0.55), (10, 10, 0.45)], seed=701 if not lit else 709)
 
     if lit:
-        # Blazing warm crimson-red glow filling the ENTIRE square recessed pocket!
-        rad_glow = np.exp(-(r / 0.92) ** 2)
-        img[:, :, 0] = np.clip(0.56 + 0.44 * rad_glow, 0, 1) * wall_grain
-        img[:, :, 1] = np.clip(0.05 + 0.14 * rad_glow, 0, 1) * wall_grain
-        img[:, :, 2] = np.clip(0.03 + 0.06 * rad_glow, 0, 1) * wall_grain
-        img[top_w] *= np.array([0.74, 0.68, 0.62], dtype=np.float32)
-        img[bot_w] = np.clip(img[bot_w] * np.array([1.28, 1.75, 1.45], dtype=np.float32) + np.array([0.16, 0.05, 0.02], dtype=np.float32), 0, 1)
-        img[lft_w] *= np.array([0.84, 0.78, 0.72], dtype=np.float32)
-        img[rgt_w] = np.clip(img[rgt_w] * np.array([1.15, 1.30, 1.18], dtype=np.float32), 0, 1)
+        # Real fiery crimson-red illumination bouncing off textured rusted iron cubby walls!
+        # Start from textured weathered iron lit by a hot crimson point light at (rcx, rcy)
+        rad_light = np.exp(-((r_orb / 1.05) ** 2))
+        red_tint = np.array([1.95, 0.30, 0.16], dtype=np.float32)[None, None, :]
+        hot_add = np.stack([
+            0.34 * rad_light,
+            0.055 * rad_light,
+            0.025 * rad_light,
+        ], axis=-1)
+
+        # Back cavity: rich dark red-lit iron
+        img[:, :] = np.clip(m_src * red_tint * 0.58 + hot_add * 0.65, 0.0, 1.0)
+        # Top wall: shadowed crimson rust ceiling
+        top_sh = (0.68 - 0.25 * depth_top)[..., None]
+        img[top_w] = np.clip((m_src * red_tint * top_sh + hot_add * 0.45)[top_w], 0.0, 1.0)
+        # Bottom floor sill: catching vivid glowing crimson-orange bounce across rough iron grit
+        bot_sh = (1.18 - 0.34 * depth_bot)[..., None]
+        img[bot_w] = np.clip((m_floor * np.array([2.15, 0.42, 0.22], dtype=np.float32) * bot_sh + hot_add * 0.72)[bot_w], 0.0, 1.0)
+        # Left & right walls: textured rusted iron bathed in fiery red spill
+        lft_sh = (0.94 - 0.28 * depth_lft)[..., None]
+        img[lft_w] = np.clip((m_side * red_tint * lft_sh + hot_add * 0.60)[lft_w], 0.0, 1.0)
+        rgt_sh = (0.86 - 0.24 * depth_rgt)[..., None]
+        img[rgt_w] = np.clip((m_side * red_tint * rgt_sh + hot_add * 0.56)[rgt_w], 0.0, 1.0)
+
+        # Blend Xatrix's real fiery ruby texture gently onto walls for authentic Kingpin grit
+        img = np.clip(img * 0.68 + raw_up * 0.32, 0.0, 1.0)
     else:
-        # Retail Pawn-O-Matic shadowed recessed square pocket with warm tan sunlit floor sill
-        img[:, :] = np.array([0.055, 0.048, 0.036], dtype=np.float32) * wall_grain[..., None]
-        img[top_w] = np.array([0.042, 0.038, 0.028], dtype=np.float32) * wall_grain[top_w, None]
-        img[bot_w] = np.array([0.32, 0.27, 0.19], dtype=np.float32) * wall_grain[bot_w, None]
-        img[lft_w] = np.array([0.12, 0.105, 0.078], dtype=np.float32) * wall_grain[lft_w, None]
-        img[rgt_w] = np.array([0.21, 0.18, 0.135], dtype=np.float32) * wall_grain[rgt_w, None]
+        # Authentic Pawn-O-Matic unlit 3D cubby (matches media_1797611357907_2e42fc7b.jpg!):
+        # Pitch-dark cavity, dark ceiling, warm weathered rusted left wall, sunlit gritty floor sill
+        img[:, :] = m_src * np.array([0.11, 0.10, 0.08], dtype=np.float32)
+        # Top ceiling overhang: deeply shadowed
+        top_sh = (0.28 - 0.16 * depth_top)[..., None]
+        img[top_w] = m_src[top_w] * top_sh[top_w]
+        # Bottom floor sill: sunlit gritty warm oxidized iron/brass fading smoothly into back shadow!
+        bot_sh = (1.28 - 0.68 * np.power(depth_bot, 0.85))[..., None]
+        floor_col = m_floor * np.array([1.08, 1.02, 0.86], dtype=np.float32) * bot_sh
+        # Soft cast shadow directly beneath the dark ruby sphere onto the weathered floor sill
+        orb_cast = np.exp(-(((xn - rcx - 0.05) / 0.52) ** 2 + ((yn - (by1 + 0.14)) / 0.22) ** 2))
+        floor_col *= (1.0 - 0.62 * orb_cast[..., None])
+        img[bot_w] = np.clip(floor_col[bot_w], 0.0, 1.0)
+        # Left interior wall: medium-warm shadowed rust fading smoothly back
+        lft_sh = (0.78 - 0.44 * depth_lft)[..., None]
+        img[lft_w] = m_side[lft_w] * np.array([1.04, 0.96, 0.82], dtype=np.float32) * lft_sh[lft_w]
+        # Right wall: darker cool shadow
+        rgt_sh = (0.48 - 0.24 * depth_rgt)[..., None]
+        img[rgt_w] = m_side[rgt_w] * rgt_sh[rgt_w]
 
-    # Deep dark iron bezel collar cradling the ruby dome
-    collar = (r < 0.70) & (r >= 0.56)
-    img[collar] = np.array([0.26, 0.035, 0.02] if lit else [0.038, 0.034, 0.025], dtype=np.float32)
+    # Soft dark ambient occlusion crease along the 4 inner cubby corners (subtle when lit!)
+    d_crease_x = np.minimum(np.abs(xn - bx0), np.abs(xn - bx1))
+    d_crease_y = np.minimum(np.abs(yn - by0), np.abs(yn - by1))
+    crease_strength = 0.14 if lit else 0.34
+    crease_ao = 1.0 - crease_strength * np.exp(-((np.minimum(d_crease_x, d_crease_y) / 0.09) ** 2))
+    img *= crease_ao[..., None]
 
-    lens = r < 0.58
-    rn = np.clip(r / 0.58, 0.0, 1.0)
+    # Realistic 3D dark-glass / glowing-crimson ruby dome seated inside the recess
+    # Soft anti-aliased sphere edge + recessed dark iron socket bezel rim
+    orb_alpha = np.clip((rad_orb - r_orb) / 0.055, 0.0, 1.0)
+    bezel_ao = np.exp(-(((r_orb - rad_orb) / 0.11) ** 2))
+    img *= (1.0 - (0.20 if lit else 0.64) * bezel_ao[..., None])
+
+    rn = np.clip(r_orb / rad_orb, 0.0, 1.0)
     nz = np.sqrt(np.clip(1.0 - rn * rn, 0.0, 1.0))
-    ang = np.arctan2(yn, xn)
-    facet = 0.94 + 0.06 * np.cos(ang * 8.0)
-    hd = np.sqrt((xn + 0.18) ** 2 + (yn + 0.22) ** 2)
+    # Surface micro-roughness / subtle vintage glass imperfections from real texture
+    glass_tex = 0.90 + 0.20 * periodic_fbm(s, s, [(6, 6, 0.55), (16, 16, 0.45)], seed=733 if not lit else 743)
+    # Sample retail ruby center scaled onto orb
+    retail_orb = cv2.resize(raw_src[4:30, 5:31], (s, s), interpolation=cv2.INTER_CUBIC)
+    for ch in range(3):
+        retail_orb[..., ch] = gaussian_filter(retail_orb[..., ch], sigma=0.8)
+
+    orb_col = np.zeros((s, s, 3), dtype=np.float32)
+    # Curved overhead reflection crescent matching media_1797611357907_2e42fc7b.jpg!
+    hd_main = np.sqrt(((dx + 0.04) / 0.32) ** 2 + ((dy + 0.24) / 0.14) ** 2)
+    hd_pin = np.sqrt((dx + 0.14) ** 2 + (dy + 0.24) ** 2)
 
     if lit:
-        core = np.clip(1.0 - rn * 0.46, 0.0, 1.0) ** 0.65 * facet
-        spec = np.exp(-(hd / 0.20) ** 2)
-        hot = np.exp(-(r / 0.40) ** 2)
-        img[lens, 0] = np.clip(0.76 + 0.34 * core + 0.30 * hot + 0.32 * spec, 0, 1)[lens]
-        img[lens, 1] = np.clip(0.08 + 0.26 * core + 0.38 * hot + 0.72 * spec, 0, 1)[lens]
-        img[lens, 2] = np.clip(0.04 + 0.10 * core + 0.18 * hot + 0.64 * spec, 0, 1)[lens]
+        # Blazing fiery crimson glass bulb matching Xatrix's lit Pawn-O-Matic ruby:
+        # vivid deep crimson limb transitioning to bright fiery red-coral glare & curved specular!
+        core = np.power(np.clip(1.0 - rn * 0.62, 0.0, 1.0), 0.85) * glass_tex
+        hot_center = np.exp(-((r_orb / 0.30) ** 2))
+        spec = np.exp(-(hd_main ** 2)) * 0.52 + np.exp(-((hd_pin / 0.12) ** 2)) * 0.65
+        orb_col[..., 0] = np.clip(0.76 + 0.26 * core + 0.20 * hot_center + 0.22 * spec, 0.0, 1.0)
+        orb_col[..., 1] = np.clip(0.03 + 0.14 * core + 0.24 * hot_center + 0.58 * spec, 0.0, 1.0)
+        orb_col[..., 2] = np.clip(0.02 + 0.05 * core + 0.12 * hot_center + 0.48 * spec, 0.0, 1.0)
+        # Blend 35% authentic Xatrix lit ruby photo-texture for organic glass flare & depth
+        orb_col = np.clip(orb_col * 0.65 + retail_orb * 0.35 + np.array([0.06, 0.0, 0.0]), 0.0, 1.0)
     else:
-        # Glossy dark blood-crimson dome with upper-left ruby glint
-        shade = np.clip(0.14 + 0.86 * (nz ** 1.38) * (0.78 - 0.38 * yn), 0, 1) * facet
-        spec = np.exp(-(hd / 0.15) ** 2) * 0.62
-        img[lens, 0] = np.clip(0.07 + 0.54 * shade + 0.52 * spec, 0, 1)[lens]
-        img[lens, 1] = np.clip(0.012 + 0.042 * shade + 0.26 * spec, 0, 1)[lens]
-        img[lens, 2] = np.clip(0.012 + 0.032 * shade + 0.22 * spec, 0, 1)[lens]
+        # Glossy dark blood-ruby glass dome (deep near-black lower shadow + rich dark crimson top curve!)
+        top_light = np.clip(0.10 + 0.90 * (nz ** 1.32) * np.clip(0.65 - 0.72 * (dy / rad_orb), 0.05, 1.25), 0.0, 1.0)
+        crescent = np.exp(-(hd_main ** 2)) * 0.62
+        glint = np.exp(-((hd_pin / 0.10) ** 2)) * 0.42
+        orb_col[..., 0] = np.clip(0.03 + 0.56 * top_light * glass_tex + 0.42 * crescent + 0.44 * glint, 0.0, 1.0)
+        orb_col[..., 1] = np.clip(0.006 + 0.028 * top_light + 0.065 * crescent + 0.18 * glint, 0.0, 1.0)
+        orb_col[..., 2] = np.clip(0.006 + 0.020 * top_light + 0.050 * crescent + 0.15 * glint, 0.0, 1.0)
+        # Blend 35% Xatrix's real dark ruby glass texture for authentic gritty glass depth!
+        orb_col = np.clip(orb_col * 0.65 + retail_orb * 0.35, 0.0, 1.0)
 
-    # Sharp recessed outer cutout rim
-    img[0:3, :] *= 0.42
-    img[:, 0:3] *= 0.42
-    img[-3:, :] = np.clip(img[-3:, :] * 1.28 + 0.06, 0, 1)
-    img[:, -3:] = np.clip(img[:, -3:] * 1.20 + 0.04, 0, 1)
+    img = img * (1.0 - orb_alpha[..., None]) + orb_col * orb_alpha[..., None]
+
+    # Subtle organic recessed lip shading ONLY (soft 2px AO darkening at top/left cut edge,
+    # ZERO cartoon 3px flat bright/black outline stripes!)
+    edge_t = np.clip(y / 3.5, 0.0, 1.0)
+    edge_l = np.clip(x / 3.5, 0.0, 1.0)
+    img *= (0.62 + 0.38 * edge_t)[..., None] * (0.72 + 0.28 * edge_l)[..., None]
 
     im = Image.fromarray((np.clip(img, 0, 1) * 255.0).astype(np.uint8), "RGB")
     im = im.resize((size, size), Image.LANCZOS)
@@ -366,40 +472,88 @@ def gen_vom_ruby(lit=False, size=48):
 
 
 # ---------------------------------------------------------------------------
-# 4. RAISED 3D BEVELED CLICKABLE SORT / ACTION BUTTON (192x38 RGB)
+# 4. REALISTIC 3D BEVELED WEATHERED IRON/BRONZE PUSH BUTTON (192x38 RGB)
+#    Continuous 3D heightfield chamfer lighting directly over vom_metal +
+#    forged corroded iron bolts (ZERO PIL vector rectangles, flat bevel lines,
+#    or cartoon circle rivets!).
 # ---------------------------------------------------------------------------
-def gen_vom_sort_btn(metal_rgb, hover=False, w=192, h=38):
-    W, H = w * 2, h * 2
-    src = cv2.resize(metal_rgb[:96, :], (W, H), interpolation=cv2.INTER_CUBIC).astype(np.float32)
-    yy = np.linspace(0.0, 1.0, H, dtype=np.float32)[:, None]
-    cap_grad = (1.28 - 0.32 * yy)
-    brass_tint = np.array([1.34, 1.22, 0.96] if hover else [1.20, 1.10, 0.88], dtype=np.float32)[None, None, :]
-    col = np.clip(src * cap_grad[..., None] * brass_tint, 0, 255).astype(np.uint8)
-    im = Image.fromarray(col, "RGB")
-    dr = ImageDraw.Draw(im)
+def gen_vom_sort_btn(metal_rgb, rivet_rgba, hover=False, w=192, h=38):
+    W, H = w * 2, h * 2  # 384x76 supersampled
+    src = cv2.resize(metal_rgb[18:132, :], (W, H), interpolation=cv2.INTER_CUBIC).astype(np.float32) / 255.0
 
-    dr.rectangle((0, 0, W - 1, H - 1), outline=(14, 12, 9), width=3)
-    top_hi = (242, 226, 182) if hover else (216, 200, 158)
-    in_hi = (196, 178, 136) if hover else (168, 152, 116)
-    dr.line([(3, H - 4), (3, 3), (W - 4, 3)], fill=top_hi, width=4)
-    dr.line([(7, H - 8), (7, 7), (W - 8, 7)], fill=in_hi, width=2)
-    dr.line([(4, H - 4), (W - 4, H - 4), (W - 4, 4)], fill=(22, 18, 12), width=5)
-    dr.line([(8, H - 8), (W - 8, H - 8), (W - 8, 8)], fill=(48, 40, 28), width=2)
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    # Distance in pixels from each of the 4 edges for continuous 3D chamfer normal field
+    dt = yy
+    db = (H - 1.0) - yy
+    dl = xx
+    dr = (W - 1.0) - xx
+    bw = 10.0  # 5px real 3D chamfer bevel at 1x
 
-    dr.rectangle((12, 10, W - 13, H - 11), outline=(66, 56, 38) if hover else (52, 44, 30), width=2)
-    for rx in (20, W - 21):
-        ry = H // 2
-        dr.ellipse((rx - 4, ry - 4, rx + 4, ry + 4), fill=(26, 22, 16), outline=(168, 154, 118))
+    # Smooth bevel height profile (0 at outer edge -> 1 on flat face, gently rounded shoulder)
+    def bevel_slope(d):
+        t = np.clip(d / bw, 0.0, 1.0)
+        # Smooth cubic ease so shoulder transition looks like real cast metal, not sharp stripes
+        return (1.0 - t) ** 1.25
 
+    st = bevel_slope(dt)
+    sb = bevel_slope(db)
+    sl = bevel_slope(dl)
+    sr = bevel_slope(dr)
+
+    # Surface normal from chamfer slopes + subtle metal surface roughness perturbation
+    rough = periodic_fbm(W, H, [(12, 4, 0.55), (28, 8, 0.45)], seed=811 if not hover else 823) - 0.5
+    nx = (sr - sl) * 0.85 + rough * 0.08
+    ny = (sb - st) * 0.92 + rough * 0.08
+    nz = np.sqrt(np.clip(1.0 - np.minimum(0.85, nx * nx + ny * ny), 0.15, 1.0))
+    nlen = np.sqrt(nx * nx + ny * ny + nz * nz)
+    nx /= nlen
+    ny /= nlen
+    nz /= nlen
+
+    # Overhead warm studio/streetlamp light coming from upper-left (-0.30, -0.68, 0.67)
+    lx, ly, lz = -0.30, -0.68, 0.67
+    ndotl = np.clip(nx * lx + ny * ly + nz * lz, 0.0, 1.0)
+
+    # Subtle edge-wear catchlight right along the top-left rounded bevel shoulder (modulated by grit!)
+    shoulder = np.exp(-(((np.minimum(dt, dl) - bw * 0.72) / 3.2) ** 2)) * np.clip(0.55 - ny * 0.8 - nx * 0.4, 0.0, 1.0)
+    grit_wear = 0.55 + 0.90 * np.clip(src.mean(axis=2) * 1.4, 0.0, 1.0)
+    spec = shoulder * grit_wear * (0.22 if hover else 0.15)
+
+    # Gentle top-down light falloff on the flat front plate
+    face_grad = 1.08 - 0.18 * (yy / float(H - 1))
+    shade = (0.34 + 0.98 * ndotl) * face_grad
+
+    # Subtle outer contact AO (multiplicative, NO opaque solid black cartoon rectangle!)
+    d_min = np.minimum(np.minimum(dt, db), np.minimum(dl, dr))
+    edge_ao = np.clip(0.42 + 0.58 * np.clip(d_min / 3.5, 0.0, 1.0), 0.42, 1.0)
+
+    # Warm oxidized pewter/bronze patina (cohesive with vom_metal, gently lifted on hover)
+    patina = np.array([1.22, 1.12, 0.90] if hover else [1.10, 1.01, 0.82], dtype=np.float32)[None, None, :]
+    col = src * patina * shade[..., None] * edge_ao[..., None]
+    col += spec[..., None] * np.array([0.96, 0.88, 0.70], dtype=np.float32)[None, None, :]
+
+    # Composite two realistic forged corroded iron bolts near left & right ends
+    if rivet_rgba is not None:
+        rsz = 20  # 10px at 1x
+        rv = np.array(Image.fromarray(rivet_rgba, "RGBA").resize((rsz, rsz), Image.LANCZOS), dtype=np.float32) / 255.0
+        ra = rv[..., 3:4] * 0.88
+        rrgb = rv[..., :3]
+        cy_r = H // 2
+        for cx_r in (20, W - 21):
+            x0, y0 = cx_r - rsz // 2, cy_r - rsz // 2
+            patch = col[y0:y0 + rsz, x0:x0 + rsz]
+            col[y0:y0 + rsz, x0:x0 + rsz] = patch * (1.0 - ra) + rrgb * ra
+
+    im = Image.fromarray((np.clip(col, 0.0, 1.0) * 255.0).astype(np.uint8), "RGB")
     im = im.resize((w, h), Image.LANCZOS)
     return np.array(im, dtype=np.uint8)
 
 
 # ---------------------------------------------------------------------------
 # 5. RETAIL HINGED SPLIT-FLAP ODOMETER TILE (40x48 RGB)
-#    Matches retail Pawn-O-Matic COST '1 0 0' (media_1797611357907_2e42fc7b.jpg
-#    & menu_mdx_skin_frame.png): sage-olive split-flap tile with tiny vertical
-#    left/right metallic hinge pins & delicate center hairline seam!
+#    Matches retail Pawn-O-Matic COST '1 0 0' (media_1797611357907_2e42fc7b.jpg):
+#    sage-olive split-flap tile with subtle dark oxidized hinge pins, delicate
+#    center seam, soft recessed AO (ZERO solid 2px black cartoon borders!).
 # ---------------------------------------------------------------------------
 def gen_vom_odom_cell(patches, w=40, h=48):
     W, H = w * 2, h * 2  # 80x96 supersampled
@@ -414,65 +568,119 @@ def gen_vom_odom_cell(patches, w=40, h=48):
     col = np.clip(strip * (target_sage / np.maximum(cur_m, 0.04))[None, None, :], 0.0, 1.0)
 
     # Subtle overhanging top bezel recess shadow (like retail COST window)
-    sh_len = max(8, int(H * 0.16))
-    sh = np.linspace(0.58, 1.0, sh_len, dtype=np.float32)[:, None, None]
+    sh_len = max(10, int(H * 0.18))
+    sh = np.linspace(0.54, 1.0, sh_len, dtype=np.float32)[:, None, None]
     col[:sh_len, :, :] *= sh
 
-    # Subtle bottom contact lip shadow
-    col[-4:, :, :] *= 0.78
+    # Soft multiplicative perimeter AO (ZERO flat black cartoon border!)
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    ao_b = np.clip(0.62 + 0.38 * np.clip(((H - 1.0) - yy) / 6.0, 0.0, 1.0), 0.62, 1.0)
+    ao_x = np.clip(0.55 + 0.45 * np.clip(np.minimum(xx, (W - 1.0) - xx) / 5.0, 0.0, 1.0), 0.55, 1.0)
+    col *= (ao_b * ao_x)[..., None]
 
-    # Delicate center split-flap hairline seam (rows half_h-1..half_h)
-    col[half_h - 1:half_h + 1, :, :] *= 0.62
+    # Delicate center split-flap hairline seam
+    col[half_h - 1:half_h + 1, :, :] *= 0.66
 
     arr = (np.clip(col, 0.0, 1.0) * 255.0).astype(np.uint8)
 
-    # Retail tiny vertical metallic hinge pins on left & right edges straddling center seam
-    draw_vertical_hinge_clips(arr, (6, W - 7), half_h, clip_half_h=14)
-
-    # Crisp dark tile perimeter seam + subtle inner catchlight on right/bottom
-    arr[0:2, :, :] = (16, 18, 15)
-    arr[-2:, :, :] = (16, 18, 15)
-    arr[:, 0:2, :] = (16, 18, 15)
-    arr[:, -2:, :] = (16, 18, 15)
+    # Subtle retail vertical oxidized-iron hinge pins straddling center seam
+    draw_vertical_hinge_clips(arr, (6, W - 7), half_h, clip_half_h=12)
 
     im = Image.fromarray(arr, "RGB").resize((w, h), Image.LANCZOS)
     return np.array(im, dtype=np.uint8)
 
 
 # ---------------------------------------------------------------------------
-# 6. RETAIL DARKENED IRON HEX RIVET WITH SOOT/RUST HALO (24x24 RGBA)
+# 6. REALISTIC FORGED CORRODED IRON BOLT / RIVET (28x28 RGBA)
+#    Continuous 3D heightfield dome-socket bolt textured with real vom_metal
+#    rust & pitting + organic soot/oil grime AO halo (matches Xatrix's real
+#    corroded iron corner bolts in media_1797611357907_2e42fc7b.jpg — ZERO
+#    cartoon PIL polygons or crisp vector line strokes!).
 # ---------------------------------------------------------------------------
-def gen_vom_rivet(size=24):
-    S = size * 3
-    im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    dr = ImageDraw.Draw(im, "RGBA")
-    cx, cy = S * 0.5, S * 0.5
-    r = S * 0.22
+def gen_vom_rivet(metal_rgb, size=28):
+    S = size * 4  # 112x112 supersampled
+    y, x = np.mgrid[0:S, 0:S].astype(np.float32)
+    xn = (x / (S - 1.0)) * 2.0 - 1.0
+    yn = (y / (S - 1.0)) * 2.0 - 1.0
+    r = np.sqrt(xn * xn + yn * yn)
+    ang = np.arctan2(yn, xn)
 
-    for i in range(6):
-        t = i / 5.0
-        pad = r * (0.35 + t * 1.35)
-        a_soot = int(60 * ((1.0 - t) ** 1.35))
-        dr.ellipse((cx - r - pad, cy - r - pad * 0.9, cx + r + pad, cy + r + pad * 1.05),
-                   fill=(24, 17, 10, a_soot))
-    for i in range(3):
-        alpha = int(42 - i * 11)
-        pad = r * (0.45 + i * 0.35)
-        dr.ellipse((cx - r - pad, cy - r - pad * 0.6, cx + r + pad, cy + r + pad * 0.95),
-                   fill=(64, 36, 13, alpha))
+    # Sample real weathered iron grain for authentic corroded forged steel finish
+    m_grain = cv2.resize(metal_rgb[36:116, 48:128], (S, S), interpolation=cv2.INTER_CUBIC).astype(np.float32) / 255.0
+    n_org = periodic_fbm(S, S, [(4, 4, 0.55), (10, 10, 0.45)], seed=907)
+    n_fine = periodic_fbm(S, S, [(14, 14, 0.60), (28, 28, 0.40)], seed=929)
 
-    dr.ellipse((cx - r * 1.32, cy - r * 1.32, cx + r * 1.32, cy + r * 1.32), fill=(12, 11, 8, 242))
-    pts = [(cx + math.cos(math.radians(k * 60 + 15)) * r,
-            cy + math.sin(math.radians(k * 60 + 15)) * r) for k in range(6)]
-    dr.polygon(pts, fill=(48, 44, 35, 255), outline=(14, 12, 9, 255))
-    dr.line([pts[3], pts[4], pts[5], pts[0]], fill=(108, 98, 80, 225), width=max(1, int(r * 0.24)))
-    dr.line([pts[0], pts[1], pts[2], pts[3]], fill=(12, 10, 8, 245), width=max(1, int(r * 0.24)))
-    dr.ellipse((cx - r * 0.42, cy - r * 0.42, cx + r * 0.42, cy + r * 0.42), fill=(26, 23, 18, 245))
-    dr.line([(cx - r * 0.56, cy - r * 0.18), (cx + r * 0.56, cy + r * 0.18)],
-            fill=(10, 9, 7, 245), width=max(1, int(r * 0.22)))
+    # Slightly organic/irregular forged round-dome radius (looks hand-cast, not CAD circle!)
+    r_head = 0.40 * (0.97 + 0.05 * np.cos(ang * 3.0 + 0.6) + 0.03 * (n_org - 0.5))
 
-    im = im.resize((size, size), Image.LANCZOS)
-    return np.array(im, dtype=np.uint8)
+    # 1. Organic oily soot + rust staining halo fading smoothly to alpha=0 well before edge
+    r_halo = r * (0.90 + 0.22 * n_org)
+    soot_a = np.clip(np.exp(-((r_halo / 0.62) ** 2)) * 0.52, 0.0, 0.55)
+    # Border smooth taper guarantees zero square alpha clip
+    edge_win = np.clip((0.96 - r) / 0.24, 0.0, 1.0)
+    edge_win = edge_win * edge_win * (3.0 - 2.0 * edge_win)
+    soot_a *= edge_win
+
+    # Subtle directional cast shadow shifted down-right beneath the bolt head
+    r_sh = np.sqrt((xn - 0.11) ** 2 + (yn - 0.13) ** 2)
+    shadow_a = np.clip(np.exp(-((r_sh / 0.44) ** 2.6)) * 0.72, 0.0, 0.78) * edge_win
+
+    bg_a = 1.0 - (1.0 - soot_a) * (1.0 - shadow_a)
+    # Warm rust-umber tint in outer grime, deep charcoal in cast shadow
+    rust_mix = np.clip((r - 0.36) / 0.38, 0.0, 1.0)[..., None]
+    soot_rgb = np.array([0.07, 0.055, 0.04], dtype=np.float32) * (1.0 - rust_mix * 0.5) \
+        + np.array([0.22, 0.115, 0.045], dtype=np.float32) * (rust_mix * 0.5)
+
+    # 2. 3D sculpted forged iron bolt dome with recessed center socket dimple (matches Pawn-O-Matic bolts!)
+    rn = np.clip(r / np.maximum(r_head, 0.1), 0.0, 1.2)
+    head_mask = np.clip((1.03 - rn) / 0.09, 0.0, 1.0)
+    head_mask = head_mask * head_mask * (3.0 - 2.0 * head_mask)
+
+    # Dome heightfield z(rn): steep outer shoulder -> rounded top -> deeply recessed dark socket center!
+    z_dome = np.sqrt(np.clip(1.0 - np.minimum(1.0, rn * rn), 0.0, 1.0))
+    # Smooth recessed socket pit at rn < 0.42
+    pit = np.exp(-((rn / 0.34) ** 3.2))
+    z = z_dome * (1.0 - 0.68 * pit) + (n_fine - 0.5) * 0.05
+
+    # Compute surface normals from numerical gradient of heightfield z
+    gy, gx = np.gradient(z)
+    nx = -gx * 16.0
+    ny = -gy * 16.0
+    nz = np.ones_like(z)
+    nlen = np.sqrt(nx * nx + ny * ny + nz * nz)
+    nx /= nlen
+    ny /= nlen
+    nz /= nlen
+
+    # Directional lighting from upper-left (-0.48, -0.62, 0.62)
+    ndotl = np.clip(nx * (-0.48) + ny * (-0.62) + nz * 0.62, 0.0, 1.0)
+    # Subtle rough metallic grazing highlight (Blinn-Phong half-vector)
+    hx, hy, hz = -0.26, -0.34, 0.90
+    ndoth = np.clip(nx * hx + ny * hy + nz * hz, 0.0, 1.0)
+    spec = np.power(ndoth, 10.0) * 0.24 * (1.0 - 0.7 * pit)
+
+    # Dark corroded iron body color (matches Xatrix's dark oily black-brown forged bolts!)
+    iron_base = m_grain * np.array([0.46, 0.44, 0.39], dtype=np.float32)
+    # Deepen shadow inside the recessed socket pit & around the outer flange
+    pit_ao = 1.0 - 0.72 * pit
+    rim_ao = np.clip(0.35 + 0.65 * np.clip((1.0 - rn) / 0.25, 0.0, 1.0), 0.35, 1.0)
+    head_rgb = iron_base * (0.20 + 1.05 * ndotl)[..., None] * pit_ao[..., None] * rim_ao[..., None]
+    head_rgb += spec[..., None] * np.array([0.78, 0.72, 0.60], dtype=np.float32)
+
+    # Porter-Duff composite bolt head cleanly over grime/cast-shadow halo
+    out_a = head_mask + bg_a * (1.0 - head_mask)
+    denom = np.maximum(out_a, 1e-4)[..., None]
+    out_rgb = (head_rgb * head_mask[..., None] + soot_rgb * (bg_a * (1.0 - head_mask))[..., None]) / denom
+
+    rgba = np.concatenate([
+        np.clip(out_rgb * 255.0, 0.0, 255.0).astype(np.uint8),
+        np.clip(out_a * 255.0, 0.0, 255.0).astype(np.uint8)[..., None],
+    ], axis=2)
+
+    im = Image.fromarray(rgba, "RGBA").resize((size, size), Image.LANCZOS)
+    out = np.array(im, dtype=np.uint8)
+    out[out[..., 3] <= 2] = 0
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -542,29 +750,37 @@ def gen_vom_neon_sign(w=512, h=120):
         y = arch_mid_y + (arch_end_y - arch_mid_y) * (t * t)
         pts.append((float(x), float(y)))
 
-    pts_sh = [(p[0], p[1] + 4.0) for p in pts]
-    drr.line(pts_sh, fill=(8, 7, 6, 145), width=14)
-    drr.line(pts, fill=(18, 18, 17, 252), width=11)
-    pts_hi = [(p[0], p[1] - 2.0) for p in pts]
-    drr.line(pts_hi, fill=(78, 76, 72, 210), width=3)
+    pts_sh = [(p[0], p[1] + 5.0) for p in pts]
+    drr.line(pts_sh, fill=(6, 5, 4, 110), width=16)
+    drr.line(pts, fill=(22, 20, 18, 250), width=11)
+    pts_mid = [(p[0], p[1] - 1.0) for p in pts]
+    drr.line(pts_mid, fill=(44, 41, 36, 220), width=5)
+    pts_hi = [(p[0], p[1] - 2.5) for p in pts]
+    drr.line(pts_hi, fill=(76, 70, 62, 165), width=2)
 
+    # Forged dark wrought-iron end collars & suspension clamps (softly shaded, ZERO crisp outlines!)
     for ex, ey in (pts[0], pts[-1]):
-        drr.rectangle((ex - 9, ey - 8, ex + 9, ey + 9), fill=(24, 24, 22, 255), outline=(88, 84, 76, 235), width=2)
-        drr.line([(ex - 6, ey - 5), (ex + 6, ey - 5)], fill=(120, 114, 104, 215), width=2)
+        drr.ellipse((ex - 9, ey - 8, ex + 9, ey + 9), fill=(18, 17, 15, 252))
+        drr.ellipse((ex - 6, ey - 6, ex + 6, ey + 5), fill=(44, 40, 35, 230))
+        drr.ellipse((ex - 4, ey - 5, ex + 3, ey - 1), fill=(78, 72, 62, 170))
 
     for frac in (-0.54, -0.18, 0.18, 0.54):
         sx = W * 0.5 + frac * half_span
         sy = arch_mid_y + (arch_end_y - arch_mid_y) * (frac * frac)
-        drr.rectangle((sx - 5, sy - 6, sx + 5, sy + 11), fill=(20, 20, 19, 248), outline=(74, 72, 68, 215), width=2)
+        drr.rectangle((sx - 4, sy - 5, sx + 4, sy + 10), fill=(20, 19, 17, 244))
+        drr.line([(sx - 2, sy - 4), (sx - 2, sy + 9)], fill=(58, 54, 48, 185), width=2)
 
     for side in (-1, 1):
         p0 = (W * 0.5 + side * 162, H * 0.54)
         p1 = (W * 0.5 + side * 208, H - 6)
-        drr.line([p0, p1], fill=(16, 15, 14, 238), width=6)
-        drr.line([p0, p1], fill=(88, 82, 74, 205), width=2)
-        drr.ellipse((p0[0] - 4, p0[1] - 4, p0[0] + 4, p0[1] + 4), fill=(26, 24, 22, 255), outline=(104, 96, 86, 220))
+        drr.line([p0, p1], fill=(16, 15, 14, 232), width=6)
+        drr.line([(p0[0] - 1, p0[1]), (p1[0] - 1, p1[1])], fill=(60, 56, 50, 175), width=2)
+        drr.ellipse((p0[0] - 4, p0[1] - 4, p0[0] + 4, p0[1] + 4), fill=(24, 22, 20, 248))
+        drr.ellipse((p0[0] - 2, p0[1] - 3, p0[0] + 2, p0[1] + 1), fill=(66, 62, 54, 185))
 
     rail_arr = np.array(rail_im, dtype=np.float32)
+    for c in range(4):
+        rail_arr[..., c] = gaussian_filter(rail_arr[..., c], sigma=0.75)
 
     tw, th = 860, 200
     m_main = Image.new("L", (tw, th), 0)
@@ -917,14 +1133,14 @@ def main():
     patches = load_retail_patches()
 
     metal = gen_vom_metal(patches, size=192)
+    rivet = gen_vom_rivet(metal, size=28)
     card_rest = gen_vom_card(patches, selected=False, w=256, h=48)
     card_sel = gen_vom_card(patches, selected=True, w=256, h=48)
-    ruby_off = gen_vom_ruby(lit=False, size=48)
-    ruby_on = gen_vom_ruby(lit=True, size=48)
-    sort_btn = gen_vom_sort_btn(metal, hover=False, w=192, h=38)
-    sort_btn_hov = gen_vom_sort_btn(metal, hover=True, w=192, h=38)
+    ruby_off = gen_vom_ruby(patches, metal, lit=False, size=48)
+    ruby_on = gen_vom_ruby(patches, metal, lit=True, size=48)
+    sort_btn = gen_vom_sort_btn(metal, rivet, hover=False, w=192, h=38)
+    sort_btn_hov = gen_vom_sort_btn(metal, rivet, hover=True, w=192, h=38)
     odom_cell = gen_vom_odom_cell(patches, w=40, h=48)
-    rivet = gen_vom_rivet(size=24)
     neon_sign = gen_vom_neon_sign(w=512, h=120)
     neon_font, neon_adv = gen_vom_neon_font(cols=16, rows=4, cell_sz=24)
     soft_glow = gen_vom_soft_glow(size=64)

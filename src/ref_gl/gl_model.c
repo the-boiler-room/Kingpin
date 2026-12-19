@@ -28,6 +28,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "gl_rmgpu.h"
 #include "gl_crash.h"
 #include "gl_imgdec.h"
+#include "../engine/qcommon/kp_entcolor.h"
 
 model_t	*loadmodel;
 int		modfilelen;
@@ -51,6 +52,66 @@ static int		mod_numknown;		// slots in use (some may be empty)
 // the inline * models from the current map are kept seperate
 model_t	*mod_inline;
 int		mod_maxinline;
+
+// KPX: per-map "_color" lookup table parsed directly from LUMP_ENTITIES
+static kp_entcolor_table_t	r_entcolors;
+
+void R_EntColor_Clear (void)
+{
+	KP_EntColor_Free (&r_entcolors);
+}
+
+int R_EntColor_ForBrush (const struct model_s *model, float out_rgb[3])
+{
+	const model_t *m = (const model_t *)model;
+	int sub;
+
+	if (!r_entity_color || !r_entity_color->value || !m || !mod_inline || !out_rgb)
+		return 0;
+	if (m < mod_inline || m >= mod_inline + mod_maxinline)
+		return 0;
+	sub = (int)(m - mod_inline);
+	return KP_EntColor_MatchSubmodel (&r_entcolors, sub, out_rgb);
+}
+
+int R_EntColor_ForEntity (const entity_t *ent, float out_rgb[3])
+{
+	const model_t *m;
+
+	if (!r_entity_color || !r_entity_color->value || !ent || !out_rgb)
+		return 0;
+	if (ent->flags & (RF_WEAPONMODEL | RF_VIEWERMODEL | RF_DEPTHHACK | RF_SHELL_MASK))
+		return 0;
+	m = (const model_t *)ent->model;
+	return KP_EntColor_MatchPoint (&r_entcolors, ent->origin, ent->oldorigin,
+		m ? m->name : "", (const void *)m, r_framecount, out_rgb);
+}
+
+int R_EntColor_ForBeam (const entity_t *ent, float out_rgb[3])
+{
+	if (!r_entity_color || !r_entity_color->value || !ent || !out_rgb)
+		return 0;
+	return KP_EntColor_MatchBeam (&r_entcolors, ent->origin, out_rgb);
+}
+
+int R_EntColor_ForEmitter (const float origin[3], int is_fire, float out_rgb[3])
+{
+	if (!r_entity_color || !r_entity_color->value || !origin || !out_rgb)
+		return 0;
+	return KP_EntColor_MatchEmitter (&r_entcolors, origin, is_fire, out_rgb);
+}
+
+int R_EntColor_ForWeather (const float origin[3], float out_rgb[3])
+{
+	if (!r_entity_color || !r_entity_color->value || !origin || !out_rgb)
+		return 0;
+	return KP_EntColor_MatchWeather (&r_entcolors, origin, out_rgb);
+}
+
+int R_EntColor_HasWeather (void)
+{
+	return (r_entity_color && r_entity_color->value && r_entcolors.num_weather > 0) ? 1 : 0;
+}
 
 /*
 ===============
@@ -1682,6 +1743,9 @@ static void Mod_LoadBrushModel (model_t *mod, void *buffer)
 	Mod_LoadNodes (&header->lumps[LUMP_NODES]);
 	Mod_BuildClusterLeafIndex (loadmodel);
 	Mod_LoadSubmodels (&header->lumps[LUMP_MODELS]);
+	KP_EntColor_Load (&r_entcolors,
+		(const char *)(mod_base + header->lumps[LUMP_ENTITIES].fileofs),
+		(size_t)header->lumps[LUMP_ENTITIES].filelen);
 	Mod_FreeLumpCopy ();
 	mod->numframes = 2;		// regular and alternate animation
 
@@ -1712,6 +1776,8 @@ static void Mod_LoadBrushModel (model_t *mod, void *buffer)
 		VectorCopy (submodel->maxs, inlineModel->maxs);
 		VectorCopy (submodel->mins, inlineModel->mins);
 		inlineModel->radius = submodel->radius;
+		if (subNum > 0)
+			KP_EntColor_SetWeatherBounds (&r_entcolors, subNum, submodel->mins, submodel->maxs);
 
 		if (subNum == 0)
 			*loadmodel = *inlineModel;
@@ -2949,6 +3015,8 @@ void Mod_Free (model_t *model)
 	}
 	else if (model->type == mod_brush)
 	{
+		if (model == r_worldmodel)
+			R_EntColor_Clear ();
 		RC_FreeModel (model);
 		RW_FreeModel (model);
 		OVL_FreeModel (model);
@@ -2987,6 +3055,7 @@ void Mod_Shutdown (void)
 	int		i;
 
 	Mod_FreeAll ();
+	R_EntColor_Clear ();
 	free (mod_inline);
 	mod_inline = NULL;
 	mod_maxinline = 0;

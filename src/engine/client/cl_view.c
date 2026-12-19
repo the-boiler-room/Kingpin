@@ -22,9 +22,18 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #define KPLOG_AREA	LA_CLIENT		// this file's prints are in this log area (qcommon.h, kplog.h)
 #include "client.h"
 #include "cl_kpx_fx.h"
+#include "../qcommon/kp_entcolor.h"
 #ifdef KP_OPTIONAL_RAGDOLL
 #include "rd_engine_joy.h"
 #endif
+
+static kp_entcolor_table_t	cl_entcolors;
+static cvar_t				*cl_r_entity_color;
+
+void CL_EntColor_Clear (void)
+{
+	KP_EntColor_Free (&cl_entcolors);
+}
 
 /* Kingpin's view globals */
 cvar_t	*cl_rearviewmirror;
@@ -447,6 +456,8 @@ void CL_PrepRefresh (void)
 
 	if (cl.attractloop)
 		CM_LoadMap (cl.configstrings[cs_models+1], true, &map_checksum);	// a demo's server loads no collision map
+
+	KP_EntColor_Load (&cl_entcolors, CM_EntityString (), 0);
 
 	SCR_AddDirtyPoint (0, 0);
 	SCR_AddDirtyPoint (viddef.width-1, viddef.height-1);
@@ -1154,15 +1165,25 @@ void V_RenderView( float stereo_separation )
 	if (!r_sfx_pause->value && !cl_paused->value && r_lightflares->value && cl_lightflare_pool)
 	{
 		int max_flares = CL_MAX_LIGHTFLARES ();
+		int use_entcolor;
+
+		if (!cl_r_entity_color)
+			cl_r_entity_color = Cvar_Get ("r_entity_color", "1", CVAR_ARCHIVE);
+		use_entcolor = (cl_r_entity_color && cl_r_entity_color->value && cl_entcolors.num_flares > 0) ? 1 : 0;
+
 		for (i=0, fl=cl_lightflare_pool ; i < cl_num_lightflares && i < max_flares ; i++, fl++)
 		{
-			vec3_t		dir, dir2, org, fwd;
+			vec3_t		dir, dir2, org, fwd, flare_rgb;
 			float		dist, dot, alpha, size;
 			int			occluded;
+			int			has_flare_rgb = 0;
 			int			spritetype = 10;		// (a type the switch below does not know draws as a normal flare)
 			trace_t		tr;
 
 			occluded = 0;
+			VectorSet (flare_rgb, 1.0f, 1.0f, 1.0f);
+			if (use_entcolor)
+				has_flare_rgb = KP_EntColor_MatchFlare (&cl_entcolors, fl->pos, (fl->type == FLARE_SUN) ? 1 : 0, flare_rgb);
 
 			if (fl->type == FLARE_SUN)
 			{
@@ -1190,9 +1211,18 @@ void V_RenderView( float stereo_separation )
 					if (PF_inPVS (cl.refdef.vieworg, org))
 					{
 						VectorCopy (org, lightflare_dl[num_lightflares].origin);
-						lightflare_dl[num_lightflares].color[0] = 1;
-						lightflare_dl[num_lightflares].color[1] = 1;
-						lightflare_dl[num_lightflares].color[2] = 1;
+						if (has_flare_rgb)
+						{
+							lightflare_dl[num_lightflares].color[0] = flare_rgb[0];
+							lightflare_dl[num_lightflares].color[1] = flare_rgb[1];
+							lightflare_dl[num_lightflares].color[2] = flare_rgb[2];
+						}
+						else
+						{
+							lightflare_dl[num_lightflares].color[0] = 1;
+							lightflare_dl[num_lightflares].color[1] = 1;
+							lightflare_dl[num_lightflares].color[2] = 1;
+						}
 						lightflare_dl[num_lightflares].intensity = 64;
 						num_lightflares++;
 					}
@@ -1376,7 +1406,24 @@ void V_RenderView( float stereo_separation )
 				break;
 			}
 
-			if (occluded)
+			if (has_flare_rgb)
+			{
+				/* Modulate the neutral white corona sprite by the entity's _color RGB */
+				spritetype = 10;
+				if (flare_rgb[0] + flare_rgb[1] + flare_rgb[2] <= 0.01f)
+					continue;
+				if (occluded)
+				{
+					fl->flags |= 1;
+					re.SFXSpritesNew (spritetype, 12, org, flare_rgb, 0, 0.1, alpha, 0, 0, size, size, size, size);
+				}
+				else
+				{
+					fl->flags &= 0xfe;
+					re.SFXSpritesNew (spritetype, 12, org, flare_rgb, 0, 0.01, alpha, alpha, 0, size, size, size, size);
+				}
+			}
+			else if (occluded)
 			{
 				fl->flags |= 1;
 				re.SFXSpritesNew (spritetype, 12, org, vec3_origin, 0, 0.1, alpha, 0, 0, size, size, size, size);

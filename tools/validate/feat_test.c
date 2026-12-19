@@ -1202,24 +1202,24 @@ static void test_svopts_resolution (void)
               "Returning sv_auto_balance=1 restores Full KPX preset");
     }
 
-    /* 6. Workstream 3 client features: ON in Full KPX, OFF in Vanilla & Patched */
+    /* 6. Workstream 3 & entity _color client features: ON in Full KPX, OFF in Vanilla & Patched */
     {
-        static const char *const ws3[] = { "r_painskins_fallback", "cl_crash_countdown", "cl_crash_last_alive" };
+        static const char *const ws3[] = { "r_painskins_fallback", "cl_crash_countdown", "cl_crash_last_alive", "r_entity_color" };
         kp_profile_t pv, pp, pf;
         int k;
 
         KP_ProfileInitPreset(&pv, KP_PRESET_VANILLA, KP_TARGET_CLIENT);
         KP_ProfileInitPreset(&pp, KP_PRESET_MODERN_ONLINE, KP_TARGET_CLIENT);
         KP_ProfileInitPreset(&pf, KP_PRESET_EXT_FULL, KP_TARGET_CLIENT);
-        for (k = 0; k < 3; k++)
+        for (k = 0; k < 4; k++)
         {
             int idx = KP_FeatureFind(ws3[k]);
-            CHECK(idx >= 0, "workstream 3 feature registered");
+            CHECK(idx >= 0, "workstream 3 / entity_color feature registered");
             if (idx >= 0)
             {
-                CHECK(pv.enabled[idx] == 0, "Vanilla disables ws3 feature");
-                CHECK(pp.enabled[idx] == 0, "Patched disables ws3 feature");
-                CHECK(pf.enabled[idx] == 1, "Full KPX enables ws3 feature");
+                CHECK(pv.enabled[idx] == 0, "Vanilla disables client feature");
+                CHECK(pp.enabled[idx] == 0, "Patched disables client feature");
+                CHECK(pf.enabled[idx] == 1, "Full KPX enables client feature");
             }
         }
     }

@@ -541,6 +541,14 @@ static const kp_feature_t kp_feature_table[] = {
         KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
     },
     {
+        "r_entity_color", "Entity _color Tinting", "Graphics",
+        "Applies mapper _color RGB tinting to map models (such as safebags, props, and pickups), brush entities, beams, flares, fire, smoke, and weather.",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
         "cl_hmg_muzzle", "Accurate HMG Muzzle Flash Timing", "Graphics",
         "Aligns the Heavy Machine Gun muzzle flash with each individual shot instead of drifting during bursts.",
         "Joyeuse",

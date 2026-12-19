@@ -3644,8 +3644,8 @@ static void CL_Vote_GetLayout (vote_layout_t *L)
 	L->sub_h = 18;
 	sign_stack_h = L->sign_h + 24;
 
-	/* Right cabinet vertical budget (deep 45-deg mitered troughs b=4 -> row_h=28, row_gap=2) */
-	L->r_hdr_h = 58;
+	/* Right cabinet vertical budget (chunky 3D Pawn-O-Matic mitered bays b=5, flush stacked row_gap=0!) */
+	L->r_hdr_h = 60;
 	if (!cl_vote.server_allow_vote)
 		active_h = 24;
 	else if (cl_vote.status == KP_VSTAT_ACTIVE)
@@ -3656,10 +3656,10 @@ static void CL_Vote_GetLayout (vote_layout_t *L)
 	L->has_filter = CL_Vote_ScreenHasFilter (cl_vote.screen);
 	filter_block_h = L->has_filter ? 30 : 0;
 
-	L->row_h = 28;
-	L->row_gap = 2;
+	L->row_h = 30;
+	L->row_gap = 0;
 	L->row_pitch = L->row_h + L->row_gap;
-	L->det_h = 44;
+	L->det_h = 46;
 
 	if (cl_vote.screen == VMENU_BOTDBG)
 	{
@@ -3685,10 +3685,10 @@ static void CL_Vote_GetLayout (vote_layout_t *L)
 
 	L->rh = L->r_hdr_h + active_h + filter_block_h + 8 + L->body_h + 10 + L->det_h + 12;
 
-	/* Left cabinet height (shorter than Right cabinet!) */
-	L->l_row_h = 28;
+	/* Left cabinet height (shorter than Right cabinet; flush-stacked 3D bays!) */
+	L->l_row_h = 30;
 	L->l_spacer_h = 16;
-	L->lh = 14 + (VOM_LEFT_CAT_COUNT * L->l_row_h + (VOM_LEFT_CAT_COUNT - 1) * 2) + L->l_spacer_h + L->l_row_h + 14;
+	L->lh = 14 + (VOM_LEFT_CAT_COUNT * L->l_row_h) + L->l_spacer_h + L->l_row_h + 14;
 
 	/* Center the full neon-sign + twin-cabinets assembly vertically */
 	cab_top_y = (L->vh - (sign_stack_h + L->rh)) / 2 + sign_stack_h;
@@ -3730,18 +3730,18 @@ static void CL_Vote_GetLayout (vote_layout_t *L)
 			L->sub_y = cab_top_y - L->sub_h - 4;
 	}
 
-	/* Left cabinet internal slots */
+	/* Left cabinet internal slots (flush stacked 3D bays, solid iron spacer above EXIT) */
 	L->l_seam_x = L->lx + 40;
-	L->l_ruby_sz = 20;
-	L->l_ruby_x = L->lx + 12;
+	L->l_ruby_sz = 22;
+	L->l_ruby_x = L->lx + 13;
 	L->l_card_x = L->l_seam_x + 6;
-	L->l_card_w = (L->lx + L->lw - 10) - L->l_card_x;
+	L->l_card_w = (L->lx + L->lw - 11) - L->l_card_x;
 
 	y = L->ly + 14;
 	for (i = 0; i < VOM_LEFT_CAT_COUNT; i++)
 	{
 		L->l_row_y[i] = y;
-		y += L->l_row_h + (i + 1 < VOM_LEFT_CAT_COUNT ? 2 : 0);
+		y += L->l_row_h;
 	}
 	L->l_spacer_y = y;
 	y += L->l_spacer_h;
@@ -3751,16 +3751,16 @@ static void CL_Vote_GetLayout (vote_layout_t *L)
 	{
 		int odo_count = 0;
 		CL_Vote_GetHeaderInfo (NULL, NULL, &odo_count);
-		L->r_odo_w = (odo_count >= 1000) ? 114 : 88;
+		L->r_odo_w = (odo_count >= 1000) ? 116 : 90;
 	}
-	L->r_odo_h = 28;
+	L->r_odo_h = 30;
 	L->r_odo_x = L->rx + L->rw - 14 - L->r_odo_w;
-	L->r_odo_y = L->ry + 18;
+	L->r_odo_y = L->ry + 19;
 
 	L->r_sel_x = L->rx + 14;
-	L->r_sel_y = L->ry + 18;
-	L->r_sel_w = (L->r_odo_x - 12) - L->r_sel_x;
-	L->r_sel_h = 28;
+	L->r_sel_y = L->ry + 19;
+	L->r_sel_w = (L->r_odo_x - 10) - L->r_sel_x;
+	L->r_sel_h = 30;
 
 	/* Right cabinet vertical stack below header */
 	y = L->ry + L->r_hdr_h;
@@ -3832,8 +3832,8 @@ static void CL_Vote_GetLayout (vote_layout_t *L)
 
 	/* Right cabinet ruby rail, split-flap cards, and machined 3D scrollbar rail */
 	L->r_seam_x = L->rx + 40;
-	L->r_ruby_sz = 20;
-	L->r_ruby_x = L->rx + 12;
+	L->r_ruby_sz = 22;
+	L->r_ruby_x = L->rx + 13;
 
 	L->sb_w = 16;
 	L->sb_x = L->rx + L->rw - 12 - L->sb_w;
@@ -3878,7 +3878,7 @@ static void CL_Vote_GetBotModeBtnRect (const vote_layout_t *L, int ry, int idx,
 	int right = L->card_x + L->card_w - 14;
 	int gap = 4;
 	int w = (right - x0 - gap * 2) / 3;
-	int h = L->row_h - 12;
+	int h = L->row_h - 14;
 
 	if (x0 < L->card_x + 96) x0 = L->card_x + 96;
 	w = (right - x0 - gap * 2) / 3;
@@ -3898,7 +3898,7 @@ static void CL_Vote_GetBotSkillBtnRect (const vote_layout_t *L, int ry, int tier
 	int gap = 3;
 	int avail = right - x0;
 	int w = (avail - gap * (KP_VOTE_BOTSKILL_COUNT - 1)) / KP_VOTE_BOTSKILL_COUNT;
-	int h = L->row_h - 12;
+	int h = L->row_h - 14;
 
 	if (w < 32) w = 32;
 	if (h < 14) h = 14;
@@ -3915,7 +3915,7 @@ static void CL_Vote_GetBotStepBtnRect (const vote_layout_t *L, int ry, int idx,
 	int right = L->card_x + L->card_w - 14;
 	int w = 74;
 	int gap = 6;
-	int h = L->row_h - 12;
+	int h = L->row_h - 14;
 	int x0 = right - (w * 2 + gap);
 
 	if (h < 14) h = 14;
@@ -3935,7 +3935,7 @@ static void CL_Vote_GetSettingChoiceBtnRect (const vote_layout_t *L, int ry,
 	int count = (s && s->choice_count > 0) ? s->choice_count : 1;
 	int widths[4];
 	int total_w = 0, i, cur_x;
-	int h = L->row_h - 12;
+	int h = L->row_h - 14;
 
 	if (count > 4) count = 4;
 	for (i = 0; i < count; i++)
@@ -3983,7 +3983,7 @@ static void CL_Vote_GetSettingsNumRects (const vote_layout_t *L, int ry,
 	int right = L->card_x + L->card_w - 14;
 	int bw = 46;
 	int iw = 70;
-	int h = L->row_h - 12;
+	int h = L->row_h - 14;
 
 	if (h < 14) h = 14;
 	*btn_w = bw;
@@ -6670,8 +6670,8 @@ static void VomFontDrawCentered (vom_font_id_t font_id, int box_x, int box_y, in
 static void VomDrawEngravedText (int x, int cy, const char *s, float cell_h,
 	qboolean center_on_x, int max_right_x)
 {
-	static const float col_sh[3]   = { 0.055f, 0.045f, 0.030f };
-	static const float col_hi[3]   = { 0.88f,  0.83f,  0.69f  };
+	static const float col_sh[3]   = { 0.045f, 0.038f, 0.026f };
+	static const float col_hi[3]   = { 0.84f,  0.79f,  0.65f  };
 	static const float col_fill[3] = { 0.72f,  0.65f,  0.50f  };
 	float tw = VomFontMeasure (VOM_FONT_TITLING, s, cell_h);
 	float tx = center_on_x ? ((float)x - tw * 0.5f) : (float)x;
@@ -6679,68 +6679,192 @@ static void VomDrawEngravedText (int x, int cy, const char *s, float cell_h,
 	if (max_right_x > 0 && tx + tw > (float)max_right_x)
 		tx = (float)max_right_x - tw;
 
-	VomFontDraw (VOM_FONT_TITLING, tx + 0.9f, (float)cy + 0.9f, s, cell_h, col_sh, 0.96f, false, 0.0f);
-	VomFontDraw (VOM_FONT_TITLING, tx - 0.7f, (float)cy - 0.7f, s, cell_h, col_hi, 0.78f, false, 0.0f);
-	VomFontDraw (VOM_FONT_TITLING, tx,        (float)cy,        s, cell_h, col_fill, 1.0f, false, 0.0f);
+	VomFontDraw (VOM_FONT_TITLING, tx + 0.9f, (float)cy + 0.9f, s, cell_h, col_sh, 0.90f, false, 0.0f);
+	VomFontDraw (VOM_FONT_TITLING, tx - 0.6f, (float)cy - 0.6f, s, cell_h, col_hi, 0.52f, false, 0.0f);
+	VomFontDraw (VOM_FONT_TITLING, tx,        (float)cy,        s, cell_h, col_fill, 0.96f, false, 0.0f);
 }
 
-/* Seamlessly tiled retail Pawn-O-Matic weathered iron with subtle top-down light falloff */
-static void VomDrawMetalCabinet (int x, int y, int w, int h, float u_off, float v_off)
+/* Textured 3D beveled weathered-iron plate (raised or recessed; ZERO flat cartoon 1px outlines!) */
+static void VomDrawTexturedBevelPlate (int x, int y, int w, int h, int b,
+	float tr, float tg, float tb, float alpha, qboolean recessed)
 {
-	/* Soft multi-pass outer cast shadow */
-	re.DrawFillRGBAlpha (x + 4, y + 5, w + 2, h + 2, 0.0f, 0.0f, 0.0f, 0.44f);
-	re.DrawFillRGBAlpha (x + 8, y + 9, w + 2, h + 2, 0.0f, 0.0f, 0.0f, 0.24f);
+	float x0, y0, x1, y1, ix0, iy0, ix1, iy1;
+	float u0, v0, u1, v1, iu0, iv0, iu1, iv1;
+	float xy[8], uv[8];
+	float top_m, bot_m, lft_m, rgt_m;
 
-	/* Outer 3D dark iron skirt */
-	re.DrawFillRGBAlpha (x - 2, y - 2, w + 4, h + 4, 0.07f, 0.06f, 0.045f, 0.98f);
+	if (w <= 2 || h <= 2 || alpha <= 0.01f)
+		return;
+	if (b < 1) b = 1;
+	if (b * 2 >= w) b = (w > 2) ? (w / 2 - 1) : 1;
+	if (b * 2 >= h) b = (h > 2) ? (h / 2 - 1) : 1;
 
-	if (s_vom_tex[VOM_TEX_METAL] && re.DrawImageQuad)
+	if (recessed)
 	{
-		float u0 = u_off;
-		float v0 = v_off;
-		float u1 = u_off + (float)w / 154.0f;
-		float v1 = v_off + (float)h / 154.0f;
-		VomDrawTexRect (VOM_TEX_METAL, (float)x, (float)y, (float)w, (float)h,
-			u0, v0, u1, v1, 1.0f, 1.0f, 1.0f, 1.0f);
+		top_m = 0.42f;
+		lft_m = 0.64f;
+		rgt_m = 0.96f;
+		bot_m = 1.22f;
 	}
 	else
 	{
-		re.DrawFillRGBAlpha (x, y, w, h, 0.37f, 0.34f, 0.27f, 0.98f);
+		top_m = 1.32f;
+		lft_m = 1.14f;
+		rgt_m = 0.58f;
+		bot_m = 0.44f;
 	}
 
-	/* Authentic retail Pawn-O-Matic warm top-down lighting falloff */
-	VoteDrawVertGradRect (x, y, w, h,
-		1.0f, 0.94f, 0.82f, 0.07f,
-		0.04f, 0.03f, 0.02f, 0.24f);
+	if (s_vom_tex[VOM_TEX_METAL] && re.DrawImageQuad)
+	{
+		const float tex_scale = 1.0f / 136.0f;
+		x0 = (float)x;         y0 = (float)y;
+		x1 = (float)(x + w);   y1 = (float)(y + h);
+		ix0 = (float)(x + b);  iy0 = (float)(y + b);
+		ix1 = (float)(x + w - b); iy1 = (float)(y + h - b);
 
-	/* 3D beveled iron faceplate perimeter rim */
-	re.DrawFillRGBAlpha (x, y, w, 1, 0.08f, 0.07f, 0.05f, 0.98f);
-	re.DrawFillRGBAlpha (x, y + h - 1, w, 1, 0.06f, 0.05f, 0.04f, 0.98f);
-	re.DrawFillRGBAlpha (x, y, 1, h, 0.08f, 0.07f, 0.05f, 0.98f);
-	re.DrawFillRGBAlpha (x + w - 1, y, 1, h, 0.06f, 0.05f, 0.04f, 0.98f);
+		u0 = x0 * tex_scale;   v0 = y0 * tex_scale;
+		u1 = x1 * tex_scale;   v1 = y1 * tex_scale;
+		iu0 = ix0 * tex_scale; iv0 = iy0 * tex_scale;
+		iu1 = ix1 * tex_scale; iv1 = iy1 * tex_scale;
 
-	/* Sunlit top & left bevel catchlight */
-	re.DrawFillRGBAlpha (x + 1, y + 1, w - 2, 2, 0.68f, 0.62f, 0.50f, 0.72f);
-	re.DrawFillRGBAlpha (x + 1, y + 1, 2, h - 2, 0.60f, 0.54f, 0.44f, 0.64f);
-	/* Deep shadow bottom & right bevel */
-	re.DrawFillRGBAlpha (x + 2, y + h - 3, w - 3, 2, 0.07f, 0.06f, 0.04f, 0.88f);
-	re.DrawFillRGBAlpha (x + w - 3, y + 2, 2, h - 3, 0.07f, 0.06f, 0.04f, 0.88f);
+		/* Textured center face */
+		VomDrawTexRect (VOM_TEX_METAL, ix0, iy0, ix1 - ix0, iy1 - iy0,
+			iu0, iv0, iu1, iv1, tr, tg, tb, alpha);
+
+		/* Top mitered chamfer */
+		xy[0] = x0;  xy[1] = y0;  uv[0] = u0;  uv[1] = v0;
+		xy[2] = x1;  xy[3] = y0;  uv[2] = u1;  uv[3] = v0;
+		xy[4] = ix1; xy[5] = iy0; uv[4] = iu1; uv[5] = iv0;
+		xy[6] = ix0; xy[7] = iy0; uv[6] = iu0; uv[7] = iv0;
+		VomDrawTexQuad (VOM_TEX_METAL, xy, uv, tr * top_m, tg * top_m, tb * top_m, alpha);
+
+		/* Bottom mitered chamfer */
+		xy[0] = ix0; xy[1] = iy1; uv[0] = iu0; uv[1] = iv1;
+		xy[2] = ix1; xy[3] = iy1; uv[2] = iu1; uv[3] = iv1;
+		xy[4] = x1;  xy[5] = y1;  uv[4] = u1;  uv[5] = v1;
+		xy[6] = x0;  xy[7] = y1;  uv[6] = u0;  uv[7] = v1;
+		VomDrawTexQuad (VOM_TEX_METAL, xy, uv, tr * bot_m, tg * bot_m, tb * bot_m, alpha);
+
+		/* Left mitered chamfer */
+		xy[0] = x0;  xy[1] = y0;  uv[0] = u0;  uv[1] = v0;
+		xy[2] = ix0; xy[3] = iy0; uv[2] = iu0; uv[3] = iv0;
+		xy[4] = ix0; xy[5] = iy1; uv[4] = iu0; uv[5] = iv1;
+		xy[6] = x0;  xy[7] = y1;  uv[6] = u0;  uv[7] = v1;
+		VomDrawTexQuad (VOM_TEX_METAL, xy, uv, tr * lft_m, tg * lft_m, tb * lft_m, alpha);
+
+		/* Right mitered chamfer */
+		xy[0] = ix1; xy[1] = iy0; uv[0] = iu1; uv[1] = iv0;
+		xy[2] = x1;  xy[3] = y0;  uv[2] = u1;  uv[3] = v0;
+		xy[4] = x1;  xy[5] = y1;  uv[4] = u1;  uv[5] = v1;
+		xy[6] = ix1; xy[7] = iy1; uv[6] = iu1; uv[7] = iv1;
+		VomDrawTexQuad (VOM_TEX_METAL, xy, uv, tr * rgt_m, tg * rgt_m, tb * rgt_m, alpha);
+
+		/* Subtle directional shading across center face */
+		if (recessed)
+		{
+			VoteDrawVertGradRect (x + b, y + b, w - b * 2, h - b * 2,
+				0.02f, 0.02f, 0.015f, 0.34f * alpha,
+				0.02f, 0.02f, 0.015f, 0.04f * alpha);
+		}
+		else
+		{
+			VoteDrawVertGradRect (x + b, y + b, w - b * 2, h - b * 2,
+				1.0f, 0.94f, 0.80f, 0.08f * alpha,
+				0.02f, 0.02f, 0.015f, 0.22f * alpha);
+		}
+	}
+	else
+	{
+		re.DrawFillRGBAlpha (x, y, w, h, tr * 0.34f, tg * 0.32f, tb * 0.26f, 0.95f * alpha);
+	}
 }
 
-/* Machined dark iron groove seam (horizontal or vertical) */
-static void VomDrawGrooveH (int x, int y, int w)
+/* Seamlessly tiled 3D Pawn-O-Matic cast weathered-iron cabinet slab:
+   real 3D textured right/bottom side thickness + textured 4-quad outer chamfer bevel +
+   soft feathered cast shadow (ZERO flat beige/black cartoon perimeter strokes!). */
+static void VomDrawMetalCabinet (int x, int y, int w, int h, float u_off, float v_off)
 {
-	re.DrawFillRGBAlpha (x, y, w, 2, 0.07f, 0.055f, 0.04f, 0.92f);
-	re.DrawFillRGBAlpha (x, y + 2, w, 1, 0.58f, 0.53f, 0.42f, 0.62f);
+	const int depth = 4;
+	const int cb = 3;
+	const float ts = 1.0f / 154.0f;
+
+	/* Soft multi-pass ambient drop shadow behind the 3D steel chassis */
+	re.DrawFillRGBAlpha (x + 4,  y + 5,  w + depth + 1, h + depth + 1, 0.0f, 0.0f, 0.0f, 0.32f);
+	re.DrawFillRGBAlpha (x + 7,  y + 8,  w + depth + 2, h + depth + 2, 0.0f, 0.0f, 0.0f, 0.20f);
+	re.DrawFillRGBAlpha (x + 11, y + 12, w + depth + 3, h + depth + 3, 0.0f, 0.0f, 0.0f, 0.11f);
+
+	if (s_vom_tex[VOM_TEX_METAL] && re.DrawImageQuad)
+	{
+		float x0 = (float)x, y0 = (float)y;
+		float x1 = (float)(x + w), y1 = (float)(y + h);
+		float ix0 = (float)(x + cb), iy0 = (float)(y + cb);
+		float ix1 = (float)(x + w - cb), iy1 = (float)(y + h - cb);
+		float u0 = u_off, v0 = v_off;
+		float u1 = u_off + (float)w * ts, v1 = v_off + (float)h * ts;
+		float iu0 = u_off + (float)cb * ts, iv0 = v_off + (float)cb * ts;
+		float iu1 = u1 - (float)cb * ts, iv1 = v1 - (float)cb * ts;
+		float xy[8], uv[8];
+
+		/* 3D extruded right side wall of steel cabinet (slanted perspective extrusion) */
+		xy[0] = x1;          xy[1] = y0;          uv[0] = u1;              uv[1] = v0;
+		xy[2] = x1 + depth;  xy[3] = y0 + depth;  uv[2] = u1 + depth * ts; uv[3] = v0 + depth * ts;
+		xy[4] = x1 + depth;  xy[5] = y1 + depth;  uv[4] = u1 + depth * ts; uv[5] = v1 + depth * ts;
+		xy[6] = x1;          xy[7] = y1;          uv[6] = u1;              uv[7] = v1;
+		VomDrawTexQuad (VOM_TEX_METAL, xy, uv, 0.28f, 0.26f, 0.22f, 1.0f);
+
+		/* 3D extruded bottom underside of steel cabinet */
+		xy[0] = x0;          xy[1] = y1;          uv[0] = u0;              uv[1] = v1;
+		xy[2] = x1;          xy[3] = y1;          uv[2] = u1;              uv[3] = v1;
+		xy[4] = x1 + depth;  xy[5] = y1 + depth;  uv[4] = u1 + depth * ts; uv[5] = v1 + depth * ts;
+		xy[6] = x0 + depth;  xy[7] = y1 + depth;  uv[6] = u0 + depth * ts; uv[7] = v1 + depth * ts;
+		VomDrawTexQuad (VOM_TEX_METAL, xy, uv, 0.19f, 0.18f, 0.15f, 1.0f);
+
+		/* Main front weathered-iron face */
+		VomDrawTexRect (VOM_TEX_METAL, x0, y0, (float)w, (float)h,
+			u0, v0, u1, v1, 1.0f, 1.0f, 1.0f, 1.0f);
+
+		/* Authentic retail Pawn-O-Matic warm top-down lighting falloff across front plate */
+		VoteDrawVertGradRect (x, y, w, h,
+			1.0f, 0.94f, 0.82f, 0.06f,
+			0.03f, 0.025f, 0.02f, 0.24f);
+
+		/* Textured 4-quad outer 3D iron chamfer bevel (NO flat cartoon lines!) */
+		/* Top chamfer catching warm overhead light */
+		xy[0] = x0;  xy[1] = y0;  uv[0] = u0;  uv[1] = v0;
+		xy[2] = x1;  xy[3] = y0;  uv[2] = u1;  uv[3] = v0;
+		xy[4] = ix1; xy[5] = iy0; uv[4] = iu1; uv[5] = iv0;
+		xy[6] = ix0; xy[7] = iy0; uv[6] = iu0; uv[7] = iv0;
+		VomDrawTexQuad (VOM_TEX_METAL, xy, uv, 1.24f, 1.19f, 1.08f, 1.0f);
+
+		/* Left chamfer catching soft side light */
+		xy[0] = x0;  xy[1] = y0;  uv[0] = u0;  uv[1] = v0;
+		xy[2] = ix0; xy[3] = iy0; uv[2] = iu0; uv[3] = iv0;
+		xy[4] = ix0; xy[5] = iy1; uv[4] = iu0; uv[5] = iv1;
+		xy[6] = x0;  xy[7] = y1;  uv[6] = u0;  uv[7] = v1;
+		VomDrawTexQuad (VOM_TEX_METAL, xy, uv, 1.05f, 1.02f, 0.95f, 1.0f);
+
+		/* Right chamfer turning into shadow */
+		xy[0] = ix1; xy[1] = iy0; uv[0] = iu1; uv[1] = iv0;
+		xy[2] = x1;  xy[3] = y0;  uv[2] = u1;  uv[3] = v0;
+		xy[4] = x1;  xy[5] = y1;  uv[4] = u1;  uv[5] = v1;
+		xy[6] = ix1; xy[7] = iy1; uv[6] = iu1; uv[7] = iv1;
+		VomDrawTexQuad (VOM_TEX_METAL, xy, uv, 0.56f, 0.53f, 0.47f, 1.0f);
+
+		/* Bottom chamfer turning into underside shadow */
+		xy[0] = ix0; xy[1] = iy1; uv[0] = iu0; uv[1] = iv1;
+		xy[2] = ix1; xy[3] = iy1; uv[2] = iu1; uv[3] = iv1;
+		xy[4] = x1;  xy[5] = y1;  uv[4] = u1;  uv[5] = v1;
+		xy[6] = x0;  xy[7] = y1;  uv[6] = u0;  uv[7] = v1;
+		VomDrawTexQuad (VOM_TEX_METAL, xy, uv, 0.44f, 0.41f, 0.36f, 1.0f);
+	}
+	else
+	{
+		re.DrawFillRGBAlpha (x + depth, y + depth, w, h, 0.10f, 0.09f, 0.07f, 0.96f);
+		re.DrawFillRGBAlpha (x, y, w, h, 0.37f, 0.34f, 0.27f, 0.98f);
+	}
 }
 
-static void VomDrawGrooveV (int x, int y, int h)
-{
-	re.DrawFillRGBAlpha (x, y, 2, h, 0.07f, 0.055f, 0.04f, 0.92f);
-	re.DrawFillRGBAlpha (x + 2, y, 1, h, 0.56f, 0.51f, 0.41f, 0.58f);
-}
-
-/* Authentic retail darkened iron hex rivet with soot/rust halo */
+/* Authentic forged corroded iron bolt/rivet with organic grime & rust AO halo */
 static void VomDrawRivet (int cx, int cy, int sz)
 {
 	if (s_vom_tex[VOM_TEX_RIVET] && re.DrawImageQuad)
@@ -6755,9 +6879,10 @@ static void VomDrawRivet (int cx, int cy, int sz)
 	}
 }
 
-/* Authentic retail 4-quad 45-degree mitered recessed weathered-iron trough:
-   dark shadowed top overhang bevel, sunlit warm pewter lower sill bevel,
-   medium-shaded left/right mitered bevels, crisp outer cutout rim & inner crevice! */
+/* Authentic retail 3D 4-quad 45-degree mitered recessed weathered-iron bay:
+   continuous world-mapped weathered iron bevels shaded strictly by 3D orientation
+   (deeply shadowed top overhang, warm sunlit lower sill with depth falloff,
+   medium/dark side walls) + soft translucent inner AO (ZERO cartoon 1px black/tan lines!). */
 static void VomDrawRecessedTrough (int x, int y, int w, int h, int b)
 {
 	float x0, y0, x1, y1, ix0, iy0, ix1, iy1;
@@ -6768,13 +6893,8 @@ static void VomDrawRecessedTrough (int x, int y, int w, int h, int b)
 	if (b * 2 >= w) b = (w > 2) ? (w / 2 - 1) : 1;
 	if (b * 2 >= h) b = (h > 2) ? (h / 2 - 1) : 1;
 
-	/* Crisp outer machined cutout rim */
-	re.DrawFillRGBAlpha (x - 1, y - 1, w + 2, h + 2, 0.06f, 0.05f, 0.04f, 0.96f);
-	re.DrawFillRGBAlpha (x - 1, y + h + 1, w + 2, 1, 0.64f, 0.58f, 0.46f, 0.72f);
-	re.DrawFillRGBAlpha (x + w + 1, y - 1, 1, h + 3, 0.56f, 0.51f, 0.41f, 0.64f);
-
 	/* Dark recessed interior cavity */
-	re.DrawFillRGBAlpha (x, y, w, h, 0.045f, 0.050f, 0.042f, 0.98f);
+	re.DrawFillRGBAlpha (x, y, w, h, 0.040f, 0.042f, 0.036f, 0.98f);
 
 	if (s_vom_tex[VOM_TEX_METAL] && re.DrawImageQuad)
 	{
@@ -6794,34 +6914,42 @@ static void VomDrawRecessedTrough (int x, int y, int w, int h, int b)
 		xy[2] = x1;  xy[3] = y0;  uv[2] = u1;  uv[3] = v0;
 		xy[4] = ix1; xy[5] = iy0; uv[4] = iu1; uv[5] = iv0;
 		xy[6] = ix0; xy[7] = iy0; uv[6] = iu0; uv[7] = iv0;
-		VomDrawTexQuad (VOM_TEX_METAL, xy, uv, 0.28f, 0.25f, 0.21f, 1.0f);
+		VomDrawTexQuad (VOM_TEX_METAL, xy, uv, 0.27f, 0.24f, 0.20f, 1.0f);
 
-		/* Bottom sunlit warm pewter/ochre lower sill bevel (signature Pawn-O-Matic catchlight!) */
+		/* Bottom sunlit warm weathered-iron sill bevel (signature 3D Pawn-O-Matic catchlight!) */
 		xy[0] = ix0; xy[1] = iy1; uv[0] = iu0; uv[1] = iv1;
 		xy[2] = ix1; xy[3] = iy1; uv[2] = iu1; uv[3] = iv1;
 		xy[4] = x1;  xy[5] = y1;  uv[4] = u1;  uv[5] = v1;
 		xy[6] = x0;  xy[7] = y1;  uv[6] = u0;  uv[7] = v1;
-		VomDrawTexQuad (VOM_TEX_METAL, xy, uv, 1.18f, 1.12f, 0.96f, 1.0f);
+		VomDrawTexQuad (VOM_TEX_METAL, xy, uv, 1.24f, 1.18f, 1.04f, 1.0f);
 
 		/* Left medium-shaded mitered bevel */
 		xy[0] = x0;  xy[1] = y0;  uv[0] = u0;  uv[1] = v0;
 		xy[2] = ix0; xy[3] = iy0; uv[2] = iu0; uv[3] = iv0;
 		xy[4] = ix0; xy[5] = iy1; uv[4] = iu0; uv[5] = iv1;
 		xy[6] = x0;  xy[7] = y1;  uv[6] = u0;  uv[7] = v1;
-		VomDrawTexQuad (VOM_TEX_METAL, xy, uv, 0.64f, 0.60f, 0.51f, 1.0f);
+		VomDrawTexQuad (VOM_TEX_METAL, xy, uv, 0.65f, 0.61f, 0.52f, 1.0f);
 
-		/* Right slightly darker mitered bevel */
+		/* Right deeper-shaded mitered bevel */
 		xy[0] = ix1; xy[1] = iy0; uv[0] = iu1; uv[1] = iv0;
 		xy[2] = x1;  xy[3] = y0;  uv[2] = u1;  uv[3] = v0;
 		xy[4] = x1;  xy[5] = y1;  uv[4] = u1;  uv[5] = v1;
 		xy[6] = ix1; xy[7] = iy1; uv[6] = iu1; uv[7] = iv1;
-		VomDrawTexQuad (VOM_TEX_METAL, xy, uv, 0.48f, 0.45f, 0.39f, 1.0f);
+		VomDrawTexQuad (VOM_TEX_METAL, xy, uv, 0.44f, 0.41f, 0.35f, 1.0f);
 
-		/* Crisp 1px inner crevice shadow where recessed plate seats into mitered bevel */
-		re.DrawFillRGBAlpha (x + b - 1, y + b - 1, w - b * 2 + 2, 1, 0.04f, 0.035f, 0.025f, 0.92f);
-		re.DrawFillRGBAlpha (x + b - 1, y + h - b, w - b * 2 + 2, 1, 0.05f, 0.045f, 0.035f, 0.85f);
-		re.DrawFillRGBAlpha (x + b - 1, y + b - 1, 1, h - b * 2 + 2, 0.04f, 0.035f, 0.025f, 0.88f);
-		re.DrawFillRGBAlpha (x + w - b, y + b - 1, 1, h - b * 2 + 2, 0.04f, 0.035f, 0.025f, 0.88f);
+		/* Continuous depth ambient-occlusion shading inside top overhang & bottom sill */
+		VoteDrawVertGradRect (x + 1, y, w - 2, b,
+			0.02f, 0.02f, 0.015f, 0.06f,
+			0.02f, 0.02f, 0.015f, 0.46f);
+		VoteDrawVertGradRect (x + 1, y + h - b, w - 2, b,
+			0.03f, 0.025f, 0.018f, 0.38f,
+			0.03f, 0.025f, 0.018f, 0.00f);
+
+		/* Soft translucent inner contact crevice where recessed plate meets mitered walls */
+		re.DrawFillRGBAlpha (x + b - 1, y + b - 1, w - b * 2 + 2, 1, 0.03f, 0.03f, 0.02f, 0.46f);
+		re.DrawFillRGBAlpha (x + b - 1, y + h - b, w - b * 2 + 2, 1, 0.03f, 0.03f, 0.02f, 0.38f);
+		re.DrawFillRGBAlpha (x + b - 1, y + b, 1, h - b * 2, 0.03f, 0.03f, 0.02f, 0.42f);
+		re.DrawFillRGBAlpha (x + w - b, y + b, 1, h - b * 2, 0.03f, 0.03f, 0.02f, 0.42f);
 	}
 	else
 	{
@@ -6832,23 +6960,35 @@ static void VomDrawRecessedTrough (int x, int y, int w, int h, int b)
 	}
 }
 
-/* Recessed 3D ruby indicator socket (OFF dark glossy dome vs ON blazing crimson recess) */
+/* Realistic 3D recessed Pawn-O-Matic ruby cubby (photo-textured OFF/ON + soft radial crimson spill,
+   ZERO square alpha boxes or cartoon 1px black/tan outlines!) */
 static void VomDrawRubySocket (int x, int y, int sz, qboolean lit)
 {
 	if (lit)
 	{
-		/* Soft crimson backlight halo spilled onto surrounding weathered iron */
-		re.DrawFillRGBAlpha (x - 4, y - 4, sz + 8, sz + 8, 0.90f, 0.10f, 0.05f, 0.20f);
-		re.DrawFillRGBAlpha (x - 2, y - 2, sz + 4, sz + 4, 0.94f, 0.14f, 0.06f, 0.28f);
+		if (s_vom_tex[VOM_TEX_SOFT_GLOW] && re.DrawImageQuad)
+		{
+			float gw = (float)sz * 2.35f;
+			float gh = (float)sz * 2.35f;
+			float cx = (float)x + (float)sz * 0.5f;
+			float cy = (float)y + (float)sz * 0.5f;
+			VomDrawTexRect (VOM_TEX_SOFT_GLOW, cx - gw * 0.5f, cy - gh * 0.5f, gw, gh,
+				0.0f, 0.0f, 1.0f, 1.0f, 0.96f, 0.14f, 0.05f, 0.38f);
+		}
+		else
+		{
+			re.DrawFillRGBAlpha (x - 3, y - 3, sz + 6, sz + 6, 0.92f, 0.12f, 0.05f, 0.22f);
+		}
 	}
-	re.DrawFillRGBAlpha (x - 1, y - 1, sz + 2, sz + 2, 0.07f, 0.055f, 0.04f, 0.96f);
-	re.DrawFillRGBAlpha (x - 1, y + sz + 1, sz + 2, 1, 0.58f, 0.53f, 0.43f, 0.65f);
 
 	if (s_vom_tex[lit ? VOM_TEX_RUBY_ON : VOM_TEX_RUBY_OFF] && re.DrawImageQuad)
 	{
 		VomDrawTexRect (lit ? VOM_TEX_RUBY_ON : VOM_TEX_RUBY_OFF,
 			(float)x, (float)y, (float)sz, (float)sz,
 			0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f);
+		/* Subtle organic recessed lip contact AO along top & left cut edges ONLY */
+		re.DrawFillRGBAlpha (x, y, sz, 1, 0.03f, 0.025f, 0.02f, 0.40f);
+		re.DrawFillRGBAlpha (x, y, 1, sz, 0.03f, 0.025f, 0.02f, 0.34f);
 	}
 	else
 	{
@@ -6884,7 +7024,7 @@ typedef struct
 static int VomCardPassBegin (vom_card_pass_t *c, int x, int y, int w, int h,
 	qboolean selected, const kp_vote_flap_t *flap)
 {
-	const int b = 4;
+	const int b = 5;
 	int ix = x + b;
 	int iy = y + b;
 	int iw = w - b * 2;
@@ -7034,7 +7174,7 @@ static int VomCardPassNext (vom_card_pass_t *c)
 			c->flap.flap_shade, c->flap.flap_shade, c->flap.flap_shade, 1.0f);
 
 		/* Mechanical center hinge crevice during motion */
-		re.DrawFillRGBAlpha ((int)c->fx, (int)c->mid_y, (int)c->fw, 1, 0.05f, 0.06f, 0.05f, 0.85f);
+		re.DrawFillRGBAlpha ((int)c->fx, (int)c->mid_y, (int)c->fw, 1, 0.04f, 0.05f, 0.04f, 0.52f);
 		return 0;
 	}
 
@@ -7075,9 +7215,9 @@ static int VomCardPassNext (vom_card_pass_t *c)
 		return 2;
 	}
 
-	/* Pass 2 finished: restore clip state & draw crisp hinge crevice */
+	/* Pass 2 finished: restore clip state & draw subtle hinge crevice */
 	s_vom_text_clip.active = false;
-	re.DrawFillRGBAlpha ((int)c->fx, (int)c->mid_y, (int)c->fw, 1, 0.05f, 0.06f, 0.05f, 0.80f);
+	re.DrawFillRGBAlpha ((int)c->fx, (int)c->mid_y, (int)c->fw, 1, 0.04f, 0.05f, 0.04f, 0.48f);
 	return 0;
 }
 
@@ -7201,20 +7341,20 @@ static void VomResolveRowFlaps (int flip_elapsed, int vis_cnt, const unsigned in
 	}
 }
 
-/* Raised 3D beveled clickable weathered metal/brass Pawn-O-Matic push button (NO chevron!) */
+/* Raised 3D beveled clickable weathered iron/bronze Pawn-O-Matic push plate (NO cartoon outline!) */
 static void VomDrawRaisedButton (int x, int y, int w, int h, qboolean hover,
 	const float *tint_rgb, const char *label, float cell_h)
 {
-	static const float col_ivory[3] = { 0.96f, 0.90f, 0.72f };
-	static const float col_hov[3]   = { 1.00f, 0.95f, 0.80f };
+	static const float col_ivory[3] = { 0.94f, 0.89f, 0.74f };
+	static const float col_hov[3]   = { 1.00f, 0.95f, 0.82f };
 	float tr = tint_rgb ? tint_rgb[0] : 1.0f;
 	float tg = tint_rgb ? tint_rgb[1] : 1.0f;
 	float tb = tint_rgb ? tint_rgb[2] : 1.0f;
 	int tex_id = hover ? VOM_TEX_SORT_BTN_HOV : VOM_TEX_SORT_BTN;
 
-	/* Dark recessed socket pocket + raised protruding drop shadow */
-	re.DrawFillRGBAlpha (x - 1, y - 1, w + 2, h + 2, 0.05f, 0.045f, 0.035f, 0.96f);
-	re.DrawFillRGBAlpha (x + 2, y + 3, w, h, 0.0f, 0.0f, 0.0f, 0.48f);
+	/* Soft protruding drop shadow cast onto weathered iron faceplate */
+	re.DrawFillRGBAlpha (x + 2, y + 2, w, h, 0.0f, 0.0f, 0.0f, 0.36f);
+	re.DrawFillRGBAlpha (x + 4, y + 4, w, h, 0.0f, 0.0f, 0.0f, 0.16f);
 
 	if (s_vom_tex[tex_id] && re.DrawImageQuad)
 	{
@@ -7223,16 +7363,14 @@ static void VomDrawRaisedButton (int x, int y, int w, int h, qboolean hover,
 	}
 	else
 	{
-		re.DrawFillRGBAlpha (x, y, w, h, (hover ? 0.52f : 0.44f) * tr, (hover ? 0.46f : 0.39f) * tg, (hover ? 0.32f : 0.27f) * tb, 0.98f);
-		re.DrawFillRGBAlpha (x, y, w, 2, 0.84f, 0.78f, 0.62f, 0.88f);
-		re.DrawFillRGBAlpha (x, y, 2, h, 0.72f, 0.66f, 0.52f, 0.80f);
-		re.DrawFillRGBAlpha (x, y + h - 2, w, 2, 0.09f, 0.07f, 0.05f, 0.92f);
-		re.DrawFillRGBAlpha (x + w - 2, y, 2, h, 0.09f, 0.07f, 0.05f, 0.92f);
+		VomDrawTexturedBevelPlate (x, y, w, h, 2,
+			(hover ? 1.24f : 1.08f) * tr, (hover ? 1.14f : 1.00f) * tg, (hover ? 0.92f : 0.82f) * tb,
+			1.0f, false);
 	}
 
 	if (label && label[0])
 	{
-		VomFontDrawCentered (VOM_FONT_TITLING, x + 6, y, w - 12, h, label, cell_h,
+		VomFontDrawCentered (VOM_FONT_TITLING, x + 10, y, w - 20, h, label, cell_h,
 			hover ? col_hov : col_ivory, 1.0f, true);
 	}
 }
@@ -7242,7 +7380,7 @@ static void VomDrawOdometer (int x, int y, int w, int h, int count)
 {
 	static const float col_dig[3] = { 0.92f, 0.94f, 0.86f };
 	char digits[6];
-	int ndig, i, b = 4, pad_x = 1, gap = 2, inner_w, inner_h, dw, start_x, used_w;
+	int ndig, i, b = 5, pad_x = 1, gap = 2, inner_w, inner_h, dw, start_x, used_w;
 
 	ndig = KP_Vote_FormatOdometerEx (count, digits, (int)sizeof(digits));
 	if (ndig < 3) ndig = 3;
@@ -7277,7 +7415,7 @@ static void VomDrawOdometer (int x, int y, int w, int h, int count)
 	}
 }
 
-/* Machined 3D pewter/brass vertical scrollbar rail with clickable arrows & draggable thumb */
+/* Textured 3D weathered-iron vertical scrollbar channel with beveled iron caps & slider thumb */
 static void VomDrawMachinedScrollbar (const vote_layout_t *L, int total_items)
 {
 	int x = L->sb_x, y = L->sb_y, w = L->sb_w, h = L->sb_h;
@@ -7288,112 +7426,105 @@ static void VomDrawMachinedScrollbar (const vote_layout_t *L, int total_items)
 
 	VomDrawRecessedTrough (x, y, w, h, 3);
 
-	/* Dark machined recessed track & dual vertical antique-brass guide rails */
-	re.DrawFillRGBAlpha (x + 2, L->sb_track_y, w - 4, L->sb_track_h, 0.06f, 0.06f, 0.05f, 0.96f);
-	re.DrawFillRGBAlpha (x + 4, L->sb_track_y, 1, L->sb_track_h, 0.32f, 0.28f, 0.19f, 0.82f);
-	re.DrawFillRGBAlpha (x + w - 5, L->sb_track_y, 1, L->sb_track_h, 0.26f, 0.23f, 0.16f, 0.78f);
-	for (t = L->sb_track_y + 6; t < L->sb_track_y + L->sb_track_h - 6; t += 10)
-		re.DrawFillRGBAlpha (cx - 2, t, 5, 1, 0.17f, 0.16f, 0.13f, 0.85f);
+	/* Dark recessed weathered-iron track channel with subtle central slot shadow */
+	if (s_vom_tex[VOM_TEX_METAL] && re.DrawImageQuad)
+	{
+		const float ts = 1.0f / 140.0f;
+		VomDrawTexRect (VOM_TEX_METAL, (float)(x + 3), (float)L->sb_track_y, (float)(w - 6), (float)L->sb_track_h,
+			(float)(x + 3) * ts, (float)L->sb_track_y * ts,
+			(float)(x + w - 3) * ts, (float)(L->sb_track_y + L->sb_track_h) * ts,
+			0.22f, 0.21f, 0.18f, 1.0f);
+	}
+	else
+	{
+		re.DrawFillRGBAlpha (x + 3, L->sb_track_y, w - 6, L->sb_track_h, 0.06f, 0.06f, 0.05f, 0.96f);
+	}
+	/* Subtle recessed central steel track slot */
+	re.DrawFillRGBAlpha (cx - 1, L->sb_track_y + 2, 2, L->sb_track_h - 4, 0.02f, 0.02f, 0.015f, 0.55f);
+	for (t = L->sb_track_y + 8; t < L->sb_track_y + L->sb_track_h - 6; t += 12)
+		re.DrawFillRGBAlpha (cx - 2, t, 4, 1, 0.03f, 0.03f, 0.02f, 0.42f);
 
-	/* Top raised beveled UP arrow cap */
-	re.DrawFillRGBAlpha (x + 2, L->sb_up_y, w - 4, L->sb_up_h, up_hov ? 0.36f : 0.28f, up_hov ? 0.33f : 0.26f, up_hov ? 0.26f : 0.21f, 0.98f);
-	re.DrawFillRGBAlpha (x + 2, L->sb_up_y, w - 4, 1, 0.64f, 0.59f, 0.47f, 0.90f);
-	re.DrawFillRGBAlpha (x + 2, L->sb_up_y + L->sb_up_h - 1, w - 4, 1, 0.09f, 0.08f, 0.06f, 0.95f);
+	/* Top textured 3D beveled UP arrow iron cap */
+	VomDrawTexturedBevelPlate (x + 2, L->sb_up_y, w - 4, L->sb_up_h, 2,
+		up_hov ? 1.18f : 0.88f, up_hov ? 1.10f : 0.84f, up_hov ? 0.92f : 0.72f, 1.0f, false);
 	{
 		int ay = L->sb_up_y + L->sb_up_h / 2 - 2;
-		re.DrawFillRGBAlpha (cx,     ay,     1, 1, 0.78f, 0.70f, 0.50f, 0.96f);
-		re.DrawFillRGBAlpha (cx - 1, ay + 1, 3, 1, 0.78f, 0.70f, 0.50f, 0.96f);
-		re.DrawFillRGBAlpha (cx - 2, ay + 2, 5, 1, 0.78f, 0.70f, 0.50f, 0.96f);
-		re.DrawFillRGBAlpha (cx - 3, ay + 3, 7, 1, 0.78f, 0.70f, 0.50f, 0.96f);
+		re.DrawFillRGBAlpha (cx,     ay,     1, 1, 0.84f, 0.78f, 0.62f, 0.92f);
+		re.DrawFillRGBAlpha (cx - 1, ay + 1, 3, 1, 0.80f, 0.74f, 0.58f, 0.92f);
+		re.DrawFillRGBAlpha (cx - 2, ay + 2, 5, 1, 0.74f, 0.68f, 0.52f, 0.90f);
+		re.DrawFillRGBAlpha (cx - 3, ay + 3, 7, 1, 0.68f, 0.62f, 0.46f, 0.88f);
 	}
 
-	/* Bottom raised beveled DOWN arrow cap */
-	re.DrawFillRGBAlpha (x + 2, L->sb_dn_y, w - 4, L->sb_dn_h, dn_hov ? 0.36f : 0.28f, dn_hov ? 0.33f : 0.26f, dn_hov ? 0.26f : 0.21f, 0.98f);
-	re.DrawFillRGBAlpha (x + 2, L->sb_dn_y, w - 4, 1, 0.64f, 0.59f, 0.47f, 0.90f);
-	re.DrawFillRGBAlpha (x + 2, L->sb_dn_y + L->sb_dn_h - 1, w - 4, 1, 0.09f, 0.08f, 0.06f, 0.95f);
+	/* Bottom textured 3D beveled DOWN arrow iron cap */
+	VomDrawTexturedBevelPlate (x + 2, L->sb_dn_y, w - 4, L->sb_dn_h, 2,
+		dn_hov ? 1.18f : 0.88f, dn_hov ? 1.10f : 0.84f, dn_hov ? 0.92f : 0.72f, 1.0f, false);
 	{
 		int ay = L->sb_dn_y + L->sb_dn_h / 2 - 2;
-		re.DrawFillRGBAlpha (cx - 3, ay,     7, 1, 0.78f, 0.70f, 0.50f, 0.96f);
-		re.DrawFillRGBAlpha (cx - 2, ay + 1, 5, 1, 0.78f, 0.70f, 0.50f, 0.96f);
-		re.DrawFillRGBAlpha (cx - 1, ay + 2, 3, 1, 0.78f, 0.70f, 0.50f, 0.96f);
-		re.DrawFillRGBAlpha (cx,     ay + 3, 1, 1, 0.78f, 0.70f, 0.50f, 0.96f);
+		re.DrawFillRGBAlpha (cx - 3, ay,     7, 1, 0.78f, 0.72f, 0.56f, 0.90f);
+		re.DrawFillRGBAlpha (cx - 2, ay + 1, 5, 1, 0.74f, 0.68f, 0.52f, 0.90f);
+		re.DrawFillRGBAlpha (cx - 1, ay + 2, 3, 1, 0.70f, 0.64f, 0.48f, 0.88f);
+		re.DrawFillRGBAlpha (cx,     ay + 3, 1, 1, 0.66f, 0.60f, 0.44f, 0.86f);
 	}
 
-	/* Proportional machined cylindrical brass/pewter thumb */
+	/* Proportional textured 3D beveled weathered-iron/bronze slider thumb */
 	CL_Vote_GetScrollThumbRect (L, total_items, &ty, &th);
 	th_hov = cl_vote.sb_dragging || (cl_vote.cursor_valid && PtInRect (cl_vote.cursor_x, cl_vote.cursor_y, x, ty, w, th));
-	re.DrawFillRGBAlpha (x + 3, ty + 2, w - 6, th, 0.03f, 0.03f, 0.02f, 0.85f);
-	re.DrawFillRGBAlpha (x + 2, ty, w - 4, th, th_hov ? 0.56f : 0.46f, th_hov ? 0.51f : 0.42f, th_hov ? 0.38f : 0.31f, 0.98f);
-	re.DrawFillRGBAlpha (x + 4, ty + 1, w - 8, th - 2, th_hov ? 0.64f : 0.53f, th_hov ? 0.58f : 0.48f, th_hov ? 0.44f : 0.36f, 0.72f);
-	re.DrawFillRGBAlpha (x + 2, ty, w - 4, 2, 0.80f, 0.74f, 0.58f, 0.94f);
-	re.DrawFillRGBAlpha (x + 2, ty, 1, th, 0.68f, 0.62f, 0.48f, 0.86f);
-	re.DrawFillRGBAlpha (x + 2, ty + th - 2, w - 4, 2, 0.13f, 0.11f, 0.08f, 0.95f);
-	re.DrawFillRGBAlpha (x + w - 3, ty, 1, th, 0.13f, 0.11f, 0.08f, 0.95f);
+	re.DrawFillRGBAlpha (x + 3, ty + 2, w - 6, th, 0.0f, 0.0f, 0.0f, 0.48f);
+	VomDrawTexturedBevelPlate (x + 2, ty, w - 4, th, 2,
+		th_hov ? 1.28f : 1.04f, th_hov ? 1.16f : 0.96f, th_hov ? 0.90f : 0.76f, 1.0f, false);
 	if (th >= 20)
 	{
 		int mid = ty + th / 2;
 		int k;
 		for (k = -1; k <= 1; k++)
 		{
-			re.DrawFillRGBAlpha (x + 4, mid + k * 4,     w - 8, 1, 0.14f, 0.12f, 0.09f, 0.92f);
-			re.DrawFillRGBAlpha (x + 4, mid + k * 4 + 1, w - 8, 1, 0.76f, 0.70f, 0.54f, 0.84f);
+			re.DrawFillRGBAlpha (x + 4, mid + k * 4,     w - 8, 1, 0.05f, 0.04f, 0.03f, 0.62f);
+			re.DrawFillRGBAlpha (x + 4, mid + k * 4 + 1, w - 8, 1, 0.78f, 0.72f, 0.56f, 0.34f);
 		}
 	}
 }
 
-/* Recessed Pawn-O-Matic bottom hover-preview description strip:
-   vertically centers both the 1-or-2 text lines AND the right-side hint badge! */
+/* Recessed 3D Pawn-O-Matic bottom hover-preview description strip (ZERO flat wireframe outlines!) */
 static void VomDrawDetailStrip (int x, int y, int w, int h,
 	const char *title_line, const char *info_line, const char *hint_line)
 {
 	static const float col_title[3] = { 0.95f, 0.90f, 0.75f };
 	static const float col_info[3]  = { 0.80f, 0.85f, 0.76f };
-	static const float col_hint[3]  = { 0.82f, 0.86f, 0.76f };
-	const int b = 4;
+	static const float col_hint[3]  = { 0.84f, 0.88f, 0.78f };
+	const int b = 5;
 	int ix = x + b, iy = y + b, iw = w - b * 2, ih = h - b * 2;
-	int hint_w = 0, hint_h = 16, hint_x = ix + iw - 8, hint_y;
+	int hint_w = 0, hint_h = 18, hint_x = ix + iw - 8, hint_y;
 	qboolean has_title = (title_line && title_line[0]);
 	qboolean has_info = (info_line && info_line[0]);
 	float max_text_w;
 
 	VomDrawRecessedTrough (x, y, w, h, b);
 
-	/* Dark weathered olive-slate iron nameplate background */
+	/* Dark weathered olive-slate iron recessed plate (NO cartoon inner wireframe box!) */
 	if (s_vom_tex[VOM_TEX_METAL] && re.DrawImageQuad)
 	{
 		VomDrawTexRect (VOM_TEX_METAL, (float)ix, (float)iy, (float)iw, (float)ih,
 			0.15f, 0.35f, 0.15f + (float)iw / 140.0f, 0.35f + (float)ih / 140.0f,
-			0.30f, 0.33f, 0.30f, 1.0f);
+			0.30f, 0.33f, 0.29f, 1.0f);
+		VoteDrawVertGradRect (ix, iy, iw, ih,
+			0.02f, 0.02f, 0.015f, 0.26f,
+			0.02f, 0.02f, 0.015f, 0.04f);
 	}
 	else
 	{
 		re.DrawFillRGBAlpha (ix, iy, iw, ih, 0.10f, 0.12f, 0.10f, 0.98f);
 	}
-	/* Clean machined dark-steel inner border (ZERO vertical bright/gold bars!) */
-	re.DrawFillRGBAlpha (ix, iy, iw, 1, 0.28f, 0.29f, 0.24f, 0.92f);
-	re.DrawFillRGBAlpha (ix, iy + ih - 1, iw, 1, 0.38f, 0.37f, 0.31f, 0.85f);
-	re.DrawFillRGBAlpha (ix, iy, 1, ih, 0.28f, 0.29f, 0.24f, 0.92f);
-	re.DrawFillRGBAlpha (ix + iw - 1, iy, 1, ih, 0.38f, 0.37f, 0.31f, 0.85f);
 
-	/* Four subtle darkened corner micro-rivets */
-	re.DrawFillRGBAlpha (ix + 4, iy + 4, 2, 2, 0.08f, 0.07f, 0.06f, 0.95f);
-	re.DrawFillRGBAlpha (ix + iw - 6, iy + 4, 2, 2, 0.08f, 0.07f, 0.06f, 0.95f);
-	re.DrawFillRGBAlpha (ix + 4, iy + ih - 6, 2, 2, 0.08f, 0.07f, 0.06f, 0.95f);
-	re.DrawFillRGBAlpha (ix + iw - 6, iy + ih - 6, 2, 2, 0.08f, 0.07f, 0.06f, 0.95f);
-
-	/* Vertically centered right-side hint badge */
+	/* Vertically centered right-side recessed iron hint stamp */
 	if (hint_line && hint_line[0])
 	{
-		hint_w = (int)(VomFontMeasure (VOM_FONT_UI, hint_line, 12.0f) + 14.0f);
+		hint_w = (int)(VomFontMeasure (VOM_FONT_UI, hint_line, 12.0f) + 16.0f);
 		if (hint_w > iw / 2)
 			hint_w = iw / 2;
-		hint_x = ix + iw - 8 - hint_w;
+		hint_x = ix + iw - 7 - hint_w;
 		hint_y = iy + (ih - hint_h) / 2;
-		re.DrawFillRGBAlpha (hint_x, hint_y, hint_w, hint_h, 0.09f, 0.11f, 0.095f, 0.95f);
-		re.DrawFillRGBAlpha (hint_x, hint_y, hint_w, 1, 0.36f, 0.36f, 0.30f, 0.90f);
-		re.DrawFillRGBAlpha (hint_x, hint_y + hint_h - 1, hint_w, 1, 0.36f, 0.36f, 0.30f, 0.90f);
-		re.DrawFillRGBAlpha (hint_x, hint_y, 1, hint_h, 0.36f, 0.36f, 0.30f, 0.90f);
-		re.DrawFillRGBAlpha (hint_x + hint_w - 1, hint_y, 1, hint_h, 0.36f, 0.36f, 0.30f, 0.90f);
+		VomDrawTexturedBevelPlate (hint_x, hint_y, hint_w, hint_h, 2,
+			0.44f, 0.46f, 0.40f, 0.96f, true);
 		VomFontDrawCentered (VOM_FONT_UI, hint_x, hint_y, hint_w, hint_h, hint_line, 12.0f, col_hint, 1.0f, true);
 	}
 
@@ -7405,18 +7536,18 @@ static void VomDrawDetailStrip (int x, int y, int w, int h,
 	if (has_title && has_info)
 	{
 		float mid_y = (float)iy + (float)ih * 0.5f;
-		VomFontDraw (VOM_FONT_UI, (float)(ix + 10), mid_y - 6.8f, title_line, 14.5f, col_title, 1.0f, true, max_text_w);
-		VomFontDraw (VOM_FONT_UI, (float)(ix + 10), mid_y + 6.8f, info_line,  13.0f, col_info,  1.0f, true, max_text_w);
+		VomFontDraw (VOM_FONT_UI, (float)(ix + 10), mid_y - 6.8f, title_line, 14.2f, col_title, 1.0f, true, max_text_w);
+		VomFontDraw (VOM_FONT_UI, (float)(ix + 10), mid_y + 6.8f, info_line,  12.8f, col_info,  1.0f, true, max_text_w);
 	}
 	else if (has_title)
 	{
 		float mid_y = (float)iy + (float)ih * 0.5f;
-		VomFontDraw (VOM_FONT_UI, (float)(ix + 10), mid_y, title_line, 14.5f, col_title, 1.0f, true, max_text_w);
+		VomFontDraw (VOM_FONT_UI, (float)(ix + 10), mid_y, title_line, 14.2f, col_title, 1.0f, true, max_text_w);
 	}
 	else if (has_info)
 	{
 		float mid_y = (float)iy + (float)ih * 0.5f;
-		VomFontDraw (VOM_FONT_UI, (float)(ix + 10), mid_y, info_line, 13.5f, col_info, 1.0f, true, max_text_w);
+		VomFontDraw (VOM_FONT_UI, (float)(ix + 10), mid_y, info_line, 13.2f, col_info, 1.0f, true, max_text_w);
 	}
 }
 
@@ -7496,7 +7627,7 @@ static void VomDrawNeonSignAndStems (const vote_layout_t *L)
 	sx[0] = L->stem_lx;
 	sx[1] = L->stem_rx;
 
-	/* Vertical matte-black iron riser stems descending cleanly onto both cabinet roofs */
+	/* Cylindrical dark wrought-iron riser stems bolted cleanly onto both cabinet roofs */
 	for (k = 0; k < 2; k++)
 	{
 		int px = sx[k];
@@ -7505,14 +7636,14 @@ static void VomDrawNeonSignAndStems (const vote_layout_t *L)
 		int sh = y1 - y0;
 		if (sh > 0)
 		{
-			re.DrawFillRGBAlpha (px - 2, y0, 5, sh, 0.05f, 0.05f, 0.05f, 0.96f);
-			re.DrawFillRGBAlpha (px - 1, y0, 3, sh, 0.13f, 0.13f, 0.12f, 0.98f);
-			re.DrawFillRGBAlpha (px - 1, y0, 1, sh, 0.30f, 0.29f, 0.27f, 0.85f);
+			re.DrawFillRGBAlpha (px + 2, y0, 2, sh, 0.0f, 0.0f, 0.0f, 0.34f);
+			re.DrawFillRGBAlpha (px - 2, y0, 5, sh, 0.07f, 0.065f, 0.06f, 0.96f);
+			re.DrawFillRGBAlpha (px - 1, y0, 3, sh, 0.14f, 0.13f, 0.115f, 0.96f);
+			re.DrawFillRGBAlpha (px - 1, y0, 1, sh, 0.25f, 0.23f, 0.20f, 0.72f);
 		}
-		/* Solid matte-black mounting base ferrule bolted squarely onto cabinet roof */
-		re.DrawFillRGBAlpha (px - 7, y1 - 4, 14, 5, 0.06f, 0.06f, 0.05f, 0.98f);
-		re.DrawFillRGBAlpha (px - 6, y1 - 3, 12, 3, 0.18f, 0.18f, 0.16f, 0.98f);
-		re.DrawFillRGBAlpha (px - 6, y1 - 3, 12, 1, 0.38f, 0.36f, 0.33f, 0.88f);
+		/* Forged dark iron base flange bolted onto cabinet roof (soft 3D bevel, no crisp line!) */
+		re.DrawFillRGBAlpha (px - 6, y1 - 2, 13, 4, 0.0f, 0.0f, 0.0f, 0.36f);
+		VomDrawTexturedBevelPlate (px - 6, y1 - 4, 12, 4, 1, 0.42f, 0.40f, 0.36f, 1.0f, false);
 	}
 
 	/* Curved matte-black arch rail + subtle dark outer glow + arched amber 'Vote-O-Matic' neon sign */
@@ -7541,75 +7672,61 @@ static void VomDrawNeonSignAndStems (const vote_layout_t *L)
 	VomDrawNeonSubtitle ((float)(L->sign_x + L->sign_w / 2), (float)L->sub_y, (float)L->sub_h, sub_buf);
 }
 
-/* Inline recessed dark value badge on right side of a split-flap card */
+/* Inline recessed weathered-iron value stamp on right side of a split-flap card */
 static void VomDrawValueBadge (int rx_right, int ry, int rh, const char *val, const float *col,
 	qboolean lit_border, float alpha)
 {
 	int bw, bh, bx, by;
 	if (alpha <= 0.01f)
 		return;
-	bw = (int)(VomFontMeasure (VOM_FONT_UI, val, 13.5f) + 14.0f);
-	bh = rh - 12;
+	bw = (int)(VomFontMeasure (VOM_FONT_UI, val, 13.0f) + 14.0f);
+	bh = rh - 14;
 	if (bw < 36) bw = 36;
 	if (bh < 14) bh = 14;
 	bx = rx_right - bw;
 	by = ry + (rh - bh) / 2;
 
-	re.DrawFillRGBAlpha (bx, by, bw, bh, 0.10f, 0.13f, 0.105f, 0.96f * alpha);
 	if (lit_border)
 	{
-		re.DrawFillRGBAlpha (bx, by, bw, 1, 0.66f, 0.59f, 0.40f, 0.92f * alpha);
-		re.DrawFillRGBAlpha (bx, by + bh - 1, bw, 1, 0.66f, 0.59f, 0.40f, 0.92f * alpha);
-		re.DrawFillRGBAlpha (bx, by, 1, bh, 0.66f, 0.59f, 0.40f, 0.92f * alpha);
-		re.DrawFillRGBAlpha (bx + bw - 1, by, 1, bh, 0.66f, 0.59f, 0.40f, 0.92f * alpha);
+		VomDrawTexturedBevelPlate (bx, by, bw, bh, 2,
+			0.74f, 0.64f, 0.44f, 0.96f * alpha, true);
 	}
 	else
 	{
-		re.DrawFillRGBAlpha (bx, by, bw, 1, 0.34f, 0.38f, 0.32f, 0.85f * alpha);
-		re.DrawFillRGBAlpha (bx, by + bh - 1, bw, 1, 0.34f, 0.38f, 0.32f, 0.85f * alpha);
-		re.DrawFillRGBAlpha (bx, by, 1, bh, 0.34f, 0.38f, 0.32f, 0.85f * alpha);
-		re.DrawFillRGBAlpha (bx + bw - 1, by, 1, bh, 0.34f, 0.38f, 0.32f, 0.85f * alpha);
+		VomDrawTexturedBevelPlate (bx, by, bw, bh, 2,
+			0.38f, 0.42f, 0.36f, 0.94f * alpha, true);
 	}
-	VomFontDrawCentered (VOM_FONT_UI, bx, by, bw, bh, val, 13.5f, col, alpha, true);
+	VomFontDrawCentered (VOM_FONT_UI, bx, by, bw, bh, val, 13.0f, col, alpha, true);
 }
 
-/* Inline compact machined switch button (used for BOT MODE, BOT SKILL, MORE/FEWER, SERVER CHOICES) */
+/* Inline compact textured 3D weathered-iron switch (BOT MODE, BOT SKILL, MORE/FEWER, SERVER CHOICES) */
 static void VomDrawInlineSwitch (int bx, int by, int bw, int bh, const char *lbl,
 	qboolean is_cur, qboolean is_hov, float alpha)
 {
-	static const float col_gold[3]  = { 0.99f, 0.88f, 0.56f };
+	static const float col_gold[3]  = { 0.99f, 0.89f, 0.58f };
 	static const float col_white[3] = { 0.95f, 0.96f, 0.90f };
-	static const float col_muted[3] = { 0.72f, 0.78f, 0.70f };
-	float cell_h = 13.0f;
+	static const float col_muted[3] = { 0.74f, 0.80f, 0.72f };
+	float cell_h = 12.8f;
 
 	if (alpha <= 0.01f)
 		return;
 	if (VomFontMeasure (VOM_FONT_UI, lbl, cell_h) > (float)(bw - 6))
-		cell_h = 11.5f;
+		cell_h = 11.2f;
 
 	if (is_cur)
 	{
-		re.DrawFillRGBAlpha (bx, by, bw, bh, 0.34f, 0.25f, 0.11f, 0.96f * alpha);
-		re.DrawFillRGBAlpha (bx, by, bw, 1, 0.90f, 0.74f, 0.38f, 0.96f * alpha);
-		re.DrawFillRGBAlpha (bx, by + bh - 1, bw, 1, 0.72f, 0.56f, 0.26f, 0.95f * alpha);
-		re.DrawFillRGBAlpha (bx, by, 1, bh, 0.84f, 0.68f, 0.34f, 0.94f * alpha);
-		re.DrawFillRGBAlpha (bx + bw - 1, by, 1, bh, 0.72f, 0.56f, 0.26f, 0.94f * alpha);
+		VomDrawTexturedBevelPlate (bx, by, bw, bh, 2,
+			1.24f, 0.96f, 0.52f, 0.98f * alpha, false);
 	}
 	else if (is_hov)
 	{
-		re.DrawFillRGBAlpha (bx, by, bw, bh, 0.24f, 0.22f, 0.16f, 0.95f * alpha);
-		re.DrawFillRGBAlpha (bx, by, bw, 1, 0.76f, 0.66f, 0.44f, 0.92f * alpha);
-		re.DrawFillRGBAlpha (bx, by + bh - 1, bw, 1, 0.32f, 0.28f, 0.20f, 0.92f * alpha);
-		re.DrawFillRGBAlpha (bx, by, 1, bh, 0.68f, 0.58f, 0.38f, 0.90f * alpha);
-		re.DrawFillRGBAlpha (bx + bw - 1, by, 1, bh, 0.32f, 0.28f, 0.20f, 0.90f * alpha);
+		VomDrawTexturedBevelPlate (bx, by, bw, bh, 2,
+			0.92f, 0.84f, 0.64f, 0.96f * alpha, false);
 	}
 	else
 	{
-		re.DrawFillRGBAlpha (bx, by, bw, bh, 0.10f, 0.13f, 0.105f, 0.94f * alpha);
-		re.DrawFillRGBAlpha (bx, by, bw, 1, 0.32f, 0.36f, 0.30f, 0.84f * alpha);
-		re.DrawFillRGBAlpha (bx, by + bh - 1, bw, 1, 0.32f, 0.36f, 0.30f, 0.84f * alpha);
-		re.DrawFillRGBAlpha (bx, by, 1, bh, 0.32f, 0.36f, 0.30f, 0.84f * alpha);
-		re.DrawFillRGBAlpha (bx + bw - 1, by, 1, bh, 0.32f, 0.36f, 0.30f, 0.84f * alpha);
+		VomDrawTexturedBevelPlate (bx, by, bw, bh, 2,
+			0.38f, 0.43f, 0.36f, 0.94f * alpha, true);
 	}
 	VomFontDrawCentered (VOM_FONT_UI, bx, by, bw, bh, lbl, cell_h,
 		is_cur ? col_gold : (is_hov ? col_white : col_muted), alpha, true);
@@ -7709,28 +7826,15 @@ void CL_Vote_DrawMenu (void)
 	re.DrawFillRGBAlpha (0, 0, L.vw, L.vh, 0.0f, 0.0f, 0.0f, 0.36f);
 
 	/* =========================================================================
-	   1. LEFT CATEGORIES CABINET (Shorter, NO 'CATEGORIES' header, solid metal spacer + EXIT)
+	   1. LEFT CATEGORIES CABINET (Solid cast-iron Pawn-O-Matic slab, NO wireframe grooves!)
 	   ========================================================================= */
 	VomDrawMetalCabinet (L.lx, L.ly, L.lw, L.lh, 0.0f, 0.0f);
 
-	/* Vertical steel seam separating ruby rail from category split-flap cards */
-	VomDrawGrooveV (L.l_seam_x, L.ly + 12, L.l_spacer_y - (L.ly + 12) - 2);
-	VomDrawGrooveV (L.l_seam_x, L.l_spacer_y + L.l_spacer_h + 2,
-		(L.l_row_y[VOM_LEFT_EXIT_IDX] + L.l_row_h) - (L.l_spacer_y + L.l_spacer_h + 2));
-
-	/* Solid weathered steel spacer band above EXIT (NO green card, NO ruby button!) */
-	VomDrawGrooveH (L.lx + 6, L.l_spacer_y + 2, L.lw - 12);
-	VomDrawGrooveH (L.lx + 6, L.l_spacer_y + L.l_spacer_h - 4, L.lw - 12);
-	VomDrawRivet (L.lx + 20, L.l_spacer_y + L.l_spacer_h / 2, 10);
-	VomDrawRivet (L.lx + L.lw - 20, L.l_spacer_y + L.l_spacer_h / 2, 10);
-
-	/* Top & bottom corner/rail rivets */
-	VomDrawRivet (L.lx + 11, L.ly + 8, 12);
-	VomDrawRivet (L.l_seam_x - 8, L.ly + 8, 12);
-	VomDrawRivet (L.lx + L.lw - 11, L.ly + 8, 12);
-	VomDrawRivet (L.lx + 11, L.ly + L.lh - 8, 12);
-	VomDrawRivet (L.l_seam_x - 8, L.ly + L.lh - 8, 12);
-	VomDrawRivet (L.lx + L.lw - 11, L.ly + L.lh - 8, 12);
+	/* Heavy forged corroded iron corner bolts (matching real Pawn-O-Matic panel placement!) */
+	VomDrawRivet (L.lx + 11, L.ly + 9, 15);
+	VomDrawRivet (L.lx + L.lw - 11, L.ly + 9, 15);
+	VomDrawRivet (L.lx + 11, L.ly + L.lh - 9, 15);
+	VomDrawRivet (L.lx + L.lw - 11, L.ly + L.lh - 9, 15);
 
 	active_cat = KP_Vote_LeftCategoryForScreen ((int)cl_vote.screen);
 	{
@@ -7756,26 +7860,20 @@ void CL_Vote_DrawMenu (void)
 	}
 
 	/* =========================================================================
-	   2. RIGHT CONTENT CABINET (Active Title Slot + 3/4-Digit Hinged Odometer + Body + Detail)
+	   2. RIGHT CONTENT CABINET (Solid cast weathered-iron slab, NO wireframe grooves!)
 	   ========================================================================= */
 	VomDrawMetalCabinet (L.rx, L.ry, L.rw, L.rh, 0.37f, 0.19f);
 
-	/* Horizontal machined grooves: below header & above bottom detail strip */
-	VomDrawGrooveH (L.rx + 6, L.ry + L.r_hdr_h - 3, L.rw - 12);
-	VomDrawGrooveH (L.rx + 6, L.det_y - 6, L.rw - 12);
-	if (cl_vote.screen != VMENU_BOTDBG)
-		VomDrawGrooveV (L.r_seam_x, L.body_y - 2, L.body_h + 4);
+	/* Heavy forged corroded iron corner & header-frame bolts (authentic Pawn-O-Matic layout) */
+	VomDrawRivet (L.rx + 12, L.ry + 10, 15);
+	VomDrawRivet (L.rx + L.rw - 12, L.ry + 10, 15);
+	VomDrawRivet (L.rx + 12, L.ry + L.r_hdr_h - 6, 13);
+	VomDrawRivet (L.rx + L.rw - 12, L.ry + L.r_hdr_h - 6, 13);
+	VomDrawRivet (L.rx + 12, L.ry + L.rh - 10, 15);
+	VomDrawRivet (L.rx + L.rw - 12, L.ry + L.rh - 10, 15);
 
-	/* Corner & header-seam rivets */
-	VomDrawRivet (L.rx + 10, L.ry + 9, 11);
-	VomDrawRivet (L.rx + L.rw - 10, L.ry + 9, 11);
-	VomDrawRivet (L.rx + 10, L.ry + L.r_hdr_h - 8, 10);
-	VomDrawRivet (L.rx + L.rw - 10, L.ry + L.r_hdr_h - 8, 10);
-	VomDrawRivet (L.rx + 10, L.ry + L.rh - 9, 12);
-	VomDrawRivet (L.rx + L.rw - 10, L.ry + L.rh - 9, 12);
-
-	/* Context odometer engraved label ONLY (NO 'SELECTION' label; right-edge clamped clear of top-right rivet!) */
-	VomDrawEngravedText (L.r_odo_x + L.r_odo_w / 2, L.ry + 10, odo_label, 14.5f, true, L.rx + L.rw - 24);
+	/* Context odometer engraved label ONLY (NO 'SELECTION' label; right-edge clamped clear of top-right bolt!) */
+	VomDrawEngravedText (L.r_odo_x + L.r_odo_w / 2, L.ry + 10, odo_label, 14.5f, true, L.rx + L.rw - 26);
 
 	/* Recessed sage split-flap header title slot + 3- or 4-digit hinged odometer */
 	VomDrawCenteredTextCard (L.r_sel_x, L.r_sel_y, L.r_sel_w, L.r_sel_h, false, NULL,
@@ -7856,11 +7954,21 @@ void CL_Vote_DrawMenu (void)
 			pair_safe = has_pair && (KP_Vote_IsSafeServerCvar (cv, val) != 0);
 		}
 
-		/* Deep mitered recessed dark filter input box */
-		VomDrawRecessedTrough (L.filter_x, L.filter_y, L.filter_w, L.filter_h, 3);
-		re.DrawFillRGBAlpha (L.filter_x + 3, L.filter_y + 3, L.filter_w - 6, L.filter_h - 6,
-			0.070f, 0.085f, 0.070f, 0.98f);
-		VomFontDraw (VOM_FONT_UI, (float)(L.filter_x + 8), fcy, flbl, 13.5f, col_sage, 1.0f, true, 0.0f);
+		/* Deep mitered recessed dark filter input box (textured recessed iron, zero flat outlines!) */
+		VomDrawRecessedTrough (L.filter_x, L.filter_y, L.filter_w, L.filter_h, 4);
+		if (s_vom_tex[VOM_TEX_METAL] && re.DrawImageQuad)
+		{
+			VomDrawTexRect (VOM_TEX_METAL, (float)(L.filter_x + 4), (float)(L.filter_y + 4),
+				(float)(L.filter_w - 8), (float)(L.filter_h - 8),
+				0.2f, 0.2f, 0.2f + (float)(L.filter_w - 8) / 140.0f, 0.2f + (float)(L.filter_h - 8) / 140.0f,
+				0.22f, 0.25f, 0.21f, 1.0f);
+		}
+		else
+		{
+			re.DrawFillRGBAlpha (L.filter_x + 4, L.filter_y + 4, L.filter_w - 8, L.filter_h - 8,
+				0.070f, 0.085f, 0.070f, 0.98f);
+		}
+		VomFontDraw (VOM_FONT_UI, (float)(L.filter_x + 9), fcy, flbl, 13.5f, col_sage, 1.0f, true, 0.0f);
 
 		fx_text = (float)(L.filter_x + 12) + VomFontMeasure (VOM_FONT_UI, flbl, 13.5f);
 		right_edge = (float)((cl_vote.filter_len > 0)
@@ -8279,9 +8387,8 @@ void CL_Vote_DrawMenu (void)
 					VomFontDraw (VOM_FONT_UI, (float)(in_x - 46), cy, cur_str, 13.5f,
 						has_bots ? col_gold : col_dim, ca, true, 42.0f);
 
-					re.DrawFillRGBAlpha (in_x, in_y, in_w, in_h, 0.06f, 0.08f, 0.06f, 0.98f * ca);
-					re.DrawFillRGBAlpha (in_x, in_y, in_w, 1, editing ? 0.94f : 0.36f, editing ? 0.78f : 0.40f, editing ? 0.36f : 0.34f, 0.96f * ca);
-					re.DrawFillRGBAlpha (in_x, in_y + in_h - 1, in_w, 1, editing ? 0.94f : 0.36f, editing ? 0.78f : 0.40f, editing ? 0.36f : 0.34f, 0.96f * ca);
+					VomDrawTexturedBevelPlate (in_x, in_y, in_w, in_h, 2,
+						editing ? 0.56f : 0.26f, editing ? 0.48f : 0.30f, editing ? 0.30f : 0.26f, 0.98f * ca, true);
 					if (editing)
 						Com_sprintf (disp, sizeof(disp), "%s%s", cl_vote.num_buf, blink ? "_" : "");
 					else
@@ -8527,9 +8634,8 @@ void CL_Vote_DrawMenu (void)
 						CL_Vote_GetSettingsNumRects (&L, ry,
 							&in_x, &in_y, &in_w, &in_h, &btn_x, &btn_y, &btn_w, &btn_h);
 
-						re.DrawFillRGBAlpha (in_x, in_y, in_w, in_h, 0.06f, 0.08f, 0.06f, 0.98f * ca);
-						re.DrawFillRGBAlpha (in_x, in_y, in_w, 1, editing ? 0.94f : 0.36f, editing ? 0.78f : 0.40f, editing ? 0.36f : 0.34f, 0.96f * ca);
-						re.DrawFillRGBAlpha (in_x, in_y + in_h - 1, in_w, 1, editing ? 0.94f : 0.36f, editing ? 0.78f : 0.40f, editing ? 0.36f : 0.34f, 0.96f * ca);
+						VomDrawTexturedBevelPlate (in_x, in_y, in_w, in_h, 2,
+							editing ? 0.56f : 0.26f, editing ? 0.48f : 0.30f, editing ? 0.30f : 0.26f, 0.98f * ca, true);
 						if (editing)
 							Com_sprintf (disp, sizeof(disp), "%s%s", cl_vote.num_buf, blink ? "_" : "");
 						else
@@ -8616,28 +8722,22 @@ void CL_Vote_DrawMenu (void)
 
 			if (sel)
 			{
-				re.DrawFillRGBAlpha (b->x, b->y, b->w, b->h, 0.36f, 0.25f, 0.10f, 0.96f);
-				re.DrawFillRGBAlpha (b->x, b->y, b->w, 1, 0.92f, 0.74f, 0.36f, 0.96f);
-				re.DrawFillRGBAlpha (b->x, b->y + b->h - 1, b->w, 1, 0.72f, 0.56f, 0.24f, 0.96f);
+				VomDrawTexturedBevelPlate (b->x, b->y, b->w, b->h, 2, 1.20f, 0.92f, 0.48f, 0.98f, false);
 				tcol = col_gold;
 			}
 			else if (active_on)
 			{
-				re.DrawFillRGBAlpha (b->x, b->y, b->w, b->h, 0.13f, 0.24f, 0.14f, 0.94f);
-				re.DrawFillRGBAlpha (b->x, b->y, b->w, 1, 0.42f, 0.74f, 0.42f, 0.88f);
-				re.DrawFillRGBAlpha (b->x, b->y + b->h - 1, b->w, 1, 0.22f, 0.38f, 0.22f, 0.88f);
+				VomDrawTexturedBevelPlate (b->x, b->y, b->w, b->h, 2, 0.52f, 0.88f, 0.56f, 0.96f, false);
 				tcol = col_green;
 			}
 			else if (b->kind == BDBG_TARGET || b->kind == BDBG_WEAP_CYCLE || b->kind == BDBG_PACE_CYCLE)
 			{
-				re.DrawFillRGBAlpha (b->x, b->y, b->w, b->h, 0.20f, 0.16f, 0.10f, 0.92f);
-				re.DrawFillRGBAlpha (b->x, b->y, b->w, 1, 0.66f, 0.50f, 0.26f, 0.86f);
+				VomDrawTexturedBevelPlate (b->x, b->y, b->w, b->h, 2, 0.82f, 0.68f, 0.44f, 0.94f, false);
 				tcol = col_amber;
 			}
 			else
 			{
-				re.DrawFillRGBAlpha (b->x, b->y, b->w, b->h, 0.11f, 0.13f, 0.11f, 0.92f);
-				re.DrawFillRGBAlpha (b->x, b->y, b->w, 1, 0.32f, 0.35f, 0.30f, 0.82f);
+				VomDrawTexturedBevelPlate (b->x, b->y, b->w, b->h, 2, 0.40f, 0.45f, 0.38f, 0.94f, true);
 				tcol = (b->kind == BDBG_BIT) ? col_muted : col_ivory;
 			}
 			VomFontDraw (VOM_FONT_UI, (float)(b->x + 4), (float)b->y + (float)b->h * 0.5f,

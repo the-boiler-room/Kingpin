@@ -17,7 +17,7 @@ OBJS = \
 	$(OBJ)\q_shared.obj $(OBJ)\q_shwin.obj $(OBJ)\qgl_win.obj $(OBJ)\gl_envmap.obj $(OBJ)\gl_sprfx.obj $(OBJ)\gl_part.obj $(OBJ)\gl_mlight.obj $(OBJ)\gl_refl.obj $(OBJ)\gl_lpaint.obj \
 	$(OBJ)\gl_prof.obj $(OBJ)\gl_fx.obj $(OBJ)\gl_glstate.obj $(OBJ)\gl_fxtest.obj $(OBJ)\gl_mdigest.obj $(OBJ)\gl_imgdec.obj $(OBJ)\gl_imgenc.obj $(OBJ)\gl_rmload.obj $(OBJ)\gl_rmhd.obj $(OBJ)\gl_rmgltf.obj $(OBJ)\gl_rmmd3.obj $(OBJ)\gl_rmskel.obj $(OBJ)\gl_rmanim.obj $(OBJ)\gl_rmprops.obj $(OBJ)\gl_cgltf.obj $(OBJ)\gl_rmdraw.obj $(OBJ)\gl_rmgpu.obj $(OBJ)\gl_rworld.obj $(OBJ)\gl_rchunk.obj $(OBJ)\gl_rovl.obj $(OBJ)\gl_rdrip.obj $(OBJ)\gl_post.obj $(OBJ)\gl_flashlight.obj $(OBJ)\gl_handskin.obj $(OBJ)\gl_armorskin.obj $(OBJ)\gl_painskin.obj $(OBJ)\gl_wheels.obj $(OBJ)\gl_rmtest.obj \
 	$(OBJ)\gl_caps.obj $(OBJ)\gl_buffer.obj $(OBJ)\gl_program.obj $(OBJ)\gl_vstate.obj $(OBJ)\gl_selftest.obj $(OBJ)\mikktspace.obj $(OBJ)\gl_logstats.obj $(OBJ)\gl_clarity.obj $(OBJ)\gl_crash.obj \
-	$(OBJ)\sha256.obj \
+	$(OBJ)\sha256.obj $(OBJ)\kp_entcolor.obj \
 	$(OBJ)\rd_bridge.obj $(OBJ)\rd_renderer_bridge_joy.obj
 
 !IFDEF SDKZIP
@@ -64,6 +64,9 @@ $(OBJ)\gl_crash.obj: $(OUT)\gen\ref_build.h
 
 $(OBJ)\sha256.obj: src\engine\qcommon\sha256.c src\engine\qcommon\sha256.h
 	cl $(CFLAGS) /Fo$@ /c src\engine\qcommon\sha256.c
+
+$(OBJ)\kp_entcolor.obj: src\engine\qcommon\kp_entcolor.c src\engine\qcommon\kp_entcolor.h
+	cl $(CFLAGS) /Fo$@ /c src\engine\qcommon\kp_entcolor.c
 
 {$(SRC)}.c{$(OBJ)}.obj::
 	cl $(CFLAGS) /Fo$(OBJ)\ /c $<
@@ -188,6 +191,7 @@ EOBJS = \
 	$(EOBJ)\q_shwin.obj \
 	$(EOBJ)\qmenu.obj \
 	$(EOBJ)\sha256.obj \
+	$(EOBJ)\kp_entcolor.obj \
 	$(EOBJ)\snd_async.obj \
 	$(EOBJ)\snd_codec.obj \
 	$(EOBJ)\snd_dma.obj \
@@ -447,6 +451,9 @@ $(EOBJ)\qmenu.obj: src\engine\client\qmenu.c
 
 $(EOBJ)\sha256.obj: src\engine\qcommon\sha256.c src\engine\qcommon\sha256.h
 	cl $(ECFLAGS) /Fo$@ /c src\engine\qcommon\sha256.c
+
+$(EOBJ)\kp_entcolor.obj: src\engine\qcommon\kp_entcolor.c src\engine\qcommon\kp_entcolor.h
+	cl $(ECFLAGS) /Fo$@ /c src\engine\qcommon\kp_entcolor.c
 
 $(EOBJ)\snd_async.obj: src\engine\client\snd_async.c
 	cl $(ECFLAGS) /Fo$@ /c src\engine\client\snd_async.c
@@ -977,3 +984,14 @@ modswitchtest: $(MSWOUT)\modswitch_test.exe
 $(MSWOUT)\modswitch_test.exe: tools\validate\modswitch_test.c src\engine\qcommon\files.c src\engine\qcommon\cvar.c src\engine\qcommon\cmd.c src\engine\game\q_shared.c src\engine\qcommon\qcommon.h
 	@if not exist $(MSWOUT) mkdir $(MSWOUT)
 	cl $(CFLAGS) /GL- $(GTX) /Isrc\engine\qcommon /Isrc\engine\game /Fo$(MSWOUT)\ /Fe$@ tools\validate\modswitch_test.c src\engine\qcommon\files.c src\engine\qcommon\cvar.c src\engine\qcommon\cmd.c src\engine\game\q_shared.c
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Offline test of map entity "_color" parsing and matching (tools\validate\entcolor_test.c).
+#   build-opt.cmd entcolortest   ->   build-opt\entcolortest\entcolor_test.exe
+ECOUT = build-opt\entcolortest
+
+entcolortest: $(ECOUT)\entcolor_test.exe
+
+$(ECOUT)\entcolor_test.exe: tools\validate\entcolor_test.c src\engine\qcommon\kp_entcolor.c src\engine\qcommon\kp_entcolor.h
+	@if not exist $(ECOUT) mkdir $(ECOUT)
+	cl $(CFLAGS) /GL- $(GTX) /Isrc\engine\qcommon /Fo$(ECOUT)\ /Fe$@ tools\validate\entcolor_test.c src\engine\qcommon\kp_entcolor.c

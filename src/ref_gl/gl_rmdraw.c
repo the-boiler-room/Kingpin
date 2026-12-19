@@ -818,6 +818,9 @@ static void RM_SetSpec (const rmodel_t *rm, rmg_draw_t *g, int mat, int spec_ok)
 	}
 }
 
+static int		rm_ent_tint_on;
+static vec3_t	rm_ent_tint = { 1.0f, 1.0f, 1.0f };
+
 // the model's property values the shader would otherwise have as literals; the PROPS variant is used only by a model whose
 // values differ (rm_props_base), so an unmodified model runs the identical programs
 static void RM_PropsDraw (const rmodel_t *rm, rmg_draw_t *g, int pass)
@@ -826,14 +829,14 @@ static void RM_PropsDraw (const rmodel_t *rm, rmg_draw_t *g, int pass)
 	int					i, need = 0;
 
 	for (i = 0; i < 3; i++)
-		g->pvec[i] = p->ambient * p->rgb[i];
+		g->pvec[i] = p->ambient * p->rgb[i] * (rm_ent_tint_on ? rm_ent_tint[i] : 1.0f);
 	g->pvec[3] = 0;
 	g->pvec[4] = p->shell_offset;
 	g->pvec[5] = rm->num_mats > 0 ? rm->mats[0].refl_strength : 1.0f;
 	g->pvec[6] = p->dlight_scale;
 	g->pvec[7] = 0;
 	g->penv = 1.4f;
-	if ((p->differs & (RMP_D_AMBIENT | RMP_D_RGB)) && g->light == RMG_LIGHT_DIR)
+	if (((p->differs & (RMP_D_AMBIENT | RMP_D_RGB)) || rm_ent_tint_on) && g->light == RMG_LIGHT_DIR)
 		need = 1;
 	if ((p->differs & RMP_D_SHELLOFS) && g->shell)
 		need = 1;
@@ -854,7 +857,7 @@ static void RM_PropsDraw (const rmodel_t *rm, rmg_draw_t *g, int pass)
 			for (i = 0; i < 3; i++)
 			{
 				g->dlpos[n][i] = em_rot[i] * d[0] + em_rot[3 + i] * d[1] + em_rot[6 + i] * d[2];
-				g->dlcol[n][i] = dl->color[i] * gl_modulate->value * p->rgb[i];
+				g->dlcol[n][i] = dl->color[i] * gl_modulate->value * p->rgb[i] * (rm_ent_tint_on ? rm_ent_tint[i] : 1.0f);
 			}
 			g->dlpos[n][3] = dl->intensity;
 			g->dlcol[n][3] = p->dlight == RMP_DLIGHT_WORLD ? 2.0f : 1.0f;
@@ -914,6 +917,8 @@ static void RM_PbrLights (const rmodel_t *rm, rmg_draw_t *g)
 		for (k = 0; k < 3; k++)
 		{
 			amb[k] = (rm->props.differs & (RMP_D_AMBIENT | RMP_D_RGB)) ? rm->props.ambient * rm->props.rgb[k] : 0.05f;
+			if (rm_ent_tint_on)
+				amb[k] *= rm_ent_tint[k];
 			g->pbr_amb[k] = g->pbr_aside[k] = RM_Lin (amb[k]);
 		}
 		for (i = 0; i < ml_count && i < RMG_NUM_LIGHTS; i++)
@@ -1535,10 +1540,21 @@ static void RM_SubmitMesh (rmodel_t *rm, entity_t *ent, int pass, float backlerp
 					if (props->differs & RMP_D_RGB)
 						for (c = 0; c < 3; c++)
 							draw->lightcol[i][c] *= props->rgb[c];
+					if (rm_ent_tint_on)
+						for (c = 0; c < 3; c++)
+							draw->lightcol[i][c] *= rm_ent_tint[c];
 				}
 				VectorCopy (ml_post.floor_color, draw->post_floor);
 				draw->post_floor[3] = ml_post.floor_k;
 				VectorCopy (ml_post.dlight, draw->post_dlight);
+				if (rm_ent_tint_on)
+				{
+					for (c = 0; c < 3; c++)
+					{
+						draw->post_floor[c] *= rm_ent_tint[c];
+						draw->post_dlight[c] *= rm_ent_tint[c];
+					}
+				}
 				draw->post_opt[0] = ml_post.keep_hue ? 1.0f : 0.0f;
 				draw->post_opt[1] = ml_post.glow ? 1.0f : 0.0f;
 				draw->post_opt[2] = ml_post.glow_pulse;
@@ -1555,6 +1571,9 @@ static void RM_SubmitMesh (rmodel_t *rm, entity_t *ent, int pass, float backlerp
 				if (props->differs & RMP_D_RGB)
 					for (c = 0; c < 3; c++)
 						shadelight[c] *= props->rgb[c];
+				if (rm_ent_tint_on)
+					for (c = 0; c < 3; c++)
+						shadelight[c] *= rm_ent_tint[c];
 				draw->light = RMG_LIGHT_CONST;
 				VectorCopy (shadelight, draw->shade);
 
@@ -1588,8 +1607,12 @@ static void RM_SubmitMesh (rmodel_t *rm, entity_t *ent, int pass, float backlerp
 							draw->shade_b[c] = 1;
 					ML_PostFinish (draw->shade_b);
 					for (c = 0; c < 3; c++)
+					{
 						if (props->differs & RMP_D_RGB)
 							draw->shade_b[c] *= props->rgb[c];
+						if (rm_ent_tint_on)
+							draw->shade_b[c] *= rm_ent_tint[c];
+					}
 				}
 			}
 			else
@@ -2090,6 +2113,11 @@ static void RM_DrawEntity_ (entity_t *ent, int pass)
 	VectorClear (lightspot);
 
 	// the light colour
+	rm_ent_tint_on = 0;
+	rm_ent_tint[0] = rm_ent_tint[1] = rm_ent_tint[2] = 1.0f;
+	if (pass == 0 && !rm_warm && !rm_lightforce.on && R_EntColor_ForEntity (ent, rm_ent_tint))
+		rm_ent_tint_on = 1;
+
 	if (pass == 2)
 	{
 		ml_directional = 0;
@@ -2242,6 +2270,9 @@ static void RM_DrawEntity_ (entity_t *ent, int pass)
 	if ((props->differs & RMP_D_RGB) && !(ent->flags & RF_SHELL_MASK))
 		for (c = 0; c < 3; c++)
 			shadelight[c] *= props->rgb[c];
+	if (rm_ent_tint_on && !(ent->flags & RF_SHELL_MASK))
+		for (c = 0; c < 3; c++)
+			shadelight[c] *= rm_ent_tint[c];
 	if (rm_lightforce.on)
 	{
 		VectorCopy (rm_lightforce.s, shadelight);

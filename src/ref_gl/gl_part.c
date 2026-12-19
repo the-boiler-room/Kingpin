@@ -315,7 +315,17 @@ void PART_DrawWeather (int num_particles, const particle_t particles[], const un
 
 		scale = R_ParticleScale (part->origin, 0.004f);
 
-		FX_Color4f (0.5f, 0.5f, 0.5f, part->alpha);
+		if (R_EntColor_HasWeather ())
+		{
+			vec3_t	wtint;
+
+			if (R_EntColor_ForWeather (part->origin, wtint))
+				FX_Color4f (0.5f * wtint[0], 0.5f * wtint[1], 0.5f * wtint[2], part->alpha);
+			else
+				FX_Color4f (0.5f, 0.5f, 0.5f, part->alpha);
+		}
+		else
+			FX_Color4f (0.5f, 0.5f, 0.5f, part->alpha);
 		if (props->differs)
 		{
 			FX_PropsCurrent (props);

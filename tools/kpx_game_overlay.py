@@ -2529,6 +2529,116 @@ def patch_p_client_c(text):
             '\t\t\t\t\tKPX_PrintKillerStats (self, attacker);\n',
             'p_client.c ClientObituary KPX_PrintKillerStats call',
         )
+    if 'KPX_TEAMPLAY_COLORED_SKINS' not in text:
+        text = replace_once(
+            text,
+            '\t\tstatic char *valid_models[] = { "female_chick", "male_thug", "male_runt", NULL };\n'
+            '\t\tstatic char *valid_skinsets[][2][2][2] =\n\n'
+            '\t\t\t// ordering here is {"LEGS", "BODY"}\n'
+            '\t\t\t{\n'
+            '\t\t\t\t{\t// Bitch\n'
+            '\t\t\t\t\t{{"056","057"}, {"056","058"}},\t\t// Team 1\n'
+            '\t\t\t\t\t{{"033","032"}, {"031","031"}}\t\t// Team 2\n'
+            '\t\t\t\t},\n'
+            '\t\t\t\t{\t// Thug\n'
+            '\t\t\t\t\t{{"057","056"}, {"058","091"}},\n'
+            '\t\t\t\t\t{{"031","031"}, {"032","035"}}\n'
+            '\t\t\t\t},\n'
+            '\t\t\t\t{\t// Runt\n'
+            '\t\t\t\t\t{{"058","056"}, {"057","056"}},\n'
+            '\t\t\t\t\t{{"031","030"}, {"032","031"}}\n'
+            '\t\t\t\t}\n'
+            '\t\t\t};\n',
+            '\t\t/* KPX_TEAMPLAY_COLORED_SKINS: always use distinct team-colored body skins\n'
+            '\t\t   (matches MonkeyMod/JoyBots; avoids grey/black 057 & 031 Bitch variants). */\n'
+            '\t\tstatic char *valid_models[] = { "female_chick", "male_thug", "male_runt", NULL };\n'
+            '\t\tstatic char *valid_skinsets[][2][2] =\n'
+            '\t\t\t// ordering here is {"LEGS", "BODY"}\n'
+            '\t\t\t{\n'
+            '\t\t\t\t{\t// Bitch\n'
+            '\t\t\t\t\t{"056","058"},\t\t// Team 1 (Dragons - red jacket)\n'
+            '\t\t\t\t\t{"033","032"}\t\t// Team 2 (Nikki\'s Boyz - yellow vest)\n'
+            '\t\t\t\t},\n'
+            '\t\t\t\t{\t// Thug\n'
+            '\t\t\t\t\t{"058","091"},\n'
+            '\t\t\t\t\t{"031","031"}\n'
+            '\t\t\t\t},\n'
+            '\t\t\t\t{\t// Runt\n'
+            '\t\t\t\t\t{"058","056"},\n'
+            '\t\t\t\t\t{"031","030"}\n'
+            '\t\t\t\t}\n'
+            '\t\t\t};\n',
+            'p_client.c teamplay colored valid_skinsets',
+        )
+        text = replace_once(
+            text,
+            '\t\tif (!valid)\n'
+            '\t\t{\t// assign a random model\n'
+            '\t\t\tmodel_index = -1;\n\n'
+            '\t\t\t// look for a gender match\n'
+            '\t\t\twhile (valid_models[i])\n',
+            '\t\tif (!valid)\n'
+            '\t\t{\t// assign a random model\n'
+            '\t\t\tmodel_index = -1;\n'
+            '\t\t\ti = 0;\n\n'
+            '\t\t\t// look for a gender match\n'
+            '\t\t\twhile (valid_models[i])\n',
+            'p_client.c teamplay gender match loop reset',
+        )
+        text = replace_once(
+            text,
+            '\t\t// check that skin is valid\n'
+            '\t\tskin = strrchr( s, \'/\' ) + 1;\n'
+            '\t\tskin[3] = skin[7] = \'\\0\';\n\n'
+            '\t\tbody = &skin[4];\n'
+            '\t\tlegs = &skin[8];\n\n'
+            '\t\tvalid = false;\n\n'
+            '\t\tfor (i=0; i<2; i++)\n'
+            '\t\t{\n'
+            '\t\t\tif (\t!Q_stricmp( body, valid_skinsets[model_index][ent->client->pers.team-1][i][1] )\n'
+            '\t\t\t\t&&\t!Q_stricmp( legs, valid_skinsets[model_index][ent->client->pers.team-1][i][0] ))\n'
+            '\t\t\t{\n'
+            '\t\t\t\tvalid = true;\n'
+            '\t\t\t\tbreak;\n'
+            '\t\t\t}\n'
+            '\t\t}\n\n'
+            '\t\tif (!valid)\n'
+            '\t\t{\t// Assign a random skin for this model\n'
+            '\t\t\ti = rand()%2;\n\n'
+            '\t\t\tstrcpy( body, valid_skinsets[model_index][ent->client->pers.team-1][i][1] );\n'
+            '\t\t\tstrcpy( legs, valid_skinsets[model_index][ent->client->pers.team-1][i][0] );\n'
+            '\t\t}\n\n'
+            '\t\tskin[3] = skin[7] = \' \';\n\n'
+            '\t\t// paste the skin into the tempstr\n'
+            '\t\tstrcat( tempstr, "/" );\n'
+            '\t\tstrcat( tempstr, skin );\n',
+            '\t\t// Always assign the team-colored body and legs while preserving custom head skin\n'
+            '\t\t{\n'
+            '\t\t\tint team_idx = ent->client->pers.team - 1;\n'
+            '\t\t\tchar head[16];\n'
+            '\t\t\tsize_t hlen = 0;\n'
+            '\t\t\tif (team_idx < 0 || team_idx > 1)\n'
+            '\t\t\t\tteam_idx = 0;\n'
+            '\t\t\tskin = strrchr( s, \'/\' );\n'
+            '\t\t\tif (skin)\n'
+            '\t\t\t{\n'
+            '\t\t\t\tskin++;\n'
+            '\t\t\t\twhile (skin[hlen] && skin[hlen] != \' \' && hlen + 1 < sizeof(head))\n'
+            '\t\t\t\t{\n'
+            '\t\t\t\t\thead[hlen] = skin[hlen];\n'
+            '\t\t\t\t\thlen++;\n'
+            '\t\t\t\t}\n'
+            '\t\t\t}\n'
+            '\t\t\thead[hlen] = \'\\0\';\n'
+            '\t\t\tif (!valid || hlen == 0)\n'
+            '\t\t\t\tstrcpy( head, "001" );\n'
+            '\t\t\tbody = valid_skinsets[model_index][team_idx][1];\n'
+            '\t\t\tlegs = valid_skinsets[model_index][team_idx][0];\n'
+            '\t\t\tCom_sprintf( tempstr, sizeof(tempstr), "%s/%s %s %s",\n'
+            '\t\t\t\tvalid_models[model_index], head, body, legs );\n'
+            '\t\t}\n',
+            'p_client.c teamplay enforce colored body/legs',
+        )
     return text
 
 
@@ -8626,6 +8736,14 @@ def gp_bagman_patch_gp_bagman_g_teamplay_c(text):
             '}\n'
         )
         text = text + bal_helpers
+    if '/* KPX_BANNER_SCALE_FIX */' not in text:
+        text = replace_in_func(
+            text,
+            'void SP_dm_props_banner',
+            '\t\tself->cast_info.scale *= 0.3;\n',
+            '\t\t/* KPX_BANNER_SCALE_FIX: keep cast_info.scale at actual scale (dead 0.3x broke post-spawn scale hook) */\n',
+            'gp_bagman g_teamplay.c SP_dm_props_banner remove dead 0.3x scale mutation',
+        )
     return text
 
 
@@ -8992,7 +9110,8 @@ def gp_bagman_patch_gp_bagman_g_spawn_c(text):
         '\t\t\t\tfloat eff_s = ent->cast_info.scale;\n'
         '\t\t\t\tfloat s_delta = eff_s - 1.0f;\n'
         '\t\t\t\tqboolean is_actor = ((ent->svflags & SVF_MONSTER) != 0 || ent->client != NULL || !Q_strncasecmp (ent->classname, "cast_", 5));\n'
-        '\t\t\t\tif (!is_actor)\n'
+        '\t\t\t\tqboolean is_banner = (ent->classname != NULL && !Q_stricmp (ent->classname, "dm_props_banner"));\n'
+        '\t\t\t\tif (!is_actor && !is_banner)\n'
         '\t\t\t\t{\n'
         '\t\t\t\t\tent->s.scale = s_delta;\n'
         '\t\t\t\t\tent->s.renderfx2 |= KPX_RF2_SCALE_NO_ZOFF;\n'
@@ -9003,8 +9122,8 @@ def gp_bagman_patch_gp_bagman_g_spawn_c(text):
         '\t\t\t\t\t\tgi.linkentity (ent);\n'
         '\t\t\t\t\t}\n'
         '\t\t\t\t}\n'
-        '\t\t\t\tif (s_delta > 1.0f || s_delta < -0.99f)\n'
-        '\t\t\t\t\tKPX_RecordEntityScale (ent, s_delta);\n'
+        '\t\t\t\tif (ent->s.scale > 1.0f || ent->s.scale < -0.99f)\n'
+        '\t\t\t\t\tKPX_RecordEntityScale (ent, ent->s.scale);\n'
         '\t\t\t}\n',
         'gp_bagman g_spawn.c spawn scale actors + items',
     )

@@ -1422,6 +1422,7 @@ void CL_ClearState (void)
 	extern void CL_ClearFlashlightSmooth (void);
 	extern void CL_Hurt_Clear (void);
 	extern void CL_Vote_ClearState (void);
+	extern void CL_EntColor_Clear (void);
 	S_StopAllSounds ();
 	CL_ClearEffects ();
 	CL_FreeFlameChains ();
@@ -1429,6 +1430,7 @@ void CL_ClearState (void)
 	CL_Reload_Clear ();
 	CL_Hurt_Clear ();
 	CL_Vote_ClearState ();
+	CL_EntColor_Clear ();
 	CL_KPX_FX_Clear ();		// item timers, Protocol 32 entity scales, dollar bills, Bagman banner: per map and connection
 	KP_OptReset ();			// remote server options: a KPX server sends them again after each serverdata (sv_user.c SV_New_f)
 	cl_demo_look_angles[0] = 0.0f;

@@ -535,6 +535,16 @@ void SPR_Spawn (int type, int flags, vec3_t origin, vec3_t dir, int extra, float
 	sprite->leafseq = 0;
 	sprite->lit_valid = 0;
 	VectorSet (sprite->lit_rgb, 1.0f, 1.0f, 1.0f);
+	sprite->ent_tinted = 0;
+	VectorSet (sprite->ent_tint, 1.0f, 1.0f, 1.0f);
+	if (!(flags & (SFX_FLAG_VEL_IS_COLOR_MODULATION | SFX_FLAG_LIGHTFLARE)))
+	{
+		int is_fire = (type == 9 || type == 0x10 || type == 0x80) ? 1 : 0;
+		int is_smoke = (type == 8 || type == 0x16) ? 1 : 0;
+
+		if ((is_fire || is_smoke) && R_EntColor_ForEmitter (origin, is_fire, sprite->ent_tint))
+			sprite->ent_tinted = 1;
+	}
 	sprite->rnd = (flags & SFX_FLAG_NO_FLIP) ? 0 : (Q_rand () & 1);
 
 	sprite->prev = NULL;
@@ -630,6 +640,12 @@ void SPR_DrawOne (spr_t *sprite)
 		color[0] = 0.85f;
 		color[1] = 0.78f;
 		color[2] = 0.68f;
+	}
+	if (sprite->ent_tinted)
+	{
+		color[0] *= sprite->ent_tint[0];
+		color[1] *= sprite->ent_tint[1];
+		color[2] *= sprite->ent_tint[2];
 	}
 
 	if (sprite->flags & SFX_FLAG_LIGHTFLARE)

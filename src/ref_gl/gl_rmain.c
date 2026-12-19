@@ -184,6 +184,7 @@ cvar_t	*r_alphalightmaps;
 cvar_t	*r_picblend;
 cvar_t	*r_painskins;
 cvar_t	*r_painskins_fallback;
+cvar_t	*r_entity_color;
 
 // Kingpin cvars: world detail texture (r_speeds prints only while r_detail_alpha is above 0)
 cvar_t	*r_detail_alpha;
@@ -348,7 +349,14 @@ static void R_DrawSpriteModel_ (entity_t *ent)
 
 	FX_Enable (GL_BLEND);
 	FX_BlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-	FX_Color4f (1, 1, 1, alpha);
+	{
+		vec3_t	spr_tint;
+
+		if (R_EntColor_ForEntity (ent, spr_tint))
+			FX_Color4f (spr_tint[0], spr_tint[1], spr_tint[2], alpha);
+		else
+			FX_Color4f (1, 1, 1, alpha);
+	}
 	FX_Bind (currentmodel->skins[framenum]->texnum);
 	FX_TexEnv (GL_MODULATE);
 	FX_Disable (GL_ALPHA_TEST);
@@ -423,6 +431,17 @@ void R_DrawNullModel (void)
 		shadelight[0] = shadelight[1] = shadelight[2] = 0.6F;
 	else
 		R_LightPoint (currententity->origin, shadelight);
+
+	{
+		vec3_t	null_tint;
+
+		if (R_EntColor_ForEntity (currententity, null_tint))
+		{
+			shadelight[0] *= null_tint[0];
+			shadelight[1] *= null_tint[1];
+			shadelight[2] *= null_tint[2];
+		}
+	}
 
 	qglPushMatrix ();
 	R_RotateForEntity (currententity);
@@ -2042,6 +2061,7 @@ static const struct
 	{ &r_debug_lighting,			"r_debug_lighting",			"0",		0 },
 	{ &r_painskins,					"r_painskins",				"1",		CVAR_ARCHIVE },
 	{ &r_painskins_fallback,		"r_painskins_fallback",		"1",		CVAR_ARCHIVE },
+	{ &r_entity_color,				"r_entity_color",			"1",		CVAR_ARCHIVE },
 	{ &gl_maxtexsize,				"gl_maxtexsize",			"4096",		CVAR_ARCHIVE },
 	{ &kp_extlimits_world,			"kp_extlimits_world",		"0",		CVAR_NOSET },
 	{ &kp_zfar,						"kp_zfar",					"57344",	CVAR_ARCHIVE },
@@ -2613,6 +2633,17 @@ static void R_DrawBeam_ (entity_t *ent)
 	red *= 1/255.0F;
 	green *= 1/255.0F;
 	blue *= 1/255.0F;
+
+	{
+		vec3_t	beam_tint;
+
+		if (R_EntColor_ForBeam (ent, beam_tint))
+		{
+			red = beam_tint[0];
+			green = beam_tint[1];
+			blue = beam_tint[2];
+		}
+	}
 
 	FX_Color4f( red, green, blue, ent->alpha );
 	FX_BlendFunc( GL_SRC_ALPHA, GL_ONE );

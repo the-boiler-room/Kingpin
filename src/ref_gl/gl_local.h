@@ -214,6 +214,7 @@ extern	cvar_t	*r_norefresh;
 extern	cvar_t	*r_lefthand;
 extern	cvar_t	*r_painskins;
 extern	cvar_t	*r_painskins_fallback;
+extern	cvar_t	*r_entity_color;
 extern	cvar_t	*gl_specular;
 extern	cvar_t	*r_drawentities;
 extern	cvar_t	*r_drawworld;
@@ -524,6 +525,14 @@ struct image_s	*R_PainSkinBaseImage (struct image_s *img);
 void	R_PruneUnusedPainSkins (void);
 void	R_FlushPainSkinCache (void);
 void	R_ShutdownPainSkins (void);
+// KPX map entity "_color" tinting (gl_model.c + kp_entcolor.c)
+void	R_EntColor_Clear (void);
+int		R_EntColor_ForBrush (const struct model_s *model, float out_rgb[3]);
+int		R_EntColor_ForEntity (const entity_t *ent, float out_rgb[3]);
+int		R_EntColor_ForBeam (const entity_t *ent, float out_rgb[3]);
+int		R_EntColor_ForEmitter (const float origin[3], int is_fire, float out_rgb[3]);
+int		R_EntColor_ForWeather (const float origin[3], float out_rgb[3]);
+int		R_EntColor_HasWeather (void);
 
 // extra rules of the directional model lighting, per draw (gl_mlight.c): all zero = the plain sum of the lights
 typedef struct
@@ -783,6 +792,8 @@ typedef struct spr_s
 	int			leafseq;		// registration_sequence when leaf was found (0: not looked up)
 	vec3_t		lit_rgb;		// KPX: cached static (lightmap) light of a lit surface decal
 	int			lit_valid;		// KPX: lit_rgb holds a sample (0: not sampled yet)
+	vec3_t		ent_tint;		// KPX: _color tint from map fire/smoke emitter
+	byte		ent_tinted;		// KPX: non-zero when ent_tint is active
 } spr_t;
 
 #define	MAX_SPR_TYPES	256

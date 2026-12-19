@@ -36,6 +36,8 @@ const float *R_ModelOrg (void)
 }
 
 vec3_t		forward;		// the view direction, set by R_DrawWorld and R_BlendLightmaps
+static qboolean	r_bmodel_tinted;
+static vec3_t	r_bmodel_tint = { 1.0f, 1.0f, 1.0f };
 
 msurface_t	*r_alpha_surfaces;
 
@@ -573,14 +575,19 @@ void R_RenderBrushPoly (msurface_t *surf)
 			tint[1] = inv_intensity * mat->rgb[1];
 			tint[2] = inv_intensity * mat->rgb[2];
 			tint[3] = 1.0f;
-			qglColor4f (tint[0], tint[1], tint[2], 1.0F);
 		}
 		else
 		{
 			tint[0] = tint[1] = tint[2] = inv_intensity;
 			tint[3] = 1.0f;
-			qglColor4f (inv_intensity, inv_intensity, inv_intensity, 1.0F);
 		}
+		if (r_bmodel_tinted)
+		{
+			tint[0] *= r_bmodel_tint[0];
+			tint[1] *= r_bmodel_tint[1];
+			tint[2] *= r_bmodel_tint[2];
+		}
+		qglColor4f (tint[0], tint[1], tint[2], 1.0F);
 		for (tp = surf->polys; tp; tp = tp->next)
 			if (tp->numverts >= 3) tris += tp->numverts - 2;
 		PROF_COUNT (PROFC_WORLD_TRIS, tris);
@@ -590,10 +597,18 @@ void R_RenderBrushPoly (msurface_t *surf)
 		if (fl_sh)
 			FL_EndSurfShader ();
 		GL_TexEnv (GL_REPLACE);
+		if (r_bmodel_tinted)
+			qglColor4f (1, 1, 1, 1);
 		return;
 	}
 
-	GL_TexEnv (GL_REPLACE);
+	if (r_bmodel_tinted)
+	{
+		GL_TexEnv (GL_MODULATE);
+		qglColor3fv (r_bmodel_tint);
+	}
+	else
+		GL_TexEnv (GL_REPLACE);
 
 	{
 		glpoly_t *tp;
@@ -612,6 +627,12 @@ void R_RenderBrushPoly (msurface_t *surf)
 	}
 	else
 		DrawGLPoly (surf->polys);
+
+	if (r_bmodel_tinted)
+	{
+		GL_TexEnv (GL_REPLACE);
+		qglColor3f (1, 1, 1);
+	}
 
 	// does the lightmap need work?
 	slot = R_ChangedStyleSlot (surf);
@@ -1163,6 +1184,17 @@ static void R_DrawAlphaSurface (msurface_t *surf, float intensity)
 		green *= mat->rgb[1];
 		blue *= mat->rgb[2];
 	}
+	if (surf->alpha_entity)
+	{
+		vec3_t	btint;
+
+		if (R_EntColor_ForBrush (surf->alpha_entity->model, btint))
+		{
+			red *= btint[0];
+			green *= btint[1];
+			blue *= btint[2];
+		}
+	}
 
 	// masked textures are alpha-tested at full opacity; the others blend with the texture's alpha
 	alpha_tested = (mat->alpha == RMW_ALPHA_MASK);
@@ -1514,7 +1546,10 @@ void R_DrawInlineBModel (void)
 	if (currententity->flags & RF_TRANSLUCENT)
 	{
 		qglEnable (GL_BLEND);
-		qglColor4f (1, 1, 1, 0.25);
+		if (r_bmodel_tinted)
+			qglColor4f (r_bmodel_tint[0], r_bmodel_tint[1], r_bmodel_tint[2], 0.25f);
+		else
+			qglColor4f (1, 1, 1, 0.25);
 		GL_TexEnv (GL_MODULATE);
 	}
 
@@ -1523,10 +1558,16 @@ void R_DrawInlineBModel (void)
 		qglDisable (GL_BLEND);
 		qglBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 		qglEnable (GL_BLEND);
-		qglColor4f (gl_state.inverse_intensity, gl_state.inverse_intensity, gl_state.inverse_intensity, 1);
+		if (r_bmodel_tinted)
+			qglColor4f (gl_state.inverse_intensity * r_bmodel_tint[0],
+				gl_state.inverse_intensity * r_bmodel_tint[1],
+				gl_state.inverse_intensity * r_bmodel_tint[2], 1);
+		else
+			qglColor4f (gl_state.inverse_intensity, gl_state.inverse_intensity, gl_state.inverse_intensity, 1);
 	}
 
-	RW_BeginEntity ();
+	if (!r_bmodel_tinted)
+		RW_BeginEntity ();
 
 	for (surfnum = 0; surfnum < currentmodel->nummodelsurfaces; surfnum++, surf++)
 	{
@@ -1555,6 +1596,19 @@ void R_DrawInlineBModel (void)
 				GL_EnableMultitexture (false);
 				R_RenderBrushPoly (surf);
 				GL_EnableMultitexture (true);
+				if (r_bmodel_tinted)
+				{
+					GL_SelectTexture (GL_TEXTURE0_SGIS);
+					GL_TexEnv (GL_MODULATE);
+					if (currententity->flags & RF_TRANSLUCENT)
+						qglColor4f (r_bmodel_tint[0], r_bmodel_tint[1], r_bmodel_tint[2], 0.25f);
+					else if (unlit)
+						qglColor4f (gl_state.inverse_intensity * r_bmodel_tint[0],
+							gl_state.inverse_intensity * r_bmodel_tint[1],
+							gl_state.inverse_intensity * r_bmodel_tint[2], 1.0f);
+					else
+						qglColor3fv (r_bmodel_tint);
+				}
 			}
 		}
 	}
@@ -1643,6 +1697,12 @@ static void GL_DrawMultitexturedPolys (msurface_t *surf, image_t *image, int lm_
 			cutoff_gequal = (surf->texinfo->wmat->differs & RMW_D_ALPHA) ? 1 : 0;
 		}
 		tint[0] = tint[1] = tint[2] = c;
+		if (r_bmodel_tinted)
+		{
+			tint[0] *= r_bmodel_tint[0];
+			tint[1] *= r_bmodel_tint[1];
+			tint[2] *= r_bmodel_tint[2];
+		}
 		tint[3] = alpha;
 		fl_sh = FL_BeginSurfShader (use_lm, cutoff, cutoff_gequal, twosided, tint, currententity);
 	}
@@ -1767,7 +1827,7 @@ static void GL_RenderLightmappedPoly_( msurface_t *surf, image_t *image )
 	int				lm_page;
 
 	// the world shader takes opaque surfaces
-	if (!(surf->texinfo->flags & SURF_SEE_THROUGH) && WL_Queue (surf, image))
+	if (!r_bmodel_tinted && !(surf->texinfo->flags & SURF_SEE_THROUGH) && WL_Queue (surf, image))
 		return;
 	// too large for the CPU lightmap: only the static page can show it
 	if ((surf->flags & SURF_OVL_GPU) && (surf->dlightframe == r_framecount || !RW_Plain (surf)))
@@ -1778,7 +1838,7 @@ static void GL_RenderLightmappedPoly_( msurface_t *surf, image_t *image )
 	if (!is_dynamic)
 	{
 		c_brush_polys++;
-		if (!(surf->texinfo->flags & SURF_SEE_THROUGH) && RW_Add (surf, image, lm_page))
+		if (!r_bmodel_tinted && !(surf->texinfo->flags & SURF_SEE_THROUGH) && RW_Add (surf, image, lm_page))
 			return;
 		PROF_COUNT (PROFC_WORLD_IMMEDIATE, 1);
 		GL_DrawMultitexturedPolys (surf, image, lm_page);
@@ -1835,7 +1895,11 @@ static void R_DrawBrushModel_ (entity_t *ent)
 	if (R_CullBox (mins, maxs))
 		return;
 
-	qglColor3f (1, 1, 1);
+	r_bmodel_tinted = R_EntColor_ForBrush (currentmodel, r_bmodel_tint) ? true : false;
+	if (r_bmodel_tinted)
+		qglColor3fv (r_bmodel_tint);
+	else
+		qglColor3f (1, 1, 1);
 	if (gl_lms.lightmap_surfaces)
 		memset (gl_lms.lightmap_surfaces, 0, (size_t)gl_lms.lightmap_surfaces_cap * sizeof(msurface_t *));
 
@@ -1846,11 +1910,18 @@ static void R_DrawBrushModel_ (entity_t *ent)
 
 	GL_EnableMultitexture (true);
 	GL_SelectTexture (GL_TEXTURE0_SGIS);
-	GL_TexEnv (GL_REPLACE);
+	GL_TexEnv (r_bmodel_tinted ? GL_MODULATE : GL_REPLACE);
 	GL_SelectTexture (GL_TEXTURE1_SGIS);
 	GL_TexEnv (GL_MODULATE);
 
 	R_DrawInlineBModel ();
+	if (r_bmodel_tinted)
+	{
+		GL_SelectTexture (GL_TEXTURE0_SGIS);
+		GL_TexEnv (GL_REPLACE);
+		qglColor4f (1, 1, 1, 1);
+		r_bmodel_tinted = false;
+	}
 	GL_EnableMultitexture (false);
 
 	qglPopMatrix ();
