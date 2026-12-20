@@ -65,8 +65,29 @@ static float CL_Vote_MenuScale (void)
 
 static float CL_Vote_HudScale (int panel_w, int panel_h)
 {
-	return KP_Vote_ComputeHudPanelScale (viddef.width, viddef.height,
-		SCR_GuiScale (), panel_w, panel_h, re.Set2DScale != NULL ? 1 : 0);
+	float s, cap_w, cap_h;
+
+	if (!re.Set2DScale || viddef.width <= 0 || viddef.height <= 0)
+		return 1.0f;
+
+	/* Scale directly with the player's GUI / HUD size scaler (hudsize 0..10 or menusize >= 1)
+	   without pre-clamping low values into a floor, while keeping viewport safety caps. */
+	s = SCR_GuiScale () * 1.05f;
+	if (panel_w > 0)
+	{
+		cap_w = ((float)viddef.width * 0.44f) / (float)panel_w;
+		if (s > cap_w)
+			s = cap_w;
+	}
+	if (panel_h > 0)
+	{
+		cap_h = ((float)viddef.height * 0.28f) / (float)panel_h;
+		if (s > cap_h)
+			s = cap_h;
+	}
+	if (s < 1.0f)
+		s = 1.0f;
+	return s;
 }
 
 typedef enum
@@ -214,6 +235,16 @@ typedef struct
 	int				last_odo_count;						/* detect odometer count changes */
 	qboolean		odo_count_valid;					/* false until first drawn frame after menu open */
 
+	/* Active Vote HUD Pawn-O-Matic split-flap transition state */
+	int				hud_flap_start_ms;					/* cls.realtime when HUD subject card started flipping */
+	int				hud_last_status;					/* last vote status observed by HUD card */
+	char			hud_last_desc[KP_VOTE_DESC_LEN];	/* last vote description observed by HUD card */
+	char			hud_odo_cur[4];						/* current displayed countdown odometer digits */
+	char			hud_odo_old[4];						/* previous digit per slot while flipping down */
+	int				hud_odo_flip_ms[4];					/* cls.realtime when digit slot i started flipping */
+	int				hud_odo_ndig;						/* active odometer digit count (0 = uninitialized) */
+	int				hud_odo_freeze_ms;					/* >0 only during cl_vote_test odo_flip inspection */
+
 	/* Mouse state in virtual ConScale coordinates */
 	float			cursor_x;
 	float			cursor_y;
@@ -343,7 +374,7 @@ static void CL_Vote_FormatSlotHudButton (int slot, const char *action_text, char
 	if (k > 0)
 		CL_VoteKey_FormatHudLabel (Key_KeynumToString (k), klbl, (int)sizeof(klbl));
 	if (klbl[0])
-		Com_sprintf (out, (int)out_sz, "%s %s", klbl, action_text);
+		Com_sprintf (out, (int)out_sz, "[%s] %s", klbl, action_text);
 	else
 		Com_sprintf (out, (int)out_sz, "%s", action_text);
 }
@@ -585,35 +616,6 @@ static void VoteDrawTextEllipsis (int x, int y, const char *s, int max_chars, co
 	VoteDrawText (x, y, buf, max_chars, rgb);
 }
 
-static void VoteDrawBox (int x, int y, int w, int h,
-	float r, float g, float b, float a,
-	float br, float bg, float bb, float ba)
-{
-	re.DrawFillRGBAlpha (x, y, w, h, r, g, b, a);
-	if (w >= 12 && h >= 10)
-	{
-		float lum = r * 0.30f + g * 0.59f + b * 0.11f;
-		if (lum < 0.065f)
-		{
-			/* Recessed dark ink well: subtle top inner drop-shadow */
-			re.DrawFillRGBAlpha (x + 1, y + 1, w - 2, 2, 0.0f, 0.0f, 0.0f, 0.48f);
-		}
-		else
-		{
-			/* Tactile Kingpin button/card: warm upper glint & dark letterpress lower edge */
-			re.DrawFillRGBAlpha (x + 1, y + 1, w - 2, 1, 1.00f, 0.90f, 0.66f, 0.18f);
-			re.DrawFillRGBAlpha (x + 1, y + h - 2, w - 2, 1, 0.0f, 0.0f, 0.0f, 0.36f);
-		}
-	}
-	if (ba > 0.0f)
-	{
-		re.DrawFillRGBAlpha (x, y, w, 1, br, bg, bb, ba);
-		re.DrawFillRGBAlpha (x, y + h - 1, w, 1, br, bg, bb, ba);
-		re.DrawFillRGBAlpha (x, y + 1, 1, h - 2, br, bg, bb, ba);
-		re.DrawFillRGBAlpha (x + w - 1, y + 1, 1, h - 2, br, bg, bb, ba);
-	}
-}
-
 /* Smooth vertical RGBA gradient quad (falls back cleanly on stock ref_gl) */
 static void VoteDrawVertGradRect (int x, int y, int w, int h,
 	float r0, float g0, float b0, float a0,
@@ -639,204 +641,6 @@ static void VoteDrawVertGradRect (int x, int y, int w, int h,
 	{
 		re.DrawFillRGBAlpha (x, y, w, h,
 			(r0 + r1) * 0.5f, (g0 + g1) * 0.5f, (b0 + b1) * 0.5f, (a0 + a1) * 0.5f);
-	}
-}
-
-/* Crisp 3x3 Art Deco diamond accent pip */
-static void VoteDrawDiamondPip (int cx, int cy, float r, float g, float b, float a)
-{
-	re.DrawFillRGBAlpha (cx, cy - 1, 1, 3, r, g, b, a);
-	re.DrawFillRGBAlpha (cx - 1, cy, 1, 1, r, g, b, a);
-	re.DrawFillRGBAlpha (cx + 1, cy, 1, 1, r, g, b, a);
-}
-
-/* Non-overlapping 5-rect fill of Option 7's 3-tier Radio City stepped marquee crown + notched body */
-static void VoteDrawMarqueeSilhouetteFill (int x, int y, int w, int h, int n,
-	int crown_y, int step_y, int cw_top, int cw_mid,
-	float r, float g, float b, float a)
-{
-	int cx = x + w / 2;
-
-	if (w <= n * 2 || h <= n * 2)
-		return;
-	if (cw_top > 0 && step_y > crown_y)
-		re.DrawFillRGBAlpha (cx - cw_top / 2, crown_y, cw_top, step_y - crown_y, r, g, b, a);
-	if (cw_mid > 0 && y > step_y)
-		re.DrawFillRGBAlpha (cx - cw_mid / 2, step_y, cw_mid, y - step_y, r, g, b, a);
-	re.DrawFillRGBAlpha (x + n, y, w - n * 2, n, r, g, b, a);
-	re.DrawFillRGBAlpha (x, y + n, w, h - n * 2, r, g, b, a);
-	re.DrawFillRGBAlpha (x + n, y + h - n, w - n * 2, n, r, g, b, a);
-}
-
-/* Exact 20-vertex continuous stepped silhouette outline (zero corner gaps, zero double-blended pixels) */
-static void VoteDrawMarqueeOutline (int x, int y, int w, int h, int n,
-	int crown_y, int step_y, int cw_top, int cw_mid, int inset,
-	float r, float g, float b, float a)
-{
-	int bx0 = x + inset;
-	int bx1 = x + w - 1 - inset;
-	int by0 = y + inset;
-	int by1 = y + h - 1 - inset;
-	int cx = x + w / 2;
-	int t1x0 = cx - cw_top / 2 + inset;
-	int t1x1 = cx + cw_top / 2 - 1 - inset;
-	int t2x0 = cx - cw_mid / 2 + inset;
-	int t2x1 = cx + cw_mid / 2 - 1 - inset;
-	int cy0 = crown_y + inset;
-	int sy0 = step_y + inset;
-
-	if (bx1 - bx0 <= n * 2 + 2 || by1 - by0 <= n * 2 + 2)
-		return;
-	if (t1x1 <= t1x0 + 2 || t2x0 >= t1x0 || t2x1 <= t1x1)
-		return;
-
-	/* Tier 1 crown top & vertical drops */
-	re.DrawFillRGBAlpha (t1x0, cy0, t1x1 - t1x0 + 1, 1, r, g, b, a);
-	if (sy0 > cy0)
-	{
-		re.DrawFillRGBAlpha (t1x0, cy0 + 1, 1, sy0 - cy0, r, g, b, a);
-		re.DrawFillRGBAlpha (t1x1, cy0 + 1, 1, sy0 - cy0, r, g, b, a);
-	}
-	/* Tier 2 crown shoulder ledges & vertical drops to main body */
-	re.DrawFillRGBAlpha (t2x0, sy0, t1x0 - t2x0, 1, r, g, b, a);
-	re.DrawFillRGBAlpha (t1x1 + 1, sy0, t2x1 - t1x1, 1, r, g, b, a);
-	if (by0 > sy0)
-	{
-		re.DrawFillRGBAlpha (t2x0, sy0 + 1, 1, by0 - sy0, r, g, b, a);
-		re.DrawFillRGBAlpha (t2x1, sy0 + 1, 1, by0 - sy0, r, g, b, a);
-	}
-	/* Main body left & right top shoulder rails */
-	if (t2x0 > bx0 + n)
-		re.DrawFillRGBAlpha (bx0 + n, by0, t2x0 - (bx0 + n), 1, r, g, b, a);
-	if (bx1 - n > t2x1)
-		re.DrawFillRGBAlpha (t2x1 + 1, by0, (bx1 - n) - t2x1, 1, r, g, b, a);
-
-	/* 4 stepped corner notches */
-	/* Top-left */
-	re.DrawFillRGBAlpha (bx0 + n, by0 + 1, 1, n, r, g, b, a);
-	re.DrawFillRGBAlpha (bx0, by0 + n, n, 1, r, g, b, a);
-	/* Top-right */
-	re.DrawFillRGBAlpha (bx1 - n, by0 + 1, 1, n, r, g, b, a);
-	re.DrawFillRGBAlpha (bx1 - n + 1, by0 + n, n, 1, r, g, b, a);
-	/* Left & right vertical body rails */
-	re.DrawFillRGBAlpha (bx0, by0 + n + 1, 1, (by1 - n) - (by0 + n), r, g, b, a);
-	re.DrawFillRGBAlpha (bx1, by0 + n + 1, 1, (by1 - n) - (by0 + n), r, g, b, a);
-	/* Bottom-left */
-	re.DrawFillRGBAlpha (bx0 + 1, by1 - n, n, 1, r, g, b, a);
-	re.DrawFillRGBAlpha (bx0 + n, by1 - n + 1, 1, n, r, g, b, a);
-	/* Bottom-right */
-	re.DrawFillRGBAlpha (bx1 - n, by1 - n, n, 1, r, g, b, a);
-	re.DrawFillRGBAlpha (bx1 - n, by1 - n + 1, 1, n, r, g, b, a);
-	/* Bottom horizontal rail */
-	re.DrawFillRGBAlpha (bx0 + n + 1, by1, (bx1 - n) - (bx0 + n) - 1, 1, r, g, b, a);
-}
-
-/* Option 7: Stepped Art Deco Marquee Crown panel (3-tier crown, smoked cardstock, oxblood inlay, double brass rails) */
-static void VoteDrawMarqueePanel (int x, int y, int w, int h, int n,
-	int crown_y, int step_y, int cw_top, int cw_mid, int header_h,
-	qboolean full_crown_inlay, float alpha)
-{
-	int cx = x + w / 2;
-	int pw = 0, ph = 0;
-
-	/* Two-pass soft stepped outer drop shadow */
-	VoteDrawMarqueeSilhouetteFill (x + 3, y + 4, w, h, n,
-		crown_y + 4, step_y + 4, cw_top, cw_mid, 0.0f, 0.0f, 0.0f, 0.34f * alpha);
-	VoteDrawMarqueeSilhouetteFill (x + 5, y + 7, w, h, n,
-		crown_y + 7, step_y + 7, cw_top, cw_mid, 0.0f, 0.0f, 0.0f, 0.20f * alpha);
-
-	/* Smoked obsidian/espresso cardstock outer silhouette flange */
-	VoteDrawMarqueeSilhouetteFill (x, y, w, h, n,
-		crown_y, step_y, cw_top, cw_mid, 0.058f, 0.044f, 0.033f, 0.97f * alpha);
-
-	/* Weathered cardstock interior cleanly inset inside the stepped corner notches */
-	if (re.DrawGetPicSize && re.DrawStretchPicAlpha)
-		re.DrawGetPicSize (&pw, &ph, "/pics/kpx_vote_paper.tga");
-	if (pw > 0 && ph > 0)
-		re.DrawStretchPicAlpha (x + n, y + n, w - n * 2, h - n * 2, "/pics/kpx_vote_paper.tga", alpha);
-	else
-		re.DrawFillRGBAlpha (x + n, y + n, w - n * 2, h - n * 2, 0.085f, 0.066f, 0.049f, 0.95f * alpha);
-
-	/* Stepped weathered crimson-oxblood marquee crown inlay */
-	if (full_crown_inlay)
-	{
-		int cw_p = 0, ch_p = 0;
-		int cr_x = cx - cw_mid / 2 + 4;
-		int cr_y = crown_y + 4;
-		int cr_w = cw_mid - 8;
-		int cr_h = (y + header_h) - cr_y;
-
-		if (re.DrawGetPicSize && re.DrawStretchPicAlpha)
-			re.DrawGetPicSize (&cw_p, &ch_p, "/pics/kpx_vote_crown.tga");
-		if (cw_p > 0 && ch_p > 0 && cr_w > 0 && cr_h > 0)
-		{
-			re.DrawStretchPicAlpha (cr_x, cr_y, cr_w, cr_h, "/pics/kpx_vote_crown.tga", 0.99f * alpha);
-		}
-		else if (cr_w > 0 && cr_h > 0)
-		{
-			int t1_h = (step_y + 4) - cr_y;
-			if (t1_h > 0 && cw_top > 8)
-				re.DrawFillRGBAlpha (cx - cw_top / 2 + 4, cr_y, cw_top - 8, t1_h, 0.40f, 0.084f, 0.060f, 0.96f * alpha);
-			if (y + header_h > step_y + 4)
-				VoteDrawVertGradRect (cr_x, step_y + 4, cr_w, (y + header_h) - (step_y + 4),
-					0.46f, 0.098f, 0.070f, 0.97f * alpha,
-					0.26f, 0.052f, 0.038f, 0.97f * alpha);
-		}
-	}
-	else
-	{
-		/* Compact HUD toast crest: oxblood fill inside miniature stepped crown */
-		int t1_h = (step_y + 2) - (crown_y + 2);
-		int t2_h = (y + 3) - (step_y + 2);
-		if (t1_h > 0 && cw_top > 6)
-			re.DrawFillRGBAlpha (cx - cw_top / 2 + 3, crown_y + 2, cw_top - 6, t1_h, 0.42f, 0.088f, 0.062f, 0.96f * alpha);
-		if (t2_h > 0 && cw_mid > 6)
-			re.DrawFillRGBAlpha (cx - cw_mid / 2 + 3, step_y + 2, cw_mid - 6, t2_h, 0.36f, 0.074f, 0.054f, 0.96f * alpha);
-	}
-
-	/* Outer dark letterpress ink rim */
-	VoteDrawMarqueeOutline (x, y, w, h, n, crown_y, step_y, cw_top, cw_mid, 0,
-		0.055f, 0.035f, 0.024f, 0.98f * alpha);
-	/* Primary antique-brass stepped Art Deco perimeter rail */
-	VoteDrawMarqueeOutline (x, y, w, h, n, crown_y, step_y, cw_top, cw_mid, 2,
-		0.91f, 0.71f, 0.32f, 0.96f * alpha);
-	/* Recessed inner dark ink groove framing the crown & body */
-	if (n >= 4)
-	{
-		VoteDrawMarqueeOutline (x, y, w, h, n, crown_y, step_y, cw_top, cw_mid, 3,
-			0.07f, 0.043f, 0.027f, 0.78f * alpha);
-		/* Double-line antique-brass inner Art Deco body rail below marquee header */
-		{
-			int ry0 = y + header_h + 4;
-			int ry1 = y + h - 5;
-			int rx0 = x + 4;
-			int rx1 = x + w - 5;
-			int in_n = n;
-			if (ry1 - ry0 > in_n + 4 && rx1 - rx0 > in_n * 2 + 4)
-			{
-				re.DrawFillRGBAlpha (rx0, ry0, 1, (ry1 - in_n) - ry0 + 1, 0.74f, 0.56f, 0.23f, 0.42f * alpha);
-				re.DrawFillRGBAlpha (rx1, ry0, 1, (ry1 - in_n) - ry0 + 1, 0.74f, 0.56f, 0.23f, 0.42f * alpha);
-				re.DrawFillRGBAlpha (rx0 + 1, ry1 - in_n, in_n, 1, 0.74f, 0.56f, 0.23f, 0.42f * alpha);
-				re.DrawFillRGBAlpha (rx0 + in_n, ry1 - in_n + 1, 1, in_n, 0.74f, 0.56f, 0.23f, 0.42f * alpha);
-				re.DrawFillRGBAlpha (rx1 - in_n, ry1 - in_n, in_n, 1, 0.74f, 0.56f, 0.23f, 0.42f * alpha);
-				re.DrawFillRGBAlpha (rx1 - in_n, ry1 - in_n + 1, 1, in_n, 0.74f, 0.56f, 0.23f, 0.42f * alpha);
-				re.DrawFillRGBAlpha (rx0 + in_n + 1, ry1, (rx1 - in_n) - (rx0 + in_n) - 1, 1, 0.74f, 0.56f, 0.23f, 0.42f * alpha);
-			}
-		}
-	}
-
-	if (full_crown_inlay)
-	{
-		/* Signature Option 7 crown top marquee brass trim bar inside Tier 1 */
-		int bar_w = (cw_top * 50) / 100;
-		int line_y = y + header_h;
-
-		if (bar_w > 16)
-			re.DrawFillRGBAlpha (cx - bar_w / 2, crown_y + 6, bar_w, 2, 0.91f, 0.71f, 0.32f, 0.92f * alpha);
-
-		/* Horizontal antique-brass marquee divider separating crown from panel body */
-		re.DrawFillRGBAlpha (x + 10, line_y, w - 20, 1, 0.91f, 0.71f, 0.32f, 0.96f * alpha);
-		re.DrawFillRGBAlpha (x + 14, line_y + 2, w - 28, 1, 0.07f, 0.043f, 0.027f, 0.86f * alpha);
 	}
 }
 
@@ -2970,6 +2774,8 @@ static void CL_Vote_Test_f (void)
 	{
 		cl_vote.local_sim = false;
 		cl_vote.status = KP_VSTAT_IDLE;
+		cl_vote.hud_odo_freeze_ms = 0;
+		cl_vote.hud_odo_ndig = 0;
 		return;
 	}
 	if (Q_stricmp (arg, "sim_yes") == 0 && cl_vote.local_sim && cl_vote.status == KP_VSTAT_ACTIVE)
@@ -3140,6 +2946,7 @@ static void CL_Vote_Test_f (void)
 
 	if (Q_stricmp (arg, "server") == 0)
 	{
+		cl_vote.menu_open = false;
 		cl_vote.local_sim = true;
 		cl_vote.status = KP_VSTAT_PASSED;
 		cl_vote.yes_count = 6;
@@ -3156,6 +2963,141 @@ static void CL_Vote_Test_f (void)
 		VoteCopyStr (cl_vote.desc, "Move server: Boiler Room DM (127.0.0.1:31511)", sizeof(cl_vote.desc));
 		return;
 	}
+
+	if (Q_stricmp (arg, "hud_voted") == 0)
+	{
+		cl_vote.menu_open = false;
+		memset (cl_vote.sim_voters, 0, sizeof(cl_vote.sim_voters));
+		cl_vote.sim_count = 10;
+		for (i = 0; i < 10; i++)
+		{
+			cl_vote.sim_voters[i].connected = 1;
+			cl_vote.sim_voters[i].choice = KP_VOTE_NONE;
+		}
+		for (i = 0; i <= 4; i++)
+			cl_vote.sim_voters[i].choice = KP_VOTE_YES;
+		cl_vote.sim_voters[5].choice = KP_VOTE_NO;
+		cl_vote.local_sim = true;
+		cl_vote.total_msec = 30000;
+		cl_vote.msec_left = 18000;
+		cl_vote.my_vote = KP_VOTE_YES;
+		cl_vote.my_vote_realtime = cls.realtime;
+		cl_vote.my_vote_hold_ms = 8000;
+		VoteCopyStr (cl_vote.desc, "Change map: vip_felicity_ext_b6 (Felicity VIP Escape)", sizeof(cl_vote.desc));
+		CL_Vote_SimRecompute ();
+		return;
+	}
+
+	if (Q_stricmp (arg, "hud_passed") == 0)
+	{
+		cl_vote.menu_open = false;
+		cl_vote.local_sim = true;
+		cl_vote.status = KP_VSTAT_PASSED;
+		cl_vote.yes_count = 6;
+		cl_vote.no_count = 1;
+		cl_vote.abstain_count = 1;
+		cl_vote.needed = 5;
+		cl_vote.score = 5;
+		cl_vote.unvoted_count = 2;
+		cl_vote.total_msec = 30000;
+		cl_vote.msec_left = 0;
+		cl_vote.my_vote = KP_VOTE_YES;
+		cl_vote.update_realtime = cls.realtime;
+		cl_vote.end_realtime = cls.realtime;
+		VoteCopyStr (cl_vote.desc, "Change map: team_sr (Skid Row Bagman)", sizeof(cl_vote.desc));
+		return;
+	}
+
+	if (Q_stricmp (arg, "hud_failed") == 0)
+	{
+		cl_vote.menu_open = false;
+		cl_vote.local_sim = true;
+		cl_vote.status = KP_VSTAT_FAILED;
+		cl_vote.yes_count = 2;
+		cl_vote.no_count = 5;
+		cl_vote.abstain_count = 0;
+		cl_vote.needed = 5;
+		cl_vote.score = -3;
+		cl_vote.unvoted_count = 3;
+		cl_vote.total_msec = 30000;
+		cl_vote.msec_left = 0;
+		cl_vote.my_vote = KP_VOTE_NO;
+		cl_vote.update_realtime = cls.realtime;
+		cl_vote.end_realtime = cls.realtime;
+		VoteCopyStr (cl_vote.desc, "Kick player: RudeThug", sizeof(cl_vote.desc));
+		return;
+	}
+
+	if (Q_stricmp (arg, "hud_urgent") == 0)
+	{
+		cl_vote.menu_open = false;
+		cl_vote.hud_odo_freeze_ms = 0;
+		memset (cl_vote.sim_voters, 0, sizeof(cl_vote.sim_voters));
+		cl_vote.sim_count = 10;
+		for (i = 0; i < 10; i++)
+		{
+			cl_vote.sim_voters[i].connected = 1;
+			cl_vote.sim_voters[i].choice = KP_VOTE_NONE;
+		}
+		for (i = 1; i <= 5; i++)
+			cl_vote.sim_voters[i].choice = KP_VOTE_YES;
+		cl_vote.sim_voters[6].choice = KP_VOTE_NO;
+		cl_vote.local_sim = true;
+		cl_vote.total_msec = 30000;
+		cl_vote.msec_left = 4200;
+		cl_vote.my_vote = KP_VOTE_NONE;
+		cl_vote.my_vote_realtime = 0;
+		cl_vote.my_vote_hold_ms = 0;
+		VoteCopyStr (cl_vote.desc, "Set timelimit 20", sizeof(cl_vote.desc));
+		CL_Vote_SimRecompute ();
+		return;
+	}
+
+	if (Q_stricmp (arg, "odo_flip1") == 0 || Q_stricmp (arg, "odo_flip2") == 0)
+	{
+		qboolean phase2 = (Q_stricmp (arg, "odo_flip2") == 0);
+		cl_vote.menu_open = false;
+		memset (cl_vote.sim_voters, 0, sizeof(cl_vote.sim_voters));
+		cl_vote.sim_count = 10;
+		for (i = 0; i < 10; i++)
+		{
+			cl_vote.sim_voters[i].connected = 1;
+			cl_vote.sim_voters[i].choice = KP_VOTE_NONE;
+		}
+		for (i = 1; i <= 5; i++)
+			cl_vote.sim_voters[i].choice = KP_VOTE_YES;
+		cl_vote.sim_voters[6].choice = KP_VOTE_NO;
+		cl_vote.local_sim = true;
+		cl_vote.total_msec = 30000;
+		cl_vote.msec_left = phase2 ? 19000 : 28000;
+		cl_vote.my_vote = KP_VOTE_NONE;
+		cl_vote.my_vote_realtime = 0;
+		cl_vote.my_vote_hold_ms = 0;
+		VoteCopyStr (cl_vote.desc, "Change map: kpdm1 (The Alley)", sizeof(cl_vote.desc));
+		CL_Vote_SimRecompute ();
+		cl_vote.hud_slide = 1.0f;
+		cl_vote.hud_last_status = cl_vote.status;
+		VoteCopyStr (cl_vote.hud_last_desc, cl_vote.desc, sizeof(cl_vote.hud_last_desc));
+		cl_vote.hud_flap_start_ms = 0;
+		cl_vote.hud_odo_ndig = 2;
+		if (!phase2)
+		{
+			/* Single-digit flip: 29 -> 28 (tens '2' rock-steady, ones '9' folding down to reveal '8') */
+			cl_vote.hud_odo_old[0] = '2'; cl_vote.hud_odo_cur[0] = '2'; cl_vote.hud_odo_flip_ms[0] = 0;
+			cl_vote.hud_odo_old[1] = '9'; cl_vote.hud_odo_cur[1] = '8'; cl_vote.hud_odo_flip_ms[1] = 1;
+			cl_vote.hud_odo_freeze_ms = 72; /* mid FOLD_TOP (0..130ms) */
+		}
+		else
+		{
+			/* Double-digit rollover: 20 -> 19 (both '1' and '9' bottom halves unfolding over '2' and '0') */
+			cl_vote.hud_odo_old[0] = '2'; cl_vote.hud_odo_cur[0] = '1'; cl_vote.hud_odo_flip_ms[0] = 1;
+			cl_vote.hud_odo_old[1] = '0'; cl_vote.hud_odo_cur[1] = '9'; cl_vote.hud_odo_flip_ms[1] = 1;
+			cl_vote.hud_odo_freeze_ms = 188; /* mid UNFOLD_BOT (130..260ms) */
+		}
+		return;
+	}
+
+	cl_vote.hud_odo_freeze_ms = 0;
 
 	/* Start a simulated 10-player vote (need 6 to pass): 5 Yes + 1 No -> Score 4, need 2 more Yes */
 	memset (cl_vote.sim_voters, 0, sizeof(cl_vote.sim_voters));
@@ -5918,345 +5860,7 @@ qboolean CL_Vote_ObservePrint (int print_level, const char *msg)
 	return maplist_consume;
 }
 
-/* ---- Rendering: Lower-Left Slide-In Active Vote Panel ---- */
-
-void CL_Vote_DrawHud (void)
-{
-	/* Kingpin noir charcoal & weathered brass/gold HUD palette */
-	static const float col_white[3]   = { 0.94f, 0.90f, 0.82f };
-	static const float col_muted[3]   = { 0.66f, 0.60f, 0.52f };
-	static const float col_dim[3]     = { 0.44f, 0.39f, 0.34f };
-	static const float col_green[3]   = { 0.42f, 0.84f, 0.38f };
-	static const float col_red[3]     = { 0.92f, 0.28f, 0.22f };
-	static const float col_gold[3]    = { 0.96f, 0.76f, 0.30f };
-	static const float col_amber[3]   = { 0.88f, 0.64f, 0.30f };
-
-	qboolean want_visible = false;
-	qboolean is_server_move_countdown = false;
-	float dt;
-	float con_s;
-	int vw, vh, pw, ph, px, py;
-	int chat_top_v, max_y, min_y;
-	int rem_ms = 0;
-	float frac = 0.0f;
-	float ar, ag, ab;
-	int step;
-	char line1[160], line2[128];
-
-	if (cls.state != ca_active)
-	{
-		cl_vote.hud_slide = 0.0f;
-		return;
-	}
-	if (cl_vote_menu && !cl_vote_menu->value)
-	{
-		cl_vote.hud_slide = 0.0f;
-		return;
-	}
-	/* Hide lower-left HUD toast while the Vote-O-Matic twin-cabinet menu is open
-	   (active vote & [F1] YES / [F2] NO / [F3] ABSTAIN buttons render inside the right cabinet). */
-	if (cl_vote.menu_open)
-		return;
-
-	CL_Vote_ObserveActiveMap ();
-	CL_Vote_TickPrefetch ();
-	CL_Vote_TickLegacyMapList ();
-	CL_Vote_TickBotList ();
-
-	/* Local sim / legacy timeout handling + post-vote auto-slide-out */
-	{
-		int result_hold_ms;
-
-		is_server_move_countdown = (cl_vote.status == KP_VSTAT_PASSED
-			&& cl_vote.msec_left > 0
-			&& Q_strncasecmp (cl_vote.desc, "Move server", 11) == 0);
-
-		result_hold_ms = is_server_move_countdown
-			? (cl_vote.msec_left + 1200)
-			: 2200;
-
-		if (cl_vote.status == KP_VSTAT_ACTIVE)
-		{
-			rem_ms = cl_vote.msec_left - (cls.realtime - cl_vote.update_realtime);
-			if (KP_Vote_ShouldExpireActive (cl_vote.status, rem_ms,
-				cl_vote.local_sim ? 1 : 0, cl_vote.legacy_vote ? 1 : 0, cl_vote.server_kpx ? 1 : 0))
-			{
-				cl_vote.status = KP_VSTAT_TIMEOUT;
-				cl_vote.msec_left = 0;
-				cl_vote.end_realtime = cls.realtime;
-			}
-			if (rem_ms < 0)
-				rem_ms = 0;
-		}
-		else if (is_server_move_countdown)
-		{
-			rem_ms = cl_vote.msec_left - (cls.realtime - cl_vote.end_realtime);
-			if (rem_ms < 0)
-				rem_ms = 0;
-		}
-
-		want_visible = KP_Vote_HudWantVisible (cl_vote.status, cl_vote.my_vote, cls.realtime,
-			cl_vote.my_vote_realtime, cl_vote.my_vote_hold_ms, cl_vote.end_realtime, result_hold_ms) != 0;
-
-		if (!want_visible && cl_vote.status != KP_VSTAT_ACTIVE && cl_vote.status != KP_VSTAT_IDLE
-			&& cl_vote.hud_slide <= 0.001f)
-		{
-			cl_vote.status = KP_VSTAT_IDLE;
-		}
-	}
-
-	dt = cls.frametime;
-	if (dt < 0.001f) dt = 0.001f;
-	if (dt > 0.1f) dt = 0.1f;
-
-	if (want_visible)
-	{
-		cl_vote.hud_slide += dt / 0.24f;
-		if (cl_vote.hud_slide > 1.0f)
-			cl_vote.hud_slide = 1.0f;
-	}
-	else
-	{
-		cl_vote.hud_slide -= dt / 0.24f;
-		if (cl_vote.hud_slide < 0.0f)
-			cl_vote.hud_slide = 0.0f;
-	}
-
-	if (cl_vote.hud_slide <= 0.001f)
-		return;
-
-	step = VoteCharStep ();
-	pw = (step <= 5) ? 236 : 284;
-	ph = 54;
-
-	con_s = CL_Vote_HudScale (pw, ph);
-	if (con_s < 1.0f)
-		con_s = 1.0f;
-	if (con_s > 1.0f && re.Set2DScale)
-		re.Set2DScale (con_s);
-
-	vw = (int)(viddef.width / con_s);
-	vh = (int)(viddef.height / con_s);
-	if (pw > (int)(vw * 0.44f))
-		pw = (int)(vw * 0.44f);
-
-	/* Anchor in lower-left directly above the system messages / chat area */
-	chat_top_v = (con_chat_top_y > 0) ? (int)(con_chat_top_y / con_s) : (int)(vh * 0.72f);
-	max_y = (int)(vh * 0.68f) - ph;
-	min_y = (int)(vh * 0.18f);
-	py = chat_top_v - ph - 8;
-	if (py > max_y)
-		py = max_y;
-	if (py < min_y)
-		py = min_y;
-
-	{
-		float ease = KP_Vote_SlideEase (cl_vote.hud_slide);
-		float off_x = (float)(-pw - 10);
-		float target_x = 8.0f;
-		px = (int)(off_x + (target_x - off_x) * ease);
-	}
-
-	if (cl_vote.status == KP_VSTAT_PASSED)
-	{
-		ar = 0.32f; ag = 0.78f; ab = 0.32f;
-	}
-	else if (cl_vote.status == KP_VSTAT_FAILED || cl_vote.status == KP_VSTAT_TIMEOUT)
-	{
-		ar = 0.86f; ag = 0.22f; ab = 0.18f;
-	}
-	else
-	{
-		ar = 0.90f; ag = 0.66f; ab = 0.20f;
-	}
-
-	/* Option 7: Miniature Stepped Art Deco Marquee Crown Active Vote HUD Toast */
-	{
-		int hud_crown_y = py - 7;
-		int hud_step_y = py - 4;
-		int hud_cw_top = ((pw * 34) / 100) & ~1;
-		int hud_cw_mid = ((pw * 52) / 100) & ~1;
-		int hcx = px + pw / 2;
-		int hpw = 0, hph = 0;
-
-		VoteDrawMarqueePanel (px, py, pw, ph, 3,
-			hud_crown_y, hud_step_y, hud_cw_top, hud_cw_mid, 17, false, 0.96f);
-
-		/* Crown crest brass flank bars & status diamond pip */
-		if (hud_cw_top >= 36)
-		{
-			int tw_bar = (hud_cw_top - 22) / 2;
-			if (tw_bar > 16) tw_bar = 16;
-			if (tw_bar >= 4)
-			{
-				re.DrawFillRGBAlpha (hcx - 6 - tw_bar, py - 2, tw_bar, 1, 0.91f, 0.71f, 0.32f, 0.92f);
-				re.DrawFillRGBAlpha (hcx + 7, py - 2, tw_bar, 1, 0.91f, 0.71f, 0.32f, 0.92f);
-			}
-		}
-		VoteDrawDiamondPip (hcx, py - 2, ar, ag, ab, 0.98f);
-
-		if (re.DrawGetPicSize && re.DrawStretchPicAlpha)
-			re.DrawGetPicSize (&hpw, &hph, "/pics/kpx_vote_hdrbg.tga");
-		if (hpw > 0 && hph > 0)
-			re.DrawStretchPicAlpha (px + 4, py + 3, pw - 8, 14, "/pics/kpx_vote_hdrbg.tga", 0.95f);
-		else
-			VoteDrawVertGradRect (px + 4, py + 3, pw - 8, 14,
-				0.42f, 0.088f, 0.062f, 0.94f, 0.25f, 0.052f, 0.038f, 0.94f);
-	}
-	re.DrawFillRGBAlpha (px + 4, py + 17, pw - 8, 1, 0.91f, 0.71f, 0.32f, 0.94f);
-	re.DrawFillRGBAlpha (px + 6, py + 18, pw - 12, 1, 0.07f, 0.043f, 0.027f, 0.80f);
-	re.DrawFillRGBAlpha (px + 4, py + 3, 3, ph - 6, ar, ag, ab, 0.96f);
-
-	/* Top countdown timer bar inside recessed dark groove */
-	if ((cl_vote.status == KP_VSTAT_ACTIVE || is_server_move_countdown)
-		&& cl_vote.total_msec > 0)
-	{
-		frac = (float)rem_ms / (float)cl_vote.total_msec;
-		if (frac < 0.0f) frac = 0.0f;
-		if (frac > 1.0f) frac = 1.0f;
-		re.DrawFillRGBAlpha (px + 7, py + 3, pw - 11, 2, 0.04f, 0.02f, 0.01f, 0.80f);
-		re.DrawFillRGBAlpha (px + 7, py + 3, (int)((pw - 11) * frac), 2, ar, ag, ab, 0.96f);
-	}
-
-	/* Line 1: Vote subject or result (+ right-aligned time remaining while active) */
-	if (cl_vote.status == KP_VSTAT_PASSED)
-		Com_sprintf (line1, sizeof(line1), "VOTE PASSED: %s", cl_vote.desc);
-	else if (cl_vote.status == KP_VSTAT_FAILED)
-		Com_sprintf (line1, sizeof(line1), "VOTE FAILED: %s", cl_vote.desc);
-	else if (cl_vote.status == KP_VSTAT_TIMEOUT)
-		Com_sprintf (line1, sizeof(line1), "VOTE TIMED OUT: %s", cl_vote.desc);
-	else
-		Com_sprintf (line1, sizeof(line1), "VOTE: %s", cl_vote.desc);
-
-	{
-		int title_max_chars = (pw - 14) / step;
-		if (cl_vote.status == KP_VSTAT_ACTIVE)
-		{
-			int rem_secs = KP_Vote_RemainingSeconds (cl_vote.msec_left, cls.realtime - cl_vote.update_realtime);
-			char time_buf[16];
-			int tw;
-
-			Com_sprintf (time_buf, sizeof(time_buf), "%ds", rem_secs);
-			tw = (int)strlen (time_buf) * step;
-			VoteDrawText (px + pw - tw - 6, py + 6, time_buf, 0, rem_secs <= 5 ? col_red : col_gold);
-			title_max_chars = (pw - tw - 18) / step;
-			if (title_max_chars < 6)
-				title_max_chars = 6;
-		}
-		VoteDrawTextEllipsis (px + 8, py + 6, line1, title_max_chars,
-			cl_vote.status == KP_VSTAT_PASSED ? col_green :
-			(cl_vote.status == KP_VSTAT_FAILED || cl_vote.status == KP_VSTAT_TIMEOUT) ? col_red : col_white);
-	}
-
-	/* Line 2: Yes / No counts and exact Yes votes needed */
-	{
-		int more_yes = cl_vote.needed - cl_vote.score;
-		int total_yes = cl_vote.needed + cl_vote.no_count;
-		int cx = px + 8;
-		int ly = py + 20;
-
-		if (more_yes < 0)
-			more_yes = 0;
-
-		Com_sprintf (line2, sizeof(line2), "Yes:%d", cl_vote.yes_count);
-		VoteDrawText (cx, ly, line2, 0, col_green);
-		cx += ((int)strlen (line2) + 2) * step;
-
-		Com_sprintf (line2, sizeof(line2), "No:%d", cl_vote.no_count);
-		VoteDrawText (cx, ly, line2, 0, col_red);
-		cx += ((int)strlen (line2) + 2) * step;
-
-		if (cl_vote.status == KP_VSTAT_ACTIVE)
-		{
-			if (cl_vote.no_count > 0)
-				Com_sprintf (line2, sizeof(line2), "Need:%d more (%d Yes)", more_yes, total_yes);
-			else
-				Com_sprintf (line2, sizeof(line2), "Need:%d Yes", total_yes);
-			VoteDrawTextEllipsis (cx, ly, line2, (px + pw - 6 - cx) / step, col_gold);
-		}
-		else
-		{
-			Com_sprintf (line2, sizeof(line2), "Score:%d/%d", cl_vote.score, cl_vote.needed);
-			VoteDrawTextEllipsis (cx, ly, line2, (px + pw - 6 - cx) / step, col_muted);
-		}
-	}
-
-	/* Line 3: Transfer countdown banner (on passed server-move) or F1 Yes / F2 No / F3 Abstain pills */
-	if (is_server_move_countdown)
-	{
-		int by = py + 35;
-		int bh = 13;
-		int secs = (rem_ms + 999) / 1000;
-		char notice[96];
-
-		if (secs > 0)
-			Com_sprintf (notice, sizeof(notice), "Moving all players in %ds...", secs);
-		else
-			Com_sprintf (notice, sizeof(notice), "Connecting to new server...");
-
-		VoteDrawBox (px + 8, by, pw - 16, bh, 0.11f, 0.26f, 0.12f, 0.90f, 0.38f, 0.80f, 0.38f, 0.92f);
-		VoteDrawTextEllipsis (px + 14, by + 2, notice, (pw - 26) / step, col_green);
-	}
-	else
-	{
-		int by = py + 35;
-		int bh = 13;
-		int gap = 4;
-		int usable = pw - 16 - gap * 2;
-		int bw1 = usable / 3;
-		int bw2 = usable / 3;
-		int bw3 = usable - bw1 - bw2;
-		int x1 = px + 8;
-		int x2 = x1 + bw1 + gap;
-		int x3 = x2 + bw2 + gap;
-
-		char yes_lbl[24], no_lbl[24], abs_lbl[24];
-		CL_Vote_FormatSlotHudButton (CL_VKEY_YES, "Yes", yes_lbl, sizeof(yes_lbl));
-		CL_Vote_FormatSlotHudButton (CL_VKEY_NO, "No", no_lbl, sizeof(no_lbl));
-		CL_Vote_FormatSlotHudButton (CL_VKEY_ABSTAIN, "Abstain", abs_lbl, sizeof(abs_lbl));
-
-		/* Vote Yes */
-		if (cl_vote.my_vote == KP_VOTE_YES)
-		{
-			VoteDrawBox (x1, by, bw1, bh, 0.14f, 0.34f, 0.14f, 0.92f, 0.42f, 0.86f, 0.40f, 0.96f);
-			re.DrawFillRGBAlpha (x1, by, 2, bh, 0.54f, 0.94f, 0.50f, 0.98f);
-			re.DrawFillRGBAlpha (x1 + bw1 - 2, by, 2, bh, 0.54f, 0.94f, 0.50f, 0.98f);
-		}
-		else
-			VoteDrawBox (x1, by, bw1, bh, 0.11f, 0.09f, 0.072f, 0.82f, 0.48f, 0.36f, 0.20f, 0.78f);
-		VoteDrawText (x1 + 4, by + 2, yes_lbl, (bw1 - 6) / step,
-			cl_vote.my_vote == KP_VOTE_YES ? col_green : (cl_vote.my_vote ? col_dim : col_white));
-
-		/* Vote No */
-		if (cl_vote.my_vote == KP_VOTE_NO)
-		{
-			VoteDrawBox (x2, by, bw2, bh, 0.44f, 0.12f, 0.095f, 0.92f, 0.90f, 0.66f, 0.26f, 0.96f);
-			re.DrawFillRGBAlpha (x2, by, 2, bh, 0.95f, 0.44f, 0.34f, 0.98f);
-			re.DrawFillRGBAlpha (x2 + bw2 - 2, by, 2, bh, 0.95f, 0.44f, 0.34f, 0.98f);
-		}
-		else
-			VoteDrawBox (x2, by, bw2, bh, 0.11f, 0.09f, 0.072f, 0.82f, 0.48f, 0.36f, 0.20f, 0.78f);
-		VoteDrawText (x2 + 4, by + 2, no_lbl, (bw2 - 6) / step,
-			cl_vote.my_vote == KP_VOTE_NO ? col_red : (cl_vote.my_vote ? col_dim : col_white));
-
-		/* Vote Abstain */
-		if (cl_vote.my_vote == KP_VOTE_ABSTAIN)
-		{
-			VoteDrawBox (x3, by, bw3, bh, 0.36f, 0.24f, 0.10f, 0.92f, 0.90f, 0.68f, 0.28f, 0.96f);
-			re.DrawFillRGBAlpha (x3, by, 2, bh, 0.96f, 0.76f, 0.30f, 0.98f);
-			re.DrawFillRGBAlpha (x3 + bw3 - 2, by, 2, bh, 0.96f, 0.76f, 0.30f, 0.98f);
-		}
-		else
-			VoteDrawBox (x3, by, bw3, bh, 0.11f, 0.09f, 0.072f, 0.82f, 0.48f, 0.36f, 0.20f, 0.78f);
-		VoteDrawText (x3 + 4, by + 2, abs_lbl, (bw3 - 6) / step,
-			cl_vote.my_vote == KP_VOTE_ABSTAIN ? col_amber : (cl_vote.my_vote ? col_dim : col_white));
-	}
-
-	if (con_s > 1.0f && re.Set2DScale)
-		re.Set2DScale (1.0f);
-}
-
-/* ---- Rendering: Vote-O-Matic 3D Pawn-O-Matic Twin-Cabinet GUI ---- */
+/* ---- Rendering: Vote-O-Matic 3D Pawn-O-Matic Twin-Cabinet GUI & Active Vote HUD ---- */
 
 static struct image_s	*s_vom_tex[VOM_TEX_COUNT];
 static qboolean			s_vom_tex_attempted = false;
@@ -7415,6 +7019,255 @@ static void VomDrawOdometer (int x, int y, int w, int h, int count)
 	}
 }
 
+/* Single Pawn-O-Matic split-flap odometer drum cell:
+   When changing (old_ch -> new_ch), old top half folds down toward center hinge to reveal new top half,
+   then new bottom half unfolds downward over old bottom half with 3D perspective flare & hinge shading. */
+static void VomDrawOdometerDigitCell (int dx, int dy, int dw, int dh,
+	char old_ch, char new_ch, float cell_h, const float *col_dig, const kp_vote_flap_t *flap)
+{
+	char s_new[2], s_old[2];
+	float fx = (float)dx, fy = (float)dy, fw = (float)dw, fh = (float)dh;
+	float half_h = fh * 0.5f;
+	float mid_y = fy + half_h;
+	float cx = fx + fw * 0.5f;
+
+	s_new[0] = new_ch; s_new[1] = 0;
+	s_old[0] = old_ch; s_old[1] = 0;
+	s_vom_text_clip.active = false;
+
+	if (!s_vom_tex[VOM_TEX_ODOM_CELL] || !re.DrawImageQuad || !flap || !flap->active
+		|| flap->phase == KP_VOTE_FLAP_REST || old_ch == new_ch)
+	{
+		if (s_vom_tex[VOM_TEX_ODOM_CELL] && re.DrawImageQuad)
+		{
+			VomDrawTexRect (VOM_TEX_ODOM_CELL, fx, fy, fw, fh,
+				0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f);
+		}
+		else
+		{
+			re.DrawFillRGBAlpha (dx, dy, dw, dh, 0.24f, 0.29f, 0.24f, 0.98f);
+			re.DrawFillRGBAlpha (dx, dy + dh / 2, dw, 1, 0.14f, 0.17f, 0.14f, 0.78f);
+		}
+		VomFontDrawCentered (VOM_FONT_TITLING, dx, dy, dw, dh, s_new, cell_h, col_dig, 1.0f, true);
+		return;
+	}
+
+	if (flap->phase == KP_VOTE_FLAP_FOLD_TOP)
+	{
+		float flare = flap->flap_flare * 2.4f;
+		float top_y = mid_y - half_h * flap->flap_scale;
+		float xy[8], uv[8];
+
+		/* 1. Revealed NEW top half behind the falling flap */
+		VomDrawTexRect (VOM_TEX_ODOM_CELL, fx, fy, fw, half_h,
+			0.0f, 0.0f, 1.0f, 0.5f, flap->top_shade, flap->top_shade, flap->top_shade, 1.0f);
+		s_vom_text_clip.active = true;
+		s_vom_text_clip.clip_y0 = fy;
+		s_vom_text_clip.clip_y1 = mid_y;
+		s_vom_text_clip.hinge_y = mid_y;
+		s_vom_text_clip.y_scale = 1.0f;
+		s_vom_text_clip.card_cx = cx;
+		s_vom_text_clip.flare_k = 0.0f;
+		s_vom_text_clip.shade = flap->top_shade;
+		VomFontDrawCentered (VOM_FONT_TITLING, dx, dy, dw, dh, s_new, cell_h, col_dig, 1.0f, true);
+
+		/* 2. Static OLD bottom half waiting beneath hinge */
+		s_vom_text_clip.active = false;
+		VomDrawTexRect (VOM_TEX_ODOM_CELL, fx, mid_y, fw, half_h,
+			0.0f, 0.5f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f);
+		s_vom_text_clip.active = true;
+		s_vom_text_clip.clip_y0 = mid_y;
+		s_vom_text_clip.clip_y1 = fy + fh;
+		s_vom_text_clip.hinge_y = mid_y;
+		s_vom_text_clip.y_scale = 1.0f;
+		s_vom_text_clip.card_cx = cx;
+		s_vom_text_clip.flare_k = 0.0f;
+		s_vom_text_clip.shade = 1.0f;
+		VomFontDrawCentered (VOM_FONT_TITLING, dx, dy, dw, dh, s_old, cell_h, col_dig, 1.0f, true);
+
+		/* 3. Falling OLD top flap swinging down toward center hinge */
+		s_vom_text_clip.active = false;
+		xy[0] = fx - flare;      xy[1] = top_y;
+		xy[2] = fx + fw + flare; xy[3] = top_y;
+		xy[4] = fx + fw;         xy[5] = mid_y;
+		xy[6] = fx;              xy[7] = mid_y;
+		uv[0] = 0.0f; uv[1] = 0.0f;
+		uv[2] = 1.0f; uv[3] = 0.0f;
+		uv[4] = 1.0f; uv[5] = 0.5f;
+		uv[6] = 0.0f; uv[7] = 0.5f;
+		VomDrawTexQuad (VOM_TEX_ODOM_CELL, xy, uv,
+			flap->flap_shade, flap->flap_shade, flap->flap_shade, 1.0f);
+
+		s_vom_text_clip.active = true;
+		s_vom_text_clip.clip_y0 = fy;
+		s_vom_text_clip.clip_y1 = mid_y;
+		s_vom_text_clip.hinge_y = mid_y;
+		s_vom_text_clip.y_scale = flap->flap_scale;
+		s_vom_text_clip.card_cx = cx;
+		s_vom_text_clip.flare_k = (fw > 2.0f && half_h > 0.5f) ? (flare / (fw * 0.5f)) / half_h : 0.0f;
+		s_vom_text_clip.shade = flap->flap_shade;
+		VomFontDrawCentered (VOM_FONT_TITLING, dx, dy, dw, dh, s_old, cell_h, col_dig, 1.0f, true);
+
+		s_vom_text_clip.active = false;
+		re.DrawFillRGBAlpha (dx, (int)mid_y, dw, 1, 0.04f, 0.05f, 0.04f, 0.58f);
+		return;
+	}
+
+	/* KP_VOTE_FLAP_UNFOLD_BOT: NEW top half settled, OLD bottom half shaded underneath,
+	   NEW bottom half unfolding downward from center hinge to flat! */
+	{
+		float flare = flap->flap_flare * 2.4f;
+		float bot_y = mid_y + half_h * flap->flap_scale;
+		float xy[8], uv[8];
+
+		/* 1. Settled NEW top half */
+		VomDrawTexRect (VOM_TEX_ODOM_CELL, fx, fy, fw, half_h,
+			0.0f, 0.0f, 1.0f, 0.5f, 1.0f, 1.0f, 1.0f, 1.0f);
+		s_vom_text_clip.active = true;
+		s_vom_text_clip.clip_y0 = fy;
+		s_vom_text_clip.clip_y1 = mid_y;
+		s_vom_text_clip.hinge_y = mid_y;
+		s_vom_text_clip.y_scale = 1.0f;
+		s_vom_text_clip.card_cx = cx;
+		s_vom_text_clip.flare_k = 0.0f;
+		s_vom_text_clip.shade = 1.0f;
+		VomFontDrawCentered (VOM_FONT_TITLING, dx, dy, dw, dh, s_new, cell_h, col_dig, 1.0f, true);
+
+		/* 2. Shadowed OLD bottom half underneath the unfolding new flap */
+		s_vom_text_clip.active = false;
+		VomDrawTexRect (VOM_TEX_ODOM_CELL, fx, mid_y, fw, half_h,
+			0.0f, 0.5f, 1.0f, 1.0f, flap->bot_shade, flap->bot_shade, flap->bot_shade, 1.0f);
+		s_vom_text_clip.active = true;
+		s_vom_text_clip.clip_y0 = mid_y;
+		s_vom_text_clip.clip_y1 = fy + fh;
+		s_vom_text_clip.hinge_y = mid_y;
+		s_vom_text_clip.y_scale = 1.0f;
+		s_vom_text_clip.card_cx = cx;
+		s_vom_text_clip.flare_k = 0.0f;
+		s_vom_text_clip.shade = flap->bot_shade;
+		VomFontDrawCentered (VOM_FONT_TITLING, dx, dy, dw, dh, s_old, cell_h, col_dig, 1.0f, true);
+
+		/* 3. Unfolding NEW bottom flap swinging down from hinge */
+		s_vom_text_clip.active = false;
+		xy[0] = fx;              xy[1] = mid_y;
+		xy[2] = fx + fw;         xy[3] = mid_y;
+		xy[4] = fx + fw + flare; xy[5] = bot_y;
+		xy[6] = fx - flare;      xy[7] = bot_y;
+		uv[0] = 0.0f; uv[1] = 0.5f;
+		uv[2] = 1.0f; uv[3] = 0.5f;
+		uv[4] = 1.0f; uv[5] = 1.0f;
+		uv[6] = 0.0f; uv[7] = 1.0f;
+		VomDrawTexQuad (VOM_TEX_ODOM_CELL, xy, uv,
+			flap->flap_shade, flap->flap_shade, flap->flap_shade, 1.0f);
+
+		s_vom_text_clip.active = true;
+		s_vom_text_clip.clip_y0 = mid_y;
+		s_vom_text_clip.clip_y1 = fy + fh;
+		s_vom_text_clip.hinge_y = mid_y;
+		s_vom_text_clip.y_scale = flap->flap_scale;
+		s_vom_text_clip.card_cx = cx;
+		s_vom_text_clip.flare_k = (fw > 2.0f && half_h > 0.5f) ? (flare / (fw * 0.5f)) / half_h : 0.0f;
+		s_vom_text_clip.shade = flap->flap_shade;
+		VomFontDrawCentered (VOM_FONT_TITLING, dx, dy, dw, dh, s_new, cell_h, col_dig, 1.0f, true);
+
+		s_vom_text_clip.active = false;
+		re.DrawFillRGBAlpha (dx, (int)mid_y, dw, 1, 0.04f, 0.05f, 0.04f, 0.54f);
+	}
+}
+
+/* Compact 2-digit (or 3-digit if >= 100) hinged Pawn-O-Matic countdown odometer for Active Vote HUD:
+   animates ONLY the digit drum(s) that actually change on each second tick! */
+static void VomDrawHudCountdownOdometer (int x, int y, int w, int h, int secs, const float *col_dig)
+{
+	const int odo_flip_dur_ms = 260;
+	char digits[6];
+	int ndig, i, b = 4, pad_x = 1, gap = 2, inner_w, inner_h, dw, start_x, used_w;
+	float cell_h;
+
+	if (secs < 0) secs = 0;
+	if (secs > 999) secs = 999;
+	if (secs >= 100)
+	{
+		Com_sprintf (digits, sizeof(digits), "%03d", secs);
+		ndig = 3;
+	}
+	else
+	{
+		Com_sprintf (digits, sizeof(digits), "%02d", secs);
+		ndig = 2;
+	}
+
+	if (cl_vote.hud_odo_freeze_ms > 0 && cl_vote.hud_odo_ndig >= 2 && cl_vote.hud_odo_ndig <= 3)
+	{
+		ndig = cl_vote.hud_odo_ndig;
+	}
+	else if (cl_vote.hud_odo_ndig != ndig)
+	{
+		for (i = 0; i < ndig; i++)
+		{
+			cl_vote.hud_odo_cur[i] = digits[i];
+			cl_vote.hud_odo_old[i] = digits[i];
+			cl_vote.hud_odo_flip_ms[i] = 0;
+		}
+		cl_vote.hud_odo_ndig = ndig;
+	}
+	else
+	{
+		int now = (cls.realtime > 0) ? cls.realtime : 1;
+		for (i = 0; i < ndig; i++)
+		{
+			if (digits[i] != cl_vote.hud_odo_cur[i])
+			{
+				cl_vote.hud_odo_old[i] = cl_vote.hud_odo_cur[i];
+				cl_vote.hud_odo_cur[i] = digits[i];
+				cl_vote.hud_odo_flip_ms[i] = now;
+			}
+		}
+	}
+
+	VomDrawRecessedTrough (x, y, w, h, b);
+
+	inner_w = w - (b + pad_x) * 2;
+	inner_h = h - b * 2;
+	dw = (inner_w - gap * (ndig - 1)) / ndig;
+	if (dw < 10) dw = 10;
+	used_w = ndig * dw + gap * (ndig - 1);
+	start_x = x + (w - used_w) / 2;
+	cell_h = (ndig == 2) ? 18.0f : 15.0f;
+
+	for (i = 0; i < ndig; i++)
+	{
+		int dx = start_x + i * (dw + gap);
+		int dy = y + b;
+		kp_vote_flap_t dflap;
+
+		if (cl_vote.hud_odo_freeze_ms > 0 && cl_vote.hud_odo_flip_ms[i] > 0)
+		{
+			KP_Vote_EvalSplitFlapEx (cl_vote.hud_odo_freeze_ms, 0, odo_flip_dur_ms, &dflap);
+		}
+		else if (cl_vote.hud_odo_flip_ms[i] > 0)
+		{
+			int dt_ms = cls.realtime - cl_vote.hud_odo_flip_ms[i];
+			if (dt_ms < 0 || dt_ms >= odo_flip_dur_ms)
+			{
+				cl_vote.hud_odo_flip_ms[i] = 0;
+				KP_Vote_EvalSplitFlapEx (-1, 0, odo_flip_dur_ms, &dflap);
+			}
+			else
+			{
+				KP_Vote_EvalSplitFlapEx (dt_ms, 0, odo_flip_dur_ms, &dflap);
+			}
+		}
+		else
+		{
+			KP_Vote_EvalSplitFlapEx (-1, 0, odo_flip_dur_ms, &dflap);
+		}
+
+		VomDrawOdometerDigitCell (dx, dy, dw, inner_h,
+			cl_vote.hud_odo_old[i], cl_vote.hud_odo_cur[i], cell_h, col_dig, &dflap);
+	}
+}
+
 /* Textured 3D weathered-iron vertical scrollbar channel with beveled iron caps & slider thumb */
 static void VomDrawMachinedScrollbar (const vote_layout_t *L, int total_items)
 {
@@ -7890,47 +7743,71 @@ void CL_Vote_DrawMenu (void)
 	}
 	else if (cl_vote.status == KP_VSTAT_ACTIVE)
 	{
+		int rem_ms = cl_vote.msec_left - (cls.realtime - cl_vote.update_realtime);
 		int rem_secs = KP_Vote_RemainingSeconds (cl_vote.msec_left, cls.realtime - cl_vote.update_realtime);
 		char info_r[64], yes_lbl[28], no_lbl[28], abs_lbl[28];
-		float rw_info;
+		float rw_info, frac = 0.0f;
+		int ax = L.rx + 12, ay = L.act_y + 2, aw = L.rw - 24, ah = L.act_h - 3;
 		qboolean y_hov = cl_vote.cursor_valid && PtInRect (cl_vote.cursor_x, cl_vote.cursor_y, L.act_yes_x, L.act_yes_y, L.act_yes_w, L.act_yes_h);
 		qboolean n_hov = cl_vote.cursor_valid && PtInRect (cl_vote.cursor_x, cl_vote.cursor_y, L.act_no_x, L.act_no_y, L.act_no_w, L.act_no_h);
 		qboolean a_hov = cl_vote.cursor_valid && PtInRect (cl_vote.cursor_x, cl_vote.cursor_y, L.act_abs_x, L.act_abs_y, L.act_abs_w, L.act_abs_h);
 
-		VomDrawRecessedTrough (L.rx + 12, L.act_y + 2, L.rw - 24, L.act_h - 3, 3);
-		re.DrawFillRGBAlpha (L.rx + 15, L.act_y + 5, L.rw - 30, L.act_h - 9, 0.10f, 0.11f, 0.095f, 0.96f);
+		if (rem_ms < 0) rem_ms = 0;
+		if (cl_vote.total_msec > 0)
+		{
+			frac = (float)rem_ms / (float)cl_vote.total_msec;
+			if (frac < 0.0f) frac = 0.0f;
+			if (frac > 1.0f) frac = 1.0f;
+		}
+
+		VomDrawRecessedTrough (ax, ay, aw, ah, 3);
+		if (s_vom_tex[VOM_TEX_METAL] && re.DrawImageQuad)
+		{
+			VomDrawTexRect (VOM_TEX_METAL, (float)(ax + 3), (float)(ay + 3), (float)(aw - 6), (float)(ah - 6),
+				0.10f, 0.25f, 0.10f + (float)(aw - 6) / 140.0f, 0.25f + (float)(ah - 6) / 140.0f,
+				0.28f, 0.31f, 0.27f, 1.0f);
+			VoteDrawVertGradRect (ax + 3, ay + 3, aw - 6, ah - 6,
+				0.02f, 0.02f, 0.015f, 0.28f,
+				0.02f, 0.02f, 0.015f, 0.04f);
+		}
+		else
+		{
+			re.DrawFillRGBAlpha (ax + 3, ay + 3, aw - 6, ah - 6, 0.10f, 0.11f, 0.095f, 0.96f);
+		}
+
+		/* Subtle recessed countdown bar along top inner edge of active strip */
+		if (cl_vote.total_msec > 0)
+		{
+			int bx = ax + 5, by = ay + 4, bw = aw - 10;
+			int fw = (int)((float)bw * frac);
+			re.DrawFillRGBAlpha (bx, by, bw, 2, 0.03f, 0.03f, 0.025f, 0.82f);
+			if (fw > 0)
+			{
+				if (rem_secs <= 5)
+					re.DrawFillRGBAlpha (bx, by, fw, 2, 0.94f, 0.30f, 0.22f, 0.95f);
+				else
+					re.DrawFillRGBAlpha (bx, by, fw, 2, 0.92f, 0.72f, 0.30f, 0.92f);
+			}
+		}
 
 		Com_sprintf (info_r, sizeof(info_r), "YES:%d  NO:%d  NEED:%d  (%ds)",
 			cl_vote.yes_count, cl_vote.no_count, cl_vote.needed, rem_secs);
-		rw_info = VomFontMeasure (VOM_FONT_UI, info_r, 13.0f);
-		VomFontDraw (VOM_FONT_UI, (float)(L.rx + L.rw - 19) - rw_info, (float)(L.act_y + 11),
-			info_r, 13.0f, rem_secs <= 5 ? col_red : col_gold, 1.0f, true, 0.0f);
-		VomFontDraw (VOM_FONT_UI, (float)(L.rx + 19), (float)(L.act_y + 11),
-			va ("ACTIVE VOTE: %s", cl_vote.desc), 13.5f, col_ivory, 1.0f, true, (float)(L.rw - 46) - rw_info);
+		rw_info = VomFontMeasure (VOM_FONT_UI, info_r, 12.6f);
+		VomFontDraw (VOM_FONT_UI, (float)(L.rx + L.rw - 19) - rw_info, (float)(L.act_y + 13),
+			info_r, 12.6f, rem_secs <= 5 ? col_red : col_gold, 1.0f, true, 0.0f);
+		VomFontDraw (VOM_FONT_UI, (float)(L.rx + 19), (float)(L.act_y + 13),
+			va ("ACTIVE VOTE: %s", cl_vote.desc), 13.0f, col_ivory, 1.0f, true, (float)(L.rw - 54) - rw_info);
 
-		{
-			char ky[12], kn[12], ka[12];
-			int k_yes = CL_Vote_GetKey (CL_VKEY_YES);
-			int k_no  = CL_Vote_GetKey (CL_VKEY_NO);
-			int k_abs = CL_Vote_GetKey (CL_VKEY_ABSTAIN);
-			ky[0] = kn[0] = ka[0] = 0;
-			if (k_yes > 0) CL_VoteKey_FormatHudLabel (Key_KeynumToString (k_yes), ky, (int)sizeof(ky));
-			if (k_no  > 0) CL_VoteKey_FormatHudLabel (Key_KeynumToString (k_no),  kn, (int)sizeof(kn));
-			if (k_abs > 0) CL_VoteKey_FormatHudLabel (Key_KeynumToString (k_abs), ka, (int)sizeof(ka));
-			if (ky[0]) Com_sprintf (yes_lbl, sizeof(yes_lbl), "[%s] YES", ky);
-			else       VoteCopyStr (yes_lbl, "YES", sizeof(yes_lbl));
-			if (kn[0]) Com_sprintf (no_lbl, sizeof(no_lbl), "[%s] NO", kn);
-			else       VoteCopyStr (no_lbl, "NO", sizeof(no_lbl));
-			if (ka[0]) Com_sprintf (abs_lbl, sizeof(abs_lbl), "[%s] ABSTAIN", ka);
-			else       VoteCopyStr (abs_lbl, "ABSTAIN", sizeof(abs_lbl));
-		}
+		CL_Vote_FormatSlotHudButton (CL_VKEY_YES, "YES", yes_lbl, sizeof(yes_lbl));
+		CL_Vote_FormatSlotHudButton (CL_VKEY_NO, "NO", no_lbl, sizeof(no_lbl));
+		CL_Vote_FormatSlotHudButton (CL_VKEY_ABSTAIN, "ABSTAIN", abs_lbl, sizeof(abs_lbl));
 
 		VomDrawRaisedButton (L.act_yes_x, L.act_yes_y, L.act_yes_w, L.act_yes_h,
-			y_hov || cl_vote.my_vote == KP_VOTE_YES, tint_yes, yes_lbl, 13.5f);
+			y_hov || cl_vote.my_vote == KP_VOTE_YES, tint_yes, yes_lbl, 13.0f);
 		VomDrawRaisedButton (L.act_no_x, L.act_no_y, L.act_no_w, L.act_no_h,
-			n_hov || cl_vote.my_vote == KP_VOTE_NO, tint_no, no_lbl, 13.5f);
+			n_hov || cl_vote.my_vote == KP_VOTE_NO, tint_no, no_lbl, 13.0f);
 		VomDrawRaisedButton (L.act_abs_x, L.act_abs_y, L.act_abs_w, L.act_abs_h,
-			a_hov || cl_vote.my_vote == KP_VOTE_ABSTAIN, tint_abs, abs_lbl, 13.5f);
+			a_hov || cl_vote.my_vote == KP_VOTE_ABSTAIN, tint_abs, abs_lbl, 13.0f);
 	}
 
 	/* Optional Filter Bar + Standalone Raised SORT / REFRESH / BACK Button */
@@ -8784,6 +8661,476 @@ void CL_Vote_DrawMenu (void)
 	/* Custom cursor when OS cursor is hidden (fullscreen) */
 	if (cl_vote.cursor_draw_custom && cl_vote.cursor_valid)
 		VoteDrawCursor ((int)cl_vote.cursor_x, (int)cl_vote.cursor_y);
+
+	if (con_s > 1.0f && re.Set2DScale)
+		re.Set2DScale (1.0f);
+}
+
+/* ---- Rendering: Lower-Left Slide-In 3D Pawn-O-Matic Active Vote HUD Panel ---- */
+
+static void VomDrawHudVoteSwitch (int x, int y, int w, int h, const char *label,
+	qboolean is_chosen, qboolean can_vote, const float *active_tint)
+{
+	static const float col_dim[3] = { 0.48f, 0.52f, 0.46f };
+	float cell_h = 12.2f;
+
+	if (VomFontMeasure (VOM_FONT_TITLING, label, cell_h) > (float)(w - 18))
+		cell_h = 10.6f;
+
+	if (is_chosen)
+	{
+		VomDrawRaisedButton (x, y, w, h, true, active_tint, label, cell_h);
+	}
+	else if (can_vote)
+	{
+		VomDrawRaisedButton (x, y, w, h, false, active_tint, label, cell_h);
+	}
+	else
+	{
+		/* Recessed dimmed iron switch once the player has voted or the vote has closed */
+		VomDrawTexturedBevelPlate (x, y, w, h, 2, 0.34f, 0.37f, 0.33f, 0.94f, true);
+		VomFontDrawCentered (VOM_FONT_TITLING, x + 6, y, w - 12, h, label, cell_h, col_dim, 0.92f, true);
+	}
+}
+
+void CL_Vote_DrawHud (void)
+{
+	static const float col_ivory[3]  = { 0.95f, 0.96f, 0.90f };
+	static const float col_sage[3]   = { 0.82f, 0.87f, 0.80f };
+	static const float col_gold[3]   = { 0.99f, 0.89f, 0.62f };
+	static const float col_muted[3]  = { 0.68f, 0.74f, 0.66f };
+	static const float col_green[3]  = { 0.56f, 0.90f, 0.52f };
+	static const float col_red[3]    = { 0.96f, 0.38f, 0.30f };
+	static const float col_fail[3]   = { 1.00f, 0.56f, 0.46f };
+	static const float tint_yes[3]   = { 0.76f, 1.06f, 0.76f };
+	static const float tint_no[3]    = { 1.12f, 0.66f, 0.62f };
+	static const float tint_abs[3]   = { 1.06f, 0.92f, 0.70f };
+
+	qboolean want_visible = false;
+	qboolean is_server_move_countdown = false;
+	float dt;
+	float con_s;
+	int vw, vh, pw, ph, px, py;
+	int chat_top_v, max_y, min_y;
+	int rem_ms = 0, rem_secs = 0;
+	float frac = 0.0f;
+	const char *hdr_label;
+	const char *odo_hdr;
+	const float *subj_col;
+	const float *odo_col;
+	qboolean ruby_lit;
+	kp_vote_flap_t subj_flap;
+
+	if (cls.state != ca_active)
+	{
+		cl_vote.hud_slide = 0.0f;
+		cl_vote.hud_last_status = KP_VSTAT_IDLE;
+		cl_vote.hud_last_desc[0] = 0;
+		cl_vote.hud_odo_ndig = 0;
+		cl_vote.hud_odo_freeze_ms = 0;
+		return;
+	}
+	if (cl_vote_menu && !cl_vote_menu->value)
+	{
+		cl_vote.hud_slide = 0.0f;
+		return;
+	}
+	/* Hide lower-left HUD cabinet while the Vote-O-Matic twin-cabinet menu is open
+	   (active vote & [F1] YES / [F2] NO / [F3] ABSTAIN switches render inside the right cabinet). */
+	if (cl_vote.menu_open)
+		return;
+
+	CL_Vote_ObserveActiveMap ();
+	CL_Vote_TickPrefetch ();
+	CL_Vote_TickLegacyMapList ();
+	CL_Vote_TickBotList ();
+
+	/* Local sim / legacy timeout handling + post-vote auto-slide-out */
+	{
+		int result_hold_ms;
+
+		is_server_move_countdown = (cl_vote.status == KP_VSTAT_PASSED
+			&& cl_vote.msec_left > 0
+			&& Q_strncasecmp (cl_vote.desc, "Move server", 11) == 0);
+
+		result_hold_ms = is_server_move_countdown
+			? (cl_vote.msec_left + 1200)
+			: 2200;
+
+		if (cl_vote.status == KP_VSTAT_ACTIVE)
+		{
+			rem_ms = cl_vote.msec_left - (cls.realtime - cl_vote.update_realtime);
+			if (KP_Vote_ShouldExpireActive (cl_vote.status, rem_ms,
+				cl_vote.local_sim ? 1 : 0, cl_vote.legacy_vote ? 1 : 0, cl_vote.server_kpx ? 1 : 0))
+			{
+				cl_vote.status = KP_VSTAT_TIMEOUT;
+				cl_vote.msec_left = 0;
+				cl_vote.end_realtime = cls.realtime;
+			}
+			if (rem_ms < 0)
+				rem_ms = 0;
+		}
+		else if (is_server_move_countdown)
+		{
+			rem_ms = cl_vote.msec_left - (cls.realtime - cl_vote.end_realtime);
+			if (rem_ms < 0)
+				rem_ms = 0;
+		}
+
+		want_visible = KP_Vote_HudWantVisible (cl_vote.status, cl_vote.my_vote, cls.realtime,
+			cl_vote.my_vote_realtime, cl_vote.my_vote_hold_ms, cl_vote.end_realtime, result_hold_ms) != 0;
+
+		if (!want_visible && cl_vote.status != KP_VSTAT_ACTIVE && cl_vote.status != KP_VSTAT_IDLE
+			&& cl_vote.hud_slide <= 0.001f)
+		{
+			cl_vote.status = KP_VSTAT_IDLE;
+		}
+	}
+
+	/* Trigger authentic Pawn-O-Matic 2-flap reveal + mechanical clack on new vote or result change */
+	if (cl_vote.status != cl_vote.hud_last_status || strcmp (cl_vote.desc, cl_vote.hud_last_desc) != 0)
+	{
+		if (cl_vote.status != KP_VSTAT_IDLE && want_visible)
+		{
+			cl_vote.hud_flap_start_ms = (cls.realtime > 0) ? cls.realtime : 1;
+			CL_Vote_PlayPawnSfx (VOM_SFX_COUNTER);
+		}
+		cl_vote.hud_last_status = cl_vote.status;
+		VoteCopyStr (cl_vote.hud_last_desc, cl_vote.desc, sizeof(cl_vote.hud_last_desc));
+	}
+
+	dt = cls.frametime;
+	if (dt < 0.001f) dt = 0.001f;
+	if (dt > 0.1f) dt = 0.1f;
+
+	if (want_visible)
+	{
+		cl_vote.hud_slide += dt / 0.24f;
+		if (cl_vote.hud_slide > 1.0f)
+			cl_vote.hud_slide = 1.0f;
+	}
+	else
+	{
+		cl_vote.hud_slide -= dt / 0.24f;
+		if (cl_vote.hud_slide < 0.0f)
+			cl_vote.hud_slide = 0.0f;
+	}
+
+	if (cl_vote.hud_slide <= 0.001f)
+	{
+		cl_vote.hud_odo_ndig = 0;
+		return;
+	}
+
+	CL_Vote_EnsureTextures ();
+
+	pw = 376;
+	ph = 128;
+
+	con_s = CL_Vote_HudScale (pw, ph);
+	if (con_s < 1.0f)
+		con_s = 1.0f;
+	if (con_s > 1.0f && re.Set2DScale)
+		re.Set2DScale (con_s);
+
+	vw = (int)(viddef.width / con_s);
+	vh = (int)(viddef.height / con_s);
+	if (pw > (int)(vw * 0.46f))
+	{
+		pw = (int)(vw * 0.46f);
+		if (pw < 292)
+			pw = 292;
+	}
+
+	/* Anchor in lower-left directly above the system messages / chat block */
+	chat_top_v = (con_chat_top_y > 0) ? (int)(con_chat_top_y / con_s) : (int)(vh * 0.72f);
+	max_y = (int)(vh * 0.72f) - ph;
+	min_y = (int)(vh * 0.16f);
+	py = chat_top_v - ph - 10;
+	if (py > max_y)
+		py = max_y;
+	if (py < min_y)
+		py = min_y;
+
+	{
+		float ease = KP_Vote_SlideEase (cl_vote.hud_slide);
+		float off_x = (float)(-pw - 18);
+		float target_x = 12.0f;
+		px = (int)(off_x + (target_x - off_x) * ease);
+	}
+
+	if (cl_vote.status == KP_VSTAT_ACTIVE)
+	{
+		rem_secs = KP_Vote_RemainingSeconds (cl_vote.msec_left, cls.realtime - cl_vote.update_realtime);
+		if (cl_vote.total_msec > 0)
+		{
+			frac = (float)rem_ms / (float)cl_vote.total_msec;
+			if (frac < 0.0f) frac = 0.0f;
+			if (frac > 1.0f) frac = 1.0f;
+		}
+		hdr_label = "ACTIVE VOTE";
+		odo_hdr = "TIME";
+		subj_col = col_ivory;
+		odo_col = (rem_secs <= 5) ? col_red : ((rem_secs <= 10) ? col_gold : col_ivory);
+		ruby_lit = true;
+	}
+	else if (cl_vote.status == KP_VSTAT_PASSED)
+	{
+		rem_secs = is_server_move_countdown ? ((rem_ms + 999) / 1000) : 0;
+		if (is_server_move_countdown && cl_vote.total_msec > 0)
+		{
+			frac = (float)rem_ms / (float)cl_vote.total_msec;
+			if (frac < 0.0f) frac = 0.0f;
+			if (frac > 1.0f) frac = 1.0f;
+		}
+		else
+		{
+			frac = 1.0f;
+		}
+		hdr_label = "VOTE PASSED";
+		odo_hdr = is_server_move_countdown ? "MOVE" : "TIME";
+		subj_col = col_green;
+		odo_col = is_server_move_countdown ? col_green : col_muted;
+		ruby_lit = false;
+	}
+	else if (cl_vote.status == KP_VSTAT_FAILED)
+	{
+		rem_secs = 0;
+		frac = 0.0f;
+		hdr_label = "VOTE FAILED";
+		odo_hdr = "TIME";
+		subj_col = col_fail;
+		odo_col = col_muted;
+		ruby_lit = false;
+	}
+	else
+	{
+		rem_secs = 0;
+		frac = 0.0f;
+		hdr_label = "VOTE TIMED OUT";
+		odo_hdr = "TIME";
+		subj_col = col_fail;
+		odo_col = col_muted;
+		ruby_lit = false;
+	}
+
+	/* Evaluate 2-flap subject reveal state */
+	{
+		int flap_elapsed = -1;
+		if (cl_vote.hud_flap_start_ms > 0)
+		{
+			int dt_ms = cls.realtime - cl_vote.hud_flap_start_ms;
+			if (dt_ms < 0 || dt_ms >= KP_VOTE_FLAP_SCROLL_MS)
+				cl_vote.hud_flap_start_ms = 0;
+			else
+				flap_elapsed = dt_ms;
+		}
+		KP_Vote_EvalSplitFlapEx (flap_elapsed, 0, KP_VOTE_FLAP_SCROLL_MS, &subj_flap);
+	}
+
+	/* =========================================================================
+	   1. 3D CAST WEATHERED-IRON PAWN-O-MATIC MINI-CABINET + 4 FORGED RIVETS
+	   ========================================================================= */
+	VomDrawMetalCabinet (px, py, pw, ph, 0.14f, 0.28f);
+
+	VomDrawRivet (px + 10,      py + 9,      12);
+	VomDrawRivet (px + pw - 10, py + 9,      12);
+	VomDrawRivet (px + 10,      py + ph - 8, 12);
+	VomDrawRivet (px + pw - 10, py + ph - 8, 12);
+
+	/* =========================================================================
+	   2. TOP ROW: ENGRAVED HEADERS + RUBY LAMP + 2-FLAP SUBJECT CARD + ODOMETER
+	   ========================================================================= */
+	{
+		int ruby_sz = 24;
+		int ruby_x  = px + 12;
+		int row1_y  = py + 21;
+		int row1_h  = 32;
+		int odo_w   = 56;
+		int odo_x   = px + pw - 12 - odo_w;
+		int card_x  = ruby_x + ruby_sz + 5;
+		int card_w  = odo_x - card_x - 6;
+		vom_card_pass_t cp;
+		int pass;
+
+		/* Engraved antique brass-pewter Perpetua Titling labels on upper iron rim */
+		VomDrawEngravedText (card_x + card_w / 2, py + 11, hdr_label, 13.0f, true, odo_x - 6);
+		VomDrawEngravedText (odo_x + odo_w / 2,   py + 11, odo_hdr,   12.0f, true, px + pw - 20);
+
+		/* Recessed Pawn-O-Matic ruby indicator lamp (gentle crimson urgency pulse under 5s) */
+		VomDrawRubySocket (ruby_x, row1_y + (row1_h - ruby_sz) / 2, ruby_sz, ruby_lit);
+		if (ruby_lit && cl_vote.status == KP_VSTAT_ACTIVE && rem_secs <= 5
+			&& s_vom_tex[VOM_TEX_SOFT_GLOW] && re.DrawImageQuad)
+		{
+			float pulse = 0.5f + 0.5f * sinf ((float)cls.realtime * 0.012f);
+			float gw = (float)ruby_sz * (2.2f + 0.6f * pulse);
+			float rcx = (float)ruby_x + (float)ruby_sz * 0.5f;
+			float rcy = (float)row1_y + (float)row1_h * 0.5f;
+			VomDrawTexRect (VOM_TEX_SOFT_GLOW, rcx - gw * 0.5f, rcy - gw * 0.5f, gw, gw,
+				0.0f, 0.0f, 1.0f, 1.0f, 0.98f, 0.16f, 0.06f, 0.22f * pulse);
+		}
+
+		/* Authentic 2-flap enameled sage vote subject card (warm ruby spill when active) */
+		for (pass = VomCardPassBegin (&cp, card_x, row1_y, card_w, row1_h,
+			(cl_vote.status == KP_VSTAT_ACTIVE), &subj_flap);
+			pass > 0; pass = VomCardPassNext (&cp))
+		{
+			VomFontDraw (VOM_FONT_UI, (float)(card_x + 15), (float)row1_y + (float)row1_h * 0.5f,
+				cl_vote.desc[0] ? cl_vote.desc : "Server Vote", 13.6f, subj_col, 1.0f, true, (float)(card_w - 30));
+		}
+
+		/* 2-digit hinged split-flap countdown odometer */
+		VomDrawHudCountdownOdometer (odo_x, row1_y, odo_w, row1_h, rem_secs, odo_col);
+	}
+
+	/* =========================================================================
+	   3. MIDDLE ROW: RECESSED OLIVE-SLATE IRON TALLY WELL + COUNTDOWN BAR
+	   ========================================================================= */
+	{
+		int tx = px + 12;
+		int ty = py + 58;
+		int tw = pw - 24;
+		int th = 25;
+		int ix = tx + 3, iy = ty + 3, iw = tw - 6, ih = th - 6;
+		int more_yes = cl_vote.needed - cl_vote.score;
+		int total_yes = cl_vote.needed + cl_vote.no_count;
+		char yes_buf[24], no_buf[24], need_buf[64];
+		float cy = (float)iy + (float)(ih - 3) * 0.5f;
+		float lx = (float)(ix + 8);
+		float need_w, max_need_w;
+
+		if (more_yes < 0)
+			more_yes = 0;
+
+		VomDrawRecessedTrough (tx, ty, tw, th, 3);
+		if (s_vom_tex[VOM_TEX_METAL] && re.DrawImageQuad)
+		{
+			VomDrawTexRect (VOM_TEX_METAL, (float)ix, (float)iy, (float)iw, (float)ih,
+				0.18f, 0.34f, 0.18f + (float)iw / 140.0f, 0.34f + (float)ih / 140.0f,
+				0.28f, 0.31f, 0.27f, 1.0f);
+			VoteDrawVertGradRect (ix, iy, iw, ih,
+				0.02f, 0.02f, 0.015f, 0.28f,
+				0.02f, 0.02f, 0.015f, 0.04f);
+		}
+		else
+		{
+			re.DrawFillRGBAlpha (ix, iy, iw, ih, 0.09f, 0.11f, 0.09f, 0.96f);
+		}
+
+		Com_sprintf (yes_buf, sizeof(yes_buf), "YES: %d", cl_vote.yes_count);
+		VomFontDraw (VOM_FONT_UI, lx, cy, yes_buf, 12.6f, col_green, 1.0f, true, 0.0f);
+		lx += VomFontMeasure (VOM_FONT_UI, yes_buf, 12.6f) + 12.0f;
+
+		Com_sprintf (no_buf, sizeof(no_buf), "NO: %d", cl_vote.no_count);
+		VomFontDraw (VOM_FONT_UI, lx, cy, no_buf, 12.6f, col_red, 1.0f, true, 0.0f);
+		lx += VomFontMeasure (VOM_FONT_UI, no_buf, 12.6f) + 10.0f;
+
+		if (cl_vote.status == KP_VSTAT_ACTIVE)
+		{
+			if (cl_vote.no_count > 0)
+				Com_sprintf (need_buf, sizeof(need_buf), "NEED: %d MORE (%d YES)", more_yes, total_yes);
+			else
+				Com_sprintf (need_buf, sizeof(need_buf), "NEED: %d YES", total_yes);
+		}
+		else
+		{
+			Com_sprintf (need_buf, sizeof(need_buf), "SCORE: %d / %d", cl_vote.score, cl_vote.needed);
+		}
+
+		max_need_w = (float)(ix + iw - 8) - lx;
+		if (max_need_w > 16.0f)
+		{
+			need_w = VomFontMeasure (VOM_FONT_UI, need_buf, 12.4f);
+			if (need_w > max_need_w)
+				need_w = max_need_w;
+			VomFontDraw (VOM_FONT_UI, (float)(ix + iw - 8) - need_w, cy, need_buf, 12.4f,
+				(cl_vote.status == KP_VSTAT_ACTIVE) ? col_gold : col_sage, 1.0f, true, max_need_w);
+		}
+
+		/* Machined countdown track inset along bottom lip of tally trough */
+		{
+			int gx = ix + 2;
+			int gy = iy + ih - 3;
+			int gw = iw - 4;
+			int fw = (int)((float)gw * frac + 0.5f);
+			re.DrawFillRGBAlpha (gx, gy, gw, 3, 0.03f, 0.03f, 0.025f, 0.86f);
+			if (fw > 0)
+			{
+				float br, bg, bb;
+				if (cl_vote.status == KP_VSTAT_PASSED)
+				{
+					br = 0.42f; bg = 0.84f; bb = 0.38f;
+				}
+				else if (cl_vote.status == KP_VSTAT_ACTIVE && rem_secs <= 5)
+				{
+					br = 0.94f; bg = 0.28f; bb = 0.22f;
+				}
+				else
+				{
+					br = 0.92f; bg = 0.72f; bb = 0.30f;
+				}
+				re.DrawFillRGBAlpha (gx, gy, fw, 3, br, bg, bb, 0.94f);
+				re.DrawFillRGBAlpha (gx, gy, fw, 1, 1.0f, 0.95f, 0.80f, 0.30f);
+			}
+		}
+	}
+
+	/* =========================================================================
+	   4. BOTTOM ROW: SERVER-MOVE BANNER OR 3 RAISED BEVELED PAWN-O-MATIC SWITCHES
+	   ========================================================================= */
+	if (is_server_move_countdown)
+	{
+		int bx = px + 14;
+		int by = py + 88;
+		int bw = pw - 28;
+		int bh = 24;
+		char notice[96];
+
+		if (rem_secs > 0)
+			Com_sprintf (notice, sizeof(notice), "MOVING ALL PLAYERS IN %dS...", rem_secs);
+		else
+			Com_sprintf (notice, sizeof(notice), "CONNECTING TO NEW SERVER...");
+
+		VomDrawRecessedTrough (bx, by, bw, bh, 3);
+		if (s_vom_tex[VOM_TEX_METAL] && re.DrawImageQuad)
+		{
+			VomDrawTexRect (VOM_TEX_METAL, (float)(bx + 3), (float)(by + 3), (float)(bw - 6), (float)(bh - 6),
+				0.22f, 0.12f, 0.22f + (float)(bw - 6) / 140.0f, 0.12f + (float)(bh - 6) / 140.0f,
+				0.26f, 0.44f, 0.28f, 1.0f);
+		}
+		else
+		{
+			re.DrawFillRGBAlpha (bx + 3, by + 3, bw - 6, bh - 6, 0.11f, 0.24f, 0.12f, 0.96f);
+		}
+		VomFontDrawCentered (VOM_FONT_TITLING, bx + 8, by + 3, bw - 16, bh - 6, notice, 12.6f, col_green, 1.0f, true);
+	}
+	else
+	{
+		int by = py + 88;
+		int bh = 24;
+		int gap = 6;
+		int total_w = pw - 28;
+		int usable = total_w - gap * 2;
+		int bw1 = (usable * 30) / 100;
+		int bw2 = (usable * 29) / 100;
+		int bw3 = usable - bw1 - bw2;
+		int x1 = px + 14;
+		int x2 = x1 + bw1 + gap;
+		int x3 = x2 + bw2 + gap;
+		qboolean can_vote = (cl_vote.status == KP_VSTAT_ACTIVE && cl_vote.my_vote == KP_VOTE_NONE);
+		char yes_lbl[28], no_lbl[28], abs_lbl[28];
+
+		CL_Vote_FormatSlotHudButton (CL_VKEY_YES,     "YES",     yes_lbl, sizeof(yes_lbl));
+		CL_Vote_FormatSlotHudButton (CL_VKEY_NO,      "NO",      no_lbl,  sizeof(no_lbl));
+		CL_Vote_FormatSlotHudButton (CL_VKEY_ABSTAIN, "ABSTAIN", abs_lbl, sizeof(abs_lbl));
+
+		VomDrawHudVoteSwitch (x1, by, bw1, bh, yes_lbl,
+			cl_vote.my_vote == KP_VOTE_YES,     can_vote, tint_yes);
+		VomDrawHudVoteSwitch (x2, by, bw2, bh, no_lbl,
+			cl_vote.my_vote == KP_VOTE_NO,      can_vote, tint_no);
+		VomDrawHudVoteSwitch (x3, by, bw3, bh, abs_lbl,
+			cl_vote.my_vote == KP_VOTE_ABSTAIN, can_vote, tint_abs);
+	}
 
 	if (con_s > 1.0f && re.Set2DScale)
 		re.Set2DScale (1.0f);
