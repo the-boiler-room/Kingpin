@@ -1043,11 +1043,14 @@ void SV_ExecuteUserCommand (char *s)
 		}
 
 	// Client handles +activate / -activate locally via IN_ActivateDown/Up (cl_input.c).
-	// Drop -activate before ge->ClientCommand except for the "crash" mod which uses it server-side.
+	// Drop -activate before ge->ClientCommand except for the "crash" mod or servers with sv_stealth_doors enabled.
 	if (!strcmp (Cmd_Argv(0), "-activate")
 		&& Q_strncasecmp (Cvar_VariableString ("game"), "crash", 5) != 0
 		&& Q_strncasecmp (Cvar_VariableString ("gamedir"), "crash", 5) != 0)
-		return;
+	{
+		if (Cvar_VariableValue ("sv_stealth_doors") == 0.0f)
+			return;
+	}
 
 	if (!u->name && sv.state == ss_game)
 	{

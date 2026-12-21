@@ -100,6 +100,8 @@ void        CL_KPX_ApplyKickViewWeapon (entity_t *gun);
 #define KPX_TEAMCOLOR_BLUE   2
 #define KPX_TEAMCOLOR_YELLOW 3
 
+int         CL_KPX_TeamFromSkinString (const char *skin_cs);
+int         CL_KPX_LocalPlayerTeam (qboolean allow_skin_fallback);
 int         CL_KPX_ClassifyServerLineTeam (const char *line);
 void        CL_KPX_ObserveServerLine (const char *line);
 qboolean    CL_KPX_IsTeamStatusMessage (const char *msg);

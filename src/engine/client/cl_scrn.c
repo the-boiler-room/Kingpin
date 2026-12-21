@@ -2989,6 +2989,7 @@ void SCR_DrawCrosshairName (void)
 	vec3_t		fwd;
 	vec3_t		dir;
 	entity_state_t	*ent;
+	entity_state_t	*best_ent = NULL;
 	double		d;
 	float		dist;
 	float		best_dist;
@@ -3068,6 +3069,7 @@ void SCR_DrawCrosshairName (void)
 
 		best_dist = dist;
 		best = ent->number;
+		best_ent = ent;
 	}
 
 	if (best <= 0)
@@ -3093,35 +3095,79 @@ void SCR_DrawCrosshairName (void)
 	}
 	else
 	{
-		p = (cl.playernum >= 0 && cl.playernum < CL_MAX_CLIENTS())
-			? strstr (cl.configstrings[CL_CS_PLAYERSKINS() + cl.playernum], "\\")
+		int			my_team = 0;
+		int			other_team = 0;
+		int			best_rf2 = best_ent ? (best_ent->renderfx2 & (RF2_TEAM1 | RF2_TEAM2)) : 0;
+		const char	*my_cs = (cl.playernum >= 0 && cl.playernum < CL_MAX_CLIENTS())
+			? cl.configstrings[CL_CS_PLAYERSKINS() + cl.playernum]
 			: NULL;
-		mine = p ? strstr (p + 1, "/") : NULL;
-		if (!mine || strlen (mine) <= 10)
+		const char	*other_cs = cl.configstrings[CL_CS_PLAYERSKINS() + best - 1];
+
+		if (best_rf2 == RF2_TEAM1)
+			other_team = 1;
+		else if (best_rf2 == RF2_TEAM2)
+			other_team = 2;
+		else
+			other_team = CL_KPX_TeamFromSkinString (other_cs);
+
+		if (cl_entities && cl.playernum >= 0 && (cl.playernum + 1) < CL_MAX_EDICTS()
+			&& cl_entities[cl.playernum + 1].serverframe == cl.frame.serverframe)
 		{
-			dir[0] = 0.5f; dir[1] = 0.5f; dir[2] = 0.5f;
+			int my_rf2 = cl_entities[cl.playernum + 1].current.renderfx2 & (RF2_TEAM1 | RF2_TEAM2);
+			if (my_rf2 == RF2_TEAM1)
+				my_team = 1;
+			else if (my_rf2 == RF2_TEAM2)
+				my_team = 2;
+		}
+		if (!my_team)
+			my_team = CL_KPX_LocalPlayerTeam (false);
+		if (!my_team && my_cs)
+			my_team = CL_KPX_TeamFromSkinString (my_cs);
+
+		if (my_team && other_team)
+		{
+			if (other_team != my_team)
+			{
+				dir[0] = 0.8f;
+				dir[1] = 0.3f;
+			}
+			else
+			{
+				dir[0] = 0.3f;
+				dir[1] = 0.8f;
+			}
+			dir[2] = 0.3f;
 		}
 		else
 		{
-			p = strstr (cl.configstrings[CL_CS_PLAYERSKINS() + best - 1], "\\");
-			other = p ? strstr (p + 1, "/") : NULL;
-			if (!other || strlen (other) <= 10)
+			p = my_cs ? strstr (my_cs, "\\") : NULL;
+			mine = p ? strstr (p + 1, "/") : NULL;
+			if (!mine || strlen (mine) <= 10)
 			{
 				dir[0] = 0.5f; dir[1] = 0.5f; dir[2] = 0.5f;
 			}
 			else
 			{
-				if (other[10] != mine[10])
+				p = strstr (other_cs, "\\");
+				other = p ? strstr (p + 1, "/") : NULL;
+				if (!other || strlen (other) <= 10)
 				{
-					dir[0] = 0.8f;
-					dir[1] = 0.3f;
+					dir[0] = 0.5f; dir[1] = 0.5f; dir[2] = 0.5f;
 				}
 				else
 				{
-					dir[0] = 0.3f;
-					dir[1] = 0.8f;
+					if (other[10] != mine[10])
+					{
+						dir[0] = 0.8f;
+						dir[1] = 0.3f;
+					}
+					else
+					{
+						dir[0] = 0.3f;
+						dir[1] = 0.8f;
+					}
+					dir[2] = 0.3f;
 				}
-				dir[2] = 0.3f;
 			}
 		}
 	}

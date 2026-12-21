@@ -6034,7 +6034,7 @@ static int CL_KPX_TeamToColor (int team, qboolean is_crash)
 	return KPX_TEAMCOLOR_NONE;
 }
 
-static int CL_KPX_TeamFromSkinString (const char *skin_cs)
+int CL_KPX_TeamFromSkinString (const char *skin_cs)
 {
 	const char	*p, *slash;
 	const char	*body, *legs;
@@ -6063,6 +6063,16 @@ static int CL_KPX_TeamFromSkinString (const char *skin_cs)
 	if (body[0] == '0' && body[1] == '9' && body[2] == '1')
 		return 1;
 	if (body[0] == '0' && body[1] == '3' && (body[2] == '0' || body[2] == '1' || body[2] == '2' || body[2] == '5'))
+		return 2;
+
+	/* Xmas Bagman (Xmas 1.63): Santas (Team 1) use snt/fxm/slh; Elves (Team 2) use elf/elt */
+	if (Q_strncasecmp (legs, "snt", 3) == 0 || Q_strncasecmp (legs, "fxm", 3) == 0 || Q_strncasecmp (legs, "slh", 3) == 0)
+		return 1;
+	if (Q_strncasecmp (legs, "elf", 3) == 0 || Q_strncasecmp (legs, "elt", 3) == 0)
+		return 2;
+	if (Q_strncasecmp (body, "snt", 3) == 0 || Q_strncasecmp (body, "fxm", 3) == 0 || Q_strncasecmp (body, "slh", 3) == 0)
+		return 1;
+	if (Q_strncasecmp (body, "elf", 3) == 0 || Q_strncasecmp (body, "elt", 3) == 0)
 		return 2;
 	return 0;
 }
@@ -6129,7 +6139,7 @@ void CL_KPX_RefreshClientCache (void)
 	if (cl.configstrings)
 	{
 		const char *sb = cl.configstrings[CS_STATUSBAR];
-		if (sb && strstr (sb, "mmod/team1"))
+		if (sb && (strstr (sb, "mmod/team1") || strstr (sb, "/pics/team1.tga") || strstr (sb, "pics/team1.tga")))
 			has_mmod_team_stats = true;
 	}
 	CL_KPX_GetTeamplayContext (&is_crash, NULL, 0, NULL, 0);
@@ -6231,11 +6241,12 @@ static int CL_KPX_MatchTeamNameInSubstr (const char *sub, qboolean is_crash, con
 
 	if (!is_crash)
 	{
-		if (CL_KPX_ContainsWordCI (sub, "Dragons"))
+		if (CL_KPX_ContainsWordCI (sub, "Dragons") || CL_KPX_ContainsWordCI (sub, "Santas"))
 			m1 = true;
 		if (CL_KPX_ContainsWordCI (sub, "Nikki's Boyz")
 			|| CL_KPX_ContainsWordCI (sub, "Nikki's")
-			|| CL_KPX_ContainsWordCI (sub, "Nikki"))
+			|| CL_KPX_ContainsWordCI (sub, "Nikki")
+			|| CL_KPX_ContainsWordCI (sub, "Elves"))
 			m2 = true;
 	}
 	else
@@ -6304,7 +6315,7 @@ static int CL_KPX_FindPlayerTeamAtStart (const char *clean, qboolean allow_skin_
 	return best_team;
 }
 
-static int CL_KPX_LocalPlayerTeam (qboolean allow_skin_fallback)
+int CL_KPX_LocalPlayerTeam (qboolean allow_skin_fallback)
 {
 	if (cl.playernum < 0 || cl.playernum >= CL_MAX_CLIENTS ())
 		return 0;
@@ -6416,6 +6427,36 @@ void CL_KPX_ObserveServerLine (const char *line)
 
 	if (!CL_KPX_GetTeamplayContext (&is_crash, t1, sizeof(t1), t2, sizeof(t2)))
 		return;
+
+	p = CL_KPX_FindSubstrCI (clean, "Auto-balance: moved ");
+	if (p)
+	{
+		const char *name_start = p + 20;
+		const char *to_pos = NULL;
+		const char *scan = name_start;
+		while ((scan = CL_KPX_FindSubstrCI (scan, " to ")) != NULL)
+		{
+			to_pos = scan;
+			scan += 4;
+		}
+		if (to_pos && to_pos > name_start)
+		{
+			int team = CL_KPX_MatchTeamNameInSubstr (to_pos + 4, is_crash, t1, t2);
+			if (team == 1 || team == 2)
+			{
+				char	pname[MAX_QPATH];
+				size_t	plen = (size_t)(to_pos - name_start);
+				if (plen >= sizeof(pname))
+					plen = sizeof(pname) - 1;
+				memcpy (pname, name_start, plen);
+				pname[plen] = 0;
+				CL_KPX_TrimSpaces (pname);
+				if (pname[0])
+					CL_KPX_UpsertClientCache (pname, team, 0, false);
+			}
+			return;
+		}
+	}
 
 	p = CL_KPX_FindSubstrCI (clean, " joined ");
 	if (p && p > clean)
@@ -6763,7 +6804,25 @@ int CL_KPX_ClassifyServerLineTeam (const char *line)
 		}
 	}
 
-	/* 4. Explicit team join / leave ("<player> joined <team>", "<player> left <team>") */
+	/* 4. Explicit team join / leave / auto-balance ("<player> joined <team>", "<player> left <team>", "Auto-balance: moved <player> to <team>") */
+	p = CL_KPX_FindSubstrCI (clean, "Auto-balance: moved ");
+	if (p)
+	{
+		const char *to_pos = NULL;
+		const char *scan = p + 20;
+		while ((scan = CL_KPX_FindSubstrCI (scan, " to ")) != NULL)
+		{
+			to_pos = scan;
+			scan += 4;
+		}
+		if (to_pos)
+		{
+			int team = CL_KPX_MatchTeamNameInSubstr (to_pos + 4, is_crash, t1, t2);
+			if (team)
+				return CL_KPX_TeamToColor (team, is_crash);
+		}
+	}
+
 	p = CL_KPX_FindSubstrCI (clean, " joined ");
 	if (p)
 	{
