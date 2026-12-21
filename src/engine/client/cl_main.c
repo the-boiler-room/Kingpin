@@ -1584,7 +1584,10 @@ void CL_Disconnect (void)
 	CL_DownloadNewConnection ();		// fast-downloads: forget the kpded2 transfer and the request pacing (also calls CL_ResetServerRate)
 	CL_DownloadClearRefreshed ();
 	if (!cl_redl_reconnecting)
+	{
 		cl_redownload_active = 0;
+		cl_redl_force_file[0] = 0;
+	}
 
 	cls.state = ca_disconnected;
 }
@@ -3149,6 +3152,7 @@ void CL_RequestNextDownload (void)
 
 	cl_redownload_active = 0;			// the refresh of `redownload` is done
 	cl_redl_map[0] = 0;
+	cl_redl_force_file[0] = 0;
 	MSG_WriteByte (&cls.netchan.message, clc_stringcmd);
 	MSG_WriteString (&cls.netchan.message, va("begin %i\n", precache_spawncount) );
 }
@@ -3217,7 +3221,7 @@ static int CL_RedlMove (const char *relname)
 	if (!found)
 	{
 		if (FS_LoadFile ((char *)relname, NULL) != -1)
-			Com_Printf ("redownload: %s is inside a .pak file; it cannot be replaced by a download\n", relname);
+			Com_Printf ("redownload: %s is inside a .pak file; downloading a loose override copy\n", relname);
 		else
 			Com_Printf ("redownload: %s is not on disk\n", relname);
 	}
@@ -3236,6 +3240,7 @@ void CL_Redownload_f (void)
 		Com_Printf ("usage: redownload [file]\n");
 		return;
 	}
+	cl_redl_force_file[0] = 0;
 	if (Cmd_Argc () == 2)
 	{
 		if (strstr (Cmd_Argv (1), "..") || Cmd_Argv (1)[0] == '/' || Cmd_Argv (1)[0] == '\\' || strchr (Cmd_Argv (1), ':'))
@@ -3243,10 +3248,16 @@ void CL_Redownload_f (void)
 			Com_Printf ("redownload: not a path below the game directory: %s\n", Cmd_Argv (1));
 			return;
 		}
+		strncpy (cl_redl_force_file, Cmd_Argv (1), MAX_QPATH - 1);
+		cl_redl_force_file[MAX_QPATH - 1] = 0;
 		CL_RedlMove (Cmd_Argv (1));
 	}
 	else if (cl_redl_map[0])
+	{
+		strncpy (cl_redl_force_file, cl_redl_map, MAX_QPATH - 1);
+		cl_redl_force_file[MAX_QPATH - 1] = 0;
 		CL_RedlMove (cl_redl_map);
+	}
 	else
 		Com_Printf ("redownload: no map version error was seen; the PAK files the server offers are refreshed\n");
 	cl_redl_map[0] = 0;
@@ -3455,7 +3466,7 @@ void CL_InitLocal (void)
 	cl_updaterate = Cvar_Get ("cl_updaterate", "0", CVAR_ARCHIVE);		// kpded2: snapshots a second to ask a server above 10 for; 0 = its rate
 	Cvar_Get ("nocurse", "0", CVAR_ARCHIVE);	// kpded2 reads it (with the parental lock): 1 = no cursing sounds from mods that have them
 	CL_ResetServerRate ();
-	cl_redownload_cvar = Cvar_Get ("cl_redownload", "0", CVAR_ARCHIVE);	// 1: automatically issue redownload after map/PAK mismatch kick
+	cl_redownload_cvar = Cvar_Get ("cl_redownload", "1", CVAR_ARCHIVE);	// 1: automatically issue redownload after map/PAK mismatch kick
 	cl_master = Cvar_Get ("cl_master", "master.kingpin.info", CVAR_ARCHIVE);		// the master server for the Join Server list ("host[:port]", default port 28900); empty = none
 	cl_async = Cvar_Get ("cl_async", "1", 0);		// 0 = one command per frame, as the original game
 	// 1: with cl_async the view and the other players move in every frame drawn (a clock finer than a millisecond, the

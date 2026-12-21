@@ -753,6 +753,7 @@ void CL_CheckUpdateRate (void);		// once a frame: cl_updaterate changed
 extern	cvar_t	*cl_redownload_cvar;
 extern	int		cl_redownload_active;
 extern	char	cl_redl_map[];
+extern	char	cl_redl_force_file[];
 extern	qboolean	cl_redl_saw_pak_kick;
 extern	qboolean	cl_redl_auto_tried;
 extern	float	con_mul;	// console scale factor, Con_CheckResize sets 1.0f, Con_DrawConsole divides by it

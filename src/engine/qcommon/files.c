@@ -310,6 +310,10 @@ static int FS_OpenFileMinRank (char *filename, FILE **file, int *frompak, char *
 	pack_t			*pak;
 	int				i, len;
 	filelink_t		*link;
+	size_t			fnlen = filename ? strlen (filename) : 0;
+	qboolean		prefer_loose_bsp = (fnlen > 9
+		&& !Q_strncasecmp (filename, "maps/", 5)
+		&& !Q_strcasecmp (filename + fnlen - 4, ".bsp")) ? true : false;
 
 	*file = NULL;
 	*frompak = 0;
@@ -344,6 +348,28 @@ static int FS_OpenFileMinRank (char *filename, FILE **file, int *frompak, char *
 	{
 		if (min_rank > 0 && search->gamedir_rank < min_rank)
 			continue;
+		if (prefer_loose_bsp && search->pack)
+		{
+			/* Prefer a loose maps/*.bsp at the same gamedir_rank (e.g. a redownloaded
+			 * override) before falling back to a .pak copy in the same gamedir. */
+			searchpath_t *s2;
+			for (s2 = search->next ; s2 && s2->gamedir_rank == search->gamedir_rank ; s2 = s2->next)
+			{
+				if (s2->pack)
+					continue;
+				if (snprintf (netpath, sizeof(netpath), "%s/%s", s2->filename, filename) >= (int)sizeof(netpath)
+					|| !FS_FileExists (netpath))
+					continue;
+				*file = FS_fopen (netpath, "rb");
+				if (!*file)
+					continue;
+				len = FS_filelength (*file);
+				if (len < 0)
+					return FS_RefuseFile (file, msg, msgsize, netpath);
+				snprintf (msg, msgsize, "FindFile: %s\n", netpath);
+				return len;
+			}
+		}
 	// is the element a pak file?
 		if (search->pack)
 		{

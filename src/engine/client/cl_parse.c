@@ -87,6 +87,26 @@ static qboolean CL_DownloadToMain (const char *fn)
 		(!strncmp (fn, "maps/", 5) || !strncmp (fn, "textures/", 9) || !strncmp (fn, "env/", 4) || !strncmp (fn, "sound/", 6));
 }
 
+static qboolean CL_IsForcedRedownloadPath (const char *fn)
+{
+	char	fbase[MAX_QPATH], tbase[MAX_QPATH];
+
+	if (!cl_redownload_active || !cl_redl_force_file[0] || !fn || !fn[0])
+		return false;
+	if (!Q_stricmp ((char *)fn, cl_redl_force_file))
+		return true;
+	/* Also match the .tmp / .tm2 staging filename for the forced redownload target */
+	COM_StripExtension (cl_redl_force_file, fbase);
+	COM_StripExtension ((char *)fn, tbase);
+	if (fbase[0] && !Q_stricmp (fbase, tbase))
+	{
+		const char *ext = strrchr (fn, '.');
+		if (ext && (!Q_stricmp ((char *)ext, ".tmp") || !Q_stricmp ((char *)ext, ".tm2")))
+			return true;
+	}
+	return false;
+}
+
 void CL_DownloadFileName(char *dest, int destlen, char *fn)
 {
 	if (fn && fn[0] == '@')
@@ -98,6 +118,13 @@ void CL_DownloadFileName(char *dest, int destlen, char *fn)
 			Com_sprintf (dest, destlen, "%s/%s/%s", FS_DownloadBasedir (), moddir, relpath);
 			return;
 		}
+	}
+	/* Save forced redownload overrides into the active mod directory so loose maps/*.bsp
+	 * always sit at the active gamedir rank and override .pak-bundled maps cleanly. */
+	if (CL_IsForcedRedownloadPath (fn))
+	{
+		Com_sprintf (dest, destlen, "%s/%s", FS_DownloadGamedir (), fn);
+		return;
 	}
 	if (!download_main)
 		download_main = Cvar_Get ("download_main", "1", CVAR_ARCHIVE);
@@ -200,6 +227,7 @@ redownloading"). Whether and how a server announces PAK files is not known from 
 */
 int		cl_redownload_active;		// 1: this connection re-fetches the PAKs the server offers (and the files of `redownload`)
 char	cl_redl_map[MAX_QPATH];		// the map whose version differed from the server's (set where that error is raised), for `redownload`
+char	cl_redl_force_file[MAX_QPATH];	// specific file forced to redownload (including loose override over a .pak copy)
 static char	dl_refreshed[16][MAX_QPATH];	// PAKs already refreshed in this connection
 static int	dl_numrefreshed;
 static int	dl_pak_deferred;		// the PAK being downloaded replaces one in use: it is saved as <name>.new, applied at the next start
@@ -302,7 +330,23 @@ static qboolean CL_DownloadHaveFile (const char *filename)
 	}
 
 	if (!pak && !DLS_RootOnly (filename))
+	{
+		if (cl_redownload_active && cl_redl_force_file[0]
+			&& !Q_stricmp ((char *)filename, cl_redl_force_file))
+		{
+			int i;
+			for (i = 0; i < dl_numrefreshed; i++)
+				if (!Q_stricmp (dl_refreshed[i], (char *)filename))
+					return true;
+			if (dl_numrefreshed < 16)
+			{
+				strncpy (dl_refreshed[dl_numrefreshed], filename, MAX_QPATH - 1);
+				dl_refreshed[dl_numrefreshed++][MAX_QPATH - 1] = 0;
+			}
+			return false;
+		}
 		return FS_LoadFile ((char *)filename, NULL) != -1;
+	}
 
 	// only the mod's own directory counts for PAKs and root files
 	{

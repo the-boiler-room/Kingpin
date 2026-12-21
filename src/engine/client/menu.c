@@ -1563,7 +1563,7 @@ static void ControlsSetMenuItemValues( void )
 		s_options_shotname_box.curvalue = Cvar_Get( "screenshot_name", "0", CVAR_ARCHIVE )->value != 0;
 	}
 
-	s_options_redownload_box.curvalue = (cl_redownload_cvar ? cl_redownload_cvar : Cvar_Get( "cl_redownload", "0", CVAR_ARCHIVE ))->value != 0;
+	s_options_redownload_box.curvalue = (cl_redownload_cvar ? cl_redownload_cvar : Cvar_Get( "cl_redownload", "1", CVAR_ARCHIVE ))->value != 0;
 	s_options_autorecord_box.curvalue = Cvar_Get( "cl_autorecord", "0", CVAR_ARCHIVE )->value != 0;
 	s_options_cpusleep_box.curvalue = Cvar_Get( "cpusleep", "0", CVAR_ARCHIVE )->value != 0;
 	s_alt_tab_list.curvalue = win_allowalttab->value != 0;
