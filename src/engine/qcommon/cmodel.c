@@ -1445,6 +1445,7 @@ vec3_t	trace_extents;
 
 trace_t	trace_trace;
 int		trace_contents;
+int		trace_reject_contents;
 qboolean	trace_ispoint;		// optimized case
 
 /*
@@ -1640,7 +1641,7 @@ void CM_TraceToLeaf (int leafnum)
 			continue;	// already checked this brush in another leaf
 		b->checkcount = checkcount;
 
-		if ( !(b->contents & trace_contents))
+		if ( !(b->contents & trace_contents) || (b->contents & trace_reject_contents))
 			continue;
 		CM_ClipBoxToBrush (trace_mins, trace_maxs, trace_start, trace_end, &trace_trace, b);
 		if (!trace_trace.fraction)
@@ -1674,7 +1675,7 @@ void CM_TestInLeaf (int leafnum)
 			continue;	// already checked this brush in another leaf
 		b->checkcount = checkcount;
 
-		if ( !(b->contents & trace_contents))
+		if ( !(b->contents & trace_contents) || (b->contents & trace_reject_contents))
 			continue;
 		CM_TestBoxInBrush (trace_mins, trace_maxs, trace_start, &trace_trace, b);
 		if (!trace_trace.fraction)
@@ -1812,12 +1813,15 @@ return;
 
 /*
 ==================
-CM_BoxTrace
+CM_BoxTraceEx
+
+Same as CM_BoxTrace, but skips any brush whose contents intersect rejectmask
+(e.g. CONTENTS_ALPHA | CONTENTS_LADDER | CONTENTS_PLAYERCLIP for visual LOS).
 ==================
 */
-trace_t		CM_BoxTrace (vec3_t start, vec3_t end,
+trace_t		CM_BoxTraceEx (vec3_t start, vec3_t end,
 						  vec3_t mins, vec3_t maxs,
-						  int headnode, int brushmask)
+						  int headnode, int brushmask, int rejectmask)
 {
 	int		i;
 
@@ -1834,6 +1838,7 @@ trace_t		CM_BoxTrace (vec3_t start, vec3_t end,
 		return trace_trace;
 
 	trace_contents = brushmask;
+	trace_reject_contents = rejectmask;
 	VectorCopy (start, trace_start);
 	VectorCopy (end, trace_end);
 	VectorCopy (mins, trace_mins);
@@ -1902,13 +1907,20 @@ trace_t		CM_BoxTrace (vec3_t start, vec3_t end,
 	return trace_trace;
 }
 
+trace_t		CM_BoxTrace (vec3_t start, vec3_t end,
+						  vec3_t mins, vec3_t maxs,
+						  int headnode, int brushmask)
+{
+	return CM_BoxTraceEx (start, end, mins, maxs, headnode, brushmask, 0);
+}
+
 
 /*
 ==================
-CM_TransformedBoxTrace
+CM_TransformedBoxTraceEx
 
 Handles offseting and rotation of the end points for moving and
-rotating entities
+rotating entities, skipping brushes matching rejectmask.
 ==================
 */
 #ifdef _MSC_VER
@@ -1916,9 +1928,9 @@ rotating entities
 #endif
 
 
-trace_t		CM_TransformedBoxTrace (vec3_t start, vec3_t end,
+trace_t		CM_TransformedBoxTraceEx (vec3_t start, vec3_t end,
 						  vec3_t mins, vec3_t maxs,
-						  int headnode, int brushmask,
+						  int headnode, int brushmask, int rejectmask,
 						  vec3_t origin, vec3_t angles)
 {
 	trace_t		trace;
@@ -1955,7 +1967,7 @@ trace_t		CM_TransformedBoxTrace (vec3_t start, vec3_t end,
 	}
 
 	// sweep the box through the model
-	trace = CM_BoxTrace (start_l, end_l, mins, maxs, headnode, brushmask);
+	trace = CM_BoxTraceEx (start_l, end_l, mins, maxs, headnode, brushmask, rejectmask);
 
 	if (rotated && trace.fraction != 1.0)
 	{
@@ -1974,6 +1986,14 @@ trace_t		CM_TransformedBoxTrace (vec3_t start, vec3_t end,
 	trace.endpos[2] = start[2] + trace.fraction * (end[2] - start[2]);
 
 	return trace;
+}
+
+trace_t		CM_TransformedBoxTrace (vec3_t start, vec3_t end,
+						  vec3_t mins, vec3_t maxs,
+						  int headnode, int brushmask,
+						  vec3_t origin, vec3_t angles)
+{
+	return CM_TransformedBoxTraceEx (start, end, mins, maxs, headnode, brushmask, 0, origin, angles);
 }
 
 #ifdef _MSC_VER

@@ -291,6 +291,91 @@ trace_t		CL_PMTrace (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end)
 	return t;
 }
 
+/*
+================
+CL_FlareTrace
+
+Single-pass visual occlusion trace for lightflares and sun flares.
+Clips against opaque world/window geometry and solid entities (including bmodel doors),
+while skipping invisible playerclip/ladder volumes and see-through alpha brushes/entities
+per-brush inside CM_BoxTraceEx so flush clip/alpha brushes can never step the ray through walls.
+================
+*/
+trace_t		CL_FlareTrace (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end)
+{
+	const int	mask = MASK_SOLID | CONTENTS_MONSTER;
+	const int	reject = CONTENTS_ALPHA | CONTENTS_LADDER | CONTENTS_PLAYERCLIP;
+	trace_t		t;
+
+	t = CM_BoxTraceEx (start, end, mins, maxs, 0, mask, reject);
+	if (t.fraction < 1.0f)
+		t.ent = (struct edict_s *)1;
+
+	if (pm_trace_clip_ents && !t.allsolid)
+	{
+		int				i, num, x, zd, zu, headnode;
+		entity_state_t	*ent;
+		cmodel_t		*cmodel;
+		vec3_t			bmins, bmaxs;
+		float			*angles;
+		trace_t			trace;
+
+		for (i = 0; i < cl.frame.num_entities; i++)
+		{
+			num = (cl.frame.parse_entities + i) & cl_parse_entities_mask;
+			ent = &cl_parse_entities[num];
+
+			if (!ent->solid || ent->number == cl.playernum + 1)
+				continue;
+			if (ent->renderfx2 & RF2_SURF_ALPHA)
+				continue;
+
+			if (ent->solid == 31)
+			{
+				if (cl_model_clip_gen != CM_MapGeneration ())
+					continue;
+				cmodel = cl.model_clip[ent->modelindex];
+				if (!cmodel)
+					continue;
+				headnode = cmodel->headnode;
+				angles = ent->angles;
+			}
+			else
+			{
+				x  = 8 * (ent->solid & 31);
+				zd = 8 * ((ent->solid >> 5) & 31);
+				zu = 8 * ((ent->solid >> 10) & 63) - 32;
+				bmins[0] = bmins[1] = (float)-x;
+				bmaxs[0] = bmaxs[1] = (float)x;
+				bmins[2] = (float)-zd;
+				bmaxs[2] = (float)zu;
+				headnode = CM_HeadnodeForBox (bmins, bmaxs);
+				angles = vec3_origin;
+			}
+
+			if (t.allsolid)
+				break;
+
+			trace = CM_TransformedBoxTraceEx (start, end, mins, maxs, headnode, mask, reject, ent->origin, angles);
+			if (trace.allsolid || trace.startsolid || trace.fraction < t.fraction)
+			{
+				trace.ent = (struct edict_s *)ent;
+				if (t.startsolid)
+				{
+					t = trace;
+					t.startsolid = true;
+				}
+				else
+					t = trace;
+			}
+			else if (trace.startsolid)
+				t.startsolid = true;
+		}
+	}
+
+	return t;
+}
+
 #define FLAME_ALPHA_STEP		4	// units the world trace moves on to leave a see-through brush
 
 // the world trace of the flame: it goes on past each see-through brush it hits

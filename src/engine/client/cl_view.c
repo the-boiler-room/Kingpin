@@ -1173,7 +1173,7 @@ void V_RenderView( float stereo_separation )
 
 		for (i=0, fl=cl_lightflare_pool ; i < cl_num_lightflares && i < max_flares ; i++, fl++)
 		{
-			vec3_t		dir, dir2, org, fwd, flare_rgb;
+			vec3_t		dir, org, fwd, flare_rgb;
 			float		dist, dot, alpha, size;
 			int			occluded;
 			int			has_flare_rgb = 0;
@@ -1251,28 +1251,20 @@ void V_RenderView( float stereo_separation )
 				}
 			}
 
-			VectorSubtract (org, cl.refdef.vieworg, dir2);
-			VectorNormalize (dir2);
-
 			if (fl->type == FLARE_SUN)
 			{
 				int		total = 0, hits = 0;
-				vec3_t	c, d, right, up, tmp;
+				vec3_t	c, d, right, up;
 				vec3_t	fwd2;
 				float	len;
 				float	a, b;
 
-				// is the sun behind glass / sky?
-				tr = CL_PMTrace (cl.refdef.vieworg, flare_mins, flare_maxs, org);
-				while (tr.contents & CONTENTS_ALPHA)
-				{
-					VectorMA (tr.endpos, 12, dir2, tmp);
-					tr = CL_PMTrace (tmp, flare_mins, flare_maxs, org);
-				}
+				// is the sun behind opaque world geometry or open sky?
+				tr = CL_FlareTrace (cl.refdef.vieworg, flare_mins, flare_maxs, org);
 
 				AngleVectors (cl.refdef.viewangles, fwd2, right, up);
 
-				if (tr.fraction < 1 && !(tr.surface->flags & SURF_SKY))
+				if (tr.startsolid || (tr.fraction < 1 && !(tr.surface->flags & SURF_SKY)))
 				{
 					// partially covered: sample a grid across the sun
 					for (a = -8 ; a <= 8.0 ; a += 4.0)
@@ -1283,8 +1275,8 @@ void V_RenderView( float stereo_separation )
 
 							VectorMA (cl.refdef.vieworg, a, right, s);
 							VectorMA (org, b, up, e);
-							tr = CL_PMTrace (s, vec3_origin, vec3_origin, e);
-							if (tr.fraction != 1 && (tr.surface->flags & SURF_SKY))
+							tr = CL_FlareTrace (s, vec3_origin, vec3_origin, e);
+							if (!tr.startsolid && tr.fraction != 1 && (tr.surface->flags & SURF_SKY))
 								hits++;
 							total++;
 						}
@@ -1343,17 +1335,8 @@ void V_RenderView( float stereo_separation )
 			}
 			else
 			{
-				vec3_t	tmp;
-
-				// ordinary flare: hidden behind world / windows / solid entities?
-				tr = CL_PMTrace (cl.refdef.vieworg, vec3_origin, vec3_origin, org);
-				do
-				{
-					if (!(tr.contents & CONTENTS_ALPHA) && !(tr.contents & (CONTENTS_LADDER | CONTENTS_PLAYERCLIP)))
-						break;
-					VectorMA (tr.endpos, 6, dir2, tmp);
-					tr = CL_PMTrace (tmp, vec3_origin, vec3_origin, org);
-				} while (!(tr.contents & CONTENTS_SOLID));
+				// ordinary flare: hidden behind opaque world / windows / solid entities?
+				tr = CL_FlareTrace (cl.refdef.vieworg, vec3_origin, vec3_origin, org);
 
 				if (tr.fraction < 1 || tr.startsolid)
 				{
