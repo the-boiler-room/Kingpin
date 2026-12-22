@@ -126,6 +126,43 @@ void CL_FL_SmoothStep (float smooth_pos[3], const float target_pos[3], float dt_
 		smooth_pos[i] += alpha * (target_pos[i] - smooth_pos[i]);
 }
 
+int CL_FL_IsOtherPlayerCandidate (int entnum, int local_entnum, int sv_max_clients, int engine_max_clients,
+	int same_frame, int modelindex, int solid, unsigned int effects, unsigned int renderfx, int has_playerskin)
+{
+	int cap = engine_max_clients;
+
+	if (sv_max_clients > 0 && sv_max_clients < cap)
+		cap = sv_max_clients;
+	if (cap <= 1)
+		return 0;
+	if (entnum < 1 || entnum > cap || entnum == local_entnum)
+		return 0;
+	if (!same_frame)
+		return 0;
+	/* Kingpin players always use modelindex 255 and non-zero solid while alive;
+	   explicitly reject EF_FLASHLIGHT (0x00200000) and RF_BEAM (0x80) entities too. */
+	if (modelindex != 255 || solid == 0)
+		return 0;
+	if ((effects & 0x00200000u) || (renderfx & 128u))
+		return 0;
+	if (!has_playerskin)
+		return 0;
+	return 1;
+}
+
+int CL_FL_ComputeStallShift (int raw_dt_ms, int pending_stall_ms, int is_paused, int was_paused, int local_missed)
+{
+	if (raw_dt_ms <= 0)
+		return 0;
+	if (is_paused || was_paused)
+		return raw_dt_ms;
+	if (pending_stall_ms > 0)
+		return (pending_stall_ms < raw_dt_ms) ? pending_stall_ms : raw_dt_ms;
+	if (raw_dt_ms > 180 && local_missed == 0)
+		return raw_dt_ms - 16;
+	return 0;
+}
+
 /* =========================================================================
    2. HURT DIRECTION INDICATOR
    ========================================================================= */

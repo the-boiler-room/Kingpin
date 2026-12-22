@@ -2294,7 +2294,8 @@ static const vote_setting_def_t s_vote_settings[] = {
 	{ "sv_dm_cutscenes",       "MP Cutscene Cameras",      "Enable per-client cutscene cameras in MP",        "Disable cutscene cameras in MP",               VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_ALL },
 	{ "g_props_model",         "Generic props_model",      "Enable generic props_model mapper entity",        "Disable props_model mapper entity",            VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_ALL },
 	{ "g_entity_scale",        "Uncapped Entity Scale",    "Allow uncapped scale key on point entities",      "Clamp entity scale to legacy 2.0x cap",        VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_ALL },
-	{ "g_unrestricted_keys",   "Unrestricted Mapper Keys", "Allow extended mapper key/values (e.g. heal triggers)","Enforce legacy mapper key clamps",        VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_ALL }
+	{ "g_unrestricted_keys",   "Unrestricted Mapper Keys", "Allow extended mapper key/values (e.g. heal triggers)","Enforce legacy mapper key clamps",        VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_ALL },
+	{ "g_rat_no_damage",       "Harmless Rats (0 Dmg)",    "Rats deal 0 damage by default unless map sets dmg", "Classic rats deal 2 damage by default",       VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_ALL }
 };
 #define NUM_VOTE_SETTINGS ((int)(sizeof(s_vote_settings) / sizeof(s_vote_settings[0])))
 

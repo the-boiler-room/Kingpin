@@ -321,6 +321,7 @@ static const char *const s_extra_vote_sync_cvars[] = {
 	"g_props_model",
 	"g_entity_scale",
 	"g_unrestricted_keys",
+	"g_rat_no_damage",
 	"antilag",
 	"props",
 	"bonus",

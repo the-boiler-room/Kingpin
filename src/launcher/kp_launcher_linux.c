@@ -39,6 +39,7 @@
 #include "kpx_version.h"
 #include "kpx_sha256.h"
 #include "kpx_banner_embed.h"
+#include "kp_launcher_maps.h"
 
 #ifndef PATH_MAX
 #define PATH_MAX 4096
@@ -1928,6 +1929,29 @@ static void DrawArrowDown (canvas_t *c, int cx, int cy, uint32_t rgb)
     g_cairo.restore(c->cr);
 }
 
+static void DrawArrowUp (canvas_t *c, int cx, int cy, uint32_t rgb)
+{
+    if (!c->cr) return;
+    g_cairo.save(c->cr);
+    g_cairo.set_source_rgba(c->cr, ((rgb >> 16) & 255) / 255.0, ((rgb >> 8) & 255) / 255.0, (rgb & 255) / 255.0, 1.0);
+    g_cairo.move_to(c->cr, cx - 4.0, cy + 2.0);
+    g_cairo.line_to(c->cr, cx + 4.0, cy + 2.0);
+    g_cairo.line_to(c->cr, cx,       cy - 3.0);
+    g_cairo.close_path(c->cr);
+    g_cairo.fill(c->cr);
+    g_cairo.restore(c->cr);
+}
+
+static long long NowMonotonicMs (void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000LL + (long long)(ts.tv_nsec / 1000000L);
+}
+
+static kp_lmap_list_t g_maps;
+static int g_maps_inited = 0;
+
 /* -------------------------------------------------------------------------
  * UI State & Layout
  * ------------------------------------------------------------------------- */
@@ -1936,6 +1960,7 @@ enum {
     EDIT_GAMEDIR,
     EDIT_RUNNER_CUSTOM,
     EDIT_SEARCH,
+    EDIT_MAP_SEARCH,
     EDIT_FEAT_VAL,
     EDIT_MAP,
     EDIT_MAXCLIENTS,
@@ -1954,7 +1979,7 @@ enum {
 typedef struct {
     int  w, h;
     int  mx, my;
-    int  active_tab;      /* 0 = Features, 1 = Packs */
+    int  active_tab;      /* 0 = Features, 1 = Packs, 2 = Maps */
     int  active_edit;
     int  open_dd;
     int  dd_scroll;
@@ -1962,6 +1987,10 @@ typedef struct {
     int  feat_sel;        /* index into filtered list */
     int  pack_scroll;
     int  pack_sel;
+    int  map_scroll;
+    int  map_sel;
+    int  last_map_click_idx;
+    long long last_map_click_ms;
     int  drag_sb;
     int  drag_sb_ofs;
     int  show_about;
@@ -1970,6 +1999,7 @@ typedef struct {
     int  filtered_count;
 
     char search_buf[64];
+    char map_search_buf[64];
     char feat_val_buf[32];
     char map_buf[64];
     char maxc_buf[16];
@@ -1985,7 +2015,8 @@ typedef struct {
     rect_t r_gamedir, r_browse_btn;
     rect_t r_runner_dd, r_runner_custom;
     rect_t r_target_dd, r_base_dd, r_preset_dd;
-    rect_t r_tab_feat, r_tab_pack, r_search;
+    rect_t r_tab_feat, r_tab_pack, r_tab_maps, r_search, r_map_ref;
+    rect_t r_map_hdr[4];
     rect_t r_list_area, r_sb_track, r_sb_thumb;
     rect_t r_pack_up, r_pack_down, r_pack_add, r_pack_ref;
     rect_t r_feat_val, r_feat_set, r_feat_reset;
@@ -2050,6 +2081,46 @@ static void RebuildFilteredFeatures (void)
     }
     else
         g_ui.feat_val_buf[0] = '\0';
+}
+
+static void RefreshLinuxMapView (void)
+{
+    if (!g_maps_inited)
+        return;
+    KP_LMaps_ApplyFilterAndSort(&g_maps, g_ui.map_search_buf);
+    if (g_ui.map_sel >= g_maps.view_count)
+        g_ui.map_sel = g_maps.view_count > 0 ? g_maps.view_count - 1 : -1;
+    if (g_ui.map_sel < 0 && g_maps.view_count > 0)
+        g_ui.map_sel = 0;
+}
+
+static void ScanLauncherMaps (void)
+{
+    const char *extra = NULL;
+    if (!g_maps_inited)
+    {
+        KP_LMaps_Init(&g_maps);
+        g_maps_inited = 1;
+        g_ui.last_map_click_idx = -1;
+    }
+    if (g_launcher_dir[0] && g_game_root[0] && strcmp(g_launcher_dir, g_game_root) != 0)
+        extra = g_launcher_dir;
+    KP_LMaps_Scan(&g_maps, g_game_root, extra);
+    RefreshLinuxMapView();
+}
+
+static void ApplySelectedLinuxMap (int view_idx)
+{
+    const kp_lmap_entry_t *e;
+    char msg[256];
+    if (view_idx < 0 || view_idx >= g_maps.view_count)
+        return;
+    e = &g_maps.items[g_maps.view[view_idx]];
+    CopyStr(g_ui.map_buf, e->bsp, sizeof(g_ui.map_buf));
+    SyncProfileFromEdits();
+    g_prof_dirty = 1;
+    snprintf(msg, sizeof(msg), "Map set to '%s' (%s)", e->bsp, e->rel_loc);
+    SetToast(msg, 0);
 }
 
 static int GetDropdownCount (int dd)
@@ -2137,7 +2208,8 @@ static char *GetActiveEditBuf (size_t *out_cap)
     {
         case EDIT_GAMEDIR:       *out_cap = sizeof(g_game_root);      return g_game_root;
         case EDIT_RUNNER_CUSTOM: *out_cap = sizeof(g_custom_runner);  return g_custom_runner;
-        case EDIT_SEARCH:        *out_cap = sizeof(g_ui.search_buf);  return g_ui.search_buf;
+        case EDIT_SEARCH:        *out_cap = sizeof(g_ui.search_buf);     return g_ui.search_buf;
+        case EDIT_MAP_SEARCH:    *out_cap = sizeof(g_ui.map_search_buf); return g_ui.map_search_buf;
         case EDIT_FEAT_VAL:      *out_cap = sizeof(g_ui.feat_val_buf);return g_ui.feat_val_buf;
         case EDIT_MAP:           *out_cap = sizeof(g_ui.map_buf);     return g_ui.map_buf;
         case EDIT_MAXCLIENTS:    *out_cap = sizeof(g_ui.maxc_buf);    return g_ui.maxc_buf;
@@ -2386,11 +2458,13 @@ static void RenderUI (canvas_t *c)
     /* Tab bar + Filter search */
     y += 40;
     {
-        char t1[48], t2[48];
+        char t1[48], t2[48], t3[48];
         snprintf(t1, sizeof(t1), "Features (%d)", KP_FeatureCount());
         snprintf(t2, sizeof(t2), "Mod / Asset Packs (%d)", g_pack_count);
-        g_ui.r_tab_feat = (rect_t){ pad, y, 148, 28 };
-        g_ui.r_tab_pack = (rect_t){ pad + 154, y, 180, 28 };
+        snprintf(t3, sizeof(t3), "Maps (%d)", g_maps.count);
+        g_ui.r_tab_feat = (rect_t){ pad, y, 138, 28 };
+        g_ui.r_tab_pack = (rect_t){ pad + 144, y, 174, 28 };
+        g_ui.r_tab_maps = (rect_t){ pad + 324, y, 132, 28 };
 
         DrawRoundBox(c, g_ui.r_tab_feat, 4.0, g_ui.active_tab == 0 ? 0x262c29 : 0x181c1a,
                      g_ui.active_tab == 0 ? 0xd8ae60 : 0x313934);
@@ -2402,13 +2476,29 @@ static void RenderUI (canvas_t *c)
         DrawTextClip(c, t2, g_ui.r_tab_pack.x, g_ui.r_tab_pack.y, g_ui.r_tab_pack.w, g_ui.r_tab_pack.h,
                      12.0, g_ui.active_tab == 1, 0, g_ui.active_tab == 1 ? 0xf2d38a : 0x9aa39c, 1);
 
+        DrawRoundBox(c, g_ui.r_tab_maps, 4.0, g_ui.active_tab == 2 ? 0x262c29 : 0x181c1a,
+                     g_ui.active_tab == 2 ? 0xd8ae60 : 0x313934);
+        DrawTextClip(c, t3, g_ui.r_tab_maps.x, g_ui.r_tab_maps.y, g_ui.r_tab_maps.w, g_ui.r_tab_maps.h,
+                     12.0, g_ui.active_tab == 2, 0, g_ui.active_tab == 2 ? 0xf2d38a : 0x9aa39c, 1);
+
         if (g_ui.active_tab == 0)
         {
-            g_ui.r_search = (rect_t){ W - pad - 230, y, 230, 28 };
+            g_ui.r_search  = (rect_t){ W - pad - 230, y, 230, 28 };
+            g_ui.r_map_ref = (rect_t){ 0, 0, 0, 0 };
             DrawInputBox(c, g_ui.r_search, g_ui.search_buf, "Filter features or cvars...", g_ui.active_edit == EDIT_SEARCH, 0);
         }
+        else if (g_ui.active_tab == 2)
+        {
+            g_ui.r_search  = (rect_t){ W - pad - 230, y, 230, 28 };
+            g_ui.r_map_ref = (rect_t){ W - pad - 230 - 8 - 78, y, 78, 28 };
+            DrawButton(c, g_ui.r_map_ref, "Refresh", 0, PtInRect(g_ui.mx, g_ui.my, g_ui.r_map_ref));
+            DrawInputBox(c, g_ui.r_search, g_ui.map_search_buf, "Filter maps or locations...", g_ui.active_edit == EDIT_MAP_SEARCH, 0);
+        }
         else
-            g_ui.r_search = (rect_t){ 0, 0, 0, 0 };
+        {
+            g_ui.r_search  = (rect_t){ 0, 0, 0, 0 };
+            g_ui.r_map_ref = (rect_t){ 0, 0, 0, 0 };
+        }
     }
 
     /* Main List Panel */
@@ -2432,13 +2522,16 @@ static void RenderUI (canvas_t *c)
             int vis_rows = body_h / row_h;
             int sb_w = 12;
             int content_w = list_w - sb_w - 4;
-            int total_rows = (g_ui.active_tab == 0) ? g_ui.filtered_count : g_pack_count;
-            int *pscroll = (g_ui.active_tab == 0) ? &g_ui.feat_scroll : &g_ui.pack_scroll;
+            int total_rows = (g_ui.active_tab == 0) ? g_ui.filtered_count :
+                             ((g_ui.active_tab == 1) ? g_pack_count : g_maps.view_count);
+            int *pscroll = (g_ui.active_tab == 0) ? &g_ui.feat_scroll :
+                           ((g_ui.active_tab == 1) ? &g_ui.pack_scroll : &g_ui.map_scroll);
             int max_scroll = total_rows > vis_rows ? (total_rows - vis_rows) : 0;
             int r;
 
             if (*pscroll < 0) *pscroll = 0;
             if (*pscroll > max_scroll) *pscroll = max_scroll;
+            memset(g_ui.r_map_hdr, 0, sizeof(g_ui.r_map_hdr));
 
             if (g_ui.active_tab == 0)
             {
@@ -2492,7 +2585,7 @@ static void RenderUI (canvas_t *c)
                 }
                 g_ui.r_pack_up = g_ui.r_pack_down = g_ui.r_pack_add = g_ui.r_pack_ref = (rect_t){0,0,0,0};
             }
-            else
+            else if (g_ui.active_tab == 1)
             {
                 int cx_chk = pad + 8;
                 int cx_ord = pad + 36;
@@ -2544,6 +2637,69 @@ static void RenderUI (canvas_t *c)
                     DrawButton(c, g_ui.r_pack_ref,  "Refresh",       0, PtInRect(g_ui.mx, g_ui.my, g_ui.r_pack_ref));
                 }
             }
+            else
+            {
+                static const char *const col_names[4] = { "Map", "Location", "Popularity", "Date Added" };
+                int cw0 = (content_w - 16) * 32 / 100;
+                int cw1 = (content_w - 16) * 38 / 100;
+                int cw2 = (content_w - 16) * 14 / 100;
+                int cx[4], cw[4], ci;
+
+                cx[0] = pad + 8;             cw[0] = cw0;
+                cx[1] = cx[0] + cw[0];       cw[1] = cw1;
+                cx[2] = cx[1] + cw[1];       cw[2] = cw2;
+                cx[3] = cx[2] + cw[2];       cw[3] = pad + content_w - cx[3];
+
+                for (ci = 0; ci < 4; ci++)
+                {
+                    int is_sort = (g_maps.sort_col == ci);
+                    int hov;
+                    g_ui.r_map_hdr[ci] = (rect_t){ cx[ci] - 4, y + 1, cw[ci], 24 };
+                    hov = PtInRect(g_ui.mx, g_ui.my, g_ui.r_map_hdr[ci]);
+                    if (hov)
+                        FillRectRGB(c, g_ui.r_map_hdr[ci].x, g_ui.r_map_hdr[ci].y, g_ui.r_map_hdr[ci].w, g_ui.r_map_hdr[ci].h, 0x2a312c);
+                    DrawTextClip(c, col_names[ci], cx[ci], y + 2, cw[ci] - 18, 20, 11.0, 1, 0,
+                                 is_sort ? 0xd8ae60 : 0xa8b0a8, 0);
+                    if (is_sort)
+                    {
+                        int ax = cx[ci] + cw[ci] - 14;
+                        if (g_maps.sort_desc)
+                            DrawArrowDown(c, ax, y + 12, 0xd8ae60);
+                        else
+                            DrawArrowUp(c, ax, y + 12, 0xd8ae60);
+                    }
+                }
+
+                if (g_maps.view_count == 0)
+                    DrawTextClip(c, g_maps.count == 0
+                                    ? "No maps found in main or mod folders."
+                                    : "No maps match the current filter.",
+                                 pad + 16, body_y + 16, content_w - 24, 24, 12.0, 0, 0, 0x8a928c, 0);
+
+                for (r = 0; r < vis_rows && (*pscroll + r) < g_maps.view_count; r++)
+                {
+                    int idx = *pscroll + r;
+                    const kp_lmap_entry_t *me = &g_maps.items[g_maps.view[idx]];
+                    int ry = body_y + r * row_h;
+                    rect_t rr = { pad + 1, ry, content_w, row_h };
+                    int is_sel = (idx == g_ui.map_sel);
+                    char pbuf[24], dbuf[20];
+
+                    if (is_sel) FillRectRGB(c, rr.x, rr.y, rr.w, rr.h, 0x2c3228);
+                    else if (PtInRect(g_ui.mx, g_ui.my, rr)) FillRectRGB(c, rr.x, rr.y, rr.w, rr.h, 0x202623);
+                    else if (r & 1) FillRectRGB(c, rr.x, rr.y, rr.w, rr.h, 0x191e1b);
+
+                    snprintf(pbuf, sizeof(pbuf), "%d", me->plays);
+                    KP_LMaps_FormatDate(me->mtime, dbuf, sizeof(dbuf));
+
+                    DrawTextClip(c, me->bsp,     cx[0], ry, cw[0] - 8, row_h, 12.0, is_sel, 1, 0xeee9df, 0);
+                    DrawTextClip(c, me->rel_loc, cx[1], ry, cw[1] - 8, row_h, 11.5, 0, 1, 0xa0aba2, 0);
+                    DrawTextClip(c, pbuf,        cx[2], ry, cw[2] - 8, row_h, 11.5, 0, 1, me->plays > 0 ? 0xd8ae60 : 0x727a74, 0);
+                    DrawTextClip(c, dbuf,        cx[3], ry, cw[3] - 8, row_h, 11.5, 0, 1, 0x9aa39c, 0);
+                }
+
+                g_ui.r_pack_up = g_ui.r_pack_down = g_ui.r_pack_add = g_ui.r_pack_ref = (rect_t){0,0,0,0};
+            }
 
             /* Scrollbar */
             g_ui.r_sb_track = (rect_t){ pad + list_w - sb_w - 2, body_y + 2, sb_w, body_h - 4 };
@@ -2585,6 +2741,20 @@ static void RenderUI (canvas_t *c)
         {
             DrawWrappedText(c, "Check packs to stack in priority order (top-most overrides lower packs via kp_packdirs).",
                             (rect_t){ desc_box.x + 10, desc_box.y + 10, desc_box.w - 20, desc_box.h - 14 }, 11.5, 0x9aa39c);
+        }
+        else if (g_ui.active_tab == 2)
+        {
+            if (g_ui.map_sel >= 0 && g_ui.map_sel < g_maps.view_count)
+            {
+                char full[600];
+                KP_LMaps_FormatDetail(&g_maps.items[g_maps.view[g_ui.map_sel]], full, sizeof(full));
+                DrawWrappedText(c, full, (rect_t){ desc_box.x + 10, desc_box.y + 4, desc_box.w - 20, desc_box.h - 8 }, 11.5, 0xcfd6cf);
+            }
+            else
+            {
+                DrawWrappedText(c, "Click column headers to sort. Double-click any map (or press Enter) to add it to the Map field below.",
+                                (rect_t){ desc_box.x + 10, desc_box.y + 10, desc_box.w - 20, desc_box.h - 14 }, 11.5, 0x9aa39c);
+            }
         }
 
         if (is_num)
@@ -2842,6 +3012,7 @@ static int HandleClick (int x, int y, int *should_quit)
             StripTrailingSlashes(g_game_root);
             SaveLauncherIni();
             ScanBasesAndPacks();
+            ScanLauncherMaps();
             SetToast(HasKingpinData(g_game_root) ? "Kingpin folder updated." : "Warning: main/pak0.pak not found in folder.", !HasKingpinData(g_game_root));
         }
         else
@@ -2860,7 +3031,35 @@ static int HandleClick (int x, int y, int *should_quit)
     /* Tabs & search */
     if (PtInRect(x, y, g_ui.r_tab_feat)) { g_ui.active_tab = 0; return 1; }
     if (PtInRect(x, y, g_ui.r_tab_pack)) { g_ui.active_tab = 1; return 1; }
-    if (g_ui.r_search.w > 0 && PtInRect(x, y, g_ui.r_search)) { g_ui.active_edit = EDIT_SEARCH; return 1; }
+    if (PtInRect(x, y, g_ui.r_tab_maps)) { g_ui.active_tab = 2; return 1; }
+    if (g_ui.r_map_ref.w > 0 && PtInRect(x, y, g_ui.r_map_ref))
+    {
+        ScanLauncherMaps();
+        SetToast("Refreshed map list.", 0);
+        return 1;
+    }
+    if (g_ui.r_search.w > 0 && PtInRect(x, y, g_ui.r_search))
+    {
+        g_ui.active_edit = (g_ui.active_tab == 2) ? EDIT_MAP_SEARCH : EDIT_SEARCH;
+        return 1;
+    }
+
+    /* Maps column header sorting */
+    if (g_ui.active_tab == 2)
+    {
+        int ci;
+        for (ci = 0; ci < 4; ci++)
+        {
+            if (g_ui.r_map_hdr[ci].w > 0 && PtInRect(x, y, g_ui.r_map_hdr[ci]))
+            {
+                KP_LMaps_ToggleSortColumn(&g_maps, ci);
+                RefreshLinuxMapView();
+                g_ui.map_scroll = 0;
+                g_ui.last_map_click_idx = -1;
+                return 1;
+            }
+        }
+    }
 
     /* Scrollbar drag */
     if (g_ui.r_sb_thumb.h > 0 && PtInRect(x, y, g_ui.r_sb_thumb))
@@ -2895,7 +3094,7 @@ static int HandleClick (int x, int y, int *should_quit)
                 return 1;
             }
         }
-        else
+        else if (g_ui.active_tab == 1)
         {
             int idx = g_ui.pack_scroll + row;
             if (idx >= 0 && idx < g_pack_count)
@@ -2906,6 +3105,27 @@ static int HandleClick (int x, int y, int *should_quit)
                     g_packs[idx].enabled = !g_packs[idx].enabled;
                     SyncPacksToProfile();
                     g_prof_dirty = 1;
+                }
+                return 1;
+            }
+        }
+        else
+        {
+            int idx = g_ui.map_scroll + row;
+            if (idx >= 0 && idx < g_maps.view_count)
+            {
+                long long now = NowMonotonicMs();
+                g_ui.map_sel = idx;
+                if (g_ui.last_map_click_idx == idx && (now - g_ui.last_map_click_ms) <= 450)
+                {
+                    ApplySelectedLinuxMap(idx);
+                    g_ui.last_map_click_idx = -1;
+                    g_ui.last_map_click_ms = 0;
+                }
+                else
+                {
+                    g_ui.last_map_click_idx = idx;
+                    g_ui.last_map_click_ms = now;
                 }
                 return 1;
             }
@@ -2951,7 +3171,8 @@ static int HandleClick (int x, int y, int *should_quit)
         if (PtInRect(x, y, g_ui.r_pack_ref))
         {
             ScanBasesAndPacks();
-            SetToast("Refreshed mod and pack list.", 0);
+            ScanLauncherMaps();
+            SetToast("Refreshed mod, pack, and map lists.", 0);
             return 1;
         }
     }
@@ -3188,7 +3409,8 @@ static int RunGuiLoop (void)
                 g_ui.my = ev.xmotion.y;
                 if (g_ui.drag_sb && g_ui.r_sb_track.h > g_ui.r_sb_thumb.h)
                 {
-                    int total_rows = (g_ui.active_tab == 0) ? g_ui.filtered_count : g_pack_count;
+                    int total_rows = (g_ui.active_tab == 0) ? g_ui.filtered_count :
+                                     ((g_ui.active_tab == 1) ? g_pack_count : g_maps.view_count);
                     int vis_rows = (g_ui.r_list_area.h - 27) / 26;
                     int max_sc = total_rows > vis_rows ? (total_rows - vis_rows) : 0;
                     int rel_y = g_ui.my - g_ui.drag_sb_ofs - g_ui.r_sb_track.y;
@@ -3197,7 +3419,8 @@ static int RunGuiLoop (void)
                     if (sc < 0) sc = 0;
                     if (sc > max_sc) sc = max_sc;
                     if (g_ui.active_tab == 0) g_ui.feat_scroll = sc;
-                    else g_ui.pack_scroll = sc;
+                    else if (g_ui.active_tab == 1) g_ui.pack_scroll = sc;
+                    else g_ui.map_scroll = sc;
                 }
                 need_redraw = 1;
             }
@@ -3226,8 +3449,10 @@ static int RunGuiLoop (void)
                     }
                     else if (g_ui.active_tab == 0)
                         g_ui.feat_scroll += delta;
-                    else
+                    else if (g_ui.active_tab == 1)
                         g_ui.pack_scroll += delta;
+                    else
+                        g_ui.map_scroll += delta;
                     need_redraw = 1;
                 }
                 else if (ev.xbutton.button == 1)
@@ -3274,6 +3499,7 @@ static int RunGuiLoop (void)
                                 StripTrailingSlashes(g_game_root);
                                 SaveLauncherIni();
                                 ScanBasesAndPacks();
+                                ScanLauncherMaps();
                             }
                             else if (g_ui.active_edit == EDIT_RUNNER_CUSTOM)
                                 SaveLauncherIni();
@@ -3307,6 +3533,11 @@ static int RunGuiLoop (void)
                             g_ui.feat_scroll = 0;
                             RebuildFilteredFeatures();
                         }
+                        else if (g_ui.active_edit == EDIT_MAP_SEARCH)
+                        {
+                            g_ui.map_scroll = 0;
+                            RefreshLinuxMapView();
+                        }
                         else if (g_ui.active_edit == EDIT_MAP || g_ui.active_edit == EDIT_MAXCLIENTS
                                  || g_ui.active_edit == EDIT_PORT || g_ui.active_edit == EDIT_EXTRA)
                         {
@@ -3315,6 +3546,11 @@ static int RunGuiLoop (void)
                         }
                         need_redraw = 1;
                     }
+                }
+                else if (g_ui.active_tab == 2 && (ks == XK_Return || ks == XK_KP_Enter) && g_ui.map_sel >= 0 && g_ui.map_sel < g_maps.view_count)
+                {
+                    ApplySelectedLinuxMap(g_ui.map_sel);
+                    need_redraw = 1;
                 }
             }
         }
@@ -3363,6 +3599,7 @@ int main (int argc, char **argv)
     DetectInitialGameRoot();
     LoadStartupProfile();
     ScanBasesAndPacks();
+    ScanLauncherMaps();
     SyncEditsFromProfile();
     RebuildFilteredFeatures();
 
@@ -3387,6 +3624,7 @@ int main (int argc, char **argv)
             CopyStr(g_game_root, argv[++i], sizeof(g_game_root));
             StripTrailingSlashes(g_game_root);
             ScanBasesAndPacks();
+            ScanLauncherMaps();
         }
         else if (strcmp(argv[i], "--runner") == 0 && i + 1 < argc)
         {

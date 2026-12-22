@@ -669,9 +669,9 @@ $(LOUT)\kp_launcher.res: src\launcher\kp_launcher.rc src\launcher\kp_launcher_re
 	@if not exist $(LOUT) mkdir $(LOUT)
 	rc /nologo /Isrc\launcher /Isrc\engine\qcommon /fo$@ src\launcher\kp_launcher.rc
 
-$(LOUT)\kp_launcher.exe: src\launcher\kp_launcher.c src\launcher\kpx_updater.c src\launcher\kpx_updater.h src\engine\qcommon\kp_features.c src\engine\qcommon\kp_features.h src\engine\qcommon\kpx_version.c src\engine\qcommon\kpx_version.h src\engine\client\cl_inflate.c src\engine\client\cl_inflate.h $(LOUT)\kp_launcher.res
+$(LOUT)\kp_launcher.exe: src\launcher\kp_launcher.c src\launcher\kp_launcher_maps.c src\launcher\kp_launcher_maps.h src\launcher\kpx_updater.c src\launcher\kpx_updater.h src\engine\qcommon\kp_features.c src\engine\qcommon\kp_features.h src\engine\qcommon\kpx_version.c src\engine\qcommon\kpx_version.h src\engine\qcommon\cl_votecore.c src\engine\qcommon\cl_votecore.h src\engine\qcommon\kp_vote_baseline.h src\engine\client\cl_inflate.c src\engine\client\cl_inflate.h $(LOUT)\kp_launcher.res
 	@if not exist $(LOUT) mkdir $(LOUT)
-	cl $(CFLAGS) /GL- /Isrc\launcher /Fo$(LOUT)\ /Fe$@ src\launcher\kp_launcher.c src\launcher\kpx_updater.c src\engine\qcommon\kp_features.c src\engine\qcommon\kpx_version.c src\engine\client\cl_inflate.c $(LOUT)\kp_launcher.res /link /SUBSYSTEM:WINDOWS /RELEASE /DYNAMICBASE /NXCOMPAT /MANIFEST:EMBED /MANIFESTUAC:"level='asInvoker' uiAccess='false'" user32.lib gdi32.lib comctl32.lib shell32.lib comdlg32.lib ole32.lib winhttp.lib bcrypt.lib
+	cl $(CFLAGS) /GL- /Isrc\launcher /Isrc\engine\qcommon /Fo$(LOUT)\ /Fe$@ src\launcher\kp_launcher.c src\launcher\kp_launcher_maps.c src\launcher\kpx_updater.c src\engine\qcommon\kp_features.c src\engine\qcommon\kpx_version.c src\engine\qcommon\cl_votecore.c src\engine\client\cl_inflate.c $(LOUT)\kp_launcher.res /link /SUBSYSTEM:WINDOWS /RELEASE /DYNAMICBASE /NXCOMPAT /MANIFEST:EMBED /MANIFESTUAC:"level='asInvoker' uiAccess='false'" user32.lib gdi32.lib comctl32.lib shell32.lib comdlg32.lib ole32.lib winhttp.lib bcrypt.lib
 
 # ---------------------------------------------------------------------------------------------------------------------
 # Offline test of the feature registry, presets, dependency rules, and profile round-trip (tools\validate\feat_test.c).
@@ -906,9 +906,9 @@ HVOUT = build-opt\hudvotetest
 
 hudvotetest: $(HVOUT)\hudvote_test.exe
 
-$(HVOUT)\hudvote_test.exe: tools\validate\hudvote_test.c src\engine\client\cl_hudcore.c src\engine\client\cl_hudcore.h src\engine\qcommon\cl_votecore.c src\engine\qcommon\cl_votecore.h src\engine\qcommon\kp_vidmode.h
+$(HVOUT)\hudvote_test.exe: tools\validate\hudvote_test.c src\engine\client\cl_hudcore.c src\engine\client\cl_hudcore.h src\engine\qcommon\cl_votecore.c src\engine\qcommon\cl_votecore.h src\engine\qcommon\kp_vidmode.h src\launcher\kp_launcher_maps.c src\launcher\kp_launcher_maps.h
 	@if not exist $(HVOUT) mkdir $(HVOUT)
-	cl $(CFLAGS) /GL- $(GTX) /Isrc\engine\client /Isrc\engine\qcommon /Fo$(HVOUT)\ /Fe$@ tools\validate\hudvote_test.c src\engine\client\cl_hudcore.c src\engine\qcommon\cl_votecore.c
+	cl $(CFLAGS) /GL- $(GTX) /Isrc\engine\client /Isrc\engine\qcommon /Isrc\launcher /Fo$(HVOUT)\ /Fe$@ tools\validate\hudvote_test.c src\engine\client\cl_hudcore.c src\engine\qcommon\cl_votecore.c src\launcher\kp_launcher_maps.c
 
 # ---------------------------------------------------------------------------------------------------------------------
 # Offline test of KPX persistent historical + last-round skill auto-balancer (tools\validate\balance_test.c).

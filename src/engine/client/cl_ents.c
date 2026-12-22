@@ -2169,6 +2169,19 @@ static float		fl_view_raise = 0.0f;
 static int			fl_view_last_rt = 0;
 static float		fl_view_bob_phase = 0.0f;
 static float		fl_view_bob_amp = 0.0f;
+static int			fl_pending_stall_ms = 0;
+static qboolean		fl_was_paused = false;
+
+void CL_FL_AddStallMs (int ms)
+{
+	if (ms <= 0)
+		return;
+	if (ms > 10000)
+		ms = 10000;
+	fl_pending_stall_ms += ms;
+	if (fl_pending_stall_ms > 10000)
+		fl_pending_stall_ms = 10000;
+}
 
 void CL_FL_NotifyLocalToggle (void)
 {
@@ -2202,6 +2215,8 @@ void CL_ClearFlashlightSmooth (void)
 	fl_view_last_rt = 0;
 	fl_view_bob_phase = 0.0f;
 	fl_view_bob_amp = 0.0f;
+	fl_pending_stall_ms = 0;
+	fl_was_paused = false;
 	memset (fl_ext_slots, 0, sizeof(fl_ext_slots));
 	if (re.SetFlashlights)
 		re.SetFlashlights (NULL, 0);
@@ -2944,10 +2959,43 @@ static void CL_GetLocalFlashlightPose (vec3_t out_org, vec3_t out_fwd)
 		VectorCopy (cl.v_forward, out_fwd);
 }
 
+static int CL_FL_ActiveMaxClients (void)
+{
+	int max_clients = CL_MAX_CLIENTS ();
+	if (cl.configstrings && cl.configstrings[CS_MAXCLIENTS][0])
+	{
+		int sv_mc = atoi (cl.configstrings[CS_MAXCLIENTS]);
+		if (sv_mc > 0 && sv_mc < max_clients)
+			max_clients = sv_mc;
+	}
+	return max_clients;
+}
+
+static qboolean CL_FL_IsOtherPlayer (const frame_t *frame, int num)
+{
+	int			sv_mc = 0;
+	int			engine_mc = CL_MAX_CLIENTS ();
+	int			has_skin = 0;
+	centity_t	*cent;
+
+	if (!frame || num < 1 || num > engine_mc)
+		return false;
+	if (cl.configstrings && cl.configstrings[CS_MAXCLIENTS][0])
+		sv_mc = atoi (cl.configstrings[CS_MAXCLIENTS]);
+	if (cl.configstrings && cl.configstrings[CL_CS_PLAYERSKINS () + num - 1][0])
+		has_skin = 1;
+	cent = &cl_entities[num];
+	return CL_FL_IsOtherPlayerCandidate (num, cl.playernum + 1, sv_mc, engine_mc,
+		(cent->serverframe == frame->serverframe) ? 1 : 0,
+		cent->current.modelindex, cent->current.solid,
+		(unsigned int)cent->current.effects, (unsigned int)cent->current.renderfx,
+		has_skin) ? true : false;
+}
+
 static float CL_BestOtherPlayerRayInfo (const frame_t *frame, const vec3_t spot,
 	int *out_entnum, vec3_t out_org)
 {
-	int max_clients = CL_MAX_CLIENTS ();
+	int max_clients = CL_FL_ActiveMaxClients ();
 	int num;
 	float best = 1e9f;
 
@@ -2961,11 +3009,9 @@ static float CL_BestOtherPlayerRayInfo (const frame_t *frame, const vec3_t spot,
 		float along = 0.0f;
 		float d;
 
-		if (num == cl.playernum + 1)
+		if (!CL_FL_IsOtherPlayer (frame, num))
 			continue;
 		cent = &cl_entities[num];
-		if (cent->serverframe != frame->serverframe)
-			continue;
 		/* Server Think_FlashLight traces from ent->s.origin (z + 0) using v_angle;
 		 * player s.angles[PITCH] is encoded as v_angle[PITCH] / 3 on the wire. */
 		VectorCopy (cent->lerp_origin, ray_org);
@@ -3084,11 +3130,9 @@ static qboolean CL_GetPlayerEyeByEntnum (const frame_t *frame, int entnum, vec3_
 {
 	centity_t	*cent;
 
-	if (entnum < 1 || entnum > CL_MAX_CLIENTS () || entnum == cl.playernum + 1)
+	if (!CL_FL_IsOtherPlayer (frame, entnum))
 		return false;
 	cent = &cl_entities[entnum];
-	if (cent->serverframe != frame->serverframe)
-		return false;
 	VectorCopy (cent->lerp_origin, out_eye);
 	out_eye[2] += 22.0f;
 	return true;
@@ -3197,6 +3241,8 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 	vec3_t player_org, aim_fwd, live_hit;
 	qboolean have_live_hit = false;
 	float dt, interp_viewz, crouch_delta_z = 0.0f;
+	int raw_dt_ms = 0, stall_shift_ms = 0;
+	qboolean paused_now = (cl_paused && cl_paused->value != 0.0f) ? true : false;
 	int i, s;
 
 	if (!cl_flashlight_smooth)
@@ -3207,6 +3253,40 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 		dt = 0.0005f;
 	else if (dt > 0.1f)
 		dt = 0.1f;
+
+	/* Compensate wall-clock flashlight timers across pauses, synchronous screenshot encodes
+	 * (F9-F12), and one-frame hitches BEFORE checking fl_local_active_until / recent_on. */
+	if (fl_view_last_rt > 0 && cls.realtime >= fl_view_last_rt)
+	{
+		raw_dt_ms = cls.realtime - fl_view_last_rt;
+		stall_shift_ms = CL_FL_ComputeStallShift (raw_dt_ms, fl_pending_stall_ms,
+			paused_now ? 1 : 0, fl_was_paused ? 1 : 0, fl_local_missed);
+		if (raw_dt_ms > 0 && fl_pending_stall_ms > 0)
+		{
+			fl_pending_stall_ms -= stall_shift_ms;
+			if (fl_pending_stall_ms < 0)
+				fl_pending_stall_ms = 0;
+		}
+		if (stall_shift_ms > 0)
+		{
+			if (fl_local_active_until > 0)
+				fl_local_active_until += stall_shift_ms;
+			if (fl_local_cmd_on_ms > 0)
+				fl_local_cmd_on_ms += stall_shift_ms;
+			if (fl_local_cmd_off_ms > 0)
+				fl_local_cmd_off_ms += stall_shift_ms;
+			for (i = 0; i < fl_pose_count; i++)
+				fl_pose_hist[i].time_ms += stall_shift_ms;
+			if (fl_pose_last_ms > 0)
+				fl_pose_last_ms += stall_shift_ms;
+			for (i = 0; i < FL_MAX_SPOTS; i++)
+			{
+				if (fl_ext_slots[i].active)
+					fl_ext_slots[i].last_seen_ms += stall_shift_ms;
+			}
+		}
+	}
+	fl_was_paused = paused_now;
 
 	oldframe = &cl.frames[(cl.frame.serverframe - 1) & UPDATE_MASK];
 	if (oldframe->serverframe != cl.frame.serverframe - 1 || !oldframe->valid)
@@ -3292,9 +3372,12 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 				 * (or just toggled theirs off). Still allows SP savegame reload when no other player owns it. */
 				if (!was_on && !recent_on)
 				{
+					float along = 0.0f;
+					float ray_d;
 					if (other_d < 72.0f)
 						continue;
-					if (VectorDistance (fl_snap_spots[s], live_hit) > 28.0f)
+					ray_d = CL_FL_RayPointDist (player_org, aim_fwd, fl_snap_spots[s], &along);
+					if (VectorDistance (fl_snap_spots[s], live_hit) > 28.0f && !(along >= 0.0f && ray_d <= 18.0f))
 						continue;
 				}
 				if (recent_off && other_d < 72.0f)
@@ -3315,7 +3398,7 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 
 		if (local_idx >= 0)
 		{
-			fl_local_active_until = cls.realtime + 220;
+			fl_local_active_until = cls.realtime + 450;
 			fl_local_missed = 0;
 		}
 		else if (fl_local_active_until >= cls.realtime)
@@ -3609,7 +3692,7 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 				continue;
 			if (fl_ext_slots[i].on)
 			{
-				if (cls.realtime - fl_ext_slots[i].last_seen_ms > 220 || cls.realtime < fl_ext_slots[i].last_seen_ms - 1000)
+				if (cls.realtime - fl_ext_slots[i].last_seen_ms > 450 || cls.realtime < fl_ext_slots[i].last_seen_ms - 1000)
 					fl_ext_slots[i].on = false;
 			}
 

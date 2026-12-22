@@ -338,6 +338,7 @@ def patch_g_local_h(text):
             'extern\tcvar_t\t*g_entity_scale;\n'
             'extern\tcvar_t\t*sv_allow_dm_entities;\n'
             'extern\tcvar_t\t*g_unrestricted_keys;\n'
+            'extern\tcvar_t\t*g_rat_no_damage;\n'
             'extern\tcvar_t\t*sv_dm_cutscenes;\n'
             'extern\tcvar_t\t*sv_dm_spawn_fix;\n'
             'extern\tcvar_t\t*cl_taunt_anim_fix;\n'
@@ -734,6 +735,7 @@ def patch_g_main_c(text):
             'cvar_t\t\t\t*g_entity_scale = NULL;\n'
             'cvar_t\t\t\t*sv_allow_dm_entities = NULL;\n'
             'cvar_t\t\t\t*g_unrestricted_keys = NULL;\n'
+            'cvar_t\t\t\t*g_rat_no_damage = NULL;\n'
             'cvar_t\t\t\t*sv_dm_cutscenes = NULL;\n'
             'cvar_t\t\t\t*sv_dm_spawn_fix = NULL;\n'
             'cvar_t\t\t\t*cl_taunt_anim_fix = NULL;\n'
@@ -2980,6 +2982,7 @@ def patch_g_save_c(text):
             '\tg_entity_scale = gi.cvar ("g_entity_scale", "1", 0);\n'
             '\tsv_allow_dm_entities = gi.cvar ("sv_allow_dm_entities", "1", 0);\n'
             '\tg_unrestricted_keys = gi.cvar ("g_unrestricted_keys", "1", 0);\n'
+            '\tg_rat_no_damage = gi.cvar ("g_rat_no_damage", "1", 0);\n'
             '\tsv_dm_cutscenes = gi.cvar ("sv_dm_cutscenes", "1", 0);\n'
             '\tsv_dm_spawn_fix = gi.cvar ("sv_dm_spawn_fix", "1", 0);\n'
             '\tcl_taunt_anim_fix = gi.cvar ("cl_taunt_anim_fix", "1", 0);\n'
@@ -4951,6 +4954,91 @@ def patch_g_joe_misc_c(text):
             '}\n\n'
             'void SP_props_hydrant (edict_t *self)\n',
             'g_joe_misc.c SP_black_box',
+        )
+    if 'g_rat_no_damage' not in text:
+        text = replace_once(
+            text,
+            'int check_rat_hit_player(edict_t *ent)\n'
+            '{\n'
+            '\ttrace_t tr;\n'
+            '\tvec3_t\tendpos, forward;\n',
+            'int check_rat_hit_player(edict_t *ent)\n'
+            '{\n'
+            '\ttrace_t tr;\n'
+            '\tvec3_t\tendpos, forward;\n\n'
+            '\tif (ent->dmg <= 0)\n'
+            '\t\treturn false;\n',
+            'g_joe_misc.c check_rat_hit_player zero dmg guard',
+        )
+        text = replace_once(
+            text,
+            'void rat_touch (edict_t *self, edict_t *other, cplane_t *plane, csurface_t *surf)\n'
+            '{\n'
+            '\tif (!other->client)\n'
+            '\t\treturn;\n',
+            'void rat_touch (edict_t *self, edict_t *other, cplane_t *plane, csurface_t *surf)\n'
+            '{\n'
+            '\tif (!other->client)\n'
+            '\t\treturn;\n\n'
+            '\tif (self->dmg <= 0)\n'
+            '\t\treturn;\n',
+            'g_joe_misc.c rat_touch zero dmg guard',
+        )
+        text = replace_once(
+            text,
+            '\tself->cast_info.aiflags = AI_NOSTEP;\n\n'
+            '\tif (!self->dmg)\n'
+            '\t\tself->dmg = 2;\n\n'
+            '\tif (!self->health)\n'
+            '\t\tself->health = 10;\n\n'
+            '\tself->think = rat_go;\n',
+            '\tself->cast_info.aiflags = AI_NOSTEP;\n\n'
+            '\tif (!self->dmg && !(g_rat_no_damage && g_rat_no_damage->value))\n'
+            '\t\tself->dmg = 2;\n\n'
+            '\tif (!self->health)\n'
+            '\t\tself->health = 10;\n\n'
+            '\tself->think = rat_go;\n',
+            'g_joe_misc.c SP_props_rat g_rat_no_damage',
+        )
+        text = replace_once(
+            text,
+            '\tself->die = rat_die;\n'
+            '\tself->touch = rat_touch;\n'
+            '\tself->takedamage = DAMAGE_YES;\n'
+            '\tself->cast_info.aiflags = AI_NOSTEP;\n\n'
+            '\tif (!self->dmg)\n'
+            '\t\tself->dmg = 2;\n\n'
+            '\tif (!self->health)\n'
+            '\t\tself->health = 10;\n\n'
+            '\tif (self->targetname)\n',
+            '\tself->die = rat_die;\n'
+            '\tself->touch = rat_touch;\n'
+            '\tself->takedamage = DAMAGE_YES;\n'
+            '\tself->cast_info.aiflags = AI_NOSTEP;\n\n'
+            '\tif (!self->dmg && !(g_rat_no_damage && g_rat_no_damage->value))\n'
+            '\t\tself->dmg = 2;\n\n'
+            '\tif (!self->health)\n'
+            '\t\tself->health = 10;\n\n'
+            '\tif (self->targetname)\n',
+            'g_joe_misc.c SP_props_rat_trigger g_rat_no_damage',
+        )
+        text = replace_once(
+            text,
+            '\tself->fxdensity = self->deadticks; \n\n'
+            '\tif (!self->dmg)\n'
+            '\t\tself->dmg = 2;\n\n'
+            '\tif (!self->health)\n'
+            '\t\tself->health = 10;\n\n'
+            '\tself->firetype = 0;\n\n'
+            '\tself->think = rat_spawn_first_think;\n',
+            '\tself->fxdensity = self->deadticks; \n\n'
+            '\tif (!self->dmg && !(g_rat_no_damage && g_rat_no_damage->value))\n'
+            '\t\tself->dmg = 2;\n\n'
+            '\tif (!self->health)\n'
+            '\t\tself->health = 10;\n\n'
+            '\tself->firetype = 0;\n\n'
+            '\tself->think = rat_spawn_first_think;\n',
+            'g_joe_misc.c SP_props_rat_spawner g_rat_no_damage',
         )
     return text
 

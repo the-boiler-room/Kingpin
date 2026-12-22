@@ -672,6 +672,7 @@ static void test_v0422_features_and_numerics (void)
         { "g_entity_scale",          KP_SYNC_CLIENT     },
         { "sv_allow_dm_entities",    KP_SYNC_SERVER_OPT },
         { "g_unrestricted_keys",     KP_SYNC_CLIENT     },
+        { "g_rat_no_damage",         KP_SYNC_CLIENT     },
         { "sv_dm_cutscenes",         KP_SYNC_SERVER_OPT },
         { "sv_dm_spawn_fix",         KP_SYNC_CLIENT     },
         { "cl_taunt_anim_fix",       KP_SYNC_CLIENT     },

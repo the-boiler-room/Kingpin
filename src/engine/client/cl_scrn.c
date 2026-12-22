@@ -527,7 +527,8 @@ static qboolean scr_shot_pending = false;
 
 void SCR_ScreenShot_f (void)
 {
-	int i, flags = 0;
+	extern void CL_FL_AddStallMs (int ms);
+	int i, flags = 0, t0;
 
 	for (i = 1; i < Cmd_Argc (); i++)
 	{
@@ -541,12 +542,16 @@ void SCR_ScreenShot_f (void)
 	}
 	if (!flags)
 	{
+		t0 = Sys_Milliseconds ();
 		Cbuf_ExecuteText (EXEC_NOW, "gl_screenshot\n");
+		CL_FL_AddStallMs (Sys_Milliseconds () - t0);
 		return;
 	}
 	scr_shot_flags = flags;
 	scr_shot_pending = true;
+	t0 = Sys_Milliseconds ();
 	SCR_UpdateScreen ();
+	CL_FL_AddStallMs (Sys_Milliseconds () - t0);
 	scr_shot_pending = false;
 	scr_shot_flags = 0;
 }

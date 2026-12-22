@@ -40,6 +40,15 @@ int CL_FL_MatchLocalSpot (const cl_fl_pose_t *hist, int hist_count, int now_ms, 
 /* Exponentially smooths smooth_pos toward target_pos; snaps if farther than snap_dist. */
 void CL_FL_SmoothStep (float smooth_pos[3], const float target_pos[3], float dt_sec, float tau_sec, float snap_dist);
 
+/* Returns 1 iff entity slot `entnum` is a valid live remote player that may own a 3P flashlight
+   (excludes local player, world/prop/NPC/EF_FLASHLIGHT entities beyond active maxclients, dead/non-solid). */
+int CL_FL_IsOtherPlayerCandidate (int entnum, int local_entnum, int sv_max_clients, int engine_max_clients,
+	int same_frame, int modelindex, int solid, unsigned int effects, unsigned int renderfx, int has_playerskin);
+
+/* Computes how many milliseconds to shift wall-clock flashlight timers after a pause, synchronous
+   screenshot encode, or single-frame hitch without masking genuine network timeouts. */
+int CL_FL_ComputeStallShift (int raw_dt_ms, int pending_stall_ms, int is_paused, int was_paused, int local_missed);
+
 /* ---- 2. Hurt Direction Indicator ---- */
 
 /* Wraps angle in degrees to (-180, +180]. */

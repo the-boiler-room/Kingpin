@@ -9,10 +9,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <direct.h>
+#else
+#include <sys/stat.h>
+#endif
 
 #include "cl_hudcore.h"
 #include "cl_votecore.h"
 #include "kp_vidmode.h"
+#include "kp_launcher_maps.h"
 
 static int g_checks = 0;
 static int g_fails = 0;
@@ -73,6 +79,44 @@ static void Test_Flashlight (void)
 	CHECK (smooth[0] > 20.0f && smooth[0] < 45.0f, "smooth step moved reasonably: %f", smooth[0]);
 	CL_FL_SmoothStep (smooth, far_target, 0.016f, 0.045f, 512.0f);
 	CHECK (NearF (smooth[0], 900.0f, 0.01f), "smooth snaps on huge jump");
+
+	/* Regression (F12 screenshot + downward surface-locked projector bug):
+	 * Non-player entities in slots 2..256 (especially the EF_FLASHLIGHT beam entity itself in SP/MP)
+	 * must NEVER be treated as another player owning a 3rd-person flashlight. */
+	CHECK (CL_FL_IsOtherPlayerCandidate (150, 1, 1, 256, 1, 0, 0, 0x00200000u, 128u, 0) == 0,
+		"SP EF_FLASHLIGHT entity in slot <= 256 rejected");
+	CHECK (CL_FL_IsOtherPlayerCandidate (42, 1, 1, 256, 1, 255, 1, 0u, 0u, 1) == 0,
+		"SP entity beyond sv_max_clients=1 rejected");
+	CHECK (CL_FL_IsOtherPlayerCandidate (18, 1, 16, 256, 1, 255, 1, 0u, 0u, 1) == 0,
+		"MP entity beyond sv_max_clients=16 rejected");
+	CHECK (CL_FL_IsOtherPlayerCandidate (2, 1, 16, 256, 1, 0, 1, 0x00200000u, 128u, 1) == 0,
+		"EF_FLASHLIGHT/RF_BEAM entity rejected even inside client range");
+	CHECK (CL_FL_IsOtherPlayerCandidate (2, 1, 16, 256, 1, 12, 1, 0u, 0u, 0) == 0,
+		"non-player modelindex/no-skin rejected");
+	CHECK (CL_FL_IsOtherPlayerCandidate (2, 1, 16, 256, 1, 255, 0, 0u, 0u, 1) == 0,
+		"non-solid spectator/corpse player rejected");
+	CHECK (CL_FL_IsOtherPlayerCandidate (1, 1, 16, 256, 1, 255, 1, 0u, 0u, 1) == 0,
+		"local player rejected as other player");
+	CHECK (CL_FL_IsOtherPlayerCandidate (2, 1, 16, 256, 0, 255, 1, 0u, 0u, 1) == 0,
+		"stale-frame remote player rejected");
+	CHECK (CL_FL_IsOtherPlayerCandidate (2, 1, 16, 256, 1, 255, 1, 0u, 0u, 1) == 1,
+		"live remote player accepted");
+
+	/* Regression (F12 screenshot stall & SP pause timer expiration):
+	 * Synchronous screenshot stalls, pauses, and single-frame hitches shift timers without
+	 * masking steady-FPS network timeouts or turn-offs. */
+	CHECK (CL_FL_ComputeStallShift (16, 0, 0, 0, 0) == 0,
+		"normal 16ms frame does not shift timers");
+	CHECK (CL_FL_ComputeStallShift (360, 350, 0, 0, 0) == 350,
+		"F12 screenshot stall shifts timers by exact stall duration");
+	CHECK (CL_FL_ComputeStallShift (0, 350, 0, 0, 0) == 0,
+		"same-realtime second render does not prematurely consume pending stall");
+	CHECK (CL_FL_ComputeStallShift (4000, 0, 0, 1, 0) == 4000,
+		"unpause shifts timers across full pause duration");
+	CHECK (CL_FL_ComputeStallShift (320, 0, 0, 0, 0) == 304,
+		"unannounced >180ms single-frame hitch shifts timers");
+	CHECK (CL_FL_ComputeStallShift (320, 0, 0, 0, 1) == 0,
+		"hitch after missed snapshot does not mask real turn-off");
 }
 
 static void Test_HurtIndicator (void)
@@ -1064,7 +1108,7 @@ static void Test_Voting (void)
 				"dm_realmode", "dm_props", "anti_spawncamp", "dm_ragdoll_corpses", "dm_gore",
 				"dm_lightramp", "dm_cast_bum", "dm_jumppad_lock", "dm_modern_entities", "dm_cast",
 				"sv_allow_dm_entities", "sv_dm_cutscenes",
-				"g_props_model", "g_entity_scale", "g_unrestricted_keys"
+				"g_props_model", "g_entity_scale", "g_unrestricted_keys", "g_rat_no_damage"
 			};
 			int vi;
 			for (vi = 0; vi < (int)(sizeof(voteable_cvars) / sizeof(voteable_cvars[0])); vi++)
@@ -2106,6 +2150,231 @@ static void Test_VidModeFallback (void)
 	CHECK (KP_VidMode_ShouldClearVidSizeOnGlMode (99, 7) == 0, "gl_mode 99 rejected");
 }
 
+static void WriteTestPak (const char *path, const char *const *names, int count)
+{
+	FILE *fp = fopen (path, "wb");
+	unsigned char hdr[12];
+	unsigned char rec[64];
+	int i;
+	unsigned int dirofs = 12u;
+	unsigned int dirlen = (unsigned int)count * 64u;
+	if (!fp)
+		return;
+	memcpy (hdr, "PACK", 4);
+	hdr[4] = (unsigned char)(dirofs & 0xffu);
+	hdr[5] = (unsigned char)((dirofs >> 8) & 0xffu);
+	hdr[6] = (unsigned char)((dirofs >> 16) & 0xffu);
+	hdr[7] = (unsigned char)((dirofs >> 24) & 0xffu);
+	hdr[8] = (unsigned char)(dirlen & 0xffu);
+	hdr[9] = (unsigned char)((dirlen >> 8) & 0xffu);
+	hdr[10] = (unsigned char)((dirlen >> 16) & 0xffu);
+	hdr[11] = (unsigned char)((dirlen >> 24) & 0xffu);
+	fwrite (hdr, 1, 12, fp);
+	for (i = 0; i < count; i++)
+	{
+		memset (rec, 0, sizeof(rec));
+		strncpy ((char *)rec, names[i], 55);
+		rec[56] = 12; /* filepos */
+		rec[60] = 0;  /* filelen */
+		fwrite (rec, 1, 64, fp);
+	}
+	fclose (fp);
+}
+
+static void MkTestDir (const char *p)
+{
+#ifdef _WIN32
+	_mkdir (p);
+#else
+	mkdir (p, 0755);
+#endif
+}
+
+static void TouchTestFile (const char *p, const char *content)
+{
+	FILE *fp = fopen (p, "wb");
+	if (fp)
+	{
+		if (content && content[0])
+			fwrite (content, 1, strlen (content), fp);
+		fclose (fp);
+	}
+}
+
+static void Test_LauncherMaps (void)
+{
+	const char *root = "build-opt\\_test_lmaps";
+	static const char *const main_pak[] = { "maps/kpdm1.bsp", "maps/kpdm2.bsp", "models/foo.mdx" };
+	static const char *const crash_pak[] = { "maps/vip_no_mercy.bsp" };
+	kp_lmap_list_t list;
+	kp_vote_catalog_info_t cat_open;
+	int n, i, found_kpdm1 = 0, found_open = 0, found_custom = 0, found_hd = 0, found_vip = 0, found_skip = 0;
+	char dbuf[16], detail[256];
+
+	MkTestDir ("build-opt");
+	MkTestDir (root);
+	MkTestDir ("build-opt\\_test_lmaps\\main");
+	MkTestDir ("build-opt\\_test_lmaps\\main\\maps");
+	MkTestDir ("build-opt\\_test_lmaps\\crash");
+	MkTestDir ("build-opt\\_test_lmaps\\crash\\maps");
+	MkTestDir ("build-opt\\_test_lmaps\\packs");
+	MkTestDir ("build-opt\\_test_lmaps\\packs\\hd");
+	MkTestDir ("build-opt\\_test_lmaps\\packs\\hd\\maps");
+	MkTestDir ("build-opt\\_test_lmaps\\_backups");
+	MkTestDir ("build-opt\\_test_lmaps\\_backups\\maps");
+	MkTestDir ("build-opt\\_test_lmaps\\demos");
+	MkTestDir ("build-opt\\_test_lmaps\\demos\\maps");
+
+	TouchTestFile ("build-opt\\_test_lmaps\\main\\maps\\team_open.bsp", "IBSP");
+	TouchTestFile ("build-opt\\_test_lmaps\\main\\maps\\z_custom_new.bsp", "IBSP");
+	TouchTestFile ("build-opt\\_test_lmaps\\main\\kpx_mapplays.dat", "team_open 25\nz_custom_new 7\n");
+	WriteTestPak ("build-opt\\_test_lmaps\\main\\pak0.pak", main_pak, 3);
+	TouchTestFile ("build-opt\\_test_lmaps\\crash\\maps\\bom_550hope.bsp", "IBSP");
+	WriteTestPak ("build-opt\\_test_lmaps\\crash\\pak1.pak", crash_pak, 1);
+	TouchTestFile ("build-opt\\_test_lmaps\\packs\\hd\\maps\\hd_arena.bsp", "IBSP");
+	TouchTestFile ("build-opt\\_test_lmaps\\_backups\\maps\\skip_bak.bsp", "IBSP");
+	TouchTestFile ("build-opt\\_test_lmaps\\demos\\maps\\skip_demo.bsp", "IBSP");
+
+	KP_LMaps_Init (&list);
+	n = KP_LMaps_Scan (&list, root, root);
+	CHECK (n == 7, "scanned exactly 7 maps across main/mods/packs/paks (got %d)", n);
+
+	memset (&cat_open, 0, sizeof(cat_open));
+	KP_Vote_LookupCatalog ("team_open", &cat_open);
+
+	for (i = 0; i < list.count; i++)
+	{
+		const kp_lmap_entry_t *e = &list.items[i];
+		if (strcmp (e->bsp, "kpdm1") == 0)
+		{
+			found_kpdm1 = 1;
+			CHECK (strcmp (e->rel_loc, "main/pak0.pak") == 0, "kpdm1 rel_loc is main/pak0.pak (got %s)", e->rel_loc);
+			CHECK (e->from_pak == 1, "kpdm1 flagged from_pak");
+			KP_LMaps_FormatDate (e->mtime, dbuf, sizeof(dbuf));
+			CHECK (strcmp (dbuf, "1999-06-30") == 0, "kpdm1 pak date from catalog is 1999-06-30 (got %s)", dbuf);
+		}
+		else if (strcmp (e->bsp, "team_open") == 0)
+		{
+			found_open = 1;
+			CHECK (strcmp (e->rel_loc, "main/maps") == 0, "team_open rel_loc is main/maps (got %s)", e->rel_loc);
+			CHECK (e->plays == cat_open.base_plays + 25, "team_open merges catalog (%d) + local 25 (got %d)", cat_open.base_plays, e->plays);
+		}
+		else if (strcmp (e->bsp, "z_custom_new") == 0)
+		{
+			found_custom = 1;
+			CHECK (e->plays == 7, "z_custom_new picks up local kpx_mapplays.dat count 7 (got %d)", e->plays);
+			CHECK (e->mtime > 0u, "loose custom bsp has valid mtime");
+		}
+		else if (strcmp (e->bsp, "hd_arena") == 0)
+		{
+			found_hd = 1;
+			CHECK (strcmp (e->rel_loc, "packs/hd/maps") == 0 && strcmp (e->mod_dir, "packs/hd") == 0,
+				"packs/hd map carries packs/hd/maps location (got %s)", e->rel_loc);
+		}
+		else if (strcmp (e->bsp, "vip_no_mercy") == 0)
+		{
+			found_vip = 1;
+			CHECK (strcmp (e->rel_loc, "crash/pak1.pak") == 0 && strcmp (e->mod_dir, "crash") == 0,
+				"crash pak1 map carries crash/pak1.pak (got %s)", e->rel_loc);
+		}
+		else if (strncmp (e->bsp, "skip_", 5) == 0)
+		{
+			found_skip = 1;
+		}
+	}
+	CHECK (found_kpdm1 && found_open && found_custom && found_hd && found_vip && !found_skip,
+		"all expected main/mod/pak/pack maps present and _backups/demos skipped");
+
+	/* Name sort ascending (default) then toggle descending */
+	CHECK (KP_LMaps_ApplyFilterAndSort (&list, "") == 7, "empty filter keeps all 7 maps");
+	CHECK (strcmp (list.items[list.view[0]].bsp, "bom_550hope") == 0
+		&& strcmp (list.items[list.view[6]].bsp, "z_custom_new") == 0,
+		"name asc puts bom_550hope first and z_custom_new last");
+	KP_LMaps_ToggleSortColumn (&list, KP_LMAP_SORT_NAME);
+	KP_LMaps_ApplyFilterAndSort (&list, "");
+	CHECK (list.sort_desc == 1 && strcmp (list.items[list.view[0]].bsp, "z_custom_new") == 0,
+		"name desc puts z_custom_new first");
+
+	/* Location sort ascending then descending */
+	KP_LMaps_ToggleSortColumn (&list, KP_LMAP_SORT_LOC);
+	KP_LMaps_ApplyFilterAndSort (&list, "");
+	CHECK (list.sort_col == KP_LMAP_SORT_LOC && list.sort_desc == 0
+		&& strcmp (list.items[list.view[0]].rel_loc, "crash/maps") == 0,
+		"location asc starts with crash/maps (got %s)", list.items[list.view[0]].rel_loc);
+	KP_LMaps_ToggleSortColumn (&list, KP_LMAP_SORT_LOC);
+	KP_LMaps_ApplyFilterAndSort (&list, "");
+	CHECK (list.sort_desc == 1 && strcmp (list.items[list.view[0]].rel_loc, "packs/hd/maps") == 0,
+		"location desc starts with packs/hd/maps (got %s)", list.items[list.view[0]].rel_loc);
+
+	/* Popularity defaults to descending, then flips to ascending */
+	KP_LMaps_ToggleSortColumn (&list, KP_LMAP_SORT_PLAYS);
+	KP_LMaps_ApplyFilterAndSort (&list, "");
+	CHECK (list.sort_col == KP_LMAP_SORT_PLAYS && list.sort_desc == 1
+		&& list.items[list.view[0]].plays >= list.items[list.view[6]].plays,
+		"popularity defaults descending");
+	KP_LMaps_ToggleSortColumn (&list, KP_LMAP_SORT_PLAYS);
+	KP_LMaps_ApplyFilterAndSort (&list, "");
+	CHECK (list.sort_desc == 0 && list.items[list.view[0]].plays <= list.items[list.view[6]].plays,
+		"popularity toggles ascending");
+
+	/* Date Added defaults to descending, unknown mtime (0) stays last in both directions */
+	for (i = 0; i < list.count; i++)
+	{
+		if (strcmp (list.items[i].bsp, "hd_arena") == 0)
+			list.items[i].mtime = 0u;
+	}
+	KP_LMaps_ToggleSortColumn (&list, KP_LMAP_SORT_DATE);
+	KP_LMaps_ApplyFilterAndSort (&list, "");
+	CHECK (list.sort_col == KP_LMAP_SORT_DATE && list.sort_desc == 1
+		&& strcmp (list.items[list.view[6]].bsp, "hd_arena") == 0,
+		"date desc keeps unknown date last");
+	KP_LMaps_ToggleSortColumn (&list, KP_LMAP_SORT_DATE);
+	KP_LMaps_ApplyFilterAndSort (&list, "");
+	CHECK (list.sort_desc == 0
+		&& strcmp (list.items[list.view[0]].bsp, "kpdm1") == 0
+		&& strcmp (list.items[list.view[6]].bsp, "hd_arena") == 0,
+		"date asc puts 1999 kpdm1 first and unknown date still last");
+
+	/* Substring filter matches map name and relative location */
+	CHECK (KP_LMaps_ApplyFilterAndSort (&list, "crash/") == 2, "filter 'crash/' matches 2 crash maps");
+	CHECK (KP_LMaps_ApplyFilterAndSort (&list, "pak0.pak") == 2, "filter 'pak0.pak' matches 2 pak0 maps");
+	CHECK (KP_LMaps_ApplyFilterAndSort (&list, "KPDM1") == 1, "case-insensitive filter matches kpdm1");
+
+	/* Format helpers */
+	KP_LMaps_FormatDate (0u, dbuf, sizeof(dbuf));
+	CHECK (strcmp (dbuf, "-") == 0, "zero mtime formats as '-'");
+	KP_LMaps_FormatDetail (&list.items[list.view[0]], detail, sizeof(detail));
+	CHECK (strstr (detail, "kpdm1") != NULL && strstr (detail, "main/pak0.pak") != NULL,
+		"detail string contains bsp and rel_loc");
+
+	KP_LMaps_Free (&list);
+
+	/* Cleanup temp files */
+	remove ("build-opt\\_test_lmaps\\main\\maps\\team_open.bsp");
+	remove ("build-opt\\_test_lmaps\\main\\maps\\z_custom_new.bsp");
+	remove ("build-opt\\_test_lmaps\\main\\kpx_mapplays.dat");
+	remove ("build-opt\\_test_lmaps\\main\\pak0.pak");
+	remove ("build-opt\\_test_lmaps\\crash\\maps\\bom_550hope.bsp");
+	remove ("build-opt\\_test_lmaps\\crash\\pak1.pak");
+	remove ("build-opt\\_test_lmaps\\packs\\hd\\maps\\hd_arena.bsp");
+	remove ("build-opt\\_test_lmaps\\_backups\\maps\\skip_bak.bsp");
+	remove ("build-opt\\_test_lmaps\\demos\\maps\\skip_demo.bsp");
+#ifdef _WIN32
+	_rmdir ("build-opt\\_test_lmaps\\main\\maps");
+	_rmdir ("build-opt\\_test_lmaps\\main");
+	_rmdir ("build-opt\\_test_lmaps\\crash\\maps");
+	_rmdir ("build-opt\\_test_lmaps\\crash");
+	_rmdir ("build-opt\\_test_lmaps\\packs\\hd\\maps");
+	_rmdir ("build-opt\\_test_lmaps\\packs\\hd");
+	_rmdir ("build-opt\\_test_lmaps\\packs");
+	_rmdir ("build-opt\\_test_lmaps\\_backups\\maps");
+	_rmdir ("build-opt\\_test_lmaps\\_backups");
+	_rmdir ("build-opt\\_test_lmaps\\demos\\maps");
+	_rmdir ("build-opt\\_test_lmaps\\demos");
+	_rmdir (root);
+#endif
+}
+
 int main (void)
 {
 	Test_Flashlight ();
@@ -2117,6 +2386,7 @@ int main (void)
 	Test_VoteKeyBinds ();
 	Test_VoteOMaticUi ();
 	Test_VidModeFallback ();
+	Test_LauncherMaps ();
 
 	printf ("hudvote_test: %d checks, %d failed\n", g_checks, g_fails);
 	return g_fails ? 1 : 0;

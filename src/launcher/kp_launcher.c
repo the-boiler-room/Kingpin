@@ -16,7 +16,12 @@
 #include "../engine/qcommon/kp_features.h"
 #include "../engine/qcommon/kpx_version.h"
 #include "kpx_updater.h"
+#include "kp_launcher_maps.h"
 #include "kp_launcher_res.h"
+
+#ifndef LVS_EX_DOUBLEBUFFER
+#define LVS_EX_DOUBLEBUFFER 0x00010000
+#endif
 
 #define ID_EDIT_GAMEDIR     101
 #define ID_BTN_BROWSE       102
@@ -56,6 +61,11 @@
 #define ID_BTN_FEAT_SET     138
 #define ID_BTN_FEAT_DEFAULT 139
 #define ID_BTN_INFO         140
+#define ID_LV_MAPS          141
+#define ID_STC_MAP_FILTER   142
+#define ID_EDIT_MAP_FILTER  143
+#define ID_STC_MAP_COUNT    144
+#define ID_BTN_MAP_REFRESH  145
 
 #define WM_KPX_UPDATE_CHECK_DONE (WM_APP + 10)
 #define WM_KPX_UPDATE_PROGRESS   (WM_APP + 11)
@@ -78,6 +88,9 @@ static HWND g_hwnd_tip;
 static HBITMAP g_logo_bmp;
 static HBRUSH g_brush_panel;
 static int g_active_tab = 0;
+static kp_lmap_list_t g_maps;
+static int g_maps_inited = 0;
+static int g_maps_scanned = 0;
 static char g_game_root[MAX_PATH];
 static char g_latest_ver[32];
 static kp_profile_t g_prof;
@@ -1581,13 +1594,117 @@ static void InitPackListView (HWND lv)
     ListView_InsertColumn(lv, 3, &col);
 }
 
+static void UpdateMapsColumnHeaders (HWND lv)
+{
+    static const char *base_names[4] = { "Map", "Location", "Popularity", "Date Added" };
+    int c;
+
+    if (!lv)
+        return;
+    for (c = 0; c < 4; c++)
+    {
+        char title[48];
+        LVCOLUMNA col;
+        if (g_maps.sort_col == c)
+            _snprintf(title, sizeof(title), "%s %s", base_names[c], g_maps.sort_desc ? "v" : "^");
+        else
+            lstrcpynA(title, base_names[c], sizeof(title));
+        title[sizeof(title) - 1] = 0;
+        memset(&col, 0, sizeof(col));
+        col.mask = LVCF_TEXT;
+        col.pszText = title;
+        ListView_SetColumn(lv, c, &col);
+    }
+}
+
+static void InitMapsListView (HWND lv)
+{
+    LVCOLUMNA col;
+
+    ListView_SetExtendedListViewStyle(lv, LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES | LVS_EX_DOUBLEBUFFER);
+    memset(&col, 0, sizeof(col));
+    col.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_FMT;
+
+    col.fmt = LVCFMT_LEFT;  col.pszText = "Map ^";      col.cx = 216; ListView_InsertColumn(lv, 0, &col);
+    col.fmt = LVCFMT_LEFT;  col.pszText = "Location";   col.cx = 236; ListView_InsertColumn(lv, 1, &col);
+    col.fmt = LVCFMT_RIGHT; col.pszText = "Popularity"; col.cx = 86;  ListView_InsertColumn(lv, 2, &col);
+    col.fmt = LVCFMT_LEFT;  col.pszText = "Date Added"; col.cx = 102; ListView_InsertColumn(lv, 3, &col);
+}
+
+static void RefreshMapsListView (void)
+{
+    HWND lv = GetDlgItem(g_hwnd, ID_LV_MAPS);
+    char filter[128], count_txt[96];
+
+    if (!lv)
+        return;
+    filter[0] = 0;
+    GetDlgItemTextA(g_hwnd, ID_EDIT_MAP_FILTER, filter, sizeof(filter));
+    KP_LMaps_ApplyFilterAndSort(&g_maps, filter);
+    UpdateMapsColumnHeaders(lv);
+    ListView_SetItemCountEx(lv, g_maps.view_count, LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL);
+    InvalidateRect(lv, NULL, FALSE);
+
+    if (filter[0])
+        _snprintf(count_txt, sizeof(count_txt), "%d of %d maps (double-click to use)", g_maps.view_count, g_maps.count);
+    else
+        _snprintf(count_txt, sizeof(count_txt), "%d maps (double-click to use)", g_maps.count);
+    count_txt[sizeof(count_txt) - 1] = 0;
+    SetDlgItemTextA(g_hwnd, ID_STC_MAP_COUNT, count_txt);
+}
+
+static void ScanLauncherMaps (void)
+{
+    char extra_root[MAX_PATH];
+    const char *extra = NULL;
+
+    if (!g_maps_inited)
+    {
+        KP_LMaps_Init(&g_maps);
+        g_maps_inited = 1;
+    }
+    if (IsSeparateInstallDir())
+    {
+        GetLauncherDir(extra_root, sizeof(extra_root));
+        extra = extra_root;
+    }
+    KP_LMaps_Scan(&g_maps, g_game_root, extra);
+    g_maps_scanned = 1;
+    RefreshMapsListView();
+}
+
+static void SelectMapIntoField (int view_idx)
+{
+    const kp_lmap_entry_t *e;
+    char info[512];
+    const char *cur_base;
+
+    if (view_idx < 0 || view_idx >= g_maps.view_count)
+        return;
+    e = &g_maps.items[g_maps.view[view_idx]];
+    SetDlgItemTextA(g_hwnd, ID_EDIT_MAP, e->bsp);
+    SyncOptionsFromEdits();
+    g_prof_dirty = 1;
+
+    cur_base = g_prof.gamedir[0] ? g_prof.gamedir : "main";
+    if (e->mod_dir[0] && lstrcmpiA(e->mod_dir, "main") != 0 && lstrcmpiA(e->mod_dir, cur_base) != 0)
+        _snprintf(info, sizeof(info), "Map set to '%s' (%s). Note: located in '%s' - pick that Base Mod or enable it in Mods & Stack if needed.",
+                  e->bsp, e->rel_loc, e->mod_dir);
+    else
+        _snprintf(info, sizeof(info), "Map set to '%s' (%s).", e->bsp, e->rel_loc);
+    info[sizeof(info) - 1] = 0;
+    SetDlgItemTextA(g_hwnd, ID_EDIT_DESC, info);
+}
+
 static void SwitchListTab (int tab)
 {
     int show_mods = (tab == 0) ? SW_SHOW : SW_HIDE;
     int show_feat = (tab == 1) ? SW_SHOW : SW_HIDE;
+    int show_maps = (tab == 2) ? SW_SHOW : SW_HIDE;
     HWND tab_hw = GetDlgItem(g_hwnd, ID_TAB_LISTS);
     HWND lv_p = GetDlgItem(g_hwnd, ID_LV_PACKS);
     HWND lv_f = GetDlgItem(g_hwnd, ID_LV_FEATURES);
+    HWND lv_m = GetDlgItem(g_hwnd, ID_LV_MAPS);
     HWND b1 = GetDlgItem(g_hwnd, ID_BTN_PACK_UP);
     HWND b2 = GetDlgItem(g_hwnd, ID_BTN_PACK_DOWN);
     HWND b3 = GetDlgItem(g_hwnd, ID_BTN_PACK_ADD);
@@ -1596,7 +1713,13 @@ static void SwitchListTab (int tab)
     HWND fe = GetDlgItem(g_hwnd, ID_EDIT_FEAT_VAL);
     HWND fset = GetDlgItem(g_hwnd, ID_BTN_FEAT_SET);
     HWND fdef = GetDlgItem(g_hwnd, ID_BTN_FEAT_DEFAULT);
+    HWND ms = GetDlgItem(g_hwnd, ID_STC_MAP_FILTER);
+    HWND me = GetDlgItem(g_hwnd, ID_EDIT_MAP_FILTER);
+    HWND mc = GetDlgItem(g_hwnd, ID_STC_MAP_COUNT);
+    HWND mref = GetDlgItem(g_hwnd, ID_BTN_MAP_REFRESH);
 
+    if (tab < 0 || tab > 2)
+        tab = 0;
     g_active_tab = tab;
     ShowWindow(lv_p, show_mods);
     ShowWindow(b1, show_mods);
@@ -1608,6 +1731,11 @@ static void SwitchListTab (int tab)
     ShowWindow(fe, show_feat);
     ShowWindow(fset, show_feat);
     ShowWindow(fdef, show_feat);
+    ShowWindow(lv_m, show_maps);
+    ShowWindow(ms, show_maps);
+    ShowWindow(me, show_maps);
+    ShowWindow(mc, show_maps);
+    ShowWindow(mref, show_maps);
 
     if (tab_hw)
         SetWindowPos(tab_hw, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -1619,13 +1747,23 @@ static void SwitchListTab (int tab)
         SetWindowPos(b3, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         SetWindowPos(b4, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
-    else
+    else if (tab == 1)
     {
         SetWindowPos(lv_f, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         SetWindowPos(fs, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         SetWindowPos(fe, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         SetWindowPos(fset, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         SetWindowPos(fdef, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+    else
+    {
+        if (!g_maps_scanned)
+            ScanLauncherMaps();
+        SetWindowPos(lv_m, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        SetWindowPos(ms, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        SetWindowPos(me, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        SetWindowPos(mc, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        SetWindowPos(mref, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
 }
 
@@ -1673,6 +1811,9 @@ static void BrowseGameDir (void)
             LoadStartupProfile();
             PopulateGameplayBases();
             ScanPackFolder();
+            g_maps_scanned = 0;
+            if (g_active_tab == 2)
+                ScanLauncherMaps();
             RefreshControlsFromProfile();
         }
         CoTaskMemFree(pidl);
@@ -2446,6 +2587,8 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
         TabCtrl_InsertItem(tab_hw, 0, &tie);
         tie.pszText = "Features && Settings";
         TabCtrl_InsertItem(tab_hw, 1, &tie);
+        tie.pszText = "Maps";
+        TabCtrl_InsertItem(tab_hw, 2, &tie);
 
         InitPackListView(MakeCtrl(WC_LISTVIEWA, "", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_CLIPSIBLINGS | WS_TABSTOP,
                                   WS_EX_CLIENTEDGE, 336, 114, 664, 304, ID_LV_PACKS));
@@ -2463,6 +2606,15 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
                      EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(3, 3));
         MakeCtrl("BUTTON", "Set", BS_PUSHBUTTON | WS_CLIPSIBLINGS | WS_TABSTOP, 0, 804, 424, 92, 26, ID_BTN_FEAT_SET);
         MakeCtrl("BUTTON", "Default", BS_PUSHBUTTON | WS_CLIPSIBLINGS | WS_TABSTOP, 0, 902, 424, 98, 26, ID_BTN_FEAT_DEFAULT);
+
+        InitMapsListView(MakeCtrl(WC_LISTVIEWA, "", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_OWNERDATA | WS_CLIPSIBLINGS | WS_TABSTOP,
+                                  WS_EX_CLIENTEDGE, 336, 114, 664, 304, ID_LV_MAPS));
+        MakeCtrl("STATIC", "Filter:", SS_LEFTNOWORDWRAP | WS_CLIPSIBLINGS, 0, 336, 428, 40, 20, ID_STC_MAP_FILTER);
+        SendMessageA(MakeCtrl("EDIT", "", ES_AUTOHSCROLL | WS_CLIPSIBLINGS | WS_TABSTOP,
+                              WS_EX_CLIENTEDGE, 378, 425, 244, 24, ID_EDIT_MAP_FILTER),
+                     EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(3, 3));
+        MakeCtrl("STATIC", "0 maps (double-click to use)", SS_LEFTNOWORDWRAP | WS_CLIPSIBLINGS, 0, 630, 428, 264, 20, ID_STC_MAP_COUNT);
+        MakeCtrl("BUTTON", "Refresh", BS_PUSHBUTTON | WS_CLIPSIBLINGS | WS_TABSTOP, 0, 902, 424, 98, 26, ID_BTN_MAP_REFRESH);
 
         /* Bottom bar: item description, launch command preview, Kingpin Gold action button */
         SendMessageA(MakeCtrl("EDIT", "Select any mod layer or feature above to inspect what it does and whether it is KPX-compatible.",
@@ -2619,10 +2771,54 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
                 }
             }
         }
+        else if (hdr->idFrom == ID_LV_MAPS && hdr->code == LVN_GETDISPINFOA)
+        {
+            NMLVDISPINFOA *di = (NMLVDISPINFOA *)lparam;
+            if ((di->item.mask & LVIF_TEXT) && di->item.pszText && di->item.cchTextMax > 0 &&
+                di->item.iItem >= 0 && di->item.iItem < g_maps.view_count)
+            {
+                const kp_lmap_entry_t *e = &g_maps.items[g_maps.view[di->item.iItem]];
+                if (di->item.iSubItem == 0)
+                    lstrcpynA(di->item.pszText, e->bsp, di->item.cchTextMax);
+                else if (di->item.iSubItem == 1)
+                    lstrcpynA(di->item.pszText, e->rel_loc, di->item.cchTextMax);
+                else if (di->item.iSubItem == 2)
+                {
+                    _snprintf(di->item.pszText, (size_t)di->item.cchTextMax, "%d", e->plays);
+                    di->item.pszText[di->item.cchTextMax - 1] = 0;
+                }
+                else if (di->item.iSubItem == 3)
+                    KP_LMaps_FormatDate(e->mtime, di->item.pszText, di->item.cchTextMax);
+            }
+        }
+        else if (hdr->idFrom == ID_LV_MAPS && hdr->code == LVN_COLUMNCLICK)
+        {
+            LPNMLISTVIEW pnm = (LPNMLISTVIEW)lparam;
+            KP_LMaps_ToggleSortColumn(&g_maps, pnm->iSubItem);
+            RefreshMapsListView();
+        }
+        else if (!g_updating && hdr->idFrom == ID_LV_MAPS && hdr->code == LVN_ITEMCHANGED)
+        {
+            LPNMLISTVIEW pnm = (LPNMLISTVIEW)lparam;
+            if ((pnm->uNewState & LVIS_SELECTED) && !(pnm->uOldState & LVIS_SELECTED) &&
+                pnm->iItem >= 0 && pnm->iItem < g_maps.view_count)
+            {
+                char info[512];
+                KP_LMaps_FormatDetail(&g_maps.items[g_maps.view[pnm->iItem]], info, sizeof(info));
+                SetDlgItemTextA(g_hwnd, ID_EDIT_DESC, info);
+            }
+        }
+        else if (!g_updating && hdr->idFrom == ID_LV_MAPS && (hdr->code == NM_DBLCLK || hdr->code == LVN_ITEMACTIVATE))
+        {
+            LPNMITEMACTIVATE pia = (LPNMITEMACTIVATE)lparam;
+            int idx = (pia && pia->iItem >= 0) ? pia->iItem : ListView_GetNextItem(hdr->hwndFrom, -1, LVNI_SELECTED);
+            if (idx >= 0)
+                SelectMapIntoField(idx);
+        }
         else if (hdr->idFrom == ID_TAB_LISTS && hdr->code == TCN_SELCHANGE)
         {
             int cur = TabCtrl_GetCurSel(hdr->hwndFrom);
-            SwitchListTab((cur == 1) ? 1 : 0);
+            SwitchListTab((cur >= 0 && cur <= 2) ? cur : 0);
         }
         break;
     }
@@ -2647,7 +2843,19 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
             GetDlgItemTextA(g_hwnd, ID_EDIT_GAMEDIR, g_game_root, sizeof(g_game_root));
             PopulateGameplayBases();
             ScanPackFolder();
+            g_maps_scanned = 0;
+            if (g_active_tab == 2)
+                ScanLauncherMaps();
             RefreshControlsFromProfile();
+        }
+        else if (id == ID_BTN_MAP_REFRESH && code == BN_CLICKED)
+        {
+            GetDlgItemTextA(g_hwnd, ID_EDIT_GAMEDIR, g_game_root, sizeof(g_game_root));
+            ScanLauncherMaps();
+        }
+        else if (id == ID_EDIT_MAP_FILTER && code == EN_CHANGE)
+        {
+            RefreshMapsListView();
         }
         else if (id == ID_BTN_FEAT_SET && code == BN_CLICKED)
         {
@@ -2735,6 +2943,9 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
                 SaveLauncherGameRoot();
                 PopulateGameplayBases();
                 ScanPackFolder();
+                g_maps_scanned = 0;
+                if (g_active_tab == 2)
+                    ScanLauncherMaps();
                 RefreshControlsFromProfile();
             }
         }
@@ -3134,6 +3345,9 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
 
     case WM_DESTROY:
         g_hwnd = NULL;
+        KP_LMaps_Free(&g_maps);
+        g_maps_inited = 0;
+        g_maps_scanned = 0;
         if (g_font) DeleteObject(g_font);
         if (g_font_bold) DeleteObject(g_font_bold);
         if (g_font_italic) DeleteObject(g_font_italic);

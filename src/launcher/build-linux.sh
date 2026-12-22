@@ -11,8 +11,10 @@ gcc -std=c11 -O2 -Wall -Wextra -Wno-unused-parameter -Wno-unused-function -Wno-m
     -D_POSIX_C_SOURCE=200809L -D_GNU_SOURCE \
     -I"$ROOT_DIR/src/engine/qcommon" -I"$SCRIPT_DIR" \
     "$SCRIPT_DIR/kp_launcher_linux.c" \
+    "$SCRIPT_DIR/kp_launcher_maps.c" \
     "$ROOT_DIR/src/engine/qcommon/kp_features.c" \
     "$ROOT_DIR/src/engine/qcommon/kpx_version.c" \
+    "$ROOT_DIR/src/engine/qcommon/cl_votecore.c" \
     -o "$OUT_DIR/kpx_launcher" \
     -lX11 -ldl -lpthread -lm
 

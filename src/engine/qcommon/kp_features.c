@@ -792,6 +792,14 @@ static const kp_feature_t kp_feature_table[] = {
         "0", "1", PM_EXTFULL, NULL, NULL,
         KP_FEAT_BOOL, KP_SYNC_SERVER_OPT, NULL, 0.0f, 1.0f, 1.0f
     },
+    {
+        "g_rat_no_damage", "Harmless Rats by Default (0 Damage)", "Mapping",
+        "Makes placed and spawned rats (props_rat, props_rat_trigger, props_rat_spawner) deal 0 damage by default unless a mapper sets an explicit dmg value.",
+        "Joyeuse",
+        KP_SCOPE_BOTH, KP_APPLY_MAP, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
 
     /* Bagman */
     {
