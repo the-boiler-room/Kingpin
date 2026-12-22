@@ -29,6 +29,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "gl_rmgpu.h"
 #include "gl_flashlight.h"
 #include "gl_crash.h"
+#include "gl_vr.h"
 #if defined(_MSC_VER) && _MSC_VER >= 1300
 #include <xmmintrin.h>	// _mm_prefetch
 #endif
@@ -958,10 +959,10 @@ static void R_DrawTeamOutlines (void)
 	if (!any_outline)
 		return;
 
-	vx = r_newrefdef.x;
+	vx = GL_VR_EyeActive () ? 0 : r_newrefdef.x;
 	vw = r_newrefdef.width;
 	vh = r_newrefdef.height;
-	vy = vid.height - r_newrefdef.y - vh;
+	vy = GL_VR_EyeActive () ? 0 : (vid.height - r_newrefdef.y - vh);
 	scene_fbo = (GLuint)POST_SceneFramebuffer ();
 
 	if (!gl_ztrick->value && !gl_state.stereo_enabled && vw > 0 && vh > 0
@@ -1371,14 +1372,27 @@ void R_SetFrustum (void)
 	VectorNormalize( frustum[2].normal );
 	VectorNormalize( frustum[3].normal );
 #else
-	// rotate VPN right by FOV_X/2 degrees
-	RotatePointAroundVector( frustum[0].normal, vup, vpn, -(90-r_newrefdef.fov_x / 2 ) );
-	// rotate VPN left by FOV_X/2 degrees
-	RotatePointAroundVector( frustum[1].normal, vup, vpn, 90-r_newrefdef.fov_x / 2 );
-	// rotate VPN up by FOV_X/2 degrees
-	RotatePointAroundVector( frustum[2].normal, vright, vpn, 90-r_newrefdef.fov_y / 2 );
-	// rotate VPN down by FOV_X/2 degrees
-	RotatePointAroundVector( frustum[3].normal, vright, vpn, -( 90 - r_newrefdef.fov_y / 2 ) );
+	if (GL_VR_EyeActive ())
+	{
+		kp_vr_fov_t	vfov;
+		float		normals[4][3];
+
+		GL_VR_GetCurrentFov (&vfov);
+		KP_VR_BuildAsymmetricFrustumNormals (vpn, vright, vup, &vfov, normals);
+		for (i=0 ; i<4 ; i++)
+			VectorCopy (normals[i], frustum[i].normal);
+	}
+	else
+	{
+		// rotate VPN right by FOV_X/2 degrees
+		RotatePointAroundVector( frustum[0].normal, vup, vpn, -(90-r_newrefdef.fov_x / 2 ) );
+		// rotate VPN left by FOV_X/2 degrees
+		RotatePointAroundVector( frustum[1].normal, vup, vpn, 90-r_newrefdef.fov_x / 2 );
+		// rotate VPN up by FOV_X/2 degrees
+		RotatePointAroundVector( frustum[2].normal, vright, vpn, 90-r_newrefdef.fov_y / 2 );
+		// rotate VPN down by FOV_X/2 degrees
+		RotatePointAroundVector( frustum[3].normal, vright, vpn, -( 90 - r_newrefdef.fov_y / 2 ) );
+	}
 #endif
 
 	for (i=0 ; i<4 ; i++)
@@ -1450,8 +1464,19 @@ void R_SetupFrame (void)
 	// the inventory view is drawn over the 2D screen: only the depth of its rectangle is cleared
 	if ( r_newrefdef.rdflags & RDF_NOWORLDMODELALPHA )
 	{
+		int sx = r_newrefdef.x, sy = (int)vid.height - r_newrefdef.height - r_newrefdef.y;
+		int sw = r_newrefdef.width, sh = r_newrefdef.height;
+		if (GL_VR_UIActive () && vid.width > 0 && vid.height > 0)
+		{
+			int uw, uh;
+			GL_VR_GetUISize (&uw, &uh);
+			sx = (int)((double)sx * uw / vid.width);
+			sw = (int)((double)sw * uw / vid.width + 0.5);
+			sy = (int)((double)sy * uh / vid.height);
+			sh = (int)((double)sh * uh / vid.height + 0.5);
+		}
 		qglEnable( GL_SCISSOR_TEST );
-		qglScissor( r_newrefdef.x, (int)vid.height - r_newrefdef.height - r_newrefdef.y, r_newrefdef.width, r_newrefdef.height );
+		qglScissor( sx, sy, sw, sh );
 		qglClear( GL_DEPTH_BUFFER_BIT );
 		qglDisable( GL_SCISSOR_TEST );
 		return;
@@ -1460,9 +1485,20 @@ void R_SetupFrame (void)
 	// clear out the portion of the screen that the NOWORLDMODEL defines
 	if ( r_newrefdef.rdflags & RDF_NOWORLDMODEL )
 	{
+		int sx = r_newrefdef.x, sy = (int)vid.height - r_newrefdef.height - r_newrefdef.y;
+		int sw = r_newrefdef.width, sh = r_newrefdef.height;
+		if (GL_VR_UIActive () && vid.width > 0 && vid.height > 0)
+		{
+			int uw, uh;
+			GL_VR_GetUISize (&uw, &uh);
+			sx = (int)((double)sx * uw / vid.width);
+			sw = (int)((double)sw * uw / vid.width + 0.5);
+			sy = (int)((double)sy * uh / vid.height);
+			sh = (int)((double)sh * uh / vid.height + 0.5);
+		}
 		qglEnable( GL_SCISSOR_TEST );
 		qglClearColor( 0.3, 0.3, 0.3, 1 );
-		qglScissor( r_newrefdef.x, (int)vid.height - r_newrefdef.height - r_newrefdef.y, r_newrefdef.width, r_newrefdef.height );
+		qglScissor( sx, sy, sw, sh );
 		qglClear( GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT );
 		qglClearColor( 1, 0, 0.5, 0.5 );
 		qglDisable( GL_SCISSOR_TEST );
@@ -1542,10 +1578,28 @@ float R_GunNear (void)
 
 void R_GunPerspective (float zNear)
 {
-	float	fovy = ( r_newrefdef.gun_fov_y > 0 && r_newrefdef.gun_fov_y != r_newrefdef.fov_y ) ? r_newrefdef.gun_fov_y : r_newrefdef.fov_y;
+	if (GL_VR_EyeActive ())
+	{
+		kp_vr_fov_t	vfov;
+		double		xmin, xmax, ymin, ymax;
+		double		f[16];
+		float		m[16];
 
-	R_PerspectiveShift (fovy, ( float ) r_newrefdef.width / r_newrefdef.height, zNear, R_GetZFar (),
-		-( 2 * gl_state.camera_separation ) / R_ZNEAR * ( zNear / R_ZNEAR ));
+		GL_VR_GetCurrentFov (&vfov);
+		KP_VR_FovToFrustumBounds (&vfov, zNear, &xmin, &xmax, &ymin, &ymax);
+		GLS_FrustumMatrix (f, xmin, xmax, ymin, ymax, zNear, R_GetZFar ());
+		memcpy (m, GLS_Matrix (GL_PROJECTION), sizeof (m));
+		GLS_Mul (m, f);
+		qglLoadMatrixf (m);
+		return;
+	}
+
+	{
+		float	fovy = ( r_newrefdef.gun_fov_y > 0 && r_newrefdef.gun_fov_y != r_newrefdef.fov_y ) ? r_newrefdef.gun_fov_y : r_newrefdef.fov_y;
+
+		R_PerspectiveShift (fovy, ( float ) r_newrefdef.width / r_newrefdef.height, zNear, R_GetZFar (),
+			-( 2 * gl_state.camera_separation ) / R_ZNEAR * ( zNear / R_ZNEAR ));
+	}
 }
 
 
@@ -1560,19 +1614,47 @@ void R_SetupGL (void)
 //	float	yfov;
 
 	//
-	// set up viewport
+	// set up viewport & projection matrix
 	//
 	PROF_BEGIN (PROF_SETUP_VPPROJ);
-	qglViewport (r_newrefdef.x, vid.height - r_newrefdef.height - r_newrefdef.y, r_newrefdef.width, r_newrefdef.height);
+	if (GL_VR_EyeActive ())
+	{
+		int			ew, eh;
+		kp_vr_fov_t	vfov;
+		double		xmin, xmax, ymin, ymax;
+		double		f[16];
+		float		m[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 0, 0, 1 };
 
-	//
-	// set up projection matrix
-	//
-    screenaspect = (float)r_newrefdef.width/r_newrefdef.height;
-//	yfov = 2*atan((float)r_newrefdef.height/r_newrefdef.width)*180/M_PI;
-	qglMatrixMode(GL_PROJECTION);
-    qglLoadIdentity ();
-    MYgluPerspective (r_newrefdef.fov_y,  screenaspect,  R_ZNEAR,  R_GetZFar ());
+		GL_VR_GetEyeSize (&ew, &eh);
+		qglViewport (0, 0, ew, eh);
+		qglMatrixMode (GL_PROJECTION);
+		qglLoadIdentity ();
+		GL_VR_GetCurrentFov (&vfov);
+		KP_VR_FovToFrustumBounds (&vfov, R_ZNEAR, &xmin, &xmax, &ymin, &ymax);
+		GLS_FrustumMatrix (f, xmin, xmax, ymin, ymax, R_ZNEAR, R_GetZFar ());
+		GLS_Mul (m, f);
+		qglLoadMatrixf (m);
+	}
+	else
+	{
+		int vx = r_newrefdef.x, vy = vid.height - r_newrefdef.height - r_newrefdef.y;
+		int vw = r_newrefdef.width, vh = r_newrefdef.height;
+		if (GL_VR_UIActive () && vid.width > 0 && vid.height > 0)
+		{
+			int uw, uh;
+			GL_VR_GetUISize (&uw, &uh);
+			vx = (int)((double)vx * uw / vid.width);
+			vw = (int)((double)vw * uw / vid.width + 0.5);
+			vy = (int)((double)vy * uh / vid.height);
+			vh = (int)((double)vh * uh / vid.height + 0.5);
+		}
+		qglViewport (vx, vy, vw, vh);
+
+		screenaspect = (float)r_newrefdef.width/r_newrefdef.height;
+		qglMatrixMode(GL_PROJECTION);
+		qglLoadIdentity ();
+		MYgluPerspective (r_newrefdef.fov_y,  screenaspect,  R_ZNEAR,  R_GetZFar ());
+	}
 
 	qglCullFace(GL_FRONT);
 	PROF_END (PROF_SETUP_VPPROJ);
@@ -1683,32 +1765,35 @@ void R_RenderView (refdef_t *refdef)
 	// the renderer's clock: the game time (timedemo runs faster than real time) or the wall clock. The wall clock is the
 	// performance counter: a millisecond clock stands still for whole frames above 1000 frames per second, and the effects
 	// take a frame without time for a pause
-	if (r_sfx_gametime->value)
+	if (GL_VR_EyeIndex () <= 0)
 	{
-		reftime = refdef->time;
-		refclock = reftime;
-		refclock_game = 1;
-		elapsed = reftime - last_time;
+		if (r_sfx_gametime->value)
+		{
+			reftime = refdef->time;
+			refclock = reftime;
+			refclock_game = 1;
+			elapsed = reftime - last_time;
+		}
+		else
+		{
+			refclock = Sys_Seconds ();
+			reftime = (float)refclock;
+			refclock_game = 0;
+			elapsed = (float)(refclock - last_clock);
+		}
+		if (fabs (elapsed) < 2.0)
+		{
+			if (elapsed != 0)
+				framerate = 1.0f / elapsed;
+			else if (refclock_game)
+				framerate = 1000000.0f;		// the game time stands still: faster than any rate tested for
+			// else the rate of the frame before stays
+		}
+		else
+			framerate = 99.0f;
+		last_time = reftime;
+		last_clock = refclock;
 	}
-	else
-	{
-		refclock = Sys_Seconds ();
-		reftime = (float)refclock;
-		refclock_game = 0;
-		elapsed = (float)(refclock - last_clock);
-	}
-	if (fabs (elapsed) < 2.0)
-	{
-		if (elapsed != 0)
-			framerate = 1.0f / elapsed;
-		else if (refclock_game)
-			framerate = 1000000.0f;		// the game time stands still: faster than any rate tested for
-		// else the rate of the frame before stays
-	}
-	else
-		framerate = 99.0f;
-	last_time = reftime;
-	last_clock = refclock;
 
 	// the host's refdef may be shorter than ours: the fields it does not have are zero
 	copy_size = ri.refdef_size;
@@ -1740,12 +1825,15 @@ void R_RenderView (refdef_t *refdef)
 
 	currententity = NULL;
 
-	PROF_BEGIN (PROF_PUSHDLIGHTS);
-	R_PushDlights ();
-	LP_ApplyFrame ();
-	PROF_END (PROF_PUSHDLIGHTS);
+	if (GL_VR_EyeIndex () <= 0)
+	{
+		PROF_BEGIN (PROF_PUSHDLIGHTS);
+		R_PushDlights ();
+		LP_ApplyFrame ();
+		PROF_END (PROF_PUSHDLIGHTS);
 
-	FL_RenderShadowMaps ();
+		FL_RenderShadowMaps ();
+	}
 
 	POST_Begin ();
 
@@ -1809,6 +1897,9 @@ void R_RenderView (refdef_t *refdef)
 		R_DrawViewFlash ();
 		PROF_END (PROF_MUZZLE);
 	}
+
+	if (GL_VR_EyeActive ())
+		GL_VR_DrawWorldCrosshair ();
 
 	PROF_BEGIN (PROF_FLASH);
 	R_Flash ();
@@ -1878,9 +1969,15 @@ void R_Set2DScale (float s)
 
 void	R_SetGL2D (void)
 {
+	int	vp_w = vid.width;
+	int	vp_h = vid.height;
+
+	if (GL_VR_UIActive ())
+		GL_VR_GetUISize (&vp_w, &vp_h);
+
 	r_2dscale = 1;
 	// set 2D virtual screen size
-	qglViewport (0,0, vid.width, vid.height);
+	qglViewport (0, 0, vp_w, vp_h);
 	qglMatrixMode(GL_PROJECTION);
     qglLoadIdentity ();
 	qglOrtho  (0, vid.width, vid.height, 0, -99999, 99999);
@@ -1942,8 +2039,10 @@ void R_RenderFrame (refdef_t *refdef)
 {
 	R_RenderView( refdef );
 	PROF_BEGIN (PROF_LIGHTLEVEL_2D);
-	R_SetLightLevel ();
-	R_SetGL2D ();
+	if (GL_VR_EyeIndex () <= 0)
+		R_SetLightLevel ();
+	if (!GL_VR_EyeActive ())
+		R_SetGL2D ();
 	currententity = NULL;
 	PROF_END (PROF_LIGHTLEVEL_2D);
 }
@@ -2156,9 +2255,12 @@ void R_WindowResized (int w, int h)
 	vid.height = h;
 	ri.Vid_NewWindow (w, h);
 
-	Com_sprintf (buf, sizeof(buf), "%dx%d", w, h);
-	ri.Cvar_Set ("vid_size", buf);
-	vid_size->modified = false;
+	if (!GL_VR_IsActive ())
+	{
+		Com_sprintf (buf, sizeof(buf), "%dx%d", w, h);
+		ri.Cvar_Set ("vid_size", buf);
+		vid_size->modified = false;
+	}
 }
 
 /*
@@ -2170,8 +2272,14 @@ qboolean R_SetMode (void)
 {
 	rserr_t err;
 	qboolean fullscreen;
+	cvar_t *cv_vr = ri.Cvar_Get ("vr_enable", "0", CVAR_ARCHIVE);
 
 	fullscreen = vid_fullscreen->value;
+	if (fullscreen && cv_vr && cv_vr->value != 0.0f)
+	{
+		ri.Con_Printf (PRINT_ALL, "VR: forcing windowed desktop mirror (preserving vid_fullscreen for flat-screen)\n");
+		fullscreen = false;
+	}
 
 	vid_fullscreen->modified = false;
 	gl_mode->modified = false;
@@ -2368,6 +2476,7 @@ Models release their GL buffers before the GL layer goes; the context goes last.
 */
 void R_Shutdown (void)
 {
+	GL_VR_Shutdown ();
 	Prof_Shutdown ();
 	FX_Shutdown ();
 	POST_Shutdown ();
@@ -2852,6 +2961,7 @@ static void R_FillExports (refexport_t *exports)
 	exports->DrawCharColorItalic = Draw_CharColorItalic;
 	exports->RegisterRawRGBA = GL_RegisterRawRGBA;
 	exports->DrawImageQuad = Draw_ImageQuad;
+	exports->GetVRInterface = GL_VR_GetInterface;
 	exports->Set2DScale = R_Set2DScale;
 	exports->ModelAnimDef = R_ModelAnimDef;
 	exports->SetEntityAnims = R_SetEntityAnims;

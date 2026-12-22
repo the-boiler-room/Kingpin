@@ -22,6 +22,7 @@ See the GNU General Public License for more details.
 #include "gl_prof.h"
 #include "gl_fx.h"
 #include "gl_rmodel.h"
+#include "gl_vr.h"
 
 /*
 =============================================================================
@@ -583,10 +584,10 @@ void FX_SoftCopy (void)
 		FX_SoftInit ();
 	if (fx_soft_state < 0)
 		return;
-	x = r_newrefdef.x;
+	x = GL_VR_EyeActive () ? 0 : r_newrefdef.x;
 	w = r_newrefdef.width;
 	h = r_newrefdef.height;
-	y = vid.height - r_newrefdef.y - h;
+	y = GL_VR_EyeActive () ? 0 : (vid.height - r_newrefdef.y - h);
 	if (w <= 0 || h <= 0)
 		return;
 	PROF_BEGIN (PROF_FXDEPTH);

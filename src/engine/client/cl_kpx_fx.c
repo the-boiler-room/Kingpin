@@ -13,6 +13,7 @@ of the License, or (at your option) any later version.
 #include "client.h"
 #include "cl_kpx_fx.h"
 #include "cl_hudfx.h"
+#include "cl_vr.h"
 #include "../qcommon/kp_svopts.h"
 #ifdef KP_OPTIONAL_RAGDOLL
 #include "rd_engine_joy.h"
@@ -4056,9 +4057,13 @@ static void CL_KPX_DrawCrashRadar (void)
 	vh = viddef.height;
 	step = (Cvar_VariableValue ("r_conchar_high") != 0.0f) ? 5 : 8;
 
-	/* Larger radar tucked cleanly toward the top-left edge (matching right-side HUD's 16px margin) */
-	safe_x = 16.0f;
-	safe_y = 16.0f;
+	/* Larger radar tucked cleanly toward the top-left edge (pulled inward in VR safe-area) */
+	{
+		int vr_ix = 0, vr_iy = 0;
+		CL_VR_GetHudInset (vw, vh, &vr_ix, &vr_iy);
+		safe_x = 16.0f + (float)vr_ix;
+		safe_y = 16.0f + (float)vr_iy;
+	}
 	R = (float)vh * 0.115f;
 	if (R < 54.0f)
 		R = 54.0f;

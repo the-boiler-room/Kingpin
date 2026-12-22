@@ -26,6 +26,7 @@ See the GNU General Public License for more details.
  */
 #include "gl_local.h"
 #include "gl_glstate.h"
+#include "gl_vr.h"
 
 #define GLS_DEPTH	32
 
@@ -247,6 +248,8 @@ static void APIENTRY w_BlendFunc (GLenum s, GLenum d)
 {
 	gls_bsrc = s;
 	gls_bdst = d;
+	if (GL_VR_TryUIBlendFunc (s, d))
+		return;
 	o_BlendFunc (s, d);
 }
 

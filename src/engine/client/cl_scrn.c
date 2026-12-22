@@ -38,6 +38,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "cl_vote.h"
 #include "cl_kpxmenu.h"
 #include "cl_kpx_fx.h"
+#include "cl_vr.h"
 #include "cl_sys.h"
 void SCR_HudBegin (void);
 void SCR_HudEnd (void);
@@ -602,7 +603,12 @@ void SCR_DrawNet (void)
 		return;
 
 	SCR_HudBegin ();
-	re.DrawPic ((int)(scr_vrect.x / SCR_Active2DScale ())+64, (int)(scr_vrect.y / SCR_Active2DScale ()), "/pics/net.tga");
+	{
+		int vr_ix = 0, vr_iy = 0;
+		CL_VR_GetHudInset (viddef.width, viddef.height, &vr_ix, &vr_iy);
+		re.DrawPic ((int)(scr_vrect.x / SCR_Active2DScale ()) + 64 + vr_ix,
+			(int)(scr_vrect.y / SCR_Active2DScale ()) + vr_iy, "/pics/net.tga");
+	}
 	SCR_HudEnd ();
 }
 
@@ -1495,17 +1501,31 @@ Default 5, the patch's default, so a player coming from the patch sees the same 
 float SCR_HudScale (void)
 {
 	float	n, vh, s;
+	int		in_vr = CL_VR_IsActive ();
 
 	if (!hudsize)
 		hudsize = Cvar_Get ("hudsize", "5", CVAR_ARCHIVE);
-	if (hudsize->value < 0 || viddef.height <= 600 || !re.Set2DScale)		// ref-ex: the original renderer cannot scale 2D
+	if (!re.Set2DScale)		// ref-ex: the original renderer cannot scale 2D
+		return 1;
+	if (!in_vr && (hudsize->value < 0 || viddef.height <= 600))
 		return 1;
 
 	n = hudsize->value;
+	if (n < 0)
+		n = 0;
 	if (n > 10)
 		n = 10;
-	vh = viddef.height - (viddef.height - 600) * n * 0.1f;
-	s = viddef.height / vh;
+	if (viddef.height > 600)
+	{
+		vh = viddef.height - (viddef.height - 600) * n * 0.1f;
+		s = viddef.height / vh;
+	}
+	else
+	{
+		s = 1.0f;
+	}
+	if (in_vr)
+		s *= 1.15f;
 
 	return SCR_Clamp2DScale (s);
 }
@@ -1521,7 +1541,23 @@ float SCR_MenuScale (void)
 
 	if (!menusize)
 		menusize = Cvar_Get ("menusize", "0", CVAR_ARCHIVE);
-	if (viddef.height <= 600 || !re.Set2DScale)		// ref-ex: the original renderer cannot scale 2D
+	if (!re.Set2DScale)		// ref-ex: the original renderer cannot scale 2D
+		return 1;
+	if (CL_VR_IsActive () && menusize->value < 1)
+	{
+		float	hs;
+
+		if (!hudsize)
+			hudsize = Cvar_Get ("hudsize", "5", CVAR_ARCHIVE);
+		hs = hudsize->value;
+		if (hs < 0)
+			hs = 0;
+		if (hs > 10)
+			hs = 10;
+		s = (viddef.height > 600 ? viddef.height * (1.0f / 600.0f) : 1.0f) * (0.76f + 0.048f * hs);
+		return SCR_Clamp2DScale (s);
+	}
+	if (viddef.height <= 600)
 		return 1;
 	s = menusize->value >= 1 ? menusize->value : viddef.height * (1.0f/600);
 	return SCR_Clamp2DScale (s);
@@ -1621,26 +1657,32 @@ qboolean SCR_HudClassic (void)
 }
 
 // reference position (640x480 space) to screen position: classic stretches it with the screen, otherwise it keeps
-// its offset from the nearest edge or the centre
+// its offset from the nearest edge or the centre (pulled inward in VR safe-area)
 static int HudX (int v)
 {
+	int	vr_ix = 0;
+
+	CL_VR_GetHudInset (viddef.width, viddef.height, &vr_ix, NULL);
 	if (SCR_HudClassic ())
-		return (int)((float)viddef.width * 0.0015625f * v);
+		return vr_ix + (int)((float)(viddef.width - 2 * vr_ix) * 0.0015625f * v);
 	if (v <= 200)
-		return v;
+		return v + vr_ix;
 	if (v >= 440)
-		return viddef.width - (640 - v);
+		return (viddef.width - vr_ix) - (640 - v);
 	return v - 320 + viddef.width / 2;
 }
 
 static int HudY (int v)
 {
+	int	vr_iy = 0;
+
+	CL_VR_GetHudInset (viddef.width, viddef.height, NULL, &vr_iy);
 	if (SCR_HudClassic ())
-		return (int)((float)viddef.height * 0.0020833334f * v);
+		return vr_iy + (int)((float)(viddef.height - 2 * vr_iy) * 0.0020833334f * v);
 	if (v <= 160)
-		return v;
+		return v + vr_iy;
 	if (v >= 320)
-		return viddef.height - (480 - v);
+		return (viddef.height - vr_iy) - (480 - v);
 	return v - 240 + viddef.height / 2;
 }
 
@@ -1651,12 +1693,18 @@ static int HudY (int v)
    picture grows with hudsize but its place does not). Measured for the face (168, 438) at 1600x1200, hudsize 0, 5, 10. */
 static int HudSX (int v)
 {
-	return (int)((float)viddef.width * 0.0015625f * v);
+	int	vr_ix = 0;
+
+	CL_VR_GetHudInset (viddef.width, viddef.height, &vr_ix, NULL);
+	return vr_ix + (int)((float)(viddef.width - 2 * vr_ix) * 0.0015625f * v);
 }
 
 static int HudSY (int v)
 {
-	return (int)((float)viddef.height * 0.0020833334f * v);
+	int	vr_iy = 0;
+
+	CL_VR_GetHudInset (viddef.width, viddef.height, NULL, &vr_iy);
+	return vr_iy + (int)((float)(viddef.height - 2 * vr_iy) * 0.0020833334f * v);
 }
 
 static int HudPX (int v, int move)
@@ -1698,7 +1746,9 @@ void SCR_ExecuteLayoutString (char *s, int hud)
 	int		bits;
 	int		yi;				// "yi": how far y moves down after each line of text
 	float	picalpha;		// "pica": the alpha of "pic" and "picn" pictures
+	int		vr_ix = 0, vr_iy = 0;
 
+	CL_VR_GetHudInset (viddef.width, viddef.height, &vr_ix, &vr_iy);
 	sx = (float)viddef.width * 0.0015625f;
 	sy = (float)viddef.height * 0.0020833334f;
 
@@ -1736,13 +1786,13 @@ void SCR_ExecuteLayoutString (char *s, int hud)
 		if (!strcmp(token, "xl"))
 		{
 			token = COM_Parse (&s);
-			x = atoi(token);
+			x = atoi(token) + vr_ix;
 			continue;
 		}
 		if (!strcmp(token, "xr"))
 		{
 			token = COM_Parse (&s);
-			x = atoi(token) + viddef.width;
+			x = atoi(token) + (viddef.width - vr_ix);
 			continue;
 		}
 		if (!strcmp(token, "xv"))
@@ -1755,13 +1805,13 @@ void SCR_ExecuteLayoutString (char *s, int hud)
 		if (!strcmp(token, "yt"))
 		{
 			token = COM_Parse (&s);
-			y = atoi(token);
+			y = atoi(token) + vr_iy;
 			continue;
 		}
 		if (!strcmp(token, "yb"))
 		{
 			token = COM_Parse (&s);
-			y = atoi(token) + viddef.height;
+			y = atoi(token) + (viddef.height - vr_iy);
 			continue;
 		}
 		if (!strcmp(token, "yv"))
@@ -2009,17 +2059,17 @@ void SCR_ExecuteLayoutString (char *s, int hud)
 				if (pw1 <= 0) pw1 = 29;
 				if (pw2 <= 0) pw2 = 40;
 				max_pw = (pw1 > pw2) ? pw1 : pw2;
-				/* Shift logos & scores cleanly left with 16px right margin, aligned logo centers,
-				 * and 8px breathing room between the 5-digit score field (82px) and logos. */
-				logo_cx = viddef.width - 16 - max_pw / 2;
+				/* Shift logos & scores cleanly left with 16px right margin (plus VR safe-area inset),
+				 * aligned logo centers, and 8px breathing room between the 5-digit score field (82px) and logos. */
+				logo_cx = (viddef.width - vr_ix) - 16 - max_pw / 2;
 				t1_x = logo_cx - pw1 / 2;
 				t2_x = logo_cx - pw2 / 2;
-				score_x = (viddef.width - 16 - max_pw) - 8 - 82;
+				score_x = ((viddef.width - vr_ix) - 16 - max_pw) - 8 - 82;
 			}
 			else
 			{
-				t1_x = t2_x = viddef.width - 0x25;
-				score_x = viddef.width - 0x75;
+				t1_x = t2_x = (viddef.width - vr_ix) - 0x25;
+				score_x = (viddef.width - vr_ix) - 0x75;
 			}
 			fy = (float)HudY(260);
 			fy = fy + (viddef.height - 480) * 0.25;
@@ -2203,17 +2253,17 @@ void SCR_ExecuteLayoutString (char *s, int hud)
 			re.DrawGetPicSize (&pw, &ph, "/pics/armor.tga");
 			if (pw > 64)
 			{
-				ax = 3;
+				ax = vr_ix + 3;
 				gx = HudPX(20, 10) + (pw - 64) + 3;
 				gy = HudY(384);
-				if (ph > 0 && gy + ph > viddef.height)
-					gy = viddef.height - ph;
+				if (ph > 0 && gy + ph > viddef.height - vr_iy)
+					gy = (viddef.height - vr_iy) - ph;
 				ix = gx + pw - 7;
 				iy = (ph > 85) ? (gy + (ph * 37) / 100) : HudPY(448, -28);
 			}
 			else
 			{
-				ax = SCR_HudClassic () ? (int)sx : 1;
+				ax = vr_ix + (SCR_HudClassic () ? (int)sx : 1);
 				gx = HudPX(20, 10);		// patch: armour figure 10 right
 				gy = HudY(384);
 				ix = HudPX(63, 27);		// patch: health number 27 right, 28 up
@@ -2831,8 +2881,12 @@ static void SCR_DrawFPSText (const char *text)
 
 	if (size < 8)
 		size = 8;
-	x = (viddef.width - (int)strlen (text) * size) / 2;
-	y = (int)(viddef.height - size * 1.7f);
+	{
+		int vr_iy = 0;
+		CL_VR_GetHudInset (viddef.width, viddef.height, NULL, &vr_iy);
+		x = (viddef.width - (int)strlen (text) * size) / 2;
+		y = (int)(viddef.height - vr_iy - size * 1.7f);
+	}
 	for (s = text ; *s ; s++, x += size)
 	{
 		if (*s == ' ')
@@ -3009,11 +3063,22 @@ void SCR_DrawCrosshairName (void)
 	if ((int)crosshairnames->value <= 0)
 		return;
 
-	fwd[0] = cl.v_forward[0];
-	fwd[1] = cl.v_forward[1];
+	if (CL_VR_UsesWorldCrosshair ())
+	{
+		vec3_t ch_aim_ang;
+		if (CL_VR_GetAimPose (NULL, ch_aim_ang))
+			AngleVectors (ch_aim_ang, fwd, NULL, NULL);
+		else
+			VectorCopy (cl.v_forward, fwd);
+	}
+	else
+	{
+		fwd[0] = cl.v_forward[0];
+		fwd[1] = cl.v_forward[1];
+		fwd[2] = cl.v_forward[2];
+	}
 	best = -1;
 	best_dist = 2048;
-	fwd[2] = cl.v_forward[2];
 
 	if (!cl.configstrings)
 		return;
@@ -3220,6 +3285,189 @@ void SCR_DrawCrosshairName (void)
 
 //=======================================================
 
+static void SCR_DrawGameOverlays (qboolean draw_crosshair)
+{
+	if (draw_crosshair && cls.state == ca_active && cl.refresh_prepped && !m_mainmenu_active)
+		SCR_DrawCrosshair ();
+
+	if (!(scr_shot_flags & 2))
+	{
+		CL_KPX_DrawCrashScope ();
+		CL_Hurt_Draw ();
+		SCR_DrawStats ();
+		if (cl.frame.playerstate.stats[STAT_LAYOUTS] & 1)
+			SCR_DrawLayout ();
+		CL_KPX_DrawBagmanBanner ();
+		if (cl.frame.playerstate.stats[STAT_LAYOUTS] & 2)
+		{
+			SCR_HudBegin ();
+			CL_DrawInventory ();
+			SCR_HudEnd ();
+		}
+
+		SCR_DrawNet ();
+	}
+	if (!(scr_shot_flags & 1))
+		SCR_CheckDrawCenterString ();
+
+	if (!(scr_shot_flags & 2) && (!Com_ServerState() || deathmatch->value || (cl.attractloop && SV_DemoSpeed () == 0)))
+		SCR_DrawCrosshairName ();
+
+	if (!(scr_shot_flags & 2))
+	{
+		if (scr_timegraph->value)
+			SCR_DebugGraph (cls.frametime*300, 0xe7);
+
+		if (scr_debuggraph->value || scr_timegraph->value || scr_netgraph->value)
+			SCR_DrawDebugGraph ();
+
+		SCR_DrawPause ();
+	}
+
+	if (!(scr_shot_flags & 1))
+	{
+		SCR_DrawFPS ();
+
+		SCR_DrawConsole ();
+		CL_Vote_DrawHud ();
+	}
+
+	SCR_DrawDemoStatus ();
+
+	if (!scr_shot_flags)
+	{
+		M_Draw ();
+		CL_Vote_DrawMenu ();
+		CL_KPXMenu_Draw ();
+
+		SCR_DrawLoading ();
+	}
+}
+
+static void SCR_DrawVRUICommon (qboolean draw_crosshair)
+{
+	if (scr_draw_loading == 2)
+	{
+		int w, h;
+		re.CinematicSetPalette (NULL);
+		scr_draw_loading = 1;
+		re.DrawStretchPic (0, 0, viddef.width, viddef.height, "/pics/conback.tga");
+		SCR_HudBegin ();
+		re.DrawGetPicSize (&w, &h, "/pics/processing.tga");
+		re.DrawPic ((viddef.width - w) / 2, (viddef.height - h) / 2, "/pics/processing.tga");
+		SCR_HudEnd ();
+	}
+	else if (cl.cinematictime > 0)
+	{
+		if (cls.key_dest == key_menu || CL_KPXMenu_IsOpen ())
+		{
+			if (cl.cinematicpalette_active)
+			{
+				re.CinematicSetPalette (NULL);
+				cl.cinematicpalette_active = false;
+			}
+			if (cls.key_dest == key_menu)
+				M_Draw ();
+			CL_KPXMenu_Draw ();
+		}
+		else if (cls.key_dest == key_console)
+		{
+			if (cl.cinematicpalette_active)
+			{
+				re.CinematicSetPalette (NULL);
+				cl.cinematicpalette_active = false;
+			}
+			SCR_DrawConsole ();
+		}
+		else if (cin_video_playing)
+		{
+			SCR_DrawCinematic ();
+		}
+		else
+		{
+			SCR_DrawCinematicImage ();
+		}
+	}
+	else
+	{
+		SCR_DrawGameOverlays (draw_crosshair);
+	}
+}
+
+static void SCR_UpdateScreenVR (void)
+{
+	kp_vr_frame_t	vr_frame;
+
+	re.BeginFrame (0.0f);
+	if (!CL_VR_BeginFrame (&vr_frame))
+		return;
+
+	if (vr_frame.should_render)
+	{
+		int menu_open = (cls.key_dest == key_menu || cls.key_dest == key_console
+			|| CL_Vote_IsMenuOpen () || CL_KPXMenu_IsOpen () || m_mainmenu_active
+			|| scr_draw_loading == 2 || cl.cinematictime > 0) ? 1 : 0;
+		int stationary_ui = CL_VR_WantsStationaryUI (menu_open);
+
+		if (stationary_ui)
+		{
+			qboolean have_scene = false;
+
+			if (scr_draw_loading != 2 && cl.cinematictime <= 0)
+			{
+				if (cl.cinematicpalette_active)
+				{
+					re.CinematicSetPalette (NULL);
+					cl.cinematicpalette_active = false;
+				}
+				SCR_CalcVrect ();
+				have_scene = V_PrepareSceneVR ();
+			}
+
+			/* Render menu UI into offscreen RGBA texture first, then composite it as a
+			 * true 3D gravity-upright stereo quad inside both eyes (zero head-tilt!). */
+			if (CL_VR_BeginUI (1))
+			{
+				SCR_DrawVRUICommon (false);
+				CL_VR_EndUI (menu_open);
+			}
+
+			V_RenderEyesVR (have_scene);
+		}
+		else
+		{
+			if (scr_draw_loading != 2 && cl.cinematictime <= 0)
+			{
+				if (cl.cinematicpalette_active)
+				{
+					re.CinematicSetPalette (NULL);
+					cl.cinematicpalette_active = false;
+				}
+				SCR_CalcVrect ();
+				V_RenderViewVR ();
+			}
+
+			if (CL_VR_BeginUI (0))
+			{
+				SCR_DrawVRUICommon (true);
+				CL_VR_EndUI (menu_open);
+			}
+		}
+	}
+
+	if (scr_shot_pending)
+	{
+		Cbuf_ExecuteText (EXEC_NOW, "gl_screenshot\n");
+		scr_shot_pending = false;
+	}
+
+	{
+		double t0 = CL_LagMs ();
+		CL_VR_EndFrame ();
+		CL_LagPresent (t0);
+	}
+}
+
 /*
 ==================
 SCR_UpdateScreen
@@ -3259,6 +3507,12 @@ void SCR_UpdateScreen (void)
 
 	if (!scr_initialized || !con.initialized)
 		return;				// not initialized yet
+
+	if (CL_VR_IsActive ())
+	{
+		SCR_UpdateScreenVR ();
+		return;
+	}
 
 	if (Sys_IsMinimized ())
 		return;				// never render/swap onto a minimized window
@@ -3360,58 +3614,7 @@ void SCR_UpdateScreen (void)
 
 			V_RenderView ( separation[i] );
 
-			if (!(scr_shot_flags & 2))
-			{
-				CL_KPX_DrawCrashScope ();
-				CL_Hurt_Draw ();
-				SCR_DrawStats ();
-				if (cl.frame.playerstate.stats[STAT_LAYOUTS] & 1)
-					SCR_DrawLayout ();
-				CL_KPX_DrawBagmanBanner ();
-				if (cl.frame.playerstate.stats[STAT_LAYOUTS] & 2)
-				{
-					SCR_HudBegin ();
-					CL_DrawInventory ();
-					SCR_HudEnd ();
-				}
-
-				SCR_DrawNet ();
-			}
-			if (!(scr_shot_flags & 1))
-				SCR_CheckDrawCenterString ();
-
-			if (!(scr_shot_flags & 2) && (!Com_ServerState() || deathmatch->value || (cl.attractloop && SV_DemoSpeed () == 0)))
-				SCR_DrawCrosshairName ();
-
-			if (!(scr_shot_flags & 2))
-			{
-				if (scr_timegraph->value)
-					SCR_DebugGraph (cls.frametime*300, 0xe7);
-
-				if (scr_debuggraph->value || scr_timegraph->value || scr_netgraph->value)
-					SCR_DrawDebugGraph ();
-
-				SCR_DrawPause ();
-			}
-
-			if (!(scr_shot_flags & 1))
-			{
-				SCR_DrawFPS ();
-
-				SCR_DrawConsole ();
-				CL_Vote_DrawHud ();
-			}
-
-			SCR_DrawDemoStatus ();
-
-			if (!scr_shot_flags)
-			{
-				M_Draw ();
-				CL_Vote_DrawMenu ();
-				CL_KPXMenu_Draw ();
-
-				SCR_DrawLoading ();
-			}
+			SCR_DrawGameOverlays (false);
 		}
 	}
 	if (scr_shot_pending)

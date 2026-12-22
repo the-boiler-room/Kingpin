@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "cl_hudcore.h"
 #include "cl_vote.h"
 #include "cl_kpx_fx.h"
+#include "cl_vr.h"
 #include "../qcommon/kp_svopts.h"
 
 float	con_notify_color[3] = {1, 1, 1};
@@ -1936,21 +1937,26 @@ static qboolean Con_DrawChat (void)
 	qboolean	glow_on;
 	int			ico_xo = 0, ico_yo = 0, ico_sz = 0, ico_adv_px = 0;
 
+	int			vr_ix_px = 0, vr_iy_px = 0;
+
 	notifytime = con_notifytime->value * 1000;
 	if (notifytime <= 0)
 		return false;
 	left = (int)cl_chatlines->value;
 
+	CL_VR_GetHudInset (viddef.width, viddef.height, &vr_ix_px, &vr_iy_px);
 	k = viddef.height * (1.0f/960);			// pixels to a unit of the virtual screen
 	vh = 960;
-	cols = (int)(viddef.width / k * (1.0f/27.5f));
+	cols = (int)((viddef.width - 2 * vr_ix_px) / k * (1.0f/27.5f));
 	if (cols < 30)
 	{
 		cols = 30;
-		k = viddef.width * (1.0f/825);
+		k = (viddef.width - 2 * vr_ix_px) * (1.0f/825);
+		if (k < 0.25f)
+			k = 0.25f;
 		vh = viddef.height / k;
 	}
-	base = (int)(vh * 31 / 40);				// the bottom of the lowest row, 0.775 of the way down
+	base = (int)(vh * 31 / 40) - (int)((float)vr_iy_px / k);		// the bottom of the lowest row, 0.775 of the way down
 	orig_base = base;
 
 	bot_icon_on = CL_KPX_BotIconEnabled ();
@@ -1989,7 +1995,7 @@ static qboolean Con_DrawChat (void)
 			int cy_px = (int)(k * (base + CHAT_ROW * r));
 
 			x0 = r ? 2 * CHAT_ADVANCE : CHAT_ADVANCE;
-			cx_px = (int)(k * x0);
+			cx_px = vr_ix_px + (int)(k * x0);
 			if (glow_on)
 			{
 				int row_w = 0, vis_w = 0;
@@ -2057,6 +2063,9 @@ static qboolean Con_DrawClassicChat (void)
 	int		lines = 0, first = 0, cnt, y;
 	int		maxlines = (int)cl_chatlines->value;
 
+	int		vr_ix_px = 0, vr_iy_px = 0;
+
+	CL_VR_GetHudInset (viddef.width, viddef.height, &vr_ix_px, &vr_iy_px);
 	scale = viddef.width * (1.0f/640);		// as kingpin.exe
 
 	lim1 = (int)(scale * 24.0);
@@ -2093,7 +2102,7 @@ static qboolean Con_DrawClassicChat (void)
 		}
 	}
 
-	y = (int)(scale * 360.0f) - (int)(scale * 9.0) * lines;
+	y = (int)(scale * 360.0f) - vr_iy_px - (int)(scale * 9.0) * lines;
 	con_chat_top_y = y;
 	if (lines > 0)
 	{
@@ -2147,7 +2156,7 @@ static qboolean Con_DrawClassicChat (void)
 			trim_len = con.linewidth;
 			while (trim_len > 0 && (text[trim_len - 1] & 0x7f) == ' ')
 				trim_len--;
-			cx = chat_pitch;
+			cx = vr_ix_px + chat_pitch;
 
 			for (x = 0 ; x < trim_len ; x++)
 			{
@@ -2161,7 +2170,7 @@ static qboolean Con_DrawClassicChat (void)
 					{
 						y += (int)(scale * 9.0);
 						cnt = 1;
-						cx = chat_pitch;
+						cx = vr_ix_px + chat_pitch;
 						row_glow_drawn = false;
 					}
 				}
@@ -2230,14 +2239,19 @@ void Con_DrawNotify (void)
 	qboolean	shown;
 	qboolean	had_chat = false;
 
+	int		vr_ix_con = 0, vr_iy_con = 0;
+	int		vr_ix_px = 0, vr_iy_px = 0;
+
 	if (scr_shot_flags & 1)
 		return;
 
 	Con_ClampLines (con_notifylines);
 	Con_ClampLines (cl_chatlines);
 
-	v = 0;
 	con_s = SCR_ConScale ();
+	CL_VR_GetHudInset (viddef.width, viddef.height, &vr_ix_px, &vr_iy_px);
+	CL_VR_GetHudInset ((int)((float)viddef.width / con_s), (int)((float)viddef.height / con_s), &vr_ix_con, &vr_iy_con);
+	v = vr_iy_con;
 	if (con_s > 1.0f)
 		re.Set2DScale (con_s);
 	if (cls.key_dest != key_console)
@@ -2351,24 +2365,24 @@ void Con_DrawNotify (void)
 				if (box_w < 24)
 					box_w = 24;
 
-				Con_DrawRoundedPill (3.0f, (float)(v + 1), (float)box_w, 14.0f, 3.6f,
+				Con_DrawRoundedPill ((float)(vr_ix_con + 3), (float)(v + 1), (float)box_w, 14.0f, 3.6f,
 					bg_r, bg_g, bg_b, 0.90f * fade);
 
-				Con_DrawGlyphText (8, v, text, trim_len, CON_ADVANCE, CON_GLYPH_SCALE,
+				Con_DrawGlyphText (vr_ix_con + 8, v, text, trim_len, CON_ADVANCE, CON_GLYPH_SCALE,
 					dark_text, fade, false, true, false);
 				if (ks && stats_w > 0)
-					Con_DrawKillerStats (3 + box_w + 6, v, ks, CON_ADVANCE, fade);
+					Con_DrawKillerStats (vr_ix_con + 3 + box_w + 6, v, ks, CON_ADVANCE, fade);
 				v += 16;
 			}
 			else
 			{
 				const con_obitcolor_entry_t *oc = (use_team_obit && raw_kind == CL_NOTIFY_NORMAL)
 					? Con_FindObitColors (line) : NULL;
-				int text_w = Con_DrawGlyphTextSpans (CON_ADVANCE, v, text, trim_len, CON_ADVANCE, CON_GLYPH_SCALE,
+				int text_w = Con_DrawGlyphTextSpans (vr_ix_con + CON_ADVANCE, v, text, trim_len, CON_ADVANCE, CON_GLYPH_SCALE,
 					con_colors[CON_COLOR(line)], oc ? oc->spans : NULL, oc ? oc->count : 0,
 					1.0f, false, true, false);
 				if (ks && stats_w > 0)
-					Con_DrawKillerStats (CON_ADVANCE + text_w + CON_ADVANCE, v, ks, CON_ADVANCE, 1.0f);
+					Con_DrawKillerStats (vr_ix_con + CON_ADVANCE + text_w + CON_ADVANCE, v, ks, CON_ADVANCE, 1.0f);
 				v += CON_ROW;
 			}
 		}
@@ -2377,7 +2391,7 @@ void Con_DrawNotify (void)
 		re.Set2DScale (1);
 
 
-	con_chat_top_y = (int)(viddef.height * 0.775f);
+	con_chat_top_y = (int)(viddef.height * 0.775f) - vr_iy_px;
 	if (cl_oldchat->value == 0)
 	{
 		if (SCR_HudClassic ())
@@ -2438,9 +2452,12 @@ void Con_DrawNotify (void)
 			int		y_top_v;
 			int		k;
 
+			int		vr_ix_sys = 0, vr_iy_sys = 0;
+
 			if (sys_s < 1.0f)
 				sys_s = 1.0f;
 			sys_vw = (int)((float)viddef.width / sys_s);
+			CL_VR_GetHudInset (sys_vw, (int)((float)viddef.height / sys_s), &vr_ix_sys, &vr_iy_sys);
 			feed_bottom_v = (int)((float)feed_bottom_px / sys_s);
 			kill_bot_v = (int)(((float)v * con_s) / sys_s) + 4;
 			min_top_v = (kill_bot_v > 42) ? kill_bot_v : 42;
@@ -2464,7 +2481,7 @@ void Con_DrawNotify (void)
 					int			sy = y_top_v + k * row_h;
 					int			line_age = cls.realtime - (int)CON_TIME(line);
 					int			trim_len = con.linewidth;
-					int			max_chars = (sys_vw - 20) / CON_ADVANCE;
+					int			max_chars = (sys_vw - 2 * vr_ix_sys - 20) / CON_ADVANCE;
 					float		fade = 1.0f;
 					const float	*col = col_srv_default;
 					/* Always uncolored neutral dark charcoal pill behind system messages;
@@ -2514,14 +2531,14 @@ void Con_DrawNotify (void)
 
 					text_w = Con_MeasureGlyphText (text, trim_len, CON_ADVANCE, CON_GLYPH_SCALE, true);
 					box_w = text_w + 10;
-					max_box_w = sys_vw - 8;
+					max_box_w = sys_vw - 2 * vr_ix_sys - 8;
 					if (max_box_w > 24 && box_w > max_box_w)
 						box_w = max_box_w;
 
-					Con_DrawRoundedPill (4.0f, (float)(sy + 1), (float)box_w, 14.0f, 3.0f,
+					Con_DrawRoundedPill ((float)(vr_ix_sys + 4), (float)(sy + 1), (float)box_w, 14.0f, 3.0f,
 						pill_r, pill_g, pill_b, pill_a * fade);
 
-					Con_DrawGlyphText (9, sy, text, trim_len, CON_ADVANCE, CON_GLYPH_SCALE,
+					Con_DrawGlyphText (vr_ix_sys + 9, sy, text, trim_len, CON_ADVANCE, CON_GLYPH_SCALE,
 						col, fade, false, true, false);
 				}
 
@@ -2553,11 +2570,13 @@ void Con_DrawNotify (void)
 		con_notify_color[1] = 1;
 		con_notify_color[2] = 1;
 		skip = (int)strlen (prompt) + 1;
-		x0 = 7 + skip * (adv - 1);
+		x0 = vr_ix_px + 7 + skip * (adv - 1);
 
 		// the line scrolls sideways to keep the cursor in view; the cursor is an underscore over the character it is on
 		len = strlen (chat_buffer);
-		cols = (viddef.width - x0 - 8) / adv;
+		cols = (viddef.width - vr_ix_px - x0 - 8) / adv;
+		if (cols < 8)
+			cols = 8;
 		chat_scroll = Con_InputScroll (chat_scroll, chat_bufferpos, 0, len, cols);
 		shown = Con_CursorShown ();
 
@@ -2574,10 +2593,10 @@ void Con_DrawNotify (void)
 			if (vis_cols < 1)
 				vis_cols = 1;
 			end_x = x0 + vis_cols * adv;
-			Con_DrawChatGlowBacking (7.0f, (float)y, (float)(end_x - 7), glyph, 1.0f);
+			Con_DrawChatGlowBacking ((float)(vr_ix_px + 7), (float)y, (float)(end_x - (vr_ix_px + 7)), glyph, 1.0f);
 
 			for (x = 0 ; x < skip && prompt[x] ; x++)
-				Con_DrawChatGlyph (7 + x * (adv - 1), y, prompt[x], con_notify_color, glyph, 1.0f, true);
+				Con_DrawChatGlyph (vr_ix_px + 7 + x * (adv - 1), y, prompt[x], con_notify_color, glyph, 1.0f, true);
 			for (x = 0 ; x < cols && chat_scroll + x <= len ; x++)
 			{
 				c = (unsigned char)chat_buffer[chat_scroll + x];
@@ -2589,7 +2608,7 @@ void Con_DrawNotify (void)
 		}
 		else
 		{
-			Con_DrawText (7, y, prompt, skip, adv - 1, glyph, con_notify_color, false);
+			Con_DrawText (vr_ix_px + 7, y, prompt, skip, adv - 1, glyph, con_notify_color, false);
 			for (x=0 ; x<cols && chat_scroll+x <= len ; x++)
 			{
 				c = (unsigned char)chat_buffer[chat_scroll+x];

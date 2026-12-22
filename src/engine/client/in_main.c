@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "client.h"
 #include "cl_vote.h"
 #include "cl_kpxmenu.h"
+#include "cl_vr.h"
 
 static cvar_t	*in_mouse;
 static cvar_t	*in_statsframes;	// developer: print in_stats every N frames (a test script cannot queue commands behind a looping alias)
@@ -258,6 +259,25 @@ static void IN_MouseMove (usercmd_t *cmd)
 	}
 
 // add mouse X/Y movement to cmd
+	if (CL_VR_IsActive ())
+	{
+		float dyaw = 0.0f, dpitch = 0.0f;
+
+		if ( (in_strafe.state & 1) || (lookstrafe->value && mlooking ))
+			cmd->sidemove += m_side->value * mouse_x;
+		else
+			dyaw = -m_yaw->value * mouse_x;
+
+		if ( (mlooking || freelook->value) && !(in_strafe.state & 1) )
+			dpitch = m_pitch->value * mouse_y;
+		else
+			cmd->forwardmove -= m_forward->value * mouse_y;
+
+		if (dyaw != 0.0f || dpitch != 0.0f)
+			CL_VR_AddMouseLook (dyaw, dpitch);
+		return;
+	}
+
 	if ( (in_strafe.state & 1) || (lookstrafe->value && mlooking ))
 		cmd->sidemove += m_side->value * mouse_x;
 	else

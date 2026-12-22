@@ -27,6 +27,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "..\client\client.h"
 #include "..\client\cl_vote.h"
+#include "../client/cl_vr.h"
 #include "../client/cl_sys.h"
 #include "winquake.h"
 #include "resource.h"
@@ -1039,6 +1040,7 @@ qboolean VID_LoadRefresh( char *name )
 
 	Com_Printf( "------------------------------------\n");
 	reflib_active = true;
+	CL_VR_OnRendererReload ();
 //PGM
 //======
 

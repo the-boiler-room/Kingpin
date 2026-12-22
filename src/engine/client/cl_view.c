@@ -22,6 +22,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #define KPLOG_AREA	LA_CLIENT		// this file's prints are in this log area (qcommon.h, kplog.h)
 #include "client.h"
 #include "cl_kpx_fx.h"
+#include "cl_vote.h"
+#include "cl_kpxmenu.h"
+#include "cl_vr.h"
 #include "../qcommon/kp_entcolor.h"
 #ifdef KP_OPTIONAL_RAGDOLL
 #include "rd_engine_joy.h"
@@ -1051,6 +1054,9 @@ SCR_DrawCrosshair
 */
 void SCR_DrawCrosshair (void)
 {
+	if (CL_VR_UsesWorldCrosshair ())
+		return;
+
 	if (!crosshair->value || cl.frame.playerstate.stats[STAT_HIDE_HUD] || (scr_shot_flags & 4))
 		return;
 
@@ -1064,6 +1070,79 @@ void SCR_DrawCrosshair (void)
 		return;
 
 	SCR_DrawCrosshairIn (scr_vrect.x, scr_vrect.y, scr_vrect.width, scr_vrect.height, 1);
+}
+
+static void SCR_VR_UpdateWorldCrosshair (void)
+{
+	kp_vr_crosshair_t	ch;
+	vec3_t				aim_org, aim_ang, aim_fwd;
+	float				dist, s;
+
+	memset (&ch, 0, sizeof(ch));
+	if (!CL_VR_UsesWorldCrosshair ())
+	{
+		CL_VR_SetWorldCrosshair (&ch);
+		return;
+	}
+
+	if (cls.key_dest != key_game || CL_Vote_IsMenuOpen () || CL_KPXMenu_IsOpen () || m_mainmenu_active)
+	{
+		CL_VR_SetWorldCrosshair (&ch);
+		return;
+	}
+
+	if (crosshair->modified)
+	{
+		crosshair->modified = false;
+		SCR_TouchPics ();
+	}
+
+	if (!crosshair->value || !crosshair_pic[0] || cl.frame.playerstate.stats[STAT_HIDE_HUD]
+		|| (scr_shot_flags & 4) || CL_KPX_CrashScopeActive ())
+	{
+		CL_VR_SetWorldCrosshair (&ch);
+		return;
+	}
+
+	if (cl.frame.playerstate.pmove.pm_type == PM_SPECTATOR &&
+		!(cl.frame.playerstate.pmove.pm_flags & PMF_CHASECAM) &&
+		!cl.frame.playerstate.gunindex)
+	{
+		CL_VR_SetWorldCrosshair (&ch);
+		return;
+	}
+
+	if (!CL_VR_GetAimPose (aim_org, aim_ang))
+	{
+		CL_VR_SetWorldCrosshair (&ch);
+		return;
+	}
+
+	AngleVectors (aim_ang, aim_fwd, NULL, NULL);
+
+	/* Fixed stereo depth along the mouse aim ray from head center: prevents Emmert's-law
+	 * perceived size changes when walking close to walls or objects in KB+M VR mode. */
+	dist = CL_VR_CrosshairFixedDist ();
+
+	ch.enabled = 1;
+	VectorMA (cl.refdef.vieworg, dist, aim_fwd, ch.origin);
+	s = SCR_CrosshairSize ();
+	/* ~0.75 deg angular diameter at crosshairsize=1.0 (~1.1 deg at 1.5), constant at all distances */
+	ch.size_rad = 0.0065f * s;
+	if (ch.size_rad < 0.003f)
+		ch.size_rad = 0.003f;
+	if (ch.size_rad > 0.08f)
+		ch.size_rad = 0.08f;
+
+	ch.rgba[0] = ch.rgba[1] = ch.rgba[2] = ch.rgba[3] = 1.0f;
+	if (!SCR_CrosshairColor (ch.rgba))
+	{
+		ch.rgba[0] = ch.rgba[1] = ch.rgba[2] = 1.0f;
+	}
+	strncpy (ch.pic, crosshair_pic, sizeof(ch.pic) - 1);
+	ch.pic[sizeof(ch.pic) - 1] = 0;
+
+	CL_VR_SetWorldCrosshair (&ch);
 }
 
 /*
@@ -1136,20 +1215,20 @@ V_RenderView
 
 ==================
 */
-void V_RenderView( float stereo_separation )
+static qboolean V_BuildScene (float stereo_separation)
 {
 	int			i;
 	kp_lightflare_t	*fl;
 	vec3_t p;
 
 	if (cls.state != ca_active)
-		return;
+		return false;
 
 	if (!cl.refresh_prepped)
-		return;			// still loading
+		return false;			// still loading
 
 	if (m_mainmenu_active)	// Kingpin: no refdef while the main menu covers the screen
-		return;			// still loading
+		return false;			// still loading
 
 	if (cl_timedemo->value)
 	{
@@ -1584,6 +1663,14 @@ void V_RenderView( float stereo_separation )
 			cl.refdef.areabits = bench_areabits;
 		}
 	}
+	return true;
+}
+
+void V_RenderView (float stereo_separation)
+{
+	if (!V_BuildScene (stereo_separation))
+		return;
+
 	re.RenderFrame (&cl.refdef);
 	if (cl_stats->value)
 		V_PrintStats ();
@@ -1596,6 +1683,65 @@ void V_RenderView( float stereo_separation )
 		scr_vrect.y+scr_vrect.height-1);
 
 	SCR_DrawCrosshair ();
+}
+
+qboolean V_PrepareSceneVR (void)
+{
+	if (!V_BuildScene (0.0f))
+	{
+		CL_VR_SetWorldCrosshair (NULL);
+		return false;
+	}
+
+	/* Keep HMD head tracking live even while SP is paused (e.g. ESC menu open) */
+	if (cl_paused->value)
+		CL_VR_RefreshPosesPaused ();
+
+	SCR_VR_UpdateWorldCrosshair ();
+	return true;
+}
+
+void V_RenderEyesVR (qboolean have_scene)
+{
+	int	eye;
+	int	saved_x = scr_vrect.x;
+	int	saved_y = scr_vrect.y;
+	int	saved_w = scr_vrect.width;
+	int	saved_h = scr_vrect.height;
+
+	for (eye = 0; eye < 2; eye++)
+	{
+		if (CL_VR_BeginEye (eye))
+		{
+			if (have_scene)
+			{
+				CL_VR_ApplyEyeRefdef (eye, &cl.refdef);
+				re.RenderFrame (&cl.refdef);
+			}
+			CL_VR_EndEye (eye);
+		}
+	}
+
+	if (have_scene)
+	{
+		CL_VR_RestoreHeadRefdef (&cl.refdef, saved_x, saved_y, saved_w, saved_h);
+
+		if (cl_stats->value)
+			V_PrintStats ();
+		if ( log_stats->value && ( log_stats_file != 0 ) )
+			fprintf( log_stats_file, "%i,%i,%i,",r_numentities, r_numdlights, r_numparticles);
+
+		SCR_AddDirtyPoint (scr_vrect.x, scr_vrect.y);
+		SCR_AddDirtyPoint (scr_vrect.x+scr_vrect.width-1,
+			scr_vrect.y+scr_vrect.height-1);
+	}
+}
+
+void V_RenderViewVR (void)
+{
+	if (!V_PrepareSceneVR ())
+		return;
+	V_RenderEyesVR (true);
 }
 
 

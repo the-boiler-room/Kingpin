@@ -21,6 +21,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // r_misc.c
 
 #include "gl_local.h"
+#include "gl_vr.h"
 #include "gl_imgenc.h"
 
 /*
@@ -333,6 +334,12 @@ void GL_SetDefaultState (void)
 
 void GL_UpdateSwapInterval( void )
 {
+	if ( GL_VR_IsActive () )
+	{
+		gl_swapinterval->modified = false;
+		QGL_SetSwapInterval (0);
+		return;
+	}
 	if ( gl_swapinterval->modified )
 	{
 		gl_swapinterval->modified = false;

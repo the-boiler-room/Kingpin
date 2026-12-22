@@ -15,6 +15,7 @@ or (at your option) any later version. See LICENSE.
 #include "gl_rmodel.h"
 #include "gl_core.h"
 #include "gl_rmgpu.h"
+#include "gl_vr.h"
 #include <xmmintrin.h>	// _mm_prefetch
 
 /*
@@ -26,6 +27,8 @@ or (at your option) any later version. See LICENSE.
 #define SFX_POOL_BLOCK	4096
 static spr_t	*sfx_free_list;
 static spr_t	*sfx_blocks;
+static double	spr_vr_eye0_clock = -1.0;	// refclock sampled on VR Eye 0 so Eye 1 releases SFX_HELD_LIFE once
+static int	spr_vr_eye0_moved = 0;
 
 static spr_t *SFX_Alloc (void)
 {
@@ -398,6 +401,8 @@ void SPR_Init (void)
 		if (!spr_images[type])
 			spr_images[type] = r_notexture;
 
+	spr_vr_eye0_clock = -1.0;
+	spr_vr_eye0_moved = 0;
 	FX_ResolveEffects ();
 }
 
@@ -570,6 +575,7 @@ void SPR_DrawOne (spr_t *sprite)
 	int			differs = props->differs;
 	int			type = sprite->type;
 	int			paused = r_sfx_pause->value != 0;
+	int			vr_eye = GL_VR_EyeIndex ();
 	int			flip_s, flip_t, plane;
 	float		elapsed, life_frac, width, height, alpha, alpha_scale, frame_life, distance;
 	float		color[4];
@@ -580,29 +586,40 @@ void SPR_DrawOne (spr_t *sprite)
 
 	PROF_COUNT (PROFC_SPRITES_VISITED, 1);
 
-	// time and expiry
-	elapsed = R_ClockSince (sprite->lasttime);
-	if (sprite->life == 0)
+	// time and expiry: in stereo VR, advance/expire sprites once on Eye 0 and draw the exact same state on Eye 1.
+	// Deferring the SFX_HELD_LIFE -> 0 release until Eye 1 prevents Eye 1's frozen clock (elapsed == 0) from
+	// resurrecting dying lightflares forever and stacking additive corona quads every frame.
+	if (vr_eye <= 0)
 	{
-		if (elapsed == 0 || (paused && !SFX_PauseExempt (type)))
-			sprite->life = SFX_HELD_LIFE;
-	}
-	sprite->lasttime = refclock;
+		elapsed = R_ClockSince (sprite->lasttime);
+		if (sprite->life == 0)
+		{
+			if (elapsed == 0 || (paused && !SFX_PauseExempt (type)))
+				sprite->life = SFX_HELD_LIFE;
+		}
+		sprite->lasttime = refclock;
 
-	if (!paused)
-		sprite->age += elapsed;
-	else if (elapsed != 0 && (SFX_PauseExempt (type) || type == 0x7b))
-		sprite->age += elapsed;
+		if (!paused)
+			sprite->age += elapsed;
+		else if (elapsed != 0 && (SFX_PauseExempt (type) || type == 0x7b))
+			sprite->age += elapsed;
 
-	if (sprite->starttime > reftime)
-	{
-		SPR_Free (sprite);
-		return;
+		if (sprite->starttime > reftime)
+		{
+			SPR_Free (sprite);
+			return;
+		}
+		if (sprite->age >= sprite->life && sprite->life != SFX_HELD_LIFE)
+		{
+			SPR_Free (sprite);
+			return;
+		}
 	}
-	if (sprite->age >= sprite->life && sprite->life != SFX_HELD_LIFE)
+	else
 	{
-		SPR_Free (sprite);
-		return;
+		elapsed = 0.0f;
+		if (sprite->life == 0)
+			return;
 	}
 
 	// size, position and colour
@@ -700,8 +717,16 @@ void SPR_DrawOne (spr_t *sprite)
 
 	// a held sprite is released again as soon as time moves (and held again on the next pass while paused)
 	frame_life = sprite->life;
-	if (elapsed != 0 && sprite->life == SFX_HELD_LIFE)
-		sprite->life = 0;
+	if (vr_eye < 0)
+	{
+		if (elapsed != 0 && sprite->life == SFX_HELD_LIFE)
+			sprite->life = 0;
+	}
+	else if (vr_eye > 0)
+	{
+		if (spr_vr_eye0_moved && sprite->life == SFX_HELD_LIFE)
+			sprite->life = 0;
+	}
 
 	if (alpha > 1)
 		alpha = 1;
@@ -1021,8 +1046,14 @@ Every live sprite, type by type: one texture and blend function per type.
 void SPR_DrawAll (void)
 {
 	int			type, masked = 0;
+	int			vr_eye = GL_VR_EyeIndex ();
 	spr_t	*sprite, *next_sprite;
 
+	if (vr_eye == 0)
+	{
+		spr_vr_eye0_moved = (refclock != spr_vr_eye0_clock) ? 1 : 0;
+		spr_vr_eye0_clock = refclock;
+	}
 	spr_depthhack = 0;
 	if (fx_props_any & FXD_SOFT)
 		FX_SoftCopy ();

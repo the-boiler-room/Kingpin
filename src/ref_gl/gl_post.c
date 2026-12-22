@@ -22,6 +22,7 @@ See the GNU General Public License for more details.
 #include "gl_core.h"
 #include "gl_glstate.h"
 #include "gl_prof.h"
+#include "gl_vr.h"
 
 #define PGL_FRAMEBUFFER				0x8D40
 #define PGL_READ_FRAMEBUFFER		0x8CA8
@@ -785,7 +786,7 @@ static int POST_BloomWanted (void)
 
 unsigned int POST_SceneFramebuffer (void)
 {
-	return post.active && post.mode == 1 ? post.fbo : 0;
+	return post.active && post.mode == 1 ? post.fbo : GL_VR_CurrentFBO ();
 }
 
 /*
@@ -796,6 +797,8 @@ void POST_Begin (void)
 	int		need;
 
 	post.active = post.bloom = 0;
+	if (GL_VR_EyeActive () || GL_VR_UIActive ())
+		return;
 	if (!r_post)
 		return;
 	POST_CheckCvars ();

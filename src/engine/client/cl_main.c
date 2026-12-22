@@ -33,6 +33,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "cl_vote.h"
 #include "../qcommon/cl_votecore.h"
 #include "cl_kpx_fx.h"
+#include "cl_vr.h"
 #include "cl_modbinds.h"
 #include "../qcommon/kp_svopts.h"
 #include <errno.h>
@@ -4741,6 +4742,8 @@ static void CL_ClockSync (void)
 // the frame rate the main loop paces at (sys_win.c); 0 = no limit
 float CL_FrameRateLimit (void)
 {
+	if (CL_VR_IsActive ())
+		return 0;
 	if (CL_AsyncActive ())
 		return r_maxfps->value > 0 ? r_maxfps->value : 0;
 	return cl_maxfps ? cl_maxfps->value : 0;
@@ -4797,7 +4800,7 @@ void CL_Frame (int msec)
 		{
 		if (CL_AsyncActive ())
 		{
-			if (r_maxfps->value > 0 && extratime < 1000/r_maxfps->value)
+			if (!CL_VR_IsActive () && r_maxfps->value > 0 && extratime < 1000/r_maxfps->value)
 				return;			// the render rate
 		}
 		else
@@ -5308,6 +5311,7 @@ void CL_Init (void)
 		CL_Vote_Init ();
 	}
 	CL_KPX_FX_Init ();
+	CL_VR_Init ();
 	IN_Init ();
 
 //	Cbuf_AddText ("exec autoexec.cfg\n");
@@ -5360,6 +5364,7 @@ void CL_Shutdown(void)
 	CDAudio_Shutdown ();
 	S_Shutdown();
 	IN_Shutdown ();
+	CL_VR_Shutdown ();
 	VID_Shutdown();
 	V_ShutdownPools ();
 	CL_FreeParticles ();

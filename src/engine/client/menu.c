@@ -729,7 +729,15 @@ static const char *const kpx_demo_bindnames[][2] =
 };
 #define NUM_KPX_DEMO_BINDNAMES	( sizeof( kpx_demo_bindnames ) / sizeof( kpx_demo_bindnames[0] ) - 1 )
 
-#define MAX_ACTIVE_BINDNAMES	( NUM_BINDNAMES + 1 + NUM_VOTE_BINDNAMES + NUM_CRASH_BINDNAMES + NUM_KPX_DEMO_BINDNAMES )
+/* KPX VR binds shown in the KPX binds section */
+static const char *const kpx_vr_bindnames[][2] =
+{
+	{"vr_recenter", "vr: recenter view"},
+	{ NULL, NULL }
+};
+#define NUM_KPX_VR_BINDNAMES	( sizeof( kpx_vr_bindnames ) / sizeof( kpx_vr_bindnames[0] ) - 1 )
+
+#define MAX_ACTIVE_BINDNAMES	( NUM_BINDNAMES + 1 + NUM_VOTE_BINDNAMES + NUM_CRASH_BINDNAMES + NUM_KPX_DEMO_BINDNAMES + NUM_KPX_VR_BINDNAMES )
 
 static const char *const k_keys_statusbar_default = "enter to change, backspace to clear";
 static const char *const k_keys_statusbar_shared  = "enter to change, backspace to clear (shared while voting)";
@@ -808,6 +816,12 @@ static void Keys_MenuInit( void )
 		{
 			s_keys_active[s_keys_active_count][0] = kpx_demo_bindnames[j][0];
 			s_keys_active[s_keys_active_count][1] = kpx_demo_bindnames[j][1];
+			s_keys_active_count++;
+		}
+		for ( j = 0; j < (int)NUM_KPX_VR_BINDNAMES; j++ )
+		{
+			s_keys_active[s_keys_active_count][0] = kpx_vr_bindnames[j][0];
+			s_keys_active[s_keys_active_count][1] = kpx_vr_bindnames[j][1];
 			s_keys_active_count++;
 		}
 	}

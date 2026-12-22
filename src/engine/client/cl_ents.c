@@ -25,6 +25,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "cl_hudcore.h"
 #include "cl_hudfx.h"
 #include "cl_kpx_fx.h"
+#include "cl_vr.h"
 #include "../qcommon/kp_svopts.h"
 #ifndef SFX_FLAG_VEL_IS_COLOR_MODULATION
 #define SFX_FLAG_VEL_IS_COLOR_MODULATION	512
@@ -2161,6 +2162,7 @@ static int			fl_local_active_until = 0;
 static int			fl_local_missed = 0;
 static int			fl_local_cmd_on_ms = -10000;
 static int			fl_local_cmd_off_ms = -10000;
+static int			fl_map_load_rt = 0;
 static cl_fl_ext_t	fl_ext_slots[FL_MAX_SPOTS];
 static float		fl_smooth_viewz = 36.0f;
 static qboolean		fl_smooth_viewz_valid = false;
@@ -2210,6 +2212,7 @@ void CL_ClearFlashlightSmooth (void)
 	fl_local_missed = 0;
 	fl_local_cmd_on_ms = -10000;
 	fl_local_cmd_off_ms = -10000;
+	fl_map_load_rt = cls.realtime;
 	fl_smooth_viewz_valid = false;
 	fl_view_raise = 0.0f;
 	fl_view_last_rt = 0;
@@ -2992,11 +2995,53 @@ static qboolean CL_FL_IsOtherPlayer (const frame_t *frame, int num)
 		has_skin) ? true : false;
 }
 
+static qboolean CL_FL_IsActorNPC (const frame_t *frame, int num)
+{
+	int			max_clients;
+	int			cs_models;
+	int			max_models;
+	int			p;
+	centity_t	*cent;
+
+	if (!frame || !cl.configstrings)
+		return false;
+	max_clients = CL_FL_ActiveMaxClients ();
+	if (num <= max_clients || num >= CL_MAX_EDICTS ())
+		return false;
+	cent = &cl_entities[num];
+	if (cent->serverframe != frame->serverframe)
+		return false;
+	if (cent->current.solid == 0 || cent->current.solid == 31)
+		return false;
+	/* Skip flat dead corpses / low props; standing & crouching humanoid NPCs have encoded maxs.z > 4 */
+	if ((((cent->current.solid >> 10) & 63) - 32) <= 4)
+		return false;
+	if ((cent->current.effects & EF_FLASHLIGHT) || (cent->current.renderfx & RF_BEAM))
+		return false;
+	if (cent->current.num_parts <= 0)
+		return false;
+
+	cs_models = CL_CS_MODELS ();
+	max_models = CL_MAX_MODELS ();
+	for (p = 0; p < 3 && p < cent->current.num_parts; p++)
+	{
+		int midx = cent->current.model_parts[p].modelindex;
+		if (midx > 0 && midx < max_models)
+		{
+			const char *mname = cl.configstrings[cs_models + midx];
+			if (mname && mname[0] && Q_strncasecmp (mname, "models/actors/", 14) == 0)
+				return true;
+		}
+	}
+	return false;
+}
+
 static float CL_BestOtherPlayerRayInfo (const frame_t *frame, const vec3_t spot,
 	int *out_entnum, vec3_t out_org)
 {
 	int max_clients = CL_FL_ActiveMaxClients ();
 	int num;
+	int pnum;
 	float best = 1e9f;
 
 	if (out_entnum)
@@ -3031,6 +3076,40 @@ static float CL_BestOtherPlayerRayInfo (const frame_t *frame, const vec3_t spot,
 			{
 				VectorCopy (cent->lerp_origin, out_org);
 				out_org[2] += 22.0f;
+			}
+		}
+	}
+
+	/* Also check live SP humanoid NPCs (e.g. sr1 alley cop running ai_runFLASHLIGHT).
+	 * Server ai_runFLASHLIGHT traces directly from self->s.origin along raw self->s.angles
+	 * (no /3 pitch encoding, plus +/-1.5 deg random jitter). */
+	if (frame)
+	{
+		for (pnum = 0; pnum < frame->num_entities; pnum++)
+		{
+			entity_state_t *s1 = &cl_parse_entities[(frame->parse_entities + pnum) & cl_parse_entities_mask];
+			centity_t *cent;
+			vec3_t ray_org, fwd;
+			float along = 0.0f;
+			float d;
+
+			num = s1->number;
+			if (!CL_FL_IsActorNPC (frame, num))
+				continue;
+			cent = &cl_entities[num];
+			VectorCopy (cent->lerp_origin, ray_org);
+			AngleVectors (cent->current.angles, fwd, NULL, NULL);
+			d = CL_FL_RayPointDist (ray_org, fwd, spot, &along);
+			if (along >= -24.0f && along <= 1600.0f && d < best)
+			{
+				best = d;
+				if (out_entnum)
+					*out_entnum = num;
+				if (out_org)
+				{
+					VectorCopy (cent->lerp_origin, out_org);
+					out_org[2] += 18.0f;
+				}
 			}
 		}
 	}
@@ -3130,12 +3209,21 @@ static qboolean CL_GetPlayerEyeByEntnum (const frame_t *frame, int entnum, vec3_
 {
 	centity_t	*cent;
 
-	if (!CL_FL_IsOtherPlayer (frame, entnum))
-		return false;
-	cent = &cl_entities[entnum];
-	VectorCopy (cent->lerp_origin, out_eye);
-	out_eye[2] += 22.0f;
-	return true;
+	if (CL_FL_IsOtherPlayer (frame, entnum))
+	{
+		cent = &cl_entities[entnum];
+		VectorCopy (cent->lerp_origin, out_eye);
+		out_eye[2] += 22.0f;
+		return true;
+	}
+	if (CL_FL_IsActorNPC (frame, entnum))
+	{
+		cent = &cl_entities[entnum];
+		VectorCopy (cent->lerp_origin, out_eye);
+		out_eye[2] += 18.0f;
+		return true;
+	}
+	return false;
 }
 
 static void CL_FL_StepBob (float *phase, float *amp, float hspeed, qboolean on_ground,
@@ -3204,17 +3292,31 @@ static void CL_AddViewFlashlight (const player_state_t *ps, float raise,
 	/* Position just the front bezel at ~7-o'clock (right of carried Bagman bags, left of weapon).
 	 * Uses the exact same stride bob & crouch lag as the 1P projected cookie and volumetric cone.
 	 * RF_WEAPONMODEL automatically mirrors X when hand == 1. */
-	VectorCopy (cl.refdef.vieworg, tip_pos);
-	VectorMA (tip_pos, 14.5f + raise_back, cl.v_forward, tip_pos);
-	VectorMA (tip_pos, -3.7f + bob->pos_x, cl.v_right, tip_pos);
-	VectorMA (tip_pos, -8.1f + raise_drop + crouch_nudge + bob->pos_z, cl.v_up, tip_pos);
+	{
+		vec3_t vf, vr, vu, aim_ang;
+		if (CL_VR_UsesWorldCrosshair () && CL_VR_GetAimPose (NULL, aim_ang))
+		{
+			AngleVectors (aim_ang, vf, vr, vu);
+		}
+		else
+		{
+			VectorCopy (cl.v_forward, vf);
+			VectorCopy (cl.v_right, vr);
+			VectorCopy (cl.v_up, vu);
+		}
 
-	/* Aim barrel gently inward & slightly up toward the crosshair, synced to stride pitch/yaw & crouch lag */
-	VectorCopy (cl.v_forward, base_fwd);
-	VectorMA (base_fwd, 0.14f + bob->yaw_rad, cl.v_right, base_fwd);
-	VectorMA (base_fwd, 0.16f + bob->pitch_rad + crouch_pitch, cl.v_up, base_fwd);
-	CL_FL_ApplyRaisePitch (base_fwd, cl.v_up, down, beam_fwd, beam_right, beam_up);
-	VectorNegate (beam_fwd, neg_fwd);
+		VectorCopy (cl.refdef.vieworg, tip_pos);
+		VectorMA (tip_pos, 14.5f + raise_back, vf, tip_pos);
+		VectorMA (tip_pos, -3.7f + bob->pos_x, vr, tip_pos);
+		VectorMA (tip_pos, -8.1f + raise_drop + crouch_nudge + bob->pos_z, vu, tip_pos);
+
+		/* Aim barrel gently inward & slightly up toward the crosshair, synced to stride pitch/yaw & crouch lag */
+		VectorCopy (vf, base_fwd);
+		VectorMA (base_fwd, 0.14f + bob->yaw_rad, vr, base_fwd);
+		VectorMA (base_fwd, 0.16f + bob->pitch_rad + crouch_pitch, vu, base_fwd);
+		CL_FL_ApplyRaisePitch (base_fwd, vu, down, beam_fwd, beam_right, beam_up);
+		VectorNegate (beam_fwd, neg_fwd);
+	}
 
 	memset (&fl_ent, 0, sizeof(fl_ent));
 	fl_ent.model = mod;
@@ -3275,6 +3377,8 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 				fl_local_cmd_on_ms += stall_shift_ms;
 			if (fl_local_cmd_off_ms > 0)
 				fl_local_cmd_off_ms += stall_shift_ms;
+			if (fl_map_load_rt > 0)
+				fl_map_load_rt += stall_shift_ms;
 			for (i = 0; i < fl_pose_count; i++)
 				fl_pose_hist[i].time_ms += stall_shift_ms;
 			if (fl_pose_last_ms > 0)
@@ -3368,12 +3472,17 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 				float other_d = CL_BestOtherPlayerRayDist (frame, fl_snap_spots[s]);
 				int was_on = (fl_local_active_until >= cls.realtime) ? 1 : 0;
 
-				/* Never hijack another player's flashlight when local player hasn't toggled theirs on
-				 * (or just toggled theirs off). Still allows SP savegame reload when no other player owns it. */
+				/* Never hijack another player's or NPC's flashlight when local player hasn't toggled theirs on
+				 * (or just toggled theirs off). Only allow passive claim right after map/save load (e.g. SP
+				 * savegame reloaded with flashlight already active) when no other player/NPC owns the spot. */
 				if (!was_on && !recent_on)
 				{
 					float along = 0.0f;
 					float ray_d;
+					if (ps->pmove.pm_type == PM_FREEZE)
+						continue;
+					if (cls.realtime - fl_map_load_rt > 2500)
+						continue;
 					if (other_d < 72.0f)
 						continue;
 					ray_d = CL_FL_RayPointDist (player_org, aim_fwd, fl_snap_spots[s], &along);
@@ -3574,9 +3683,17 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 			memset (L, 0, sizeof(*L));
 			if (!in_chase)
 			{
-				VectorCopy (cl.v_forward, view_fwd);
-				VectorCopy (cl.v_right, view_right);
-				VectorCopy (cl.v_up, view_up);
+				vec3_t fl_aim_ang;
+				if (CL_VR_UsesWorldCrosshair () && CL_VR_GetAimPose (NULL, fl_aim_ang))
+				{
+					AngleVectors (fl_aim_ang, view_fwd, view_right, view_up);
+				}
+				else
+				{
+					VectorCopy (cl.v_forward, view_fwd);
+					VectorCopy (cl.v_right, view_right);
+					VectorCopy (cl.v_up, view_up);
+				}
 				VectorCopy (cl.refdef.vieworg, eye);
 				if (cl.refdef.gun_fov_y > 10.0f && cl.refdef.fov_y > 10.0f)
 					fov_ratio = tanf (cl.refdef.fov_y * (float)(M_PI / 360.0))
@@ -3732,6 +3849,8 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 				if (fl_ext_slots[i].on)
 				{
 					ray_d = CL_BestOtherPlayerRayInfo (frame, fl_ext_slots[i].smooth_pos, &owner_ent, owner_eye);
+					if (owner_ent <= 0 || ray_d >= 96.0f)
+						ray_d = CL_BestOtherPlayerRayInfo (frame, fl_ext_slots[i].target_pos, &owner_ent, owner_eye);
 					if (owner_ent > 0 && ray_d < 96.0f)
 					{
 						float len;
@@ -3772,7 +3891,7 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 					trace_t tr;
 
 					memset (&ext_bob, 0, sizeof(ext_bob));
-					if (owner_ent >= 1 && owner_ent <= CL_MAX_CLIENTS ())
+					if (owner_ent >= 1 && owner_ent < CL_MAX_EDICTS ())
 					{
 						centity_t *ocent = &cl_entities[owner_ent];
 						if (fl_ext_slots[i].have_owner_org && anim_dt > 0.0005f)
@@ -5076,12 +5195,23 @@ void CL_AddViewWeapon (player_state_t *ps, player_state_t *ops)
 	gun.model_lighting = view_lighting;
 
 	// set up gun position
-	for (i=0 ; i<3 ; i++)
 	{
-		gun.origin[i] = cl.refdef.vieworg[i] + ops->gunoffset[i]
-			+ cl_lerp_move * (ps->gunoffset[i] - ops->gunoffset[i]);
-		gun.angles[i] = cl.refdef.viewangles[i] + LerpAngle (ops->gunangles[i],
-			ps->gunangles[i], cl_lerp_move);
+		vec3_t gun_base_angles;
+		if (CL_VR_UsesWorldCrosshair () && CL_VR_GetAimPose (NULL, gun_base_angles))
+		{
+			/* Decoupled VR KB+M mode: keep 1P gun aimed along mouse control while headset looks around freely */
+		}
+		else
+		{
+			VectorCopy (cl.refdef.viewangles, gun_base_angles);
+		}
+		for (i=0 ; i<3 ; i++)
+		{
+			gun.origin[i] = cl.refdef.vieworg[i] + ops->gunoffset[i]
+				+ cl_lerp_move * (ps->gunoffset[i] - ops->gunoffset[i]);
+			gun.angles[i] = gun_base_angles[i] + LerpAngle (ops->gunangles[i],
+				ps->gunangles[i], cl_lerp_move);
+		}
 	}
 
 	if (gun_frame)
@@ -5432,12 +5562,15 @@ void CL_CalcViewValues (void)
 	// cl_async: the kick angles ease from one snapshot's to the next (CL_ViewEase)
 	if (!cl_clock_smooth)
 		CL_ViewEaseClear ();
-	for (i=0 ; i<3 ; i++)
+	if (!CL_VR_SuppressKick ())
 	{
-		if (cl_clock_smooth)
-			cl.refdef.viewangles[i] += CL_ViewEase (&view_ease_kick[i], ps->kick_angles[i], teleported, VIEW_EASE_KICK);
-		else
-			cl.refdef.viewangles[i] += LerpAngle (ops->kick_angles[i], ps->kick_angles[i], lerp);
+		for (i=0 ; i<3 ; i++)
+		{
+			if (cl_clock_smooth)
+				cl.refdef.viewangles[i] += CL_ViewEase (&view_ease_kick[i], ps->kick_angles[i], teleported, VIEW_EASE_KICK);
+			else
+				cl.refdef.viewangles[i] += LerpAngle (ops->kick_angles[i], ps->kick_angles[i], lerp);
+		}
 	}
 
 	if (CL_ViewDragging ())
@@ -5668,6 +5801,18 @@ void CL_CalcViewValues (void)
 	// don't interpolate blend color
 	for (i=0 ; i<4 ; i++)
 		cl.refdef.blend[i] = ps->blend[i];
+
+	if (CL_VR_IsActive ())
+	{
+		qboolean is_cutscene = (ps->pmove.pm_type == PM_FREEZE) ? true : false;
+		qboolean force_cut_rc = (ps->stats[STAT_SWITCH_CAMERA] != 0 || (ps->rdflags & RDF_NOLERP) != 0 || teleported) ? true : false;
+		qboolean allow_lean = (!is_cutscene && !(ps->pmove.pm_flags & PMF_CHASECAM) && ps->pmove.pm_type < PM_DEAD && !cl.attractloop
+#ifdef KP_OPTIONAL_RAGDOLL
+			&& !CL_RagdollDeathCamActive (ps)
+#endif
+		) ? true : false;
+		CL_VR_ApplyCalcViewValues (allow_lean, is_cutscene, force_cut_rc);
+	}
 
 	// add the weapon
 	if (!(ps->pmove.pm_flags & PMF_CHASECAM) && !CL_ViewDragging ()

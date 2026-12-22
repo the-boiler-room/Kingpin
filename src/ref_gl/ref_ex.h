@@ -233,6 +233,8 @@ typedef struct refexport_s
 	struct image_s	*(*RegisterRawRGBA) (const char *name, int width, int height, const byte *rgba, qboolean repeat);
 	// Draw a textured 2D quad with arbitrary UV and uniform RGBA tint/alpha (xy[8], uv[8], rgba[4] or NULL=white)
 	void	(*DrawImageQuad) (struct image_s *img, const float *xy, const float *uv, const float *rgba);
+	// OpenXR VR renderer interface (versioned table in kp_vr_api.h; dormant when vr_enable is 0)
+	const struct kp_vr_ref_s	*(*GetVRInterface) (void);
 } refexport_t;
 
 typedef struct refimport_s

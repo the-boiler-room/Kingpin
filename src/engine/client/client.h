@@ -828,6 +828,9 @@ extern	struct model_s	*gun_model;
 void V_Init (void);
 void cam_pos_f (void);			// command "cam_pos", prints view origin / angles
 void V_RenderView( float stereo_separation );
+qboolean V_PrepareSceneVR (void);
+void V_RenderEyesVR (qboolean have_scene);
+void V_RenderViewVR (void);
 void V_AddEntity (entity_t *ent);
 void V_AddParticle (vec3_t org, int color, float alpha, int type, int param5);	// 5 args in Kingpin
 void V_AddParticle2 (vec3_t org, int color, float alpha, int type, int param5);	// same args, second particle array (6000 entries, r_weather_particles)

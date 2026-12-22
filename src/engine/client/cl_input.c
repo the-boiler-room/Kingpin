@@ -21,6 +21,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #define KPLOG_AREA	LA_INPUT		// this file's prints are in this log area (qcommon.h, kplog.h)
 #include "client.h"
+#include "cl_vr.h"
 #include "cl_movecore.h"
 #include "cl_kpx_fx.h"
 #include "../qcommon/kp_svopts.h"
@@ -331,12 +332,21 @@ void CL_AdjustAngles (void)
 
 	if (!(in_strafe.state & 1))
 	{
-		cl.viewangles[YAW] -= CL_KeyState (&in_right)*cl_yawspeed->value*speed;
-		cl.viewangles[YAW] += CL_KeyState (&in_left)*speed*cl_yawspeed->value;
+		float dyaw = -CL_KeyState (&in_right)*cl_yawspeed->value*speed
+		             + CL_KeyState (&in_left)*speed*cl_yawspeed->value;
 		if (cl.frame.playerstate.pmove.pm_type == PM_BIKE)
 		{
-			cl.viewangles[YAW] -= (in_moveright.state & 1)*speed*cl_yawspeed->value;
-			cl.viewangles[YAW] += (in_moveleft.state & 1)*speed*cl_yawspeed->value;
+			dyaw -= (in_moveright.state & 1)*speed*cl_yawspeed->value;
+			dyaw += (in_moveleft.state & 1)*speed*cl_yawspeed->value;
+		}
+		if (CL_VR_IsActive ())
+		{
+			if (dyaw != 0.0f)
+				CL_VR_AddMouseLook (dyaw, 0.0f);
+		}
+		else
+		{
+			cl.viewangles[YAW] += dyaw;
 		}
 	}
 	if (in_klook.state & 1)
@@ -760,6 +770,11 @@ usercmd_t CL_CreateCmd (void)
 
 void IN_CenterView (void)
 {
+	if (CL_VR_IsActive ())
+	{
+		CL_VR_Recenter ();
+		return;
+	}
 	cl.viewangles[PITCH] = -SHORT2ANGLE(cl.frame.playerstate.pmove.delta_angles[PITCH]);
 }
 

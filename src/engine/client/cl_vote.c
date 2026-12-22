@@ -19,6 +19,7 @@ of the License, or (at your option) any later version.
 #include "cl_inflate.h"
 #include "cl_vote_assets.h"
 #include "cl_vote.h"
+#include "cl_vr.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -8843,20 +8844,25 @@ void CL_Vote_DrawHud (void)
 			pw = 292;
 	}
 
-	/* Anchor in lower-left directly above the system messages / chat block */
-	chat_top_v = (con_chat_top_y > 0) ? (int)(con_chat_top_y / con_s) : (int)(vh * 0.72f);
-	max_y = (int)(vh * 0.72f) - ph;
-	min_y = (int)(vh * 0.16f);
-	py = chat_top_v - ph - 10;
-	if (py > max_y)
-		py = max_y;
-	if (py < min_y)
-		py = min_y;
-
 	{
+		int vr_ix = 0, vr_iy = 0;
 		float ease = KP_Vote_SlideEase (cl_vote.hud_slide);
-		float off_x = (float)(-pw - 18);
-		float target_x = 12.0f;
+		float off_x, target_x;
+
+		CL_VR_GetHudInset (vw, vh, &vr_ix, &vr_iy);
+
+		/* Anchor in lower-left directly above the system messages / chat block */
+		chat_top_v = (con_chat_top_y > 0) ? (int)(con_chat_top_y / con_s) : (int)(vh * 0.72f);
+		max_y = (int)(vh * 0.72f) - vr_iy - ph;
+		min_y = (int)(vh * 0.16f) + vr_iy;
+		py = chat_top_v - ph - 10;
+		if (py > max_y)
+			py = max_y;
+		if (py < min_y)
+			py = min_y;
+
+		off_x = (float)(-pw - 18);
+		target_x = 12.0f + (float)vr_ix;
 		px = (int)(off_x + (target_x - off_x) * ease);
 	}
 

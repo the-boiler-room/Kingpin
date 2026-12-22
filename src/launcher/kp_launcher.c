@@ -47,6 +47,7 @@
 #define ID_BTN_UPDATE       122
 #define ID_BTN_UPDATE_MENU  123
 #define ID_CHK_CLOSE_LAUNCH 124
+#define ID_CHK_VR_MODE      125
 #define ID_STC_OPT_TITLE    130
 #define IDM_AUTO_UPDATE     4001
 #define IDM_BRANCH_STABLE   4002
@@ -1374,6 +1375,16 @@ static void RefreshControlsFromProfile (void)
         SetWindowTextA(btn_l, mode_idx ? "START SERVER" : "LAUNCH GAME");
         InvalidateRect(btn_l, NULL, FALSE);
     }
+    {
+        HWND chk_vr = GetDlgItem(g_hwnd, ID_CHK_VR_MODE);
+        int vr_idx = KP_FeatureFind("vr_enable");
+        if (chk_vr)
+        {
+            EnableWindow(chk_vr, mode_idx == 0 ? TRUE : FALSE);
+            SendMessageA(chk_vr, BM_SETCHECK,
+                         (mode_idx == 0 && vr_idx >= 0 && g_prof.enabled[vr_idx]) ? BST_CHECKED : BST_UNCHECKED, 0);
+        }
+    }
     SendMessageA(cmb_p, CB_SETCURSEL, (WPARAM)KP_ProfileDetectPreset(&g_prof), 0);
     {
         int bidx = (int)SendMessageA(cmb_b, CB_FINDSTRINGEXACT, (WPARAM)-1,
@@ -2620,8 +2631,9 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
         SendMessageA(MakeCtrl("EDIT", "Select any mod layer or feature above to inspect what it does and whether it is KPX-compatible.",
                               ES_MULTILINE | ES_READONLY, WS_EX_CLIENTEDGE, 14, 472, 998, 44, ID_EDIT_DESC),
                      EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(3, 3));
-        SendMessageA(MakeCtrl("EDIT", "", ES_AUTOHSCROLL | ES_READONLY, WS_EX_CLIENTEDGE, 14, 524, 662, 34, ID_EDIT_PREVIEW),
+        SendMessageA(MakeCtrl("EDIT", "", ES_AUTOHSCROLL | ES_READONLY, WS_EX_CLIENTEDGE, 14, 524, 576, 34, ID_EDIT_PREVIEW),
                      EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(3, 3));
+        MakeCtrl("BUTTON", "VR Mode", BS_AUTOCHECKBOX | WS_TABSTOP, 0, 598, 529, 82, 24, ID_CHK_VR_MODE);
         SendMessageA(MakeCtrl("BUTTON", "Close after launch", BS_AUTOCHECKBOX | WS_TABSTOP, 0, 686, 529, 134, 24, ID_CHK_CLOSE_LAUNCH),
                      BM_SETCHECK, g_close_after_launch ? BST_CHECKED : BST_UNCHECKED, 0);
         MakeCtrl("BUTTON", "LAUNCH GAME", BS_OWNERDRAW | WS_TABSTOP, 0, 826, 520, 186, 40, ID_BTN_LAUNCH);
@@ -2897,6 +2909,17 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
             ShowAttributionsDialog();
         else if (id == ID_BTN_LAUNCH)
             LaunchGame();
+        else if (id == ID_CHK_VR_MODE && code == BN_CLICKED)
+        {
+            int vr_idx = KP_FeatureFind("vr_enable");
+            if (vr_idx >= 0)
+            {
+                g_prof.enabled[vr_idx] = (SendDlgItemMessageA(g_hwnd, ID_CHK_VR_MODE, BM_GETCHECK, 0, 0) == BST_CHECKED) ? 1 : 0;
+                g_prof_dirty = 1;
+                KP_ProfileNormalize(&g_prof);
+                RefreshControlsFromProfile();
+            }
+        }
         else if (id == ID_CHK_CLOSE_LAUNCH && code == BN_CLICKED)
         {
             g_close_after_launch = (SendDlgItemMessageA(g_hwnd, ID_CHK_CLOSE_LAUNCH, BM_GETCHECK, 0, 0) == BST_CHECKED) ? 1 : 0;

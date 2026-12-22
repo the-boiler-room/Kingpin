@@ -571,9 +571,15 @@ static qboolean FL_EnsureShadowAtlas (void)
 	qglDrawBuffer (GL_NONE);
 	qglReadBuffer (GL_NONE);
 	status = fl_glCheckFramebufferStatus (GL_FRAMEBUFFER);
-	fl_glBindFramebuffer (GL_FRAMEBUFFER, 0);
-	qglDrawBuffer (GL_BACK);
-	qglReadBuffer (GL_BACK);
+	{
+		GLuint restore_fbo = (GLuint)POST_SceneFramebuffer ();
+		fl_glBindFramebuffer (GL_FRAMEBUFFER, restore_fbo);
+		if (!restore_fbo)
+		{
+			qglDrawBuffer (GL_BACK);
+			qglReadBuffer (GL_BACK);
+		}
+	}
 
 	if (status != GL_FRAMEBUFFER_COMPLETE)
 	{
@@ -1277,10 +1283,16 @@ void FL_RenderShadowMaps (void)
 	qglDisable (GL_SCISSOR_TEST);
 	qglDisable (GL_POLYGON_OFFSET_FILL);
 	qglColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-	fl_glBindFramebuffer (GL_FRAMEBUFFER, 0);
-	qglDrawBuffer (GL_BACK);
-	qglReadBuffer (GL_BACK);
-	qglViewport (0, 0, vid.width, vid.height);
+	{
+		GLuint restore_fbo = (GLuint)POST_SceneFramebuffer ();
+		fl_glBindFramebuffer (GL_FRAMEBUFFER, restore_fbo);
+		if (!restore_fbo)
+		{
+			qglDrawBuffer (GL_BACK);
+			qglReadBuffer (GL_BACK);
+			qglViewport (0, 0, vid.width, vid.height);
+		}
+	}
 	gl_state.currenttextures[0] = gl_state.currenttextures[1] = -1;
 }
 

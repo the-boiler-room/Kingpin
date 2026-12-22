@@ -1123,6 +1123,80 @@ static const kp_feature_t kp_feature_table[] = {
         KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
         "0", "1", PM_EXTFULL, NULL, NULL,
         KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+
+    /* Virtual Reality (OpenXR) */
+    {
+        "vr_enable", "VR Mode (OpenXR Stereo Headset)", "Virtual Reality",
+        "Renders stereo 3D and floating HUD/menus directly to your OpenXR VR headset (Valve Index / SteamVR) with seated keyboard+mouse head tracking and wall-clamped anti-peek lean.",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", 0u, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "vr_comfort_nokick", "VR Comfort: Disable View Kick/Recoil", "Virtual Reality",
+        "Suppresses camera kick/recoil jolts in VR while keeping the 3D weapon recoil visible, preventing horizon-shake nausea.",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "vr_kbm_pitch", "VR Keyboard+Mouse Aim Pitch & Decoupled Look", "Virtual Reality",
+        "Lets vertical mouse movement pitch your aim and view while keeping crosshair, gun, and forward movement locked to mouse control as your headset looks around freely.",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "vr_supersample", "VR Eye Render Scale", "Virtual Reality",
+        "Scales OpenXR per-eye render resolution (0.5 to 1.5; default 1.0 uses SteamVR's recommended resolution).",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_VID, COMPAT_ALL,
+        "1.0", "1.0", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_FLOAT, KP_SYNC_CLIENT, "1.0", 0.5f, 1.5f, 0.1f
+    },
+    {
+        "vr_hud_dist", "VR Floating HUD Distance (Meters)", "Virtual Reality",
+        "Distance in meters to the crisp floating OpenXR HUD/menu layer (default 2.2m for comfortable stereo fusion).",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "2.2", "2.2", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_FLOAT, KP_SYNC_CLIENT, "2.2", 1.0f, 5.0f, 0.2f
+    },
+    {
+        "vr_gui_scale", "VR GUI Size Multiplier", "Virtual Reality",
+        "Scales the VR floating HUD and menu layer on top of Visual Options 'hud size' (default 2.0x for crisp readability).",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "2.0", "2.0", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_FLOAT, KP_SYNC_CLIENT, "2.0", 0.5f, 3.5f, 0.1f
+    },
+    {
+        "vr_menu_stationary", "VR Stationary Menus (World-Locked)", "Virtual Reality",
+        "Keeps open menus, console, Vote-O-Matic, and KPX Features pinned stationary in 3D space instead of moving with your head.",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "vr_worldscale", "VR World Scale (Units per Meter)", "Virtual Reality",
+        "Maps real-world meters to Kingpin units (default 32 units/m; adjust if the world feels slightly too large or small).",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "32", "32", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_FLOAT, KP_SYNC_CLIENT, "32", 16.0f, 64.0f, 2.0f
+    },
+    {
+        "vr_turn_snap", "VR Mouse Snap-Turn Degrees (0 = Smooth)", "Virtual Reality",
+        "Snaps horizontal turns by this many degrees (e.g. 30 or 45) for VR comfort, or 0 for smooth mouse turning.",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "30", 0u, NULL, NULL,
+        KP_FEAT_FLOAT, KP_SYNC_CLIENT, "0", 0.0f, 90.0f, 15.0f
     }
 };
 

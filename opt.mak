@@ -17,7 +17,7 @@ OBJS = \
 	$(OBJ)\q_shared.obj $(OBJ)\q_shwin.obj $(OBJ)\qgl_win.obj $(OBJ)\gl_envmap.obj $(OBJ)\gl_sprfx.obj $(OBJ)\gl_part.obj $(OBJ)\gl_mlight.obj $(OBJ)\gl_refl.obj $(OBJ)\gl_lpaint.obj \
 	$(OBJ)\gl_prof.obj $(OBJ)\gl_fx.obj $(OBJ)\gl_glstate.obj $(OBJ)\gl_fxtest.obj $(OBJ)\gl_mdigest.obj $(OBJ)\gl_imgdec.obj $(OBJ)\gl_imgenc.obj $(OBJ)\gl_rmload.obj $(OBJ)\gl_rmhd.obj $(OBJ)\gl_rmgltf.obj $(OBJ)\gl_rmmd3.obj $(OBJ)\gl_rmskel.obj $(OBJ)\gl_rmanim.obj $(OBJ)\gl_rmprops.obj $(OBJ)\gl_cgltf.obj $(OBJ)\gl_rmdraw.obj $(OBJ)\gl_rmgpu.obj $(OBJ)\gl_rworld.obj $(OBJ)\gl_rchunk.obj $(OBJ)\gl_rovl.obj $(OBJ)\gl_rdrip.obj $(OBJ)\gl_post.obj $(OBJ)\gl_flashlight.obj $(OBJ)\gl_handskin.obj $(OBJ)\gl_armorskin.obj $(OBJ)\gl_painskin.obj $(OBJ)\gl_wheels.obj $(OBJ)\gl_rmtest.obj \
 	$(OBJ)\gl_caps.obj $(OBJ)\gl_buffer.obj $(OBJ)\gl_program.obj $(OBJ)\gl_vstate.obj $(OBJ)\gl_selftest.obj $(OBJ)\mikktspace.obj $(OBJ)\gl_logstats.obj $(OBJ)\gl_clarity.obj $(OBJ)\gl_crash.obj \
-	$(OBJ)\sha256.obj $(OBJ)\kp_entcolor.obj \
+	$(OBJ)\sha256.obj $(OBJ)\kp_entcolor.obj $(OBJ)\kp_vr_math.obj $(OBJ)\gl_vr.obj \
 	$(OBJ)\rd_bridge.obj $(OBJ)\rd_renderer_bridge_joy.obj
 
 !IFDEF SDKZIP
@@ -67,6 +67,9 @@ $(OBJ)\sha256.obj: src\engine\qcommon\sha256.c src\engine\qcommon\sha256.h
 
 $(OBJ)\kp_entcolor.obj: src\engine\qcommon\kp_entcolor.c src\engine\qcommon\kp_entcolor.h
 	cl $(CFLAGS) /Fo$@ /c src\engine\qcommon\kp_entcolor.c
+
+$(OBJ)\kp_vr_math.obj: src\engine\qcommon\kp_vr_math.c src\engine\qcommon\kp_vr_math.h
+	cl $(CFLAGS) /Fo$@ /c src\engine\qcommon\kp_vr_math.c
 
 {$(SRC)}.c{$(OBJ)}.obj::
 	cl $(CFLAGS) /Fo$(OBJ)\ /c $<
@@ -158,6 +161,7 @@ EOBJS = \
 	$(EOBJ)\cl_scrn.obj \
 	$(EOBJ)\cl_tent.obj \
 	$(EOBJ)\cl_view.obj \
+	$(EOBJ)\cl_vr.obj \
 	$(EOBJ)\cl_kpxmenu.obj \
 	$(EOBJ)\cl_kpxmenucore.obj \
 	$(EOBJ)\cl_vote.obj \
@@ -192,6 +196,7 @@ EOBJS = \
 	$(EOBJ)\qmenu.obj \
 	$(EOBJ)\sha256.obj \
 	$(EOBJ)\kp_entcolor.obj \
+	$(EOBJ)\kp_vr_math.obj \
 	$(EOBJ)\snd_async.obj \
 	$(EOBJ)\snd_codec.obj \
 	$(EOBJ)\snd_dma.obj \
@@ -353,6 +358,9 @@ $(EOBJ)\cl_tent.obj: src\engine\client\cl_tent.c
 $(EOBJ)\cl_view.obj: src\engine\client\cl_view.c
 	cl $(ECFLAGS) /Fo$@ /c src\engine\client\cl_view.c
 
+$(EOBJ)\cl_vr.obj: src\engine\client\cl_vr.c src\engine\client\cl_vr.h src\engine\qcommon\kp_vr_api.h src\engine\qcommon\kp_vr_math.h
+	cl $(ECFLAGS) /Fo$@ /c src\engine\client\cl_vr.c
+
 $(EOBJ)\cl_kpxmenu.obj: src\engine\client\cl_kpxmenu.c src\engine\client\cl_kpxmenu.h src\engine\client\cl_kpxmenucore.h src\engine\qcommon\kp_features.h
 	cl $(ECFLAGS) /Fo$@ /c src\engine\client\cl_kpxmenu.c
 
@@ -454,6 +462,9 @@ $(EOBJ)\sha256.obj: src\engine\qcommon\sha256.c src\engine\qcommon\sha256.h
 
 $(EOBJ)\kp_entcolor.obj: src\engine\qcommon\kp_entcolor.c src\engine\qcommon\kp_entcolor.h
 	cl $(ECFLAGS) /Fo$@ /c src\engine\qcommon\kp_entcolor.c
+
+$(EOBJ)\kp_vr_math.obj: src\engine\qcommon\kp_vr_math.c src\engine\qcommon\kp_vr_math.h
+	cl $(ECFLAGS) /Fo$@ /c src\engine\qcommon\kp_vr_math.c
 
 $(EOBJ)\snd_async.obj: src\engine\client\snd_async.c
 	cl $(ECFLAGS) /Fo$@ /c src\engine\client\snd_async.c
@@ -995,3 +1006,14 @@ entcolortest: $(ECOUT)\entcolor_test.exe
 $(ECOUT)\entcolor_test.exe: tools\validate\entcolor_test.c src\engine\qcommon\kp_entcolor.c src\engine\qcommon\kp_entcolor.h
 	@if not exist $(ECOUT) mkdir $(ECOUT)
 	cl $(CFLAGS) /GL- $(GTX) /Isrc\engine\qcommon /Fo$(ECOUT)\ /Fe$@ tools\validate\entcolor_test.c src\engine\qcommon\kp_entcolor.c
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Offline test of OpenXR VR coordinate transforms, asymmetric frustum math, and 32-bit runtime manifest discovery.
+#   build-opt.cmd vrtest   ->   build-opt\vrtest\vr_test.exe
+VROUT = build-opt\vrtest
+
+vrtest: $(VROUT)\vr_test.exe
+
+$(VROUT)\vr_test.exe: tools\validate\vr_test.c src\engine\qcommon\kp_vr_math.c src\engine\qcommon\kp_vr_math.h src\engine\qcommon\kp_vr_xr.h
+	@if not exist $(VROUT) mkdir $(VROUT)
+	cl $(CFLAGS) /GL- $(GTX) /Isrc\engine\qcommon /Fo$(VROUT)\ /Fe$@ tools\validate\vr_test.c src\engine\qcommon\kp_vr_math.c

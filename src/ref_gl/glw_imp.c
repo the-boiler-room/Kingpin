@@ -480,6 +480,8 @@ static rserr_t GLimp_SetMode_wgl( int *pwidth, int *pheight, int mode, qboolean 
 	}
 	else
 	{
+		cvar_t *cv_vr = ri.Cvar_Get( "vr_enable", "0", CVAR_ARCHIVE );
+
 		R_Printf ( PRINT_ALL, "...setting windowed mode\n" );
 
 		if ( s_modeChanged )
@@ -488,7 +490,46 @@ static rserr_t GLimp_SetMode_wgl( int *pwidth, int *pheight, int mode, qboolean 
 			s_modeChanged = false;
 		}
 
-		GLW_FitWindowedToDisplay( &width, &height );
+		if ( cv_vr && cv_vr->value != 0.0f )
+		{
+			/* Size the VR desktop mirror comfortably inside the monitor work area (preserving saved vid_size) */
+			RECT mon, work, frame;
+			cvar_t *xposCvar = ri.Cvar_Get( "vid_xpos", "0", 0 );
+			cvar_t *yposCvar = ri.Cvar_Get( "vid_ypos", "0", 0 );
+			int max_w, max_h, frame_w, frame_h;
+
+			GLW_GetMonitorRects( (int)xposCvar->value, (int)yposCvar->value, &mon, &work );
+			frame.left = 0; frame.top = 0; frame.right = 640; frame.bottom = 480;
+			AdjustWindowRect( &frame, GLW_WindowedStyle(), FALSE );
+			frame_w = ( frame.right - frame.left ) - 640;
+			frame_h = ( frame.bottom - frame.top ) - 480;
+			max_w = ( work.right - work.left ) - frame_w - 32;
+			max_h = ( work.bottom - work.top ) - frame_h - 32;
+			if ( max_w > 1600 ) max_w = 1600;
+			if ( max_h > 900 )  max_h = 900;
+			if ( width > max_w || height > max_h )
+			{
+				if ( max_w >= 1600 && max_h >= 900 )
+				{
+					width = 1600;
+					height = 900;
+				}
+				else if ( max_w >= 1280 && max_h >= 720 )
+				{
+					width = 1280;
+					height = 720;
+				}
+				else
+				{
+					GLW_FitWindowedToDisplay( &width, &height );
+				}
+				R_Printf( PRINT_ALL, "...VR mirror window sized to %dx%d\n", width, height );
+			}
+		}
+		else
+		{
+			GLW_FitWindowedToDisplay( &width, &height );
+		}
 		*pwidth = width;
 		*pheight = height;
 		gl_state.fullscreen = false;
@@ -769,8 +810,11 @@ static qboolean GLimp_InitGL (void)
 	else
 	{
 		int msaa_samples = 0, msaa_got = 0, msaa_format = 0;
+		cvar_t *cv_vr = ri.Cvar_Get( "vr_enable", "0", CVAR_ARCHIVE );
 
-		if ( gl_multisample->value >= 2 )
+		/* In VR mode, 3D renders to OpenXR swapchain FBOs and the desktop window is only a 2D mirror blit;
+		   skip creating a probe WGL context + MSAA default backbuffer on the mirror window. */
+		if ( gl_multisample->value >= 2 && !( cv_vr && cv_vr->value != 0.0f ) )
 		{
 			msaa_samples = (int) gl_multisample->value;
 			if ( msaa_samples > 16 )
