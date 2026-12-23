@@ -1691,7 +1691,7 @@ static void RM_SubmitMesh (rmodel_t *rm, entity_t *ent, int pass, float backlerp
 			}
 		}
 
-		draw->no_flashlight = (pass == 1 || (ent->flags & RF_WEAPONMODEL)) ? 1 : 0;
+		draw->no_flashlight = (pass == 1 || ((ent->flags & RF_WEAPONMODEL) && (ent->renderfx2 & RF2_NOSHADOW))) ? 1 : 0;
 		if (pass == 1 || draw->light == RMG_LIGHT_DIR || (!draw->no_flashlight && FL_ActiveCount () > 0))
 		{
 			if (pass == 0 && !draw->no_flashlight && FL_ActiveCount () > 0)
@@ -1706,10 +1706,18 @@ static void RM_SubmitMesh (rmodel_t *rm, entity_t *ent, int pass, float backlerp
 				float cr = cosf (roll), sr = sinf (roll);
 				float r[9], t[3];
 				int k;
+				const int fl_vr_mirror = (ent->flags & RF_WEAPONMODEL) && !(ent->renderfx2 & RF2_NOSHADOW)
+					&& GL_VR_EyeActive () && GL_VR_WantLeftHandedWeapon ();
 
 				r[0] = cy * cp;  r[1] = cy * sp * sr - sy * cr;  r[2] = cy * sp * cr + sy * sr;
 				r[3] = sy * cp;  r[4] = sy * sp * sr + cy * cr;  r[5] = sy * sp * cr - cy * sr;
 				r[6] = -sp;      r[7] = cp * sr;                 r[8] = cp * cr;
+				if (fl_vr_mirror)
+				{
+					r[1] = -r[1];
+					r[4] = -r[4];
+					r[7] = -r[7];
+				}
 				VectorCopy (ent->origin, t);
 
 				if (rm_rg_on)
@@ -2073,7 +2081,7 @@ static void RM_DrawEntity_ (entity_t *ent, int pass)
 	const int			is_weapon = (ent->flags & RF_WEAPONMODEL) != 0;
 	const int			vr_eye = GL_VR_EyeActive ();
 	const int			left_handed = is_weapon && !vr_eye && r_lefthand->value == 1;
-	const int			vr_left_mirror = is_weapon && vr_eye && GL_VR_WantLeftHandedWeapon ();
+	const int			vr_left_mirror = is_weapon && !(ent->renderfx2 & RF2_NOSHADOW) && vr_eye && GL_VR_WantLeftHandedWeapon ();
 	image_t				*skin;
 	GLenum				saved_src, saved_dst;
 	float				yaw_rad;
@@ -2394,7 +2402,7 @@ static void RM_DrawEntity_ (entity_t *ent, int pass)
 		ent->backlerp = 0;
 
 	// the line of sight, the entity transform and the model lights
-	if (pass != 2 && (pass != 0 || ml_directional || props->spec_any || rm_dl_vertex || rm_pbr_draw || (!is_weapon && FL_ActiveCount () > 0)))
+	if (pass != 2 && (pass != 0 || ml_directional || props->spec_any || rm_dl_vertex || rm_pbr_draw || (!(is_weapon && (ent->renderfx2 & RF2_NOSHADOW)) && FL_ActiveCount () > 0)))
 	{
 		float	view_dist;
 
@@ -2992,17 +3000,29 @@ void RM_DrawShadowDepth (entity_t *ent)
 	ent->angles[PITCH] = -ent->angles[PITCH];
 	R_RotateForEntity (ent);
 	ent->angles[PITCH] = -ent->angles[PITCH];
-	if (ent->scale != 0.0f)
 	{
-		float grow = ent->scale + 1.0f;
-		if (grow < 0.01f)
-			grow = 0.01f;
-		qglScalef (grow, grow, grow);
-		if (!(ent->renderfx2 & RF2_SCALE_NO_ZOFF))
-			qglTranslatef (0.0f, 0.0f, ent->scale * 24.0f);
-	}
+		const int vr_left_mirror = (ent->flags & RF_WEAPONMODEL) && !(ent->renderfx2 & RF2_NOSHADOW)
+			&& GL_VR_IsActive () && GL_VR_WantLeftHandedWeapon ();
+		if (vr_left_mirror)
+		{
+			qglScalef (1.0f, -1.0f, 1.0f);
+			qglCullFace (GL_BACK);
+		}
+		if (ent->scale != 0.0f)
+		{
+			float grow = ent->scale + 1.0f;
+			if (grow < 0.01f)
+				grow = 0.01f;
+			qglScalef (grow, grow, grow);
+			if (!(ent->renderfx2 & RF2_SCALE_NO_ZOFF))
+				qglTranslatef (0.0f, 0.0f, ent->scale * 24.0f);
+		}
 
-	RM_SubmitRuns (rm, ent, &depth, 0, rm->has_objects, ent->invisible_objects, 0, 0);
+		RM_SubmitRuns (rm, ent, &depth, 0, rm->has_objects, ent->invisible_objects, 0, 0);
+
+		if (vr_left_mirror)
+			qglCullFace (GL_FRONT);
+	}
 
 	qglPopMatrix ();
 	ent->frame = orig_frame;

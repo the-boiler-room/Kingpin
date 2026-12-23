@@ -1003,6 +1003,8 @@ def patch_g_main_c(text):
             '\t}\n'
             '\tif (level.intermissiontime && kpx_last_bmwin[0])\n'
             '\t\tKPX_SendPatchCmdOne (ent, kpx_last_bmwin);\n'
+            '\tif (ent->client->kpx_client)\n'
+            '\t\tKPX_SendPatchCmdOne (ent, "\\x7Fp vrapi 1\\n");\n'
             '}\n\n'
             'void KPX_EmitArmorHit (edict_t *targ, vec3_t point, vec3_t normal, int damage)\n'
             '{\n'
@@ -2948,13 +2950,15 @@ def patch_g_save_c(text):
             '\tdm_jumppad_lock = gi.cvar ("dm_jumppad_lock", "1", 0);\n'
             '\tdm_props = gi.cvar ("dm_props", "1", 0);\n'
             '\tdm_modern_entities = gi.cvar ("dm_modern_entities", "1", 0);\n'
-            '\tkpx_props_cvar = gi.cvar ("props", "1", CVAR_ARCHIVE);\n',
+            '\tkpx_props_cvar = gi.cvar ("props", "1", CVAR_ARCHIVE);\n'
+            '\tgi.cvar ("sv_kpx_vr_cmds", "1", 0);\n',
             'g_save.c InitGame modern mp cvars',
         )
     if 'sv_no_weapon_rng' not in text:
         text = replace_once(
             text,
-            '\tkpx_props_cvar = gi.cvar ("props", "1", CVAR_ARCHIVE);\n',
+            '\tkpx_props_cvar = gi.cvar ("props", "1", CVAR_ARCHIVE);\n'
+            '\tgi.cvar ("sv_kpx_vr_cmds", "1", 0);\n',
             '\tkpx_props_cvar = gi.cvar ("props", "1", CVAR_ARCHIVE);\n'
             '\tsv_no_weapon_rng = gi.cvar ("sv_no_weapon_rng", "1", 0);\n'
             '\tsv_melee_balance = gi.cvar ("sv_melee_balance", "1", 0);\n'
@@ -10137,6 +10141,444 @@ def gp_doors_patch_g_func_c(text):
     return text
 
 
+def gp_vr_patch_g_cmds_c(text):
+    if 'Cmd_VRActOrReload_f' in text:
+        return text
+
+    # 1. Track whether Cmd_Activate_f activated anything so Right B can fall back to Reload cleanly
+    text = replace_once(
+        text,
+        'void Cmd_Activate_f (edict_t *ent)\n{\n'
+        '\tedict_t\t\t*trav, *best;\n'
+        '\tfloat\t\tbest_dist=9999, this_dist;\n',
+        'static qboolean kpx_activate_did_something = false;\n\n'
+        'void Cmd_Activate_f (edict_t *ent)\n{\n'
+        '\tedict_t\t\t*trav, *best;\n'
+        '\tfloat\t\tbest_dist=9999, this_dist;\n\n'
+        '\tkpx_activate_did_something = false;\n',
+        'gp_vr g_cmds.c Cmd_Activate_f flag init',
+    )
+    text = replace_in_func(
+        text,
+        'void Cmd_Activate_f (edict_t *ent)\n',
+        '\tif (ent->movetype == MOVETYPE_NOCLIP)\n\t{\n',
+        '\tif (ent->movetype == MOVETYPE_NOCLIP)\n\t{\n'
+        '\t\tkpx_activate_did_something = true;\n',
+        'gp_vr g_cmds.c Cmd_Activate_f noclip flag',
+        loose=False,
+    )
+    text = replace_once(
+        text,
+        '\t\t\tif (total_x > 0)\n'
+        '\t\t\t{\n'
+        '\t\t\t\tmate->client->ps.stats[STAT_CASH_PICKUP] = total_x;\n',
+        '\t\t\tif (total_x > 0)\n'
+        '\t\t\t{\n'
+        '\t\t\t\tkpx_activate_did_something = true;\n'
+        '\t\t\t\tmate->client->ps.stats[STAT_CASH_PICKUP] = total_x;\n',
+        'gp_vr g_cmds.c Cmd_Activate_f bagman cash flag',
+    )
+    text = replace_once(
+        text,
+        '\t\tif ((best) && (best->currentcash > 0) && best->health <= 0)\n'
+        '\t\t// END JOSEPH\n'
+        '\t\t{\n',
+        '\t\tif ((best) && (best->currentcash > 0) && best->health <= 0)\n'
+        '\t\t// END JOSEPH\n'
+        '\t\t{\n'
+        '\t\t\tkpx_activate_did_something = true;\n',
+        'gp_vr g_cmds.c Cmd_Activate_f corpse cash flag',
+    )
+    text = replace_once(
+        text,
+        '\t\t\t// If it must be trigger unlocked\n'
+        '\t\t\tif (target->key < 0)\n'
+        '\t\t\t{\n',
+        '\t\t\tkpx_activate_did_something = true;\n'
+        '\t\t\t// If it must be trigger unlocked\n'
+        '\t\t\tif (target->key < 0)\n'
+        '\t\t\t{\n',
+        'gp_vr g_cmds.c Cmd_Activate_f target hit flag',
+    )
+    text = replace_once(
+        text,
+        '\t\t\tent->moveout_ent = tr.ent;\n',
+        '\t\t\tkpx_activate_did_something = true;\n'
+        '\t\t\tent->moveout_ent = tr.ent;\n',
+        'gp_vr g_cmds.c Cmd_Activate_f moveout flag',
+    )
+
+    # 2. Sync authoritative local flashlight state to KPX clients on toggle
+    text = replace_once(
+        text,
+        '\tif (!ent->client->flashlight && ent->client->pers.inventory[ITEM_INDEX(FindItem("Flashlight"))])\n'
+        '\t\tent->client->flashlight = true;\n'
+        '\telse\n'
+        '\t\tent->client->flashlight = false;\n'
+        '}\n',
+        '\tif (!ent->client->flashlight && ent->client->pers.inventory[ITEM_INDEX(FindItem("Flashlight"))])\n'
+        '\t\tent->client->flashlight = true;\n'
+        '\telse\n'
+        '\t\tent->client->flashlight = false;\n'
+        '\tif (ent->client->kpx_client || !deathmatch->value)\n'
+        '\t\tKPX_SendPatchCmdOne (ent, ent->client->flashlight ? "\\x7Fp vrfl 1\\n" : "\\x7Fp vrfl 0\\n");\n'
+        '}\n',
+        'gp_vr g_cmds.c Cmd_Flashlight_f sync vrfl',
+    )
+
+    # 3. Always show the weapon being readied at the bottom HUD when cycling (both SP & DM, including Pipe)
+    text = replace_in_func(
+        text,
+        'void Cmd_WeapPrev_f (edict_t *ent)\n',
+        '\t// Ridah, if already changing weapons, start from the next weapon, for faster cycling\n'
+        '\tif (ent->client->weaponstate == WEAPON_DROPPING)\n'
+        '\t\tselected_weapon = ITEM_INDEX(cl->newweapon);\n'
+        '\telse\n'
+        '\t\tselected_weapon = ITEM_INDEX(cl->pers.weapon);\n\n'
+        '\t// scan  for the next valid one\n'
+        '\tfor (i=1 ; i<=MAX_ITEMS ; i++)\n'
+        '\t{\n'
+        '\t\tindex = (selected_weapon + i)%MAX_ITEMS;\n'
+        '\t\tif (!cl->pers.inventory[index])\n'
+        '\t\t\tcontinue;\n'
+        '\t\tit = &itemlist[index];\n'
+        '\t\tif (!it->use)\n'
+        '\t\t\tcontinue;\n'
+        '\t\tif (! (it->flags & IT_WEAPON) )\n'
+        '\t\t\tcontinue;\n'
+        '\t\tif (selected_weapon == ITEM_INDEX(it) && cl->newweapon)\n'
+        '\t\t{\n'
+        '\t\t\t// Ridah, show the current weapon on the hud, for easy scrolling\n'
+        '\t\t\tif (deathmatch->value && !strstr(cl->newweapon->icon, "pipe"))\n'
+        '\t\t\t{\n'
+        '\t\t\t\tit = cl->newweapon;\n'
+        '\t\t\t\tent->client->ps.stats[STAT_PICKUP_ICON] = gi.imageindex(it->icon);\n'
+        '\t\t\t\tent->client->ps.stats[STAT_PICKUP_STRING] = KPX_CS_ITEMS()+ITEM_INDEX(it);\n'
+        '\t\t\t\tent->client->pickup_msg_time = level.time + 5.5;\n'
+        '\t\t\t}\n\n'
+        '\t\t\treturn;\t// successful\n'
+        '\t\t}\n'
+        '\t\telse\n'
+        '\t\t{\n'
+        '\t\t\tit->use (ent, it);\n'
+        '\t\t}\n'
+        '\t}\n',
+        '\t// Start from queued weapon (if any) so rapid swipes advance smoothly every tap\n'
+        '\tif (cl->newweapon)\n'
+        '\t\tselected_weapon = ITEM_INDEX(cl->newweapon);\n'
+        '\telse\n'
+        '\t\tselected_weapon = ITEM_INDEX(cl->pers.weapon);\n\n'
+        '\t// scan for the next valid weapon and immediately display the weapon being readied\n'
+        '\t{\n'
+        '\t\tgitem_t *prev_new = cl->newweapon;\n'
+        '\t\tfor (i=1 ; i<MAX_ITEMS ; i++)\n'
+        '\t\t{\n'
+        '\t\t\tindex = (selected_weapon + i)%MAX_ITEMS;\n'
+        '\t\t\tif (!cl->pers.inventory[index])\n'
+        '\t\t\t\tcontinue;\n'
+        '\t\t\tit = &itemlist[index];\n'
+        '\t\t\tif (!it->use)\n'
+        '\t\t\t\tcontinue;\n'
+        '\t\t\tif (! (it->flags & IT_WEAPON) )\n'
+        '\t\t\t\tcontinue;\n'
+        '\t\t\tif (prev_new && it == cl->pers.weapon)\n'
+        '\t\t\t{\n'
+        '\t\t\t\tcl->newweapon = NULL;\n'
+        '\t\t\t\tif (it->icon && it->icon[0])\n'
+        '\t\t\t\t{\n'
+        '\t\t\t\t\tent->client->ps.stats[STAT_CASH_PICKUP] = 0;\n'
+        '\t\t\t\t\tent->client->ps.stats[STAT_PICKUP_ICON] = gi.imageindex(it->icon);\n'
+        '\t\t\t\t\tent->client->ps.stats[STAT_PICKUP_STRING] = KPX_CS_ITEMS()+ITEM_INDEX(it);\n'
+        '\t\t\t\t\tent->client->pickup_msg_time = level.time + 3.0;\n'
+        '\t\t\t\t}\n'
+        '\t\t\t\treturn;\n'
+        '\t\t\t}\n'
+        '\t\t\tit->use (ent, it);\n'
+        '\t\t\tif (cl->newweapon && cl->newweapon != prev_new)\n'
+        '\t\t\t{\n'
+        '\t\t\t\tit = cl->newweapon;\n'
+        '\t\t\t\tif (it->icon && it->icon[0])\n'
+        '\t\t\t\t{\n'
+        '\t\t\t\t\tent->client->ps.stats[STAT_CASH_PICKUP] = 0;\n'
+        '\t\t\t\t\tent->client->ps.stats[STAT_PICKUP_ICON] = gi.imageindex(it->icon);\n'
+        '\t\t\t\t\tent->client->ps.stats[STAT_PICKUP_STRING] = KPX_CS_ITEMS()+ITEM_INDEX(it);\n'
+        '\t\t\t\t\tent->client->pickup_msg_time = level.time + 3.0;\n'
+        '\t\t\t\t}\n'
+        '\t\t\t\treturn;\n'
+        '\t\t\t}\n'
+        '\t\t}\n'
+        '\t}\n',
+        'gp_vr g_cmds.c Cmd_WeapPrev_f ready icon',
+        loose=False,
+    )
+    text = replace_in_func(
+        text,
+        'void Cmd_WeapNext_f (edict_t *ent)\n',
+        '\t// Ridah, if already changing weapons, start from the next weapon, for faster cycling\n'
+        '\tif (ent->client->weaponstate == WEAPON_DROPPING)\n'
+        '\t{\n'
+        '\t\tselected_weapon = ITEM_INDEX(cl->newweapon);\n'
+        '\t}\n'
+        '\telse\n'
+        '\t{\n'
+        '\t\tselected_weapon = ITEM_INDEX(cl->pers.weapon);\n'
+        '\t}\n\n'
+        '\t// scan  for the next valid one\n'
+        '\tfor (i=1 ; i<=MAX_ITEMS ; i++)\n'
+        '\t{\n'
+        '\t\tindex = (selected_weapon + MAX_ITEMS - i)%MAX_ITEMS;\n'
+        '\t\t\n'
+        '\t\tif (!cl->pers.inventory[index])\n'
+        '\t\t\tcontinue;\n'
+        '\t\tit = &itemlist[index];\n'
+        '\t\tif (!it->use)\n'
+        '\t\t\tcontinue;\n'
+        '\t\tif (! (it->flags & IT_WEAPON) )\n'
+        '\t\t\tcontinue;\n'
+        '\t\tif (selected_weapon == ITEM_INDEX(it) && cl->newweapon)\n'
+        '\t\t{\n'
+        '\t\t\t// Ridah, show the current weapon on the hud, for easy scrolling\n'
+        '\t\t\tif (deathmatch->value && !strstr(cl->newweapon->icon, "pipe"))\n'
+        '\t\t\t{\n'
+        '\t\t\t\tit = cl->newweapon;\n'
+        '\t\t\t\tent->client->ps.stats[STAT_PICKUP_ICON] = gi.imageindex(it->icon);\n'
+        '\t\t\t\tent->client->ps.stats[STAT_PICKUP_STRING] = KPX_CS_ITEMS()+ITEM_INDEX(it);\n'
+        '\t\t\t\tent->client->pickup_msg_time = level.time + 5.5;\n'
+        '\t\t\t}\n\n'
+        '\t\t\treturn;\t// successful\n'
+        '\t\t}\n'
+        '\t\telse\n'
+        '\t\t{\n'
+        '\t\t\tit->use (ent, it);\n'
+        '\t\t}\n'
+        '\t}\n',
+        '\t// Start from queued weapon (if any) so rapid swipes advance smoothly every tap\n'
+        '\tif (cl->newweapon)\n'
+        '\t\tselected_weapon = ITEM_INDEX(cl->newweapon);\n'
+        '\telse\n'
+        '\t\tselected_weapon = ITEM_INDEX(cl->pers.weapon);\n\n'
+        '\t// scan for the next valid weapon and immediately display the weapon being readied\n'
+        '\t{\n'
+        '\t\tgitem_t *prev_new = cl->newweapon;\n'
+        '\t\tfor (i=1 ; i<MAX_ITEMS ; i++)\n'
+        '\t\t{\n'
+        '\t\t\tindex = (selected_weapon + MAX_ITEMS - i)%MAX_ITEMS;\n'
+        '\t\t\tif (!cl->pers.inventory[index])\n'
+        '\t\t\t\tcontinue;\n'
+        '\t\t\tit = &itemlist[index];\n'
+        '\t\t\tif (!it->use)\n'
+        '\t\t\t\tcontinue;\n'
+        '\t\t\tif (! (it->flags & IT_WEAPON) )\n'
+        '\t\t\t\tcontinue;\n'
+        '\t\t\tif (prev_new && it == cl->pers.weapon)\n'
+        '\t\t\t{\n'
+        '\t\t\t\tcl->newweapon = NULL;\n'
+        '\t\t\t\tif (it->icon && it->icon[0])\n'
+        '\t\t\t\t{\n'
+        '\t\t\t\t\tent->client->ps.stats[STAT_CASH_PICKUP] = 0;\n'
+        '\t\t\t\t\tent->client->ps.stats[STAT_PICKUP_ICON] = gi.imageindex(it->icon);\n'
+        '\t\t\t\t\tent->client->ps.stats[STAT_PICKUP_STRING] = KPX_CS_ITEMS()+ITEM_INDEX(it);\n'
+        '\t\t\t\t\tent->client->pickup_msg_time = level.time + 3.0;\n'
+        '\t\t\t\t}\n'
+        '\t\t\t\treturn;\n'
+        '\t\t\t}\n'
+        '\t\t\tit->use (ent, it);\n'
+        '\t\t\tif (cl->newweapon && cl->newweapon != prev_new)\n'
+        '\t\t\t{\n'
+        '\t\t\t\tit = cl->newweapon;\n'
+        '\t\t\t\tif (it->icon && it->icon[0])\n'
+        '\t\t\t\t{\n'
+        '\t\t\t\t\tent->client->ps.stats[STAT_CASH_PICKUP] = 0;\n'
+        '\t\t\t\t\tent->client->ps.stats[STAT_PICKUP_ICON] = gi.imageindex(it->icon);\n'
+        '\t\t\t\t\tent->client->ps.stats[STAT_PICKUP_STRING] = KPX_CS_ITEMS()+ITEM_INDEX(it);\n'
+        '\t\t\t\t\tent->client->pickup_msg_time = level.time + 3.0;\n'
+        '\t\t\t\t}\n'
+        '\t\t\t\treturn;\n'
+        '\t\t\t}\n'
+        '\t\t}\n'
+        '\t}\n',
+        'gp_vr g_cmds.c Cmd_WeapNext_f ready icon',
+        loose=False,
+    )
+    text = replace_in_func(
+        text,
+        'void Cmd_WeapLast_f (edict_t *ent)\n',
+        '\t// Ridah, show the current weapon on the hud, for easy scrolling\n'
+        '\tif (deathmatch && !strstr(it->icon, "pipe"))\n'
+        '\t{\n'
+        '\t\tent->client->ps.stats[STAT_PICKUP_ICON] = gi.imageindex(it->icon);\n'
+        '\t\tent->client->ps.stats[STAT_PICKUP_STRING] = KPX_CS_ITEMS()+ITEM_INDEX(it);\n'
+        '\t\tent->client->pickup_msg_time = level.time + 5.5;\n'
+        '\t}\n',
+        '\t// Show the weapon being readied at bottom HUD (both SP & DM, including Pipe)\n'
+        '\tif (it->icon && it->icon[0])\n'
+        '\t{\n'
+        '\t\tent->client->ps.stats[STAT_CASH_PICKUP] = 0;\n'
+        '\t\tent->client->ps.stats[STAT_PICKUP_ICON] = gi.imageindex(it->icon);\n'
+        '\t\tent->client->ps.stats[STAT_PICKUP_STRING] = KPX_CS_ITEMS()+ITEM_INDEX(it);\n'
+        '\t\tent->client->pickup_msg_time = level.time + 3.0;\n'
+        '\t}\n',
+        'gp_vr g_cmds.c Cmd_WeapLast_f ready icon',
+        loose=False,
+    )
+
+    # 4. Add Cmd_VRActOrReload_f, Cmd_VRLeftTrigger_f, and Cmd_VRMelee_f right before ClientCommand
+    vr_helpers = (
+        'extern void Blackjack_Hit (edict_t *ent, vec3_t vorigin, int damage);\n'
+        'extern void Crowbar_Hit (edict_t *ent, vec3_t vorigin, int damage);\n\n'
+        'static void Cmd_VRActOrReload_f (edict_t *ent)\n'
+        '{\n'
+        '\tif (!ent || !ent->client || ent->deadflag || ent->health <= 0)\n'
+        '\t\treturn;\n'
+        '\tkpx_activate_did_something = false;\n'
+        '\tCmd_Activate_f (ent);\n'
+        '\tif (!kpx_activate_did_something)\n'
+        '\t\tCmd_Reload_f (ent);\n'
+        '}\n\n'
+        'static void Cmd_VRLeftTrigger_f (edict_t *ent)\n'
+        '{\n'
+        '\tif (!ent || !ent->client || ent->deadflag || ent->health <= 0)\n'
+        '\t\treturn;\n'
+        '\tif (!deathmatch->value && ent->solid != SOLID_NOT)\n'
+        '\t{\n'
+        '\t\tvec3_t cand_ang[2];\n'
+        '\t\tint num_cand = 0, ci;\n'
+        '\t\tvec3_t start;\n\n'
+        '\t\tif (gi.argc() >= 3)\n'
+        '\t\t{\n'
+        '\t\t\tcand_ang[num_cand][PITCH] = (float)atof(gi.argv(1));\n'
+        '\t\t\tcand_ang[num_cand][YAW]   = (float)atof(gi.argv(2));\n'
+        '\t\t\tcand_ang[num_cand][ROLL]  = 0.0f;\n'
+        '\t\t\tnum_cand++;\n'
+        '\t\t}\n'
+        '\t\tVectorCopy (ent->client->v_angle, cand_ang[num_cand]);\n'
+        '\t\tnum_cand++;\n\n'
+        '\t\tVectorCopy (ent->s.origin, start);\n'
+        '\t\tstart[2] += ent->viewheight;\n\n'
+        '\t\t/* 1. If a goon is awaiting a target (AI_MOVEOUT / AI_DOKEY) and we point at an enemy -> Attack that guy */\n'
+        '\t\tif ((ent->cast_info.aiflags & (AI_DOKEY | AI_MOVEOUT)) && ent->client->pers.friends > 0)\n'
+        '\t\t{\n'
+        '\t\t\tfor (ci = 0; ci < num_cand; ci++)\n'
+        '\t\t\t{\n'
+        '\t\t\t\tvec3_t dir, end;\n'
+        '\t\t\t\ttrace_t tr;\n'
+        '\t\t\t\tAngleVectors (cand_ang[ci], dir, NULL, NULL);\n'
+        '\t\t\t\tVectorMA (start, 2048.0f, dir, end);\n'
+        '\t\t\t\ttr = gi.trace (start, NULL, NULL, end, ent, MASK_SHOT);\n'
+        '\t\t\t\tif (tr.fraction < 1.0f && tr.ent && (tr.ent->svflags & SVF_MONSTER)\n'
+        '\t\t\t\t\t&& tr.ent->health > 0 && tr.ent->cast_group != ent->cast_group)\n'
+        '\t\t\t\t{\n'
+        '\t\t\t\t\tint i;\n'
+        '\t\t\t\t\tent->moveout_ent = tr.ent;\n'
+        '\t\t\t\t\tfor (i = 0; i < level.num_characters; i++)\n'
+        '\t\t\t\t\t{\n'
+        '\t\t\t\t\t\tif (!level.characters[i] || level.characters[i]->health <= 0)\n'
+        '\t\t\t\t\t\t\tcontinue;\n'
+        '\t\t\t\t\t\tif (level.characters[i]->leader != ent)\n'
+        '\t\t\t\t\t\t\tcontinue;\n'
+        '\t\t\t\t\t\tif (!(level.characters[i]->cast_info.aiflags & AI_MOVEOUT))\n'
+        '\t\t\t\t\t\t\tcontinue;\n'
+        '\t\t\t\t\t\tVoice_Random (ent, level.characters[i], hiredguy_combat_moveout, NUM_HIREDGUY_COMBAT_MOVEOUT);\n'
+        '\t\t\t\t\t\tbreak;\n'
+        '\t\t\t\t\t}\n'
+        '\t\t\t\t\treturn;\n'
+        '\t\t\t\t}\n'
+        '\t\t\t}\n'
+        '\t\t}\n\n'
+        '\t\t/* 2. If pointing at a hired friendly goon -> Give Order (key2 / ORDER_MOVE) */\n'
+        '\t\tfor (ci = 0; ci < num_cand; ci++)\n'
+        '\t\t{\n'
+        '\t\t\tvec3_t dir, end;\n'
+        '\t\t\ttrace_t tr;\n'
+        '\t\t\tAngleVectors (cand_ang[ci], dir, NULL, NULL);\n'
+        '\t\t\tVectorMA (start, 512.0f, dir, end);\n'
+        '\t\t\ttr = gi.trace (start, NULL, NULL, end, ent, MASK_SHOT);\n'
+        '\t\t\tif (tr.fraction < 1.0f && tr.ent && (tr.ent->svflags & SVF_MONSTER) && tr.ent->health > 0)\n'
+        '\t\t\t{\n'
+        '\t\t\t\tcast_memory_t *mem = level.global_cast_memory[tr.ent->character_index][ent->character_index];\n'
+        '\t\t\t\tif (mem && mem->memory_type == MEMORY_TYPE_FRIEND && ((mem->flags & MEMORY_HIRED) || tr.ent->leader == ent))\n'
+        '\t\t\t\t{\n'
+        '\t\t\t\t\tent->client->ps.stats[STAT_HUD_SELF_TALK] = TT_COMMAND;\n'
+        '\t\t\t\t\tent->client->hud_self_talk_time = level.time + 2.0f;\n'
+        '\t\t\t\t\tCmd_Order_f (ent, tr.ent, "key2");\n'
+        '\t\t\t\t\tif (tr.ent->targetname)\n'
+        '\t\t\t\t\t\ttr.ent->targetname = 0;\n'
+        '\t\t\t\t\tif (tr.ent->spawnflags & 2)\n'
+        '\t\t\t\t\t\ttr.ent->spawnflags &= ~2;\n'
+        '\t\t\t\t\tlevel.speaktime = level.time + 0.5f;\n'
+        '\t\t\t\t\treturn;\n'
+        '\t\t\t\t}\n'
+        '\t\t\t}\n'
+        '\t\t}\n'
+        '\t}\n\n'
+        '\t/* 3. Default: toggle flashlight */\n'
+        '\tCmd_Flashlight_f (ent);\n'
+        '}\n\n'
+        'static void Cmd_VRMelee_f (edict_t *ent)\n'
+        '{\n'
+        '\tstatic float vr_melee_next[256];\n'
+        '\tint slot;\n'
+        '\tqboolean is_crowbar;\n'
+        '\tint damage;\n\n'
+        '\tif (!ent || !ent->client || ent->deadflag || ent->health <= 0)\n'
+        '\t\treturn;\n'
+        '\tif (!ent->client->pers.weapon)\n'
+        '\t\treturn;\n'
+        '\tif (ent->solid == SOLID_NOT || ent->movetype == MOVETYPE_NOCLIP || level.bar_lvl)\n'
+        '\t\treturn;\n'
+        '\tif (ent->client->ps.pmove.pm_type >= PM_DEAD)\n'
+        '\t\treturn;\n'
+        '\tslot = (int)(ent - g_edicts) - 1;\n'
+        '\tif (slot < 0 || slot >= 256)\n'
+        '\t\treturn;\n'
+        '\tif (vr_melee_next[slot] > level.time + 2.0f)\n'
+        '\t\tvr_melee_next[slot] = 0.0f;\n'
+        '\tif (level.time < vr_melee_next[slot])\n'
+        '\t\treturn;\n'
+        '\tvr_melee_next[slot] = level.time + 0.45f;\n\n'
+        '\tis_crowbar = (ent->client->pers.weapon && ent->client->pers.weapon->pickup_name\n'
+        '\t\t&& !Q_stricmp (ent->client->pers.weapon->pickup_name, "Crowbar")) ? true : false;\n'
+        '\tif (is_crowbar)\n'
+        '\t{\n'
+        '\t\tdamage = deathmatch->value ? 50 : 12;\n'
+        '\t\tCrowbar_Hit (ent, vec3_origin, damage);\n'
+        '\t}\n'
+        '\telse\n'
+        '\t{\n'
+        '\t\t/* Pipe and all guns do pipe-level melee damage on a motion swing */\n'
+        '\t\tdamage = deathmatch->value ? ((sv_melee_balance && sv_melee_balance->value) ? 25 : 10) : 8;\n'
+        '\t\tBlackjack_Hit (ent, vec3_origin, damage);\n'
+        '\t}\n'
+        '}\n\n'
+        '/*\n=================\nClientCommand\n'
+    )
+    text = replace_once(
+        text,
+        '/*\n=================\nClientCommand\n',
+        vr_helpers,
+        'gp_vr g_cmds.c VR helper commands',
+    )
+    text = replace_once(
+        text,
+        '\telse if (Q_stricmp (cmd, "reload") == 0)\n'
+        '\t\tCmd_Reload_f (ent);\n',
+        '\telse if (Q_stricmp (cmd, "reload") == 0)\n'
+        '\t\tCmd_Reload_f (ent);\n'
+        '\telse if (Q_stricmp (cmd, "vr_act_or_reload") == 0)\n'
+        '\t\tCmd_VRActOrReload_f (ent);\n'
+        '\telse if (Q_stricmp (cmd, "vr_left_trigger") == 0)\n'
+        '\t\tCmd_VRLeftTrigger_f (ent);\n'
+        '\telse if (Q_stricmp (cmd, "vr_melee") == 0)\n'
+        '\t\tCmd_VRMelee_f (ent);\n',
+        'gp_vr g_cmds.c ClientCommand dispatch',
+    )
+    return text
+
+
+GP_VR_PATCHERS = {
+    'g_cmds.c': gp_vr_patch_g_cmds_c,
+}
+
 GP_DOORS_RELOAD_PATCHERS = {
     'g_cmds.c': gp_doors_patch_g_cmds_c,
     'p_client.c': gp_doors_patch_p_client_c,
@@ -10151,7 +10593,7 @@ def _gp_register(table):
         GAMEPLAY_PATCHERS.setdefault(fname, []).append(fn)
 
 
-for _name in ('GP_WEAPONS_PATCHERS', 'GP_PLAYER_PATCHERS', 'GP_BAGMAN_PATCHERS', 'GP_DOORS_RELOAD_PATCHERS'):
+for _name in ('GP_WEAPONS_PATCHERS', 'GP_PLAYER_PATCHERS', 'GP_BAGMAN_PATCHERS', 'GP_DOORS_RELOAD_PATCHERS', 'GP_VR_PATCHERS'):
     if _name in globals():
         _gp_register(globals()[_name])
 

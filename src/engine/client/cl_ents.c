@@ -2162,6 +2162,8 @@ static int			fl_local_active_until = 0;
 static int			fl_local_missed = 0;
 static int			fl_local_cmd_on_ms = -10000;
 static int			fl_local_cmd_off_ms = -10000;
+static int			fl_local_auth_known = 0;
+static int			fl_local_auth_on = 0;
 static int			fl_map_load_rt = 0;
 static cl_fl_ext_t	fl_ext_slots[FL_MAX_SPOTS];
 static float		fl_smooth_viewz = 36.0f;
@@ -2199,6 +2201,26 @@ void CL_FL_NotifyLocalToggle (void)
 	}
 }
 
+void CL_FL_SetAuthoritativeLocal (int on)
+{
+	fl_local_auth_known = 1;
+	fl_local_auth_on = on ? 1 : 0;
+	if (on)
+	{
+		fl_local_active_until = cls.realtime + 450;
+		fl_local_missed = 0;
+		fl_local_cmd_on_ms = cls.realtime;
+		fl_local_cmd_off_ms = -10000;
+	}
+	else
+	{
+		fl_local_active_until = 0;
+		fl_local_missed = 0;
+		fl_local_cmd_off_ms = cls.realtime;
+		fl_local_cmd_on_ms = -10000;
+	}
+}
+
 void CL_ClearFlashlightSmooth (void)
 {
 	memset (fl_pose_hist, 0, sizeof(fl_pose_hist));
@@ -2212,6 +2234,8 @@ void CL_ClearFlashlightSmooth (void)
 	fl_local_missed = 0;
 	fl_local_cmd_on_ms = -10000;
 	fl_local_cmd_off_ms = -10000;
+	fl_local_auth_known = 0;
+	fl_local_auth_on = 0;
 	fl_map_load_rt = cls.realtime;
 	fl_smooth_viewz_valid = false;
 	fl_view_raise = 0.0f;
@@ -3333,7 +3357,7 @@ static void CL_AddViewFlashlight (const player_state_t *ps, float raise,
 	memset (&fl_ent, 0, sizeof(fl_ent));
 	fl_ent.model = mod;
 	fl_ent.flags = RF_WEAPONMODEL | RF_DEPTHHACK | RF_MINLIGHT;
-	fl_ent.renderfx2 = RF2_SCALE_NO_ZOFF;
+	fl_ent.renderfx2 = RF2_SCALE_NO_ZOFF | RF2_NOSHADOW;
 	fl_ent.scale = grow - 1.0f;
 	fl_ent.frame = 0;
 	fl_ent.oldframe = 0;
@@ -3450,6 +3474,7 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 	{
 		fl_local_active_until = 0;
 		fl_local_missed = 0;
+		fl_local_auth_on = 0;
 		fl_smooth_viewz_valid = false;
 	}
 
@@ -3475,6 +3500,8 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 		{
 			qboolean recent_on = (cls.realtime >= fl_local_cmd_on_ms && cls.realtime - fl_local_cmd_on_ms <= 2500);
 			qboolean recent_off = (cls.realtime >= fl_local_cmd_off_ms && cls.realtime - fl_local_cmd_off_ms <= 600);
+			int unowned_fallback_idx = -1;
+			float unowned_fallback_dist = 1e9f;
 
 			CL_TraceFlashlight (player_org, aim_fwd, live_hit);
 			have_live_hit = true;
@@ -3482,7 +3509,10 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 			for (s = 0; s < spot_count; s++)
 			{
 				float other_d = CL_BestOtherPlayerRayDist (frame, fl_snap_spots[s]);
-				int was_on = (fl_local_active_until >= cls.realtime) ? 1 : 0;
+				int was_on = (fl_local_active_until >= cls.realtime || (fl_local_auth_known && fl_local_auth_on)) ? 1 : 0;
+
+				if (fl_local_auth_known && !fl_local_auth_on)
+					continue;
 
 				/* Never hijack another player's or NPC's flashlight when local player hasn't toggled theirs on
 				 * (or just toggled theirs off). Only allow passive claim right after map/save load (e.g. SP
@@ -3514,10 +3544,31 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 						local_idx = s;
 					}
 				}
+				else if ((was_on || (fl_local_auth_known && fl_local_auth_on)) && !recent_off && other_d >= 96.0f)
+				{
+					/* In 6DOF VR controller mode, rapid right-hand aiming can swing the server's
+					 * Think_FlashLight spot past the 88u history ray slack for a couple snapshots.
+					 * If local flashlight is already active (and not just toggled off) and a spot
+					 * clearly belongs to no other player or NPC, keep claiming it as local instead
+					 * of dropping into a stock Kingpin dlight blob. */
+					float d = VectorDistance (fl_snap_spots[s], live_hit);
+					if (d < unowned_fallback_dist)
+					{
+						unowned_fallback_dist = d;
+						unowned_fallback_idx = s;
+					}
+				}
 			}
+			if (local_idx < 0 && unowned_fallback_idx >= 0)
+				local_idx = unowned_fallback_idx;
 		}
 
 		if (local_idx >= 0)
+		{
+			fl_local_active_until = cls.realtime + 450;
+			fl_local_missed = 0;
+		}
+		else if (fl_local_auth_known && fl_local_auth_on && local_alive)
 		{
 			fl_local_active_until = cls.realtime + 450;
 			fl_local_missed = 0;
@@ -3824,6 +3875,8 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 				L->flags |= RFL_FIRSTPERSON;
 				if (left_handed)
 					L->flags |= RFL_LEFTHAND;
+				if (vr_offhand_fl)
+					L->flags |= RFL_VR_HAND;
 			}
 		}
 
@@ -5232,13 +5285,36 @@ void CL_AddViewWeapon (player_state_t *ps, player_state_t *ops)
 		vec3_t hand_org, hand_ang, hand_fwd, hand_right, hand_up;
 		if (CL_VR_GetDomHandPose (hand_org, hand_ang, hand_fwd, hand_right, hand_up))
 		{
-			/* 6DOF VR motion-controller mode: seat weapon grip directly into dominant tracked hand */
-			KP_VR_ComputeHandGunOrigin (hand_org, hand_fwd, hand_right, hand_up,
-				CL_VR_IsLeftHanded (), gun.origin);
-			for (i=0 ; i<3 ; i++)
+			const char *wname = NULL;
+			float vr_scale = 1.0f;
+			vec3_t hand_left;
+			int p;
+
+			if (cl.configstrings && ps->gunindex > 0 && ps->gunindex < CL_MAX_MODELS ())
+				wname = cl.configstrings[CL_CS_MODELS () + ps->gunindex];
+			if ((!wname || !wname[0]) && cl.configstrings)
 			{
-				gun.angles[i] = hand_ang[i] + LerpAngle (ops->gunangles[i],
-					ps->gunangles[i], cl_lerp_move);
+				for (p = 0; p < MAX_MODEL_PARTS; p++)
+				{
+					int midx = ps->model_parts[p].modelindex;
+					if (midx > 0 && midx < CL_MAX_MODELS () && cl.configstrings[CL_CS_MODELS () + midx][0])
+					{
+						wname = cl.configstrings[CL_CS_MODELS () + midx];
+						break;
+					}
+				}
+			}
+
+			/* 6DOF VR motion-controller mode: seat weapon grip directly into dominant tracked hand
+			 * using exact R_RotateForEntity basis extraction (matching the flashlight) and 1:1 VR scale. */
+			KP_VR_ComputeHandGunOriginForModel (wname, hand_org, hand_fwd, hand_right, hand_up,
+				CL_VR_IsLeftHanded (), gun.origin, &vr_scale);
+			VectorNegate (hand_right, hand_left);
+			KP_VR_BasisToEntityAngles (hand_fwd, hand_left, hand_up, gun.angles);
+			if (fabsf (vr_scale - 1.0f) > 0.001f)
+			{
+				gun.scale = vr_scale - 1.0f;
+				gun.renderfx2 |= RF2_SCALE_NO_ZOFF;
 			}
 		}
 		else

@@ -1380,8 +1380,7 @@ void SV_Init (void)
 		public_server = Cvar_Get ("public", "1", 0);
 
 	sv_reconnect_limit = Cvar_Get ("sv_reconnect_limit", "3", CVAR_ARCHIVE);
-	Cvar_Get ("sv_autorecord", "1", CVAR_ARCHIVE);
-	Cvar_Get ("sv_autorecord_max", "50", CVAR_ARCHIVE);
+	Cvar_Get ("sv_autorecord", "50", CVAR_ARCHIVE);
 
 	SZ_Init (&net_message, net_message_buffer, sizeof(net_message_buffer));
 }

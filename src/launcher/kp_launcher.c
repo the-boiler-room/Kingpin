@@ -22,6 +22,9 @@
 #ifndef LVS_EX_DOUBLEBUFFER
 #define LVS_EX_DOUBLEBUFFER 0x00010000
 #endif
+#ifndef EM_SETCUEBANNER
+#define EM_SETCUEBANNER 0x1501
+#endif
 
 #define ID_EDIT_GAMEDIR     101
 #define ID_BTN_BROWSE       102
@@ -67,6 +70,8 @@
 #define ID_EDIT_MAP_FILTER  143
 #define ID_STC_MAP_COUNT    144
 #define ID_BTN_MAP_REFRESH  145
+#define ID_STC_FEAT_FILTER  146
+#define ID_EDIT_FEAT_FILTER 147
 
 #define WM_KPX_UPDATE_CHECK_DONE (WM_APP + 10)
 #define WM_KPX_UPDATE_PROGRESS   (WM_APP + 11)
@@ -89,6 +94,9 @@ static HWND g_hwnd_tip;
 static HBITMAP g_logo_bmp;
 static HBRUSH g_brush_panel;
 static int g_active_tab = 0;
+static int g_feat_view[KP_MAX_FEATURES];
+static int g_feat_view_count = 0;
+static int g_feat_sel_idx = -1;
 static kp_lmap_list_t g_maps;
 static int g_maps_inited = 0;
 static int g_maps_scanned = 0;
@@ -1277,6 +1285,16 @@ static void FormatFeatureValueCell (int idx, char *out, int out_size)
             else
                 _snprintf(out, out_size, g_prof.has_custom[idx] ? "Per Map" : "Per Map (Def)");
         }
+        else if (_stricmp(f->cvar, "cl_autorecord") == 0 || _stricmp(f->cvar, "sv_autorecord") == 0)
+        {
+            int cap = atoi(val);
+            if (cap == 0)
+                _snprintf(out, out_size, g_prof.has_custom[idx] ? "Off" : "Off (Def)");
+            else if (cap < 0)
+                _snprintf(out, out_size, "No Cap");
+            else
+                _snprintf(out, out_size, g_prof.has_custom[idx] ? "%d" : "%d (Def)", cap);
+        }
         else if (!g_prof.has_custom[idx])
         {
             if (strcmp(val, "-1") == 0)
@@ -1337,7 +1355,7 @@ static void UpdateFeatureNumericBar (int sel)
     }
     else
     {
-        SetWindowTextA(stc, "Numeric server option value (select a timer/numeric row above to edit):");
+        SetWindowTextA(stc, "Numeric value (select a numeric row above to edit):");
         g_updating = 1;
         SetWindowTextA(edt, "");
         g_updating = 0;
@@ -1345,6 +1363,140 @@ static void UpdateFeatureNumericBar (int sel)
         EnableWindow(bset, FALSE);
         EnableWindow(bdef, FALSE);
     }
+}
+
+static int FeatStrContainsCI (const char *hay, const char *needle, int nlen)
+{
+    int i, j;
+    if (!needle || nlen <= 0)
+        return 1;
+    if (!hay || !hay[0])
+        return 0;
+    for (i = 0; hay[i]; i++)
+    {
+        for (j = 0; j < nlen; j++)
+        {
+            unsigned char a = (unsigned char)hay[i + j];
+            unsigned char b = (unsigned char)needle[j];
+            if (!a)
+                return 0;
+            if (a >= 'A' && a <= 'Z') a = (unsigned char)(a + ('a' - 'A'));
+            if (b >= 'A' && b <= 'Z') b = (unsigned char)(b + ('a' - 'A'));
+            if (a != b)
+                break;
+        }
+        if (j == nlen)
+            return 1;
+    }
+    return 0;
+}
+
+static int FeatureMatchesQuery (const kp_feature_t *f, const char *query)
+{
+    const char *p = query;
+    if (!f)
+        return 0;
+    if (!p)
+        return 1;
+    while (*p)
+    {
+        const char *tok;
+        int tlen = 0;
+        while (*p == ' ' || *p == '\t')
+            p++;
+        if (!*p)
+            break;
+        tok = p;
+        while (*p && *p != ' ' && *p != '\t')
+        {
+            p++;
+            tlen++;
+        }
+        if (!FeatStrContainsCI(f->label, tok, tlen) &&
+            !FeatStrContainsCI(f->cvar, tok, tlen) &&
+            !FeatStrContainsCI(f->category, tok, tlen) &&
+            !FeatStrContainsCI(f->description, tok, tlen) &&
+            !FeatStrContainsCI(f->contributor, tok, tlen))
+            return 0;
+    }
+    return 1;
+}
+
+static int GetSelectedFeatureIndex (HWND lv_f)
+{
+    int row;
+    if (!lv_f)
+        return -1;
+    row = ListView_GetNextItem(lv_f, -1, LVNI_SELECTED);
+    if (row >= 0 && row < g_feat_view_count)
+        return g_feat_view[row];
+    return -1;
+}
+
+static void RebuildFeatureListView (void)
+{
+    HWND lv_f = GetDlgItem(g_hwnd, ID_LV_FEATURES);
+    char filter[128];
+    int i, count, row = 0, sel_row = -1, keep_fi;
+    int prev_updating = g_updating;
+
+    if (!lv_f)
+        return;
+
+    filter[0] = 0;
+    if (GetDlgItem(g_hwnd, ID_EDIT_FEAT_FILTER))
+        GetDlgItemTextA(g_hwnd, ID_EDIT_FEAT_FILTER, filter, sizeof(filter));
+
+    keep_fi = GetSelectedFeatureIndex(lv_f);
+    if (keep_fi < 0)
+        keep_fi = g_feat_sel_idx;
+
+    g_updating = 1;
+    SendMessageA(lv_f, WM_SETREDRAW, FALSE, 0);
+    ListView_DeleteAllItems(lv_f);
+    g_feat_view_count = 0;
+
+    count = KP_FeatureCount();
+    for (i = 0; i < count; i++)
+    {
+        const kp_feature_t *f = KP_FeatureGet(i);
+        LVITEMA lvi;
+        char vcell[40];
+        if (!FeatureMatchesQuery(f, filter))
+            continue;
+        g_feat_view[g_feat_view_count] = i;
+        memset(&lvi, 0, sizeof(lvi));
+        lvi.mask = LVIF_TEXT | LVIF_PARAM;
+        lvi.iItem = row;
+        lvi.pszText = (LPSTR)f->label;
+        lvi.lParam = (LPARAM)i;
+        ListView_InsertItem(lv_f, &lvi);
+        FormatFeatureValueCell(i, vcell, sizeof(vcell));
+        ListView_SetItemText(lv_f, row, 1, vcell);
+        ListView_SetItemText(lv_f, row, 2, (LPSTR)f->category);
+        ListView_SetItemText(lv_f, row, 3, (LPSTR)KP_ApplyLabel(f->apply));
+        ListView_SetItemText(lv_f, row, 4, (LPSTR)KP_ScopeLabel(f->scope));
+        ListView_SetItemText(lv_f, row, 5, (LPSTR)(f->contributor ? f->contributor : "-"));
+        ListView_SetCheckState(lv_f, row, g_prof.enabled[i] ? TRUE : FALSE);
+        if (i == keep_fi)
+            sel_row = row;
+        g_feat_view_count++;
+        row++;
+    }
+
+    if (sel_row >= 0)
+    {
+        ListView_SetItemState(lv_f, sel_row, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+        ListView_EnsureVisible(lv_f, sel_row, FALSE);
+    }
+
+    SendMessageA(lv_f, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(lv_f, NULL, TRUE);
+    g_updating = prev_updating;
+
+    UpdateFeatureNumericBar(sel_row >= 0 ? keep_fi : -1);
+    if (filter[0] && g_feat_view_count == 0)
+        SetDlgItemTextA(g_hwnd, ID_EDIT_DESC, "No features match the current filter.");
 }
 
 static void RefreshControlsFromProfile (void)
@@ -1400,15 +1552,16 @@ static void RefreshControlsFromProfile (void)
     SetDlgItemTextA(g_hwnd, ID_EDIT_PORT, buf);
     SetDlgItemTextA(g_hwnd, ID_EDIT_EXTRA, g_prof.extra_args);
 
-    count = KP_FeatureCount();
+    count = g_feat_view_count;
     for (i = 0; i < count; i++)
     {
+        int fi = g_feat_view[i];
         char vcell[40];
-        FormatFeatureValueCell(i, vcell, sizeof(vcell));
+        FormatFeatureValueCell(fi, vcell, sizeof(vcell));
         ListView_SetItemText(lv_f, i, 1, vcell);
-        ListView_SetCheckState(lv_f, i, g_prof.enabled[i] ? TRUE : FALSE);
+        ListView_SetCheckState(lv_f, i, g_prof.enabled[fi] ? TRUE : FALSE);
     }
-    UpdateFeatureNumericBar(ListView_GetNextItem(lv_f, -1, LVNI_SELECTED));
+    UpdateFeatureNumericBar(GetSelectedFeatureIndex(lv_f));
 
     ListView_DeleteAllItems(lv_p);
     for (i = 0; i < g_prof.num_packs; i++)
@@ -1486,7 +1639,6 @@ static void SyncOptionsFromEdits (void)
 static void InitFeatureListView (HWND lv)
 {
     LVCOLUMNA col;
-    int i, count;
 
     ListView_SetExtendedListViewStyle(lv, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES);
     memset(&col, 0, sizeof(col));
@@ -1499,25 +1651,7 @@ static void InitFeatureListView (HWND lv)
     col.pszText = "Scope";       col.cx = 48;  ListView_InsertColumn(lv, 4, &col);
     col.pszText = "Contributor"; col.cx = 145; ListView_InsertColumn(lv, 5, &col);
 
-    count = KP_FeatureCount();
-    for (i = 0; i < count; i++)
-    {
-        const kp_feature_t *f = KP_FeatureGet(i);
-        LVITEMA lvi;
-        char vcell[40];
-        memset(&lvi, 0, sizeof(lvi));
-        lvi.mask = LVIF_TEXT | LVIF_PARAM;
-        lvi.iItem = i;
-        lvi.pszText = (LPSTR)f->label;
-        lvi.lParam = (LPARAM)i;
-        ListView_InsertItem(lv, &lvi);
-        FormatFeatureValueCell(i, vcell, sizeof(vcell));
-        ListView_SetItemText(lv, i, 1, vcell);
-        ListView_SetItemText(lv, i, 2, (LPSTR)f->category);
-        ListView_SetItemText(lv, i, 3, (LPSTR)KP_ApplyLabel(f->apply));
-        ListView_SetItemText(lv, i, 4, (LPSTR)KP_ScopeLabel(f->scope));
-        ListView_SetItemText(lv, i, 5, (LPSTR)(f->contributor ? f->contributor : "-"));
-    }
+    RebuildFeatureListView();
 }
 
 static void ShowBaseKpxStatus (void)
@@ -1724,6 +1858,8 @@ static void SwitchListTab (int tab)
     HWND fe = GetDlgItem(g_hwnd, ID_EDIT_FEAT_VAL);
     HWND fset = GetDlgItem(g_hwnd, ID_BTN_FEAT_SET);
     HWND fdef = GetDlgItem(g_hwnd, ID_BTN_FEAT_DEFAULT);
+    HWND ffs = GetDlgItem(g_hwnd, ID_STC_FEAT_FILTER);
+    HWND ffe = GetDlgItem(g_hwnd, ID_EDIT_FEAT_FILTER);
     HWND ms = GetDlgItem(g_hwnd, ID_STC_MAP_FILTER);
     HWND me = GetDlgItem(g_hwnd, ID_EDIT_MAP_FILTER);
     HWND mc = GetDlgItem(g_hwnd, ID_STC_MAP_COUNT);
@@ -1742,6 +1878,8 @@ static void SwitchListTab (int tab)
     ShowWindow(fe, show_feat);
     ShowWindow(fset, show_feat);
     ShowWindow(fdef, show_feat);
+    ShowWindow(ffs, show_feat);
+    ShowWindow(ffe, show_feat);
     ShowWindow(lv_m, show_maps);
     ShowWindow(ms, show_maps);
     ShowWindow(me, show_maps);
@@ -1765,6 +1903,8 @@ static void SwitchListTab (int tab)
         SetWindowPos(fe, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         SetWindowPos(fset, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         SetWindowPos(fdef, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        SetWindowPos(ffs, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        SetWindowPos(ffe, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
     else
     {
@@ -2610,7 +2750,14 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
 
         InitFeatureListView(MakeCtrl(WC_LISTVIEWA, "", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_CLIPSIBLINGS | WS_TABSTOP,
                                      WS_EX_CLIENTEDGE, 336, 114, 664, 304, ID_LV_FEATURES));
-        MakeCtrl("STATIC", "Numeric server option value (select a timer/numeric row above to edit):",
+        MakeCtrl("STATIC", "Filter:", SS_RIGHT | SS_CENTERIMAGE | WS_CLIPSIBLINGS, 0, 738, 77, 42, 20, ID_STC_FEAT_FILTER);
+        {
+            HWND h_ff = MakeCtrl("EDIT", "", ES_AUTOHSCROLL | WS_CLIPSIBLINGS | WS_TABSTOP,
+                                 WS_EX_CLIENTEDGE, 784, 76, 228, 22, ID_EDIT_FEAT_FILTER);
+            SendMessageA(h_ff, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(3, 3));
+            SendMessageW(h_ff, EM_SETCUEBANNER, TRUE, (LPARAM)L"Filter features or cvars...");
+        }
+        MakeCtrl("STATIC", "Numeric value (select a numeric row above to edit):",
                  SS_LEFTNOWORDWRAP | WS_CLIPSIBLINGS, 0, 336, 428, 344, 20, ID_STC_FEAT_VAL);
         SendMessageA(MakeCtrl("EDIT", "", ES_AUTOHSCROLL | WS_CLIPSIBLINGS | WS_TABSTOP,
                               WS_EX_CLIENTEDGE, 686, 425, 110, 24, ID_EDIT_FEAT_VAL),
@@ -2715,26 +2862,29 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
         if (!g_updating && hdr->idFrom == ID_LV_FEATURES && hdr->code == LVN_ITEMCHANGED)
         {
             LPNMLISTVIEW pnm = (LPNMLISTVIEW)lparam;
-            if (pnm->iItem >= 0 && pnm->iItem < KP_FeatureCount())
+            int fi = (pnm->iItem >= 0 && pnm->iItem < g_feat_view_count) ? g_feat_view[pnm->iItem] : -1;
+            if (fi >= 0 && fi < KP_FeatureCount())
             {
                 if ((pnm->uChanged & LVIF_STATE) && ((pnm->uNewState ^ pnm->uOldState) & LVIS_STATEIMAGEMASK))
                 {
-                    const kp_feature_t *f = KP_FeatureGet(pnm->iItem);
+                    const kp_feature_t *f = KP_FeatureGet(fi);
                     int checked = ((pnm->uNewState & LVIS_STATEIMAGEMASK) >> 12) == 2;
                     if (KP_FeatureIsNumeric(f))
                     {
                         if (_stricmp(f->cvar, "sv_auto_balance") == 0)
-                        {
-                            KP_ProfileSetFloat(&g_prof, pnm->iItem, checked ? 1.0f : 0.0f);
-                        }
+                            KP_ProfileSetFloat(&g_prof, fi, checked ? 1.0f : 0.0f);
+                        else if (_stricmp(f->cvar, "cl_autorecord") == 0)
+                            KP_ProfileSetFloat(&g_prof, fi, checked ? 20.0f : 0.0f);
+                        else if (_stricmp(f->cvar, "sv_autorecord") == 0)
+                            KP_ProfileSetFloat(&g_prof, fi, checked ? 50.0f : 0.0f);
                         else if (!checked)
-                            KP_ProfileResetFeature(&g_prof, pnm->iItem);
+                            KP_ProfileResetFeature(&g_prof, fi);
                         else
-                            g_prof.enabled[pnm->iItem] = 1;
+                            g_prof.enabled[fi] = 1;
                     }
                     else
                     {
-                        g_prof.enabled[pnm->iItem] = checked ? 1 : 0;
+                        g_prof.enabled[fi] = checked ? 1 : 0;
                     }
                     g_prof_dirty = 1;
                     KP_ProfileNormalize(&g_prof);
@@ -2742,8 +2892,9 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
                 }
                 if ((pnm->uNewState & LVIS_SELECTED) && !(pnm->uOldState & LVIS_SELECTED))
                 {
-                    const kp_feature_t *f = KP_FeatureGet(pnm->iItem);
+                    const kp_feature_t *f = KP_FeatureGet(fi);
                     char info[512];
+                    g_feat_sel_idx = fi;
                     _snprintf(info, sizeof(info), "%s (%s) - %s [%s | %s | %s | By: %s]",
                               f->label, f->cvar, f->description, KP_ApplyLabel(f->apply),
                               KP_FeatureIsServerOpt(f) ? "Server Option" : "Client Feature",
@@ -2751,7 +2902,7 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
                               (f->contributor && f->contributor[0]) ? f->contributor : "-");
                     info[sizeof(info) - 1] = 0;
                     SetDlgItemTextA(g_hwnd, ID_EDIT_DESC, info);
-                    UpdateFeatureNumericBar(pnm->iItem);
+                    UpdateFeatureNumericBar(fi);
                 }
             }
         }
@@ -2869,10 +3020,14 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
         {
             RefreshMapsListView();
         }
+        else if (id == ID_EDIT_FEAT_FILTER && code == EN_CHANGE)
+        {
+            RebuildFeatureListView();
+        }
         else if (id == ID_BTN_FEAT_SET && code == BN_CLICKED)
         {
             HWND lv_f = GetDlgItem(g_hwnd, ID_LV_FEATURES);
-            int sel = ListView_GetNextItem(lv_f, -1, LVNI_SELECTED);
+            int sel = GetSelectedFeatureIndex(lv_f);
             const kp_feature_t *f = (sel >= 0 && sel < KP_FeatureCount()) ? KP_FeatureGet(sel) : NULL;
             if (f && KP_FeatureIsNumeric(f))
             {
@@ -2887,7 +3042,7 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
         else if (id == ID_BTN_FEAT_DEFAULT && code == BN_CLICKED)
         {
             HWND lv_f = GetDlgItem(g_hwnd, ID_LV_FEATURES);
-            int sel = ListView_GetNextItem(lv_f, -1, LVNI_SELECTED);
+            int sel = GetSelectedFeatureIndex(lv_f);
             const kp_feature_t *f = (sel >= 0 && sel < KP_FeatureCount()) ? KP_FeatureGet(sel) : NULL;
             if (f && KP_FeatureIsNumeric(f))
             {

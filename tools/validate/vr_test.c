@@ -101,7 +101,8 @@ static void test_abi_sizes(void)
     CHECK(sizeof(XrActionStateVector2f) == 40, "XrActionStateVector2f 40 bytes");
     CHECK(sizeof(XrHapticVibration) == 24, "XrHapticVibration 24 bytes");
     CHECK(sizeof(XrHapticActionInfo) == 24, "XrHapticActionInfo 24 bytes");
-    CHECK(KP_VR_API_VERSION == 4, "KP_VR_API_VERSION == 4");
+    CHECK(KP_VR_API_VERSION == 5, "KP_VR_API_VERSION == 5");
+    CHECK(sizeof(kp_vr_hand_state_t) >= 88, "kp_vr_hand_state_t includes trackpad fields");
     CHECK(sizeof(XrEventDataReferenceSpaceChangePending) >= 64, "XrEventDataReferenceSpaceChangePending ABI size");
     CHECK(XR_MAKE_VERSION(1, 0, 34) == ((1ULL << 48) | 34ULL), "XR_MAKE_VERSION bit layout");
 }
@@ -548,6 +549,205 @@ static void test_converged_aim_and_hand_gun(void)
     CHECK_NEAR((gun_r[1] - hand[1]) + (gun_l[1] - hand[1]), 0.0, 1e-5, "gun origin side mirrors across hand");
 }
 
+/* Exact R_RotateForEntity matrix columns (Rz(yaw) * Ry(pitch) * Rx(-roll)) */
+static void entity_rotate_columns(const float angles[3], float col0[3], float col1[3], float col2[3])
+{
+    double p = angles[0] * (M_PI / 180.0);
+    double y = angles[1] * (M_PI / 180.0);
+    double r = -angles[2] * (M_PI / 180.0);
+    double cp = cos(p), sp = sin(p);
+    double cy = cos(y), sy = sin(y);
+    double cr = cos(r), sr = sin(r);
+
+    col0[0] = (float)(cy * cp);
+    col0[1] = (float)(sy * cp);
+    col0[2] = (float)(-sp);
+
+    col1[0] = (float)(cy * sp * sr - sy * cr);
+    col1[1] = (float)(sy * sp * sr + cy * cr);
+    col1[2] = (float)(cp * sr);
+
+    col2[0] = (float)(cy * sp * cr + sy * sr);
+    col2[1] = (float)(sy * sp * cr - cy * sr);
+    col2[2] = (float)(cp * cr);
+}
+
+static void test_basis_to_entity_angles(void)
+{
+    /* Sweep arbitrary wrist rotations (pitch, yaw, roll) and verify KP_VR_BasisToEntityAngles
+     * reproduces the exact orthonormal basis when fed into R_RotateForEntity. */
+    static const float cases[][4] = {
+        {   0.0f,   0.0f,   0.0f,   0.0f },
+        {  35.0f,  25.0f, -20.0f,  90.0f },
+        { -60.0f, -40.0f,  55.0f, 180.0f },
+        { 140.0f,  75.0f, -80.0f, -45.0f },
+        {  20.0f, -82.0f,  30.0f,  15.0f },
+        {   0.0f,  90.0f,   0.0f,  33.0f }, /* gimbal lock straight up */
+        {   0.0f, -90.0f,   0.0f, -51.0f }  /* gimbal lock straight down */
+    };
+    int ci;
+    for (ci = 0; ci < (int)(sizeof(cases) / sizeof(cases[0])); ci++) {
+        kp_vr_quat_t q = quat_mul(quat_axis_angle(0, 1, 0, cases[ci][0]),
+                         quat_mul(quat_axis_angle(1, 0, 0, cases[ci][1]),
+                                  quat_axis_angle(0, 0, 1, cases[ci][2])));
+        float fwd[3], right[3], up[3], left[3], ang[3];
+        float c0[3], c1[3], c2[3];
+        KP_VR_QuatXrToKpBasisAndAngles(q, cases[ci][3], fwd, right, up, NULL);
+        left[0] = -right[0]; left[1] = -right[1]; left[2] = -right[2];
+        KP_VR_BasisToEntityAngles(fwd, left, up, ang);
+        entity_rotate_columns(ang, c0, c1, c2);
+        CHECK_NEAR(c0[0], fwd[0],  1e-3, "entity basis col0.x == hand_fwd.x");
+        CHECK_NEAR(c0[1], fwd[1],  1e-3, "entity basis col0.y == hand_fwd.y");
+        CHECK_NEAR(c0[2], fwd[2],  1e-3, "entity basis col0.z == hand_fwd.z");
+        CHECK_NEAR(c1[0], left[0], 1e-3, "entity basis col1.x == -hand_right.x");
+        CHECK_NEAR(c1[1], left[1], 1e-3, "entity basis col1.y == -hand_right.y");
+        CHECK_NEAR(c1[2], left[2], 1e-3, "entity basis col1.z == -hand_right.z");
+        CHECK_NEAR(c2[0], up[0],   1e-3, "entity basis col2.x == hand_up.x");
+        CHECK_NEAR(c2[1], up[1],   1e-3, "entity basis col2.y == hand_up.y");
+        CHECK_NEAR(c2[2], up[2],   1e-3, "entity basis col2.z == hand_up.z");
+    }
+}
+
+static void test_weapon_grip_profiles(void)
+{
+    static const char *models[] = {
+        "models/weapons/v_blakjak/tris.mdx",
+        "models/weapons/v_crowbar/tris.mdx",
+        "models/weapons/v_colt/tris.mdx",
+        "models/weapons/v_silencer/tris.mdx",
+        "models/weapons/v_shotgun/tris.mdx",
+        "models/weapons/v_tomgun/tris.mdx",
+        "models/weapons/v_hmg/tris.mdx",
+        "models/weapons/v_grenade_launcher/tris.mdx",
+        "models/weapons/v_rocket_launcher/tris.mdx",
+        "models/weapons/v_flamethrower/tris.mdx"
+    };
+    kp_vr_quat_t q = quat_mul(quat_axis_angle(0, 1, 0, 28.0f),
+                     quat_mul(quat_axis_angle(1, 0, 0, -18.0f),
+                              quat_axis_angle(0, 0, 1, 14.0f)));
+    float hand[3] = { 12.0f, -8.0f, 30.0f };
+    float fwd[3], right[3], up[3];
+    int i;
+
+    KP_VR_QuatXrToKpBasisAndAngles(q, 55.0f, fwd, right, up, NULL);
+
+    for (i = 0; i < (int)(sizeof(models) / sizeof(models[0])); i++) {
+        float grip[3], scale = 0.0f, org_r[3], org_l[3], world_grip[3];
+        int k;
+        KP_VR_GetWeaponGripProfile(models[i], grip, &scale);
+        CHECK(scale >= 0.30f && scale <= 1.05f, "weapon VR scale in sane range");
+
+        /* Right-handed: org_r + scale*(grip.x*fwd + grip.y*(-right) + grip.z*up) == hand */
+        KP_VR_ComputeHandGunOriginForModel(models[i], hand, fwd, right, up, 0, org_r, &scale);
+        for (k = 0; k < 3; k++) {
+            world_grip[k] = org_r[k] + scale * (grip[0] * fwd[k] - grip[1] * right[k] + grip[2] * up[k]);
+            CHECK_NEAR(world_grip[k], hand[k], 1e-4, "RH weapon grip lands exactly at hand origin");
+        }
+
+        /* Left-handed (mirrored Y): org_l + scale*(grip.x*fwd - grip.y*(-right) + grip.z*up) == hand */
+        KP_VR_ComputeHandGunOriginForModel(models[i], hand, fwd, right, up, 1, org_l, &scale);
+        for (k = 0; k < 3; k++) {
+            world_grip[k] = org_l[k] + scale * (grip[0] * fwd[k] + grip[1] * right[k] + grip[2] * up[k]);
+            CHECK_NEAR(world_grip[k], hand[k], 1e-4, "LH mirrored weapon grip lands exactly at hand origin");
+        }
+    }
+}
+
+static void test_trackpad_swipe(void)
+{
+    kp_vr_swipe_state_t st;
+    int ev;
+    memset(&st, 0, sizeof(st));
+
+    /* Touch down and stay still -> no swipe */
+    CHECK(KP_VR_UpdateTrackpadSwipe(&st, 1, -0.40f, 0.011f) == 0, "touch down no swipe");
+    CHECK(KP_VR_UpdateTrackpadSwipe(&st, 1, -0.25f, 0.011f) == 0, "small thumb jitter no swipe");
+
+    /* Swipe UP beyond +0.34 threshold -> +1 */
+    ev = KP_VR_UpdateTrackpadSwipe(&st, 1, 0.02f, 0.011f);
+    CHECK(ev == 1, "swipe up emits +1");
+
+    /* Immediate continuation within cooldown -> 0 */
+    CHECK(KP_VR_UpdateTrackpadSwipe(&st, 1, 0.45f, 0.011f) == 0, "cooldown suppresses immediate double trigger");
+
+    /* Advance past cooldown (0.18s) and swipe UP again -> +1 */
+    CHECK(KP_VR_UpdateTrackpadSwipe(&st, 1, 0.46f, 0.20f) == 0, "cooldown expires cleanly");
+    CHECK(KP_VR_UpdateTrackpadSwipe(&st, 1, 0.85f, 0.011f) == 1, "second swipe up emits +1");
+
+    /* Release and touch near top, then swipe DOWN -> -1 */
+    CHECK(KP_VR_UpdateTrackpadSwipe(&st, 0, 0.0f, 0.20f) == 0, "release resets anchor");
+    CHECK(KP_VR_UpdateTrackpadSwipe(&st, 1, 0.50f, 0.011f) == 0, "re-touch at top");
+    CHECK(KP_VR_UpdateTrackpadSwipe(&st, 1, 0.05f, 0.011f) == -1, "swipe down emits -1");
+}
+
+static void test_melee_swing(void)
+{
+    kp_vr_swing_state_t st;
+    kp_vr_pose_xr_t hand;
+    kp_vr_vec3_t head = { 0.0f, 1.6f, 0.0f };
+    int i, fired = 0;
+
+    memset(&st, 0, sizeof(st));
+    hand.ori = quat_axis_angle(0, 1, 0, 0.0f);
+    hand.pos.x = 0.25f; hand.pos.y = 1.25f; hand.pos.z = -0.35f;
+
+    /* 1. Walking/running forward at 5 m/s (head + hand move together) -> NEVER triggers */
+    for (i = 0; i < 30; i++) {
+        head.z -= 0.055f;
+        hand.pos.z -= 0.055f;
+        if (KP_VR_UpdateMeleeSwing(&st, 1, &hand, &head, 0.011f, 2.3f))
+            fired++;
+    }
+    CHECK(fired == 0, "running forward without arm swing does not trigger melee");
+
+    /* 2. Slow aiming motion (0.4 m/s) -> NEVER triggers */
+    for (i = 0; i < 20; i++) {
+        hand.pos.x += 0.0044f;
+        if (KP_VR_UpdateMeleeSwing(&st, 1, &hand, &head, 0.011f, 2.3f))
+            fired++;
+    }
+    CHECK(fired == 0, "slow aiming does not trigger melee");
+
+    /* 3. Single-frame tracking glitch teleports (35cm and 15cm in 11ms) -> rejected */
+    hand.pos.x += 0.35f;
+    CHECK(KP_VR_UpdateMeleeSwing(&st, 1, &hand, &head, 0.011f, 2.3f) == 0, "single-frame 35cm tracking teleport rejected");
+    hand.pos.x += 0.15f;
+    CHECK(KP_VR_UpdateMeleeSwing(&st, 1, &hand, &head, 0.011f, 2.3f) == 0, "single-frame 15cm tracking glitch rejected");
+
+    /* 4. Deliberate crisp swing across 22cm over ~8 frames (~3.0 m/s) -> triggers exactly once */
+    hand.pos.x = head.x + 0.30f;
+    KP_VR_UpdateMeleeSwing(&st, 0, &hand, &head, 0.011f, 2.3f); /* reset valid */
+    KP_VR_UpdateMeleeSwing(&st, 1, &hand, &head, 0.011f, 2.3f); /* seed prev */
+    fired = 0;
+    for (i = 0; i < 10; i++) {
+        hand.pos.x -= 0.036f; /* 3.27 m/s lateral swing */
+        if (KP_VR_UpdateMeleeSwing(&st, 1, &hand, &head, 0.011f, 2.3f))
+            fired++;
+    }
+    CHECK(fired == 1, "deliberate arm swing triggers exactly once");
+
+    /* 5. Still swinging right after trigger (inside 0.45s cooldown) -> suppressed */
+    fired = 0;
+    for (i = 0; i < 10; i++) {
+        hand.pos.x -= 0.036f;
+        if (KP_VR_UpdateMeleeSwing(&st, 1, &hand, &head, 0.011f, 2.3f))
+            fired++;
+    }
+    CHECK(fired == 0, "cooldown suppresses double-fire on follow-through");
+
+    /* 6. Come to rest past cooldown to re-arm, then swing back -> triggers again */
+    for (i = 0; i < 50; i++) {
+        KP_VR_UpdateMeleeSwing(&st, 1, &hand, &head, 0.011f, 2.3f);
+    }
+    fired = 0;
+    for (i = 0; i < 10; i++) {
+        hand.pos.x += 0.036f;
+        if (KP_VR_UpdateMeleeSwing(&st, 1, &hand, &head, 0.011f, 2.3f))
+            fired++;
+    }
+    CHECK(fired == 1, "re-armed backhand swing triggers cleanly");
+}
+
 int main(void)
 {
     test_abi_sizes();
@@ -562,6 +762,10 @@ int main(void)
     test_move_projection_to_aim_yaw();
     test_menu_ray_quad_intersection();
     test_converged_aim_and_hand_gun();
+    test_basis_to_entity_angles();
+    test_weapon_grip_profiles();
+    test_trackpad_swipe();
+    test_melee_swing();
 
     if (g_failures == 0) {
         printf("vr_test: ALL TESTS PASSED\n");

@@ -337,7 +337,6 @@ static double	cl_demo_t0;
 static int		cl_demo_frame0;
 static qboolean	cl_autorecord_active = false;
 static cvar_t	*cl_autorecord = NULL;
-static cvar_t	*cl_autorecord_max = NULL;
 
 static void CL_PruneAutoDemos (const char *dir, const char *prefix, int max_keep)
 {
@@ -459,11 +458,14 @@ static void CL_RecordStart (const char *demoname, qboolean is_auto)
 
 	if (is_auto)
 	{
-		char demdir[MAX_OSPATH];
-		int cap = cl_autorecord_max ? (int)cl_autorecord_max->value : 20;
-		if (cap < 1) cap = 20;
-		Com_sprintf (demdir, sizeof(demdir), "%s/%s", FS_Gamedir (), subdir);
-		CL_PruneAutoDemos (demdir, "auto_", cap);
+		int cap = cl_autorecord ? (int)cl_autorecord->value : 0;
+		if (cap > 0)
+		{
+			char demdir[MAX_OSPATH];
+			Com_sprintf (demdir, sizeof(demdir), "%s/%s", FS_Gamedir (), subdir);
+			CL_PruneAutoDemos (demdir, "auto_", cap);
+		}
+		/* cap < 0 (-1): unlimited / no cap -- keep all auto-recorded demos */
 	}
 
 	if (!FS_NameInGame (demoname))
@@ -598,7 +600,7 @@ void CL_AutoRecordMaybeStart (void)
 	char mapclean[64], dname[128];
 	int i, o = 0;
 
-	if (!cl_autorecord || !cl_autorecord->value)
+	if (!cl_autorecord || (int)cl_autorecord->value == 0)
 		return;
 	if (cl.attractloop || cls.demorecording || cls.state != ca_active)
 		return;
@@ -1431,6 +1433,7 @@ void CL_ClearState (void)
 	CL_ClearEffects ();
 	CL_FreeFlameChains ();
 	CL_ClearFlashlightSmooth ();
+	CL_VR_OnMapClear ();
 	CL_Reload_Clear ();
 	CL_Hurt_Clear ();
 	CL_Vote_ClearState ();
@@ -3561,7 +3564,6 @@ void CL_InitLocal (void)
 	Cvar_Get ("cl_flashlight_smooth", "1", CVAR_ARCHIVE);
 	Cvar_Get ("cl_mp_hands", "1", CVAR_ARCHIVE);
 	cl_autorecord = Cvar_Get ("cl_autorecord", "0", CVAR_ARCHIVE);
-	cl_autorecord_max = Cvar_Get ("cl_autorecord_max", "20", CVAR_ARCHIVE);
 
 	// KPX: pnas, clzs, crdr are tracked without CVAR_USERINFO and appended by CL_Userinfo() on KPX/kpded2/mod servers
 	cl_pistol_no_autoswitch = Cvar_Get ("cl_pistol_no_autoswitch", "1", CVAR_ARCHIVE);

@@ -15,7 +15,7 @@
 extern "C" {
 #endif
 
-#define KP_VR_API_VERSION 4
+#define KP_VR_API_VERSION 5
 
 #define KP_VR_HAND_LEFT  0
 #define KP_VR_HAND_RIGHT 1
@@ -40,6 +40,11 @@ typedef struct kp_vr_hand_state_s {
     int             btn_a;          /* 0/1 primary face button (A / X) */
     int             btn_b;          /* 0/1 secondary face button (B / Y) */
     int             btn_menu;       /* 0/1 dedicated menu button (Touch-L / Vive / WMR / Simple) */
+    float           trackpad_x;     /* -1..1 trackpad X (Valve Index pill / WMR trackpad) */
+    float           trackpad_y;     /* -1..1 trackpad Y (Valve Index pill / WMR trackpad) */
+    int             trackpad_touch; /* 0/1 capacitive trackpad touch */
+    float           trackpad_force; /* 0..1 trackpad press force (Index) or 0/1 click */
+    int             trackpad_click; /* 0/1 trackpad digital click (Vive/WMR) */
 } kp_vr_hand_state_t;
 
 typedef struct kp_vr_frame_s {

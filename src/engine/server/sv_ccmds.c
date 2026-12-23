@@ -1238,8 +1238,8 @@ static void SV_PruneAutoDemos (const char *dir, const char *prefix, int max_keep
 	WIN32_FIND_DATAA fd;
 	HANDLE h;
 	char pat[MAX_OSPATH];
-	ad_t list[256];
-	int count = 0, i, j;
+	ad_t *list = NULL;
+	int count = 0, cap = 0, i, j;
 
 	if (max_keep < 1)
 		max_keep = 1;
@@ -1249,30 +1249,42 @@ static void SV_PruneAutoDemos (const char *dir, const char *prefix, int max_keep
 		return;
 	do
 	{
-		if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && count < 256)
+		if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+			continue;
+		if (count >= cap)
 		{
-			strncpy (list[count].name, fd.cFileName, sizeof(list[count].name) - 1);
-			list[count].name[sizeof(list[count].name) - 1] = 0;
-			list[count].ft = fd.ftLastWriteTime;
-			count++;
+			int ncap = cap ? cap * 2 : 64;
+			ad_t *nl = (ad_t *)realloc (list, (size_t)ncap * sizeof(ad_t));
+			if (!nl)
+				break;
+			list = nl;
+			cap = ncap;
 		}
+		strncpy (list[count].name, fd.cFileName, sizeof(list[count].name) - 1);
+		list[count].name[sizeof(list[count].name) - 1] = 0;
+		list[count].ft = fd.ftLastWriteTime;
+		count++;
 	} while (FindNextFileA (h, &fd));
 	FindClose (h);
 
-	for (i = 0; i < count - 1; i++)
-		for (j = i + 1; j < count; j++)
-			if (CompareFileTime (&list[i].ft, &list[j].ft) > 0)
-			{
-				ad_t tmp = list[i];
-				list[i] = list[j];
-				list[j] = tmp;
-			}
-	for (i = 0; i <= count - max_keep; i++)
+	if (count >= max_keep && list)
 	{
-		char delp[MAX_OSPATH];
-		Com_sprintf (delp, sizeof(delp), "%s/%s", dir, list[i].name);
-		remove (delp);
+		for (i = 0; i < count - 1; i++)
+			for (j = i + 1; j < count; j++)
+				if (CompareFileTime (&list[i].ft, &list[j].ft) > 0)
+				{
+					ad_t tmp = list[i];
+					list[i] = list[j];
+					list[j] = tmp;
+				}
+		for (i = 0; i <= count - max_keep; i++)
+		{
+			char delp[MAX_OSPATH];
+			Com_sprintf (delp, sizeof(delp), "%s/%s", dir, list[i].name);
+			remove (delp);
+		}
 	}
+	free (list);
 #else
 	(void)dir; (void)prefix; (void)max_keep;
 #endif
@@ -1307,11 +1319,14 @@ static void SV_ServerRecordStart (const char *demoname, qboolean is_auto)
 
 	if (is_auto)
 	{
-		char demdir[MAX_OSPATH];
-		int cap = (int)Cvar_VariableValue ("sv_autorecord_max");
-		if (cap < 1) cap = 50;
-		Com_sprintf (demdir, sizeof(demdir), "%s/demos", FS_Gamedir());
-		SV_PruneAutoDemos (demdir, "svauto_", cap);
+		int cap = (int)Cvar_VariableValue ("sv_autorecord");
+		if (cap > 0)
+		{
+			char demdir[MAX_OSPATH];
+			Com_sprintf (demdir, sizeof(demdir), "%s/demos", FS_Gamedir());
+			SV_PruneAutoDemos (demdir, "svauto_", cap);
+		}
+		/* cap < 0 (-1): unlimited / no cap -- keep all auto-recorded server demos */
 	}
 
 	Com_sprintf (name, sizeof(name), "%s/demos/%s.dm2", FS_Gamedir(), demoname);
@@ -1398,7 +1413,7 @@ void SV_AutoRecordCheckHumans (void)
 		return;
 	if (!(dedicated && dedicated->value) && (!maxclients || maxclients->value <= 1))
 		return;
-	if (!Cvar_VariableValue ("sv_autorecord"))
+	if ((int)Cvar_VariableValue ("sv_autorecord") == 0)
 		return;
 
 	for (i = 0; sv.name[i] && o < (int)sizeof(mapclean) - 1; i++)

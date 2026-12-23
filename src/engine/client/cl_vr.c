@@ -33,6 +33,7 @@ static cvar_t *vr_laser;
 static cvar_t *vr_haptics;
 static cvar_t *vr_vignette;
 static cvar_t *vr_gun_pitch;
+static cvar_t *vr_melee_speed;
 
 /* ---- Client VR State ---- */
 static struct {
@@ -117,6 +118,7 @@ static struct {
     int                prev_a[2];
     int                prev_b[2];
     int                prev_menu[2];
+    int                prev_tp_press[2];
     int                snap_latched;
     int                weap_latched;
     int                menu_nav_dir_y;
@@ -128,9 +130,17 @@ static struct {
     int                ctrl_activate_down;
     int                ctrl_jump_down;
     int                ctrl_crouch_toggle;
-    int                ctrl_sneak_down;
+    int                ctrl_sneak_toggle;
     int                ctrl_fire_just_pressed;
     int                ctrl_menu_click_down;
+    unsigned           ctrl_melee_attack_until;
+    unsigned           off_b_press_ms;
+    int                off_b_held_esc;
+    unsigned           off_tp_cooldown_ms;
+    int                server_vr_api;
+    kp_vr_swipe_state_t dom_swipe;
+    kp_vr_swipe_state_t off_swipe;
+    kp_vr_swing_state_t dom_swing;
     float              ctrl_move_fwd;
     float              ctrl_move_side;
     float              last_smooth_turn_dps;
@@ -167,8 +177,8 @@ static void CL_VR_ReleaseGameplayHolds(void)
     cl_vr.ctrl_attack_down = 0;
     cl_vr.ctrl_activate_down = 0;
     cl_vr.ctrl_jump_down = 0;
-    cl_vr.ctrl_sneak_down = 0;
     cl_vr.ctrl_fire_just_pressed = 0;
+    cl_vr.ctrl_melee_attack_until = 0;
     cl_vr.ctrl_move_fwd = 0.0f;
     cl_vr.ctrl_move_side = 0.0f;
     cl_vr.last_smooth_turn_dps = 0.0f;
@@ -182,16 +192,64 @@ static void CL_VR_ReleaseAllControllerHolds(void)
         Key_Event(K_MOUSE1, false, Sys_Milliseconds());
     }
     cl_vr.ctrl_crouch_toggle = 0;
+    cl_vr.ctrl_sneak_toggle = 0;
+    cl_vr.off_b_press_ms = 0;
+    cl_vr.off_b_held_esc = 0;
     memset(cl_vr.prev_trigger, 0, sizeof(cl_vr.prev_trigger));
     memset(cl_vr.prev_grip, 0, sizeof(cl_vr.prev_grip));
     memset(cl_vr.prev_stick_click, 0, sizeof(cl_vr.prev_stick_click));
     memset(cl_vr.prev_a, 0, sizeof(cl_vr.prev_a));
     memset(cl_vr.prev_b, 0, sizeof(cl_vr.prev_b));
     memset(cl_vr.prev_menu, 0, sizeof(cl_vr.prev_menu));
+    memset(cl_vr.prev_tp_press, 0, sizeof(cl_vr.prev_tp_press));
+    memset(&cl_vr.dom_swipe, 0, sizeof(cl_vr.dom_swipe));
+    memset(&cl_vr.off_swipe, 0, sizeof(cl_vr.off_swipe));
+    memset(&cl_vr.dom_swing, 0, sizeof(cl_vr.dom_swing));
     cl_vr.snap_latched = 0;
     cl_vr.weap_latched = 0;
     cl_vr.menu_nav_dir_y = 0;
     cl_vr.menu_nav_dir_x = 0;
+}
+
+void CL_VR_SetServerVRAPI(int enabled)
+{
+    cl_vr.server_vr_api = enabled ? 1 : 0;
+}
+
+void CL_VR_OnMapClear(void)
+{
+    cl_vr.server_vr_api = 0;
+    cl_vr.ctrl_sneak_toggle = 0;
+    cl_vr.ctrl_crouch_toggle = 0;
+    cl_vr.off_b_press_ms = 0;
+    cl_vr.off_b_held_esc = 0;
+    memset(&cl_vr.dom_swipe, 0, sizeof(cl_vr.dom_swipe));
+    memset(&cl_vr.off_swipe, 0, sizeof(cl_vr.off_swipe));
+    memset(&cl_vr.dom_swing, 0, sizeof(cl_vr.dom_swing));
+}
+
+static int CL_VR_HasServerVRAPI(void)
+{
+    if (cl_vr.server_vr_api)
+        return 1;
+    if (Com_ServerState() != 0 && Cvar_VariableValue("sv_kpx_vr_cmds") != 0.0f)
+        return 1;
+    return 0;
+}
+
+static int CL_VR_CurrentWeaponIsMelee(void)
+{
+    int idx = cl.frame.playerstate.gunindex;
+    const char *mname = NULL;
+
+    if (cl.configstrings && idx > 0 && idx < CL_MAX_MODELS())
+        mname = cl.configstrings[CL_CS_MODELS() + idx];
+    if (!mname || !mname[0])
+        return 0;
+    if (strstr(mname, "blakjak") || strstr(mname, "BLAKJAK")
+        || strstr(mname, "crowbar") || strstr(mname, "CROWBAR"))
+        return 1;
+    return 0;
 }
 
 static int CL_VR_DomHand(void)
@@ -484,10 +542,11 @@ void CL_VR_Init(void)
     vr_handedness      = Cvar_Get("vr_handedness", "0", CVAR_ARCHIVE);
     vr_move_mode       = Cvar_Get("vr_move_mode", "0", CVAR_ARCHIVE);
     vr_turn_speed      = Cvar_Get("vr_turn_speed", "150.0", CVAR_ARCHIVE);
-    vr_laser           = Cvar_Get("vr_laser", "1", CVAR_ARCHIVE);
+    vr_laser           = Cvar_Get("vr_laser", "0", CVAR_ARCHIVE);
     vr_haptics         = Cvar_Get("vr_haptics", "1", CVAR_ARCHIVE);
     vr_vignette        = Cvar_Get("vr_vignette", "0.0", CVAR_ARCHIVE);
     vr_gun_pitch       = Cvar_Get("vr_gun_pitch", "0.0", CVAR_ARCHIVE);
+    vr_melee_speed     = Cvar_Get("vr_melee_speed", "2.2", CVAR_ARCHIVE);
 
     Cmd_AddCommand("vr_recenter", CL_VR_Recenter_f);
     Cmd_AddCommand("vr_restart", CL_VR_Restart_f);
@@ -690,37 +749,13 @@ int CL_VR_GetOffHandPose(vec3_t out_org, vec3_t out_angles,
 void CL_VR_UpdateControllerVisuals(void)
 {
     kp_vr_laser_t lv;
-    int menu_open;
 
     if (!cl_vr.active || !cl_vr.api || !cl_vr.api->SetLaser)
         return;
 
+    /* Gameplay hand guides (red right-hand laser & yellow left-hand triangle) are removed
+     * so weapons and flashlight render cleanly on the tracked hands without visual clutter. */
     memset(&lv, 0, sizeof(lv));
-    menu_open = (cls.key_dest == key_menu || cls.key_dest == key_console
-                 || CL_Vote_IsMenuOpen() || CL_KPXMenu_IsOpen() || m_mainmenu_active) ? 1 : 0;
-
-    if (CL_VR_ControllersActive() && cl_vr.last_allow_lean && !cl_vr.in_cutscene && !menu_open) {
-        if (cl_vr.laser_valid && (!vr_laser || vr_laser->value != 0.0f)
-            && !cl.frame.playerstate.stats[STAT_HIDE_HUD]) {
-            lv.enabled = 1;
-            VectorCopy(cl_vr.laser_start, lv.start);
-            VectorCopy(cl_vr.laser_end, lv.end);
-            lv.hit_valid = cl_vr.laser_hit;
-            /* Warm crimson-amber laser matching Kingpin aesthetic */
-            lv.rgba[0] = 1.0f;
-            lv.rgba[1] = 0.28f;
-            lv.rgba[2] = 0.14f;
-            lv.rgba[3] = 0.90f;
-        }
-        if (cl_vr.off_pose_valid) {
-            lv.offhand_enabled = 1;
-            VectorCopy(cl_vr.off_org, lv.offhand_pos);
-            VectorCopy(cl_vr.off_fwd, lv.offhand_fwd);
-            VectorCopy(cl_vr.off_right, lv.offhand_right);
-            VectorCopy(cl_vr.off_up, lv.offhand_up);
-        }
-    }
-
     cl_vr.api->SetLaser(&lv);
 }
 
@@ -730,19 +765,25 @@ void CL_VR_ApplyControllerMove(usercmd_t *cmd, int apply_buttons)
         return;
 
     if (!apply_buttons) {
-        float run_mul;
-        float f_speed = cl_forwardspeed ? cl_forwardspeed->value : 200.0f;
-        float s_speed = cl_sidespeed ? cl_sidespeed->value : 200.0f;
+        float f_speed = cl_forwardspeed ? cl_forwardspeed->value : 160.0f;
+        float s_speed = cl_sidespeed ? cl_sidespeed->value : 160.0f;
         float u_speed = cl_upspeed ? cl_upspeed->value : 200.0f;
-        int is_run = ((cl_run && cl_run->value != 0.0f) ? 1 : 0) ^ (cl_vr.ctrl_sneak_down ? 1 : 0);
+        int is_run = ((cl_run && cl_run->value != 0.0f) ? 1 : 0) ^ (cl_vr.ctrl_sneak_toggle ? 1 : 0);
+        /* Match Kingpin's 2.5x run scale (cl_forwardspeed=160 -> 400 >= pm_maxspeed 300) so full
+         * analog thumbstick deflection always reaches full run speed while partial press scales smoothly. */
+        float fwd_scale = is_run ? (f_speed * 2.5f) : f_speed;
+        float side_scale = is_run ? (s_speed * 2.5f) : s_speed;
         int fm, sm, um;
 
-        run_mul = is_run ? 2.0f : 1.0f;
-        fm = (int)cmd->forwardmove + (int)(cl_vr.ctrl_move_fwd * f_speed * run_mul);
-        sm = (int)cmd->sidemove    + (int)(cl_vr.ctrl_move_side * s_speed * run_mul);
+        if (is_run) {
+            if (fwd_scale < 400.0f)  fwd_scale = 400.0f;
+            if (side_scale < 400.0f) side_scale = 400.0f;
+        }
+        fm = (int)cmd->forwardmove + (int)(cl_vr.ctrl_move_fwd * fwd_scale);
+        sm = (int)cmd->sidemove    + (int)(cl_vr.ctrl_move_side * side_scale);
         um = (int)cmd->upmove;
         if (cl_vr.ctrl_jump_down)
-            um += (int)(u_speed * run_mul);
+            um += (int)(u_speed * (is_run ? 2.5f : 1.0f));
         else if (cl_vr.ctrl_crouch_toggle)
             um -= (int)u_speed;
 
@@ -757,7 +798,8 @@ void CL_VR_ApplyControllerMove(usercmd_t *cmd, int apply_buttons)
         cmd->sidemove    = (short)sm;
         cmd->upmove      = (short)um;
     } else {
-        if (cl_vr.ctrl_attack_down || cl_vr.ctrl_fire_just_pressed)
+        if (cl_vr.ctrl_attack_down || cl_vr.ctrl_fire_just_pressed
+            || (cl_vr.ctrl_melee_attack_until != 0 && Sys_Milliseconds() < cl_vr.ctrl_melee_attack_until))
             cmd->buttons |= BUTTON_ATTACK;
         cl_vr.ctrl_fire_just_pressed = 0;
 
@@ -771,7 +813,8 @@ int CL_VR_ControllerHasInput(void)
     if (!CL_VR_ControllersActive())
         return 0;
     if (cl_vr.ctrl_attack_down || cl_vr.ctrl_activate_down || cl_vr.ctrl_jump_down
-        || cl_vr.ctrl_crouch_toggle || cl_vr.ctrl_fire_just_pressed)
+        || cl_vr.ctrl_crouch_toggle || cl_vr.ctrl_fire_just_pressed
+        || (cl_vr.ctrl_melee_attack_until != 0 && Sys_Milliseconds() < cl_vr.ctrl_melee_attack_until))
         return 1;
     if (fabsf(cl_vr.ctrl_move_fwd) > 0.01f || fabsf(cl_vr.ctrl_move_side) > 0.01f)
         return 1;
@@ -824,13 +867,13 @@ void CL_VR_GetHudInset(int virt_w, int virt_h, int *out_x, int *out_y)
     int ix = 0, iy = 0;
 
     if (cl_vr.active && virt_w > 0 && virt_h > 0) {
-        /* Pull left/right HUD elements ~18% inward and top/bottom ~6% inward into the
-         * VR headset optical sweet spot while guaranteeing enough center clearance. */
-        int max_ix = (virt_w - 480) / 2;
-        int max_iy = (virt_h - 360) / 2;
+        /* Modest VR edge margin (~9% X, ~3% Y) so HUD elements stay cleanly readable near
+         * the corners/sides without crowding the center of the player's view. */
+        int max_ix = (virt_w - 520) / 2;
+        int max_iy = (virt_h - 400) / 2;
 
-        ix = (int)((float)virt_w * 0.18f + 0.5f);
-        iy = (int)((float)virt_h * 0.06f + 0.5f);
+        ix = (int)((float)virt_w * 0.09f + 0.5f);
+        iy = (int)((float)virt_h * 0.03f + 0.5f);
         if (max_ix < 0) max_ix = 0;
         if (max_iy < 0) max_iy = 0;
         if (ix > max_ix) ix = max_ix;
@@ -1111,6 +1154,8 @@ static void CL_VR_ProcessControllers(void)
             || (hd->btn_menu && !cl_vr.prev_menu[dom])
             || (ho->btn_menu && !cl_vr.prev_menu[off])
             || (CL_Vote_IsMenuOpen() && ho->btn_a && !cl_vr.prev_a[off])) {
+            cl_vr.off_b_press_ms = 0;
+            cl_vr.off_b_held_esc = 0;
             Key_Event(K_ESCAPE, true, now_ms);
             Key_Event(K_ESCAPE, false, now_ms);
             CL_VR_TriggerHaptic(dom, 0.22f, 0.018f, 0.0f);
@@ -1119,11 +1164,15 @@ static void CL_VR_ProcessControllers(void)
             CL_VR_ApplyRecenterNow(0);
             CL_VR_TriggerHaptic(dom, 0.25f, 0.025f, 0.0f);
         }
+        memset(&cl_vr.dom_swipe, 0, sizeof(cl_vr.dom_swipe));
+        memset(&cl_vr.off_swipe, 0, sizeof(cl_vr.off_swipe));
+        memset(&cl_vr.dom_swing, 0, sizeof(cl_vr.dom_swing));
     } else {
         /* Gameplay mode */
         float osx = 0.0f, osy = 0.0f;
         float dsx = 0.0f, dsy = 0.0f;
         float snap;
+        int tp_press_now[2];
 
         if (cl_vr.ctrl_menu_click_down) {
             cl_vr.ctrl_menu_click_down = 0;
@@ -1134,44 +1183,77 @@ static void CL_VR_ProcessControllers(void)
         cl_vr.menu_nav_dir_y = 0;
         cl_vr.menu_nav_dir_x = 0;
 
-        /* Pause / Main Menu button (Off-hand B/Y or either Menu button) */
-        if ((ho->btn_b && !cl_vr.prev_b[off])
-            || (ho->btn_menu && !cl_vr.prev_menu[off])
+        for (h = 0; h < 2; h++) {
+            float fv = cl_vr.frame.hands[h].trackpad_force;
+            tp_press_now[h] = (cl_vr.frame.hands[h].trackpad_click
+                || (cl_vr.prev_tp_press[h] ? (fv > 0.15f) : (fv > 0.28f))) ? 1 : 0;
+        }
+
+        /* Dedicated Menu button (Touch/Vive/WMR) -> Pause/ESC immediately */
+        if ((ho->btn_menu && !cl_vr.prev_menu[off])
             || (hd->btn_menu && !cl_vr.prev_menu[dom])) {
             Key_Event(K_ESCAPE, true, now_ms);
             Key_Event(K_ESCAPE, false, now_ms);
             CL_VR_TriggerHaptic(off, 0.22f, 0.018f, 0.0f);
         }
 
+        /* Off-hand B (Left B): short tap -> F1 menu (notepad / DM stats), hold >= 450ms -> ESC pause menu */
+        if (ho->btn_b && !cl_vr.prev_b[off]) {
+            cl_vr.off_b_press_ms = now_ms ? now_ms : 1u;
+            cl_vr.off_b_held_esc = 0;
+        } else if (ho->btn_b && cl_vr.off_b_press_ms != 0 && !cl_vr.off_b_held_esc
+                   && (now_ms - cl_vr.off_b_press_ms) >= 450u) {
+            cl_vr.off_b_held_esc = 1;
+            Key_Event(K_ESCAPE, true, now_ms);
+            Key_Event(K_ESCAPE, false, now_ms);
+            CL_VR_TriggerHaptic(off, 0.30f, 0.030f, 0.0f);
+        } else if (!ho->btn_b && cl_vr.prev_b[off] && cl_vr.off_b_press_ms != 0) {
+            if (!cl_vr.off_b_held_esc && cls.state == ca_active && !cl.attractloop) {
+                Cbuf_AddText("cmd help\n");
+                CL_VR_TriggerHaptic(off, 0.20f, 0.018f, 0.0f);
+            }
+            cl_vr.off_b_press_ms = 0;
+            cl_vr.off_b_held_esc = 0;
+        }
+
         if (cls.state == ca_active && !cl.attractloop && !cl_vr.in_cutscene) {
+            int dom_tp_touch = (hd->trackpad_touch || hd->trackpad_force > 0.05f || fabsf(hd->trackpad_y) > 0.02f) ? 1 : 0;
+            int off_tp_touch = (ho->trackpad_touch || ho->trackpad_force > 0.05f || fabsf(ho->trackpad_y) > 0.02f) ? 1 : 0;
+            int dom_swipe_dir, off_swipe_dir;
+
             /* Dominant Trigger -> Fire (+attack) */
             if (trig_now[dom] && !cl_vr.prev_trigger[dom]) {
                 cl_vr.ctrl_fire_just_pressed = 1;
                 CL_NetStats_FirePressed(false);
             }
             cl_vr.ctrl_attack_down = trig_now[dom];
+            cl_vr.ctrl_activate_down = 0;
 
-            /* Dominant Grip -> Activate/Use (+activate, including Kingpin reliable stringcmd) */
-            if (grip_now[dom] && !cl_vr.prev_grip[dom]) {
-                MSG_WriteByte(&cls.netchan.message, clc_stringcmd);
-                MSG_WriteString(&cls.netchan.message, "+activate");
-                CL_VR_TriggerHaptic(dom, 0.25f, 0.020f, 0.0f);
-            }
-            cl_vr.ctrl_activate_down = grip_now[dom];
-
-            /* Dominant A -> Jump, Dominant B -> Reload, Dominant Stick Click -> Recenter */
+            /* Dominant A -> Jump */
             cl_vr.ctrl_jump_down = hd->btn_a ? 1 : 0;
+
+            /* Dominant B -> Context-sensitive Activate (falls back to Reload if nothing to activate) */
             if (hd->btn_b && !cl_vr.prev_b[dom]) {
-                Cbuf_AddText("reload\n");
-                CL_VR_TriggerHaptic(dom, 0.28f, 0.028f, 0.0f);
-            }
-            if (hd->stick_click && !cl_vr.prev_stick_click[dom]) {
-                CL_VR_ApplyRecenterNow(0);
-                CL_VR_TriggerHaptic(dom, 0.30f, 0.030f, 0.0f);
+                if (CL_VR_HasServerVRAPI()) {
+                    Cbuf_AddText("vr_act_or_reload\n");
+                } else if (CL_VR_CurrentWeaponIsMelee()) {
+                    MSG_WriteByte(&cls.netchan.message, clc_stringcmd);
+                    MSG_WriteString(&cls.netchan.message, "+activate");
+                } else {
+                    Cbuf_AddText("reload\n");
+                }
+                CL_VR_TriggerHaptic(dom, 0.28f, 0.024f, 0.0f);
             }
 
-            /* Dominant Stick X -> Snap or Smooth Turn */
+            /* Dominant Stick Click -> Holster / Unholster weapon */
+            if (hd->stick_click && !cl_vr.prev_stick_click[dom]) {
+                Cbuf_AddText("holster\n");
+                CL_VR_TriggerHaptic(dom, 0.25f, 0.022f, 0.0f);
+            }
+
+            /* Dominant Stick X -> Snap or Smooth Turn (Dominant Stick Y intentionally unbound) */
             KP_VR_ApplyRadialDeadzone(hd->stick_x, hd->stick_y, 0.20f, &dsx, &dsy);
+            (void)dsy;
             snap = vr_turn_snap ? vr_turn_snap->value : 0.0f;
             cl_vr.last_smooth_turn_dps = 0.0f;
             if (!cl_vr.body_yaw_initialized) {
@@ -1199,25 +1281,49 @@ static void CL_VR_ProcessControllers(void)
                 }
             }
 
-            /* Dominant Stick Y -> Weapon Prev / Next (guarded against diagonal turning) */
-            if (fabsf(dsy) > 0.72f && fabsf(dsy) > fabsf(dsx) * 1.35f) {
-                if (!cl_vr.weap_latched) {
-                    Cbuf_AddText(dsy > 0.0f ? "weapprev\n" : "weapnext\n");
-                    CL_VR_TriggerHaptic(dom, 0.22f, 0.018f, 0.0f);
-                    cl_vr.weap_latched = 1;
-                }
-            } else if (fabsf(dsy) < 0.32f) {
-                cl_vr.weap_latched = 0;
+            /* Dominant Trackpad Swipe Up -> Next Weapon, Swipe Down -> Previous Weapon */
+            dom_swipe_dir = KP_VR_UpdateTrackpadSwipe(&cl_vr.dom_swipe, dom_tp_touch, hd->trackpad_y, dt);
+            if (dom_swipe_dir > 0) {
+                Cbuf_AddText("weapnext\n");
+                CL_VR_TriggerHaptic(dom, 0.22f, 0.018f, 0.0f);
+            } else if (dom_swipe_dir < 0) {
+                Cbuf_AddText("weapprev\n");
+                CL_VR_TriggerHaptic(dom, 0.22f, 0.018f, 0.0f);
             }
 
-            /* Off-Hand Trigger -> Flashlight Toggle */
+            /* Off-Hand Trigger -> Give Order / Attack That Guy (pointing at goon or enemy target),
+             * otherwise defaults to Flashlight toggle */
             if (trig_now[off] && !cl_vr.prev_trigger[off]) {
-                Cbuf_AddText("flashlight\n");
-                CL_VR_TriggerHaptic(off, 0.35f, 0.025f, 0.0f);
+                if (CL_VR_HasServerVRAPI()) {
+                    float p = cl_vr.off_pose_valid ? cl_vr.off_angles[PITCH] : cl_vr.aim_angles[PITCH];
+                    float y = cl_vr.off_pose_valid ? cl_vr.off_angles[YAW]   : cl_vr.aim_angles[YAW];
+                    Cbuf_AddText(va("vr_left_trigger %.1f %.1f\n", p, y));
+                } else {
+                    Cbuf_AddText("flashlight\n");
+                }
+                CL_VR_TriggerHaptic(off, 0.32f, 0.024f, 0.0f);
             }
 
-            /* Off-Hand Grip -> Walk / Sneak */
-            cl_vr.ctrl_sneak_down = grip_now[off];
+            /* Off-Hand Trackpad Up -> Positive (key1), Down -> Negative (key3) */
+            off_swipe_dir = KP_VR_UpdateTrackpadSwipe(&cl_vr.off_swipe, off_tp_touch, ho->trackpad_y, dt);
+            if (now_ms >= cl_vr.off_tp_cooldown_ms) {
+                int speech_dir = 0;
+                if (tp_press_now[off] && !cl_vr.prev_tp_press[off]) {
+                    if (ho->trackpad_y > 0.15f)       speech_dir = 1;
+                    else if (ho->trackpad_y < -0.15f) speech_dir = -1;
+                } else if (off_swipe_dir != 0) {
+                    speech_dir = off_swipe_dir;
+                }
+                if (speech_dir > 0) {
+                    Cbuf_AddText("key1\n");
+                    CL_VR_TriggerHaptic(off, 0.20f, 0.018f, 0.0f);
+                    cl_vr.off_tp_cooldown_ms = now_ms + 350u;
+                } else if (speech_dir < 0) {
+                    Cbuf_AddText("key3\n");
+                    CL_VR_TriggerHaptic(off, 0.20f, 0.018f, 0.0f);
+                    cl_vr.off_tp_cooldown_ms = now_ms + 350u;
+                }
+            }
 
             /* Off-Hand Stick Click -> Crouch Toggle */
             if (ho->stick_click && !cl_vr.prev_stick_click[off]) {
@@ -1225,16 +1331,13 @@ static void CL_VR_ProcessControllers(void)
                 CL_VR_TriggerHaptic(off, 0.20f, 0.018f, 0.0f);
             }
 
-            /* Off-Hand A/X -> Vote-O-Matic in MP, Notebook/Inventory in SP */
+            /* Off-Hand A -> Sneak Toggle (replaces Index grip squeeze which was always engaged) */
             if (ho->btn_a && !cl_vr.prev_a[off]) {
-                if (Cvar_VariableValue("maxclients") > 1.0f)
-                    Cbuf_AddText("votemenu\n");
-                else
-                    Cbuf_AddText("inven\n");
-                CL_VR_TriggerHaptic(off, 0.22f, 0.018f, 0.0f);
+                cl_vr.ctrl_sneak_toggle = !cl_vr.ctrl_sneak_toggle;
+                CL_VR_TriggerHaptic(off, 0.20f, 0.018f, 0.0f);
             }
 
-            /* Off-Hand Stick X/Y -> Smooth Locomotion projected into Dominant Aim Yaw */
+            /* Off-Hand Stick X/Y -> Smooth Analog Locomotion projected into Dominant Aim Yaw */
             KP_VR_ApplyRadialDeadzone(ho->stick_x, ho->stick_y, 0.18f, &osx, &osy);
             if (fabsf(osx) > 0.001f || fabsf(osy) > 0.001f) {
                 float move_yaw;
@@ -1254,9 +1357,34 @@ static void CL_VR_ProcessControllers(void)
                 cl_vr.ctrl_move_fwd = 0.0f;
                 cl_vr.ctrl_move_side = 0.0f;
             }
+
+            /* Dominant Hand 6DOF Motion Melee Swing (pipe-level hit with any weapon; crowbar keeps bonus) */
+            if (cl.frame.playerstate.pmove.pm_type < PM_DEAD && cl.frame.playerstate.stats[STAT_HEALTH] > 0) {
+                const kp_vr_pose_xr_t *hp = hd->aim_valid ? &hd->aim_pose : &hd->grip_pose;
+                int hand_ok = (hd->aim_valid || hd->grip_valid) && cl_vr.frame.poses_valid;
+                float thresh = vr_melee_speed ? vr_melee_speed->value : 2.2f;
+                if (KP_VR_UpdateMeleeSwing(&cl_vr.dom_swing, hand_ok, hp,
+                                           &cl_vr.frame.head_pose.pos, dt, thresh)) {
+                    if (CL_VR_HasServerVRAPI()) {
+                        Cbuf_AddText("vr_melee\n");
+                        CL_VR_TriggerHaptic(dom, 0.45f, 0.040f, 0.0f);
+                    } else if (CL_VR_CurrentWeaponIsMelee()) {
+                        cl_vr.ctrl_melee_attack_until = now_ms + 120u;
+                        CL_VR_TriggerHaptic(dom, 0.40f, 0.035f, 0.0f);
+                    }
+                }
+            } else {
+                memset(&cl_vr.dom_swing, 0, sizeof(cl_vr.dom_swing));
+            }
         } else {
             CL_VR_ReleaseGameplayHolds();
+            memset(&cl_vr.dom_swipe, 0, sizeof(cl_vr.dom_swipe));
+            memset(&cl_vr.off_swipe, 0, sizeof(cl_vr.off_swipe));
+            memset(&cl_vr.dom_swing, 0, sizeof(cl_vr.dom_swing));
         }
+
+        cl_vr.prev_tp_press[0] = tp_press_now[0];
+        cl_vr.prev_tp_press[1] = tp_press_now[1];
     }
 
     for (h = 0; h < 2; h++) {
@@ -1412,6 +1540,90 @@ static void CL_VR_WallClampPoint(const vec3_t start, const vec3_t target, float 
     }
 }
 
+/*
+ * Compensate narrow telephoto cutscene FOVs (e.g. sr1 intro cam_2 deadticks=10 deg) in VR:
+ * since VR lenses keep true wide-angle stereo FOV, dollying forward along the camera ray
+ * toward the framed subject preserves the intended close-up and clears foreground clutter.
+ */
+static void CL_VR_ApplyCutsceneTelephotoDolly(const vec3_t base_org, const vec3_t base_angles,
+                                            float fov_deg, vec3_t out_org)
+{
+    vec3_t fwd, end, mins = { -2.0f, -2.0f, -2.0f }, maxs = { 2.0f, 2.0f, 2.0f };
+    vec3_t wall_mins = { -4.0f, -4.0f, -4.0f }, wall_maxs = { 4.0f, 4.0f, 4.0f };
+    trace_t tr, wtr;
+    float subject_dist = 0.0f, target_dist, advance;
+    float best_actor_along = 1e9f;
+    double half_cut_rad, half_vr_rad;
+    int pnum;
+
+    VectorCopy(base_org, out_org);
+    if (!cl.model_clip[1] || fov_deg <= 4.0f || fov_deg >= 72.0f)
+        return;
+
+    AngleVectors((float *)base_angles, fwd, NULL, NULL);
+
+    /* Prefer the closest visible humanoid/actor along the camera ray (handles e.g. sr1 cam_2
+     * where IntroGuy begins lying down and stands up 0.5s later, preventing wall overshoot). */
+    for (pnum = 0; pnum < cl.frame.num_entities; pnum++) {
+        entity_state_t *s1 = &cl_parse_entities[(cl.frame.parse_entities + pnum) & cl_parse_entities_mask];
+        centity_t *cent;
+        vec3_t target_pt, to_e;
+        float along, perp2;
+
+        if (s1->number < 1 || s1->number >= CL_MAX_EDICTS() || s1->number == cl.playernum + 1)
+            continue;
+        cent = &cl_entities[s1->number];
+        if (cent->serverframe != cl.frame.serverframe)
+            continue;
+        if (cent->current.solid == 0 || cent->current.solid == 31 || cent->current.num_parts <= 0)
+            continue;
+
+        VectorCopy(cent->lerp_origin, target_pt);
+        target_pt[2] += 20.0f;
+        VectorSubtract(target_pt, base_org, to_e);
+        along = DotProduct(to_e, fwd);
+        if (along < 36.0f || along > 640.0f)
+            continue;
+        perp2 = DotProduct(to_e, to_e) - along * along;
+        if (perp2 > 44.0f * 44.0f)
+            continue;
+        if (along < best_actor_along)
+            best_actor_along = along;
+    }
+
+    if (best_actor_along < 1e8f) {
+        subject_dist = best_actor_along;
+    } else {
+        VectorMA(base_org, 1024.0f, fwd, end);
+        tr = CM_BoxTrace((float *)base_org, end, mins, maxs, 0, MASK_SHOT);
+        if (tr.fraction < 1.0f)
+            tr.ent = (struct edict_s *)1;
+        CL_ClipMoveToEntities((float *)base_org, mins, maxs, end, &tr, MASK_SHOT, cl.playernum + 1);
+        if (tr.startsolid || tr.fraction >= 0.999f)
+            return;
+        subject_dist = tr.fraction * 1024.0f;
+    }
+
+    if (subject_dist <= 40.0f)
+        return;
+
+    half_cut_rad = (double)fov_deg * (M_PI / 360.0);
+    half_vr_rad  = 42.0 * (M_PI / 180.0); /* comfortable VR framing half-angle */
+    target_dist = (float)((double)subject_dist * tan(half_cut_rad) / tan(half_vr_rad));
+    if (target_dist < 38.0f)
+        target_dist = 38.0f;
+    if (target_dist >= subject_dist)
+        return;
+
+    advance = subject_dist - target_dist;
+    if (best_actor_along >= 1e8f && advance > subject_dist * 0.65f)
+        advance = subject_dist * 0.65f;
+    VectorMA(base_org, advance, fwd, end);
+    wtr = CM_BoxTrace((float *)base_org, end, wall_mins, wall_maxs, 0, MASK_SOLID);
+    if (!wtr.startsolid)
+        VectorCopy(wtr.endpos, out_org);
+}
+
 void CL_VR_ComputeWorldPoses(const vec3_t base_eye_org, const vec3_t base_world_angles,
                              qboolean allow_lean, qboolean is_cutscene,
                              vec3_t out_head_org, vec3_t out_head_angles,
@@ -1421,6 +1633,8 @@ void CL_VR_ComputeWorldPoses(const vec3_t base_eye_org, const vec3_t base_world_
     float max_lean = vr_max_lean ? vr_max_lean->value : 24.0f;
     float raw_head_off[3] = { 0, 0, 0 };
     float head_off[3] = { 0, 0, 0 };
+    vec3_t eff_base_org;
+    vec3_t norm_base_angles;
     float body_world_yaw;
     float pitch_offset = 0.0f;
     const kp_vr_recenter_t *rc;
@@ -1432,7 +1646,17 @@ void CL_VR_ComputeWorldPoses(const vec3_t base_eye_org, const vec3_t base_world_
     if (max_lean < 0.0f)  max_lean = 0.0f;
     if (max_lean > 36.0f) max_lean = 36.0f;
 
-    rc = (is_cutscene && cl_vr.cut_recenter.valid) ? &cl_vr.cut_recenter : &cl_vr.recenter;
+    /* Always anchor cutscenes to the player's calibrated room/seated forward reference
+     * rather than capturing momentary glances across camera cuts (which mis-aims cam_2/cam_3). */
+    rc = &cl_vr.recenter;
+
+    norm_base_angles[PITCH] = CL_VR_WrapAngle180(base_world_angles[PITCH]);
+    norm_base_angles[YAW]   = CL_VR_WrapAngle180(base_world_angles[YAW]);
+    norm_base_angles[ROLL]  = CL_VR_WrapAngle180(base_world_angles[ROLL]);
+
+    VectorCopy(base_eye_org, eff_base_org);
+    if (is_cutscene)
+        CL_VR_ApplyCutsceneTelephotoDolly(base_eye_org, norm_base_angles, cl.refdef.fov_x, eff_base_org);
 
     /* For active 1P gameplay, derive body_world_yaw from body_yaw_rel + delta_angles[YAW];
      * for cutscenes / Pawn-O-Matic / dead / chasecam / demos, anchor to the camera's full
@@ -1443,12 +1667,14 @@ void CL_VR_ComputeWorldPoses(const vec3_t base_eye_org, const vec3_t base_world_
         if (!CL_VR_ControllersActive() && (!vr_kbm_pitch || vr_kbm_pitch->value != 0.0f))
             pitch_offset = cl_vr.aim_pitch;
     } else {
-        body_world_yaw = base_world_angles[YAW];
-        pitch_offset = base_world_angles[PITCH];
+        body_world_yaw = norm_base_angles[YAW];
+        pitch_offset = norm_base_angles[PITCH];
+        if (pitch_offset > 89.0f)  pitch_offset = 89.0f;
+        if (pitch_offset < -89.0f) pitch_offset = -89.0f;
     }
 
     /* Default aim origin & angles (overridden below when 6DOF dominant controller is tracked) */
-    VectorCopy(base_eye_org, cl_vr.aim_org);
+    VectorCopy(eff_base_org, cl_vr.aim_org);
     VectorSet(cl_vr.aim_angles, pitch_offset, body_world_yaw, 0.0f);
     cl_vr.dom_pose_valid = 0;
     cl_vr.off_pose_valid = 0;
@@ -1456,10 +1682,10 @@ void CL_VR_ComputeWorldPoses(const vec3_t base_eye_org, const vec3_t base_world_
     cl_vr.laser_hit = 0;
 
     if (!cl_vr.has_frame || !cl_vr.frame.poses_valid) {
-        VectorCopy(base_eye_org, out_head_org);
+        VectorCopy(eff_base_org, out_head_org);
         VectorSet(out_head_angles, pitch_offset, body_world_yaw, 0.0f);
         for (i = 0; i < 2; i++) {
-            VectorCopy(base_eye_org, out_eye_org[i]);
+            VectorCopy(eff_base_org, out_eye_org[i]);
             VectorCopy(out_head_angles, out_eye_angles[i]);
         }
         return;
@@ -1489,10 +1715,10 @@ void CL_VR_ComputeWorldPoses(const vec3_t base_eye_org, const vec3_t base_world_
         if (head_off[2] > 16.0f)  head_off[2] = 16.0f;
         if (head_off[2] < -20.0f) head_off[2] = -20.0f;
 
-        VectorAdd(base_eye_org, head_off, target_head);
-        CL_VR_WallClampPoint(base_eye_org, target_head, 4.5f, out_head_org);
+        VectorAdd(eff_base_org, head_off, target_head);
+        CL_VR_WallClampPoint(eff_base_org, target_head, 4.5f, out_head_org);
     } else {
-        VectorCopy(base_eye_org, out_head_org);
+        VectorCopy(eff_base_org, out_head_org);
     }
 
     /* Compute each eye's exact 6DOF pose (preserving true stereo IPD from clamped head origin) */
@@ -1588,35 +1814,26 @@ void CL_VR_ComputeWorldPoses(const vec3_t base_eye_org, const vec3_t base_world_
 
 void CL_VR_ApplyCalcViewValues(qboolean allow_lean, qboolean is_cutscene, qboolean force_cut_recenter)
 {
+    (void)force_cut_recenter;
+
     if (!cl_vr.active)
         return;
 
     if (is_cutscene) {
-        int need_cut_rc = 0;
-        if (!cl_vr.in_cutscene || !cl_vr.cut_recenter.valid || cl_vr.want_cut_recenter || force_cut_recenter) {
-            need_cut_rc = 1;
-        } else {
-            vec3_t d;
-            float dyaw = fabsf(CL_VR_WrapAngle180(cl.refdef.viewangles[YAW] - cl_vr.cut_last_yaw));
-            float dpitch = fabsf(cl.refdef.viewangles[PITCH] - cl_vr.cut_last_pitch);
-            VectorSubtract(cl.refdef.vieworg, cl_vr.cut_last_org, d);
-            if (VectorLength(d) > 24.0f || dyaw > 35.0f || dpitch > 25.0f)
-                need_cut_rc = 1;
-        }
-        if (need_cut_rc) {
-            if (cl_vr.has_frame && cl_vr.frame.poses_valid) {
-                KP_VR_CaptureRecenter(&cl_vr.cut_recenter, &cl_vr.frame.head_pose);
-                cl_vr.want_cut_recenter = 0;
-            } else {
-                cl_vr.want_cut_recenter = 1;
-            }
+        /* Ensure seated/room forward reference exists on the first frame, but do NOT overwrite
+         * it on subsequent camera cuts (cam_1 -> cam_2 -> cam_3) so natural head glances never
+         * mis-aim the next cutscene camera. */
+        if (!cl_vr.recenter.valid && cl_vr.has_frame && cl_vr.frame.poses_valid) {
+            KP_VR_CaptureRecenter(&cl_vr.recenter, &cl_vr.frame.head_pose);
+            cl_vr.want_recenter = 0;
         }
         cl_vr.in_cutscene = 1;
         VectorCopy(cl.refdef.vieworg, cl_vr.cut_last_org);
         cl_vr.cut_last_yaw = cl.refdef.viewangles[YAW];
         cl_vr.cut_last_pitch = cl.refdef.viewangles[PITCH];
     } else if (cl_vr.in_cutscene) {
-        /* Exiting cutscene/Pawn-O-Matic: re-anchor seated HMD pose so gameplay resumes dead-ahead */
+        /* Exiting cutscene/Pawn-O-Matic: preserve calibrated room forward reference and snap
+         * gameplay body yaw cleanly to the server's post-cutscene player heading. */
         cl_vr.in_cutscene = 0;
         cl_vr.cut_recenter.valid = 0;
         cl_vr.want_cut_recenter = 0;
@@ -1624,13 +1841,6 @@ void CL_VR_ApplyCalcViewValues(qboolean allow_lean, qboolean is_cutscene, qboole
         cl_vr.body_yaw_initialized = 1;
         cl_vr.aim_pitch = 0.0f;
         cl_vr.snap_accum = 0.0f;
-        if (cl_vr.has_frame && cl_vr.frame.poses_valid) {
-            KP_VR_CaptureRecenter(&cl_vr.recenter, &cl_vr.frame.head_pose);
-            cl_vr.want_recenter = 0;
-            cl_vr.hmd_rel_yaw = 0.0f;
-        } else {
-            cl_vr.want_recenter = 1;
-        }
     }
 
     if (allow_lean && !is_cutscene) {

@@ -10,6 +10,8 @@
 void     CL_VR_Init(void);
 void     CL_VR_Shutdown(void);
 void     CL_VR_OnRendererReload(void);
+void     CL_VR_SetServerVRAPI(int enabled);
+void     CL_VR_OnMapClear(void);
 
 /* Per-frame check for vr_enable toggles; returns 1 if VR session is active and should drive rendering */
 int      CL_VR_IsActive(void);

@@ -205,6 +205,7 @@ static void test_numeric_step_and_wrap (void)
 {
     const kp_feature_t *f_arm = KP_FeatureGet(KP_FeatureFind("sv_respawn_armor"));
     const kp_feature_t *f_abal = KP_FeatureGet(KP_FeatureFind("sv_auto_balance"));
+    const kp_feature_t *f_clar = KP_FeatureGet(KP_FeatureFind("cl_autorecord"));
     char lines[2][KP_MENU_WRAP_LINE_LEN];
     int n;
 
@@ -213,6 +214,10 @@ static void test_numeric_step_and_wrap (void)
     CHECK(fabs((double)(KP_Menu_StepNumericValue(f_arm, 5.0f, -1) - 0.0f)) < 0.001, "armor 5 -1 -> 0");
     CHECK(fabs((double)(KP_Menu_StepNumericValue(f_arm, 0.0f, -1) - (-1.0f))) < 0.001, "armor 0 -1 -> -1");
     CHECK(fabs((double)(KP_Menu_StepNumericValue(f_arm, -1.0f, -1) - (-1.0f))) < 0.001, "armor -1 -1 clamps at -1");
+
+    CHECK(fabs((double)(KP_Menu_StepNumericValue(f_clar, 0.0f, -1) - (-1.0f))) < 0.001, "cl_autorecord 0 -1 -> -1 (no cap)");
+    CHECK(fabs((double)(KP_Menu_StepNumericValue(f_clar, -1.0f, +1) - 0.0f)) < 0.001, "cl_autorecord -1 +1 -> 0 (off)");
+    CHECK(fabs((double)(KP_Menu_StepNumericValue(f_clar, 0.0f, +1) - 5.0f)) < 0.001, "cl_autorecord 0 +1 -> 5");
 
     CHECK(fabs((double)(KP_Menu_StepNumericValue(f_abal, 1.0f, +1) - 2.0f)) < 0.001, "autobal 1 +1 -> 2");
     CHECK(fabs((double)(KP_Menu_StepNumericValue(f_abal, 2.0f, +1) - 2.0f)) < 0.001, "autobal 2 +1 clamps at 2");

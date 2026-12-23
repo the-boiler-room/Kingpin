@@ -814,6 +814,24 @@ qboolean CL_KPX_HandlePatchCmd (const char *cmd)
 		return true;
 	}
 
+	/* vrfl <0|1> — authoritative local flashlight state from KPX server */
+	if (strncmp (p, "vrfl", 4) == 0 && (p[4] == ' ' || p[4] == '\t'))
+	{
+		int fl_on = 0;
+		if (sscanf (p + 4, "%d", &fl_on) == 1)
+			CL_FL_SetAuthoritativeLocal (fl_on ? 1 : 0);
+		return true;
+	}
+
+	/* vrapi <0|1> — server supports KPX VR helper commands (vr_act_or_reload, vr_left_trigger, vr_melee) */
+	if (strncmp (p, "vrapi", 5) == 0 && (p[5] == ' ' || p[5] == '\t'))
+	{
+		int on = 0;
+		if (sscanf (p + 5, "%d", &on) == 1)
+			CL_VR_SetServerVRAPI (on ? 1 : 0);
+		return true;
+	}
+
 	/* bmwin <win_team> <t1_score> <t2_score> <mvp_team> <mvp_name>|<win_team_name> */
 	if (strncmp (p, "bmwin", 5) == 0 && (p[5] == ' ' || p[5] == '\t'))
 	{

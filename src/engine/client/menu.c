@@ -1293,9 +1293,14 @@ static void RedownloadFunc( void *unused )
 	Cvar_SetValue( "cl_redownload", s_options_redownload_box.curvalue );
 }
 
+static const int s_autorecord_vals[] = { 0, 5, 10, 20, 50, 100, -1 };
+
 static void AutoRecordFunc( void *unused )
 {
-	Cvar_SetValue( "cl_autorecord", s_options_autorecord_box.curvalue );
+	int idx = s_options_autorecord_box.curvalue;
+	if ( idx < 0 || idx >= (int)(sizeof(s_autorecord_vals) / sizeof(s_autorecord_vals[0])) )
+		idx = 0;
+	Cvar_SetValue( "cl_autorecord", (float)s_autorecord_vals[idx] );
 }
 
 static void DemoMapsMenuFunc( void *unused )
@@ -1578,7 +1583,18 @@ static void ControlsSetMenuItemValues( void )
 	}
 
 	s_options_redownload_box.curvalue = (cl_redownload_cvar ? cl_redownload_cvar : Cvar_Get( "cl_redownload", "1", CVAR_ARCHIVE ))->value != 0;
-	s_options_autorecord_box.curvalue = Cvar_Get( "cl_autorecord", "0", CVAR_ARCHIVE )->value != 0;
+	{
+		int ar = (int)Cvar_Get( "cl_autorecord", "0", CVAR_ARCHIVE )->value;
+		if ( ar == 0 )
+			s_options_autorecord_box.curvalue = 0;
+		else if ( ar < 0 )
+			s_options_autorecord_box.curvalue = 6;
+		else
+		{
+			float caps[5] = { 5.0f, 10.0f, 20.0f, 50.0f, 100.0f };
+			s_options_autorecord_box.curvalue = 1 + M_NearestIndex( caps, 5, (float)ar );
+		}
+	}
 	s_options_cpusleep_box.curvalue = Cvar_Get( "cpusleep", "0", CVAR_ARCHIVE )->value != 0;
 	s_alt_tab_list.curvalue = win_allowalttab->value != 0;
 	i = (int)Cvar_Get( "win_f12quit", "0", CVAR_ARCHIVE )->value;
@@ -1600,6 +1616,7 @@ void Options_MenuInit( void )
 	static const char *conwidth_names[] = { "full", "40", "60", "80", "100", "120", "126", "160", 0 };
 	static const char *notify_names[] = { "4", "5", "6", "7", "8", "9", "10", 0 };
 	static const char *chatlines_names[] = { "4", "5", "6", "8", "10", "12", "16", 0 };
+	static const char *autorecord_names[] = { "off", "5 demos", "10 demos", "20 demos", "50 demos", "100 demos", "no cap", 0 };
 	static const char *shotfmt_names[] = { "png", "targa", "jpeg (100% qual)", "jpeg (95% qual)", "jpeg (90% qual)", "jpeg (85% qual)", 0 };
 	static const char *shotname_names[] = { "default", "map name", 0 };
 
@@ -1656,7 +1673,7 @@ void Options_MenuInit( void )
 	Options_List( &s_options_old_chat_box, "old chat display", yesno_names, OldChatFunc );
 
 	Options_List( &s_options_redownload_box, "auto-redownload", yesno_names, RedownloadFunc );
-	Options_List( &s_options_autorecord_box, "auto-record demos", yesno_names, AutoRecordFunc );
+	Options_List( &s_options_autorecord_box, "auto-record demos", autorecord_names, AutoRecordFunc );
 	Options_List( &s_options_shotfmt_box, "screenshot format", shotfmt_names, ScreenshotFormatFunc );
 	Options_List( &s_options_shotname_box, "screenshot naming", shotname_names, ScreenshotNameFunc );
 	Options_List( &s_options_cpusleep_box, "lower cpu usage", yesno_names, CpuSleepFunc );

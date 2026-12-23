@@ -859,21 +859,160 @@ static int Mod_TestSpecular (int surfFlags, const char *textureName)
 	return surfFlags;
 }
 
-int Mod_LoadTexinfo (lump_t *lump)
+typedef struct
 {
-	texinfo_t	*src;
-	mtexinfo_t	*dst, *frame;
-	int			texNum, component, count;
-	char		imageName[MAX_QPATH];
-	char		texName[sizeof(src->texture) + 1];
-	int			nextIndex;
-	rm_wmat_t	*material;
+	unsigned long long	*slots;
+	int					mask;
+} mod_texlog_set_t;
+
+static void Mod_TexLogInit (mod_texlog_set_t *s, int expected)
+{
+	int	cap = 64;
+
+	if (expected < 16)
+		expected = 16;
+	while (cap < expected * 4 && cap < (1 << 20))
+		cap <<= 1;
+	s->slots = (unsigned long long *)calloc ((size_t)cap, sizeof(*s->slots));
+	s->mask = s->slots ? (cap - 1) : 0;
+}
+
+static unsigned long long Mod_TexLogHash (unsigned kind, const char *name)
+{
+	unsigned long long	h = 14695981039346656037ull ^ ((unsigned long long)kind * 1099511628211ull);
+
+	while (*name)
+	{
+		unsigned char c = (unsigned char)*name++;
+		if (c >= 'A' && c <= 'Z')
+			c = (unsigned char)(c + ('a' - 'A'));
+		h = (h ^ (unsigned long long)c) * 1099511628211ull;
+	}
+	return h ? h : 1ull;
+}
+
+static int Mod_TexLogHas (const mod_texlog_set_t *s, unsigned kind, const char *name)
+{
+	unsigned long long	h;
+	int					i, step;
+
+	if (!s->slots)
+		return 0;
+	h = Mod_TexLogHash (kind, name);
+	i = (int)(h & (unsigned long long)s->mask);
+	for (step = 0; step <= s->mask; step++)
+	{
+		if (s->slots[i] == h)
+			return 1;
+		if (!s->slots[i])
+			return 0;
+		i = (i + 1) & s->mask;
+	}
+	return 0;
+}
+
+static int Mod_TexLogOnce (mod_texlog_set_t *s, unsigned kind, const char *name)
+{
+	unsigned long long	h;
+	int					i, step;
+
+	if (!s->slots)
+		return 1;
+	h = Mod_TexLogHash (kind, name);
+	i = (int)(h & (unsigned long long)s->mask);
+	for (step = 0; step <= s->mask; step++)
+	{
+		if (s->slots[i] == h)
+			return 0;
+		if (!s->slots[i])
+		{
+			s->slots[i] = h;
+			return 1;
+		}
+		i = (i + 1) & s->mask;
+	}
+	return 1;
+}
+
+/* Mark texinfo entries referenced by any rendered face (plus their animation chains).
+ * Unreferenced brushside-only texinfos (e.g. ericw-tools common/hint 0x100, common/skip 0x200,
+ * clip/origin) never get rendered and must not trigger missing-texture loads or collide with
+ * Kingpin's rendered SURF_BURNT (0x100) flag. */
+static byte *Mod_MarkUsedTexinfo (const lump_t *faceLump, const texinfo_t *texSrc, int texCount)
+{
+	byte	*used;
+	size_t	recSize = mod_is_qbsp ? sizeof(dface_q_t) : sizeof(dface_t);
+	int		faceCount, i;
+
+	if (!faceLump || texCount <= 0 || faceLump->filelen < 0 || (size_t)faceLump->filelen % recSize != 0)
+		return NULL;
+	used = (byte *)calloc ((size_t)texCount, 1);
+	if (!used)
+		return NULL;
+	faceCount = (int)((size_t)faceLump->filelen / recSize);
+	for (i = 0; i < faceCount; i++)
+	{
+		int	ti;
+		if (mod_is_qbsp)
+		{
+			dface_q_t	f;
+			memcpy (&f, mod_base + faceLump->fileofs + (size_t)i * recSize, sizeof(f));
+			ti = LittleLong (f.texinfo);
+		}
+		else
+		{
+			dface_t		f;
+			memcpy (&f, mod_base + faceLump->fileofs + (size_t)i * recSize, sizeof(f));
+			ti = LittleShort (f.texinfo);
+		}
+		if (ti >= 0 && ti < texCount)
+			used[ti] = 1;
+	}
+	for (i = 0; i < texCount; i++)
+	{
+		int	cur, steps;
+		if (!used[i])
+			continue;
+		cur = LittleLong (texSrc[i].nexttexinfo);
+		for (steps = 0; steps < texCount && cur >= 0 && cur < texCount; steps++)
+		{
+			if (used[cur])
+				break;
+			used[cur] = 1;
+			cur = LittleLong (texSrc[cur].nexttexinfo);
+		}
+	}
+	return used;
+}
+
+int Mod_LoadTexinfo (lump_t *lump, const lump_t *faceLump)
+{
+	texinfo_t			*src;
+	mtexinfo_t			*dst, *frame;
+	int					texNum, component, count;
+	char				imageName[MAX_QPATH];
+	char				texName[sizeof(src->texture) + 1];
+	char				normKey[MAX_QPATH + 32];
+	int					nextIndex;
+	rm_wmat_t			*material;
+	byte				*texUsed;
+	mod_texlog_set_t	logSet;
 
 	src = Mod_LumpItems (lump, sizeof(*src), MAX_MAP_TEXINFO, "texinfo", &count);
 	dst = Hunk_Alloc (count*sizeof(*dst));
 
 	loadmodel->texinfo = dst;
 	loadmodel->numtexinfo = count;
+
+	for (texNum = 0; texNum < count; texNum++)
+	{
+		nextIndex = LittleLong (src[texNum].nexttexinfo);
+		if (nextIndex >= count)
+			ri.Sys_Error (ERR_DROP, "MOD_LoadBmodel: bad texinfo chain number %i in %s", nextIndex, loadmodel->name);
+	}
+
+	texUsed = Mod_MarkUsedTexinfo (faceLump, src, count);
+	Mod_TexLogInit (&logSet, count);
 
 	for (texNum = 0; texNum < count; texNum++, src++, dst++)
 	{
@@ -884,8 +1023,6 @@ int Mod_LoadTexinfo (lump_t *lump)
 		dst->flags = LittleLong (src->flags);
 		dst->value = LittleLong (src->value);
 		nextIndex = LittleLong (src->nexttexinfo);
-		if (nextIndex >= count)
-			ri.Sys_Error (ERR_DROP, "MOD_LoadBmodel: bad texinfo chain number %i in %s", nextIndex, loadmodel->name);
 		if (nextIndex > 0)
 			dst->next = loadmodel->texinfo + nextIndex;
 
@@ -896,6 +1033,15 @@ int Mod_LoadTexinfo (lump_t *lump)
 
 		dst->flags = Mod_TestSpecular (dst->flags, texName);
 
+		if ((texUsed && !texUsed[texNum]) || (dst->flags & SURF_NODRAW))
+		{
+			dst->image = r_notexture;
+			material = (rm_wmat_t *)Hunk_Alloc (sizeof(*material));
+			dst->wmat = material;
+			RM_WorldMat (material, dst->flags, NULL);
+			continue;
+		}
+
 		if (dst->flags & SURF_ALPHA)
 			dst->image = GL_FindImage (imageName, IT_ALPHA_WALL);
 		else if (dst->flags & SURF_NOLIGHTMAP)
@@ -904,7 +1050,8 @@ int Mod_LoadTexinfo (lump_t *lump)
 			dst->image = GL_FindWorldImage (imageName);
 		if (!dst->image)
 		{
-			R_Printf (PRINT_ALL, "Couldn't load %s\n", imageName);
+			if (Mod_TexLogOnce (&logSet, 1u, imageName))
+				R_Printf (PRINT_ALL, "Couldn't load %s\n", imageName);
 			dst->image = r_notexture;
 		}
 
@@ -912,7 +1059,10 @@ int Mod_LoadTexinfo (lump_t *lump)
 		material = (rm_wmat_t *)Hunk_Alloc (sizeof(*material));
 		dst->wmat = material;
 		if (RM_WorldMat (material, dst->flags, (const rm_propset_t *)dst->image->props) && material->differs)
-			R_Printf (PRINT_ALL, "%s: material from its .props (differs %x)\n", imageName, material->differs);
+		{
+			if (Mod_TexLogOnce (&logSet, 2u, imageName))
+				R_Printf (PRINT_ALL, "%s: material from its .props\n", imageName);
+		}
 		// a fence's alpha test: above 0.6, or above 0.03 for a picture with a transparent border (a .props alpha wins)
 		if ((dst->flags & SURF_ALPHA) && !RM_ImagePropsAlpha ((const rm_propset_t *)dst->image->props))
 			material->alpha_value = dst->image->alpha_border ? 0.03f : 0.6f;
@@ -921,14 +1071,31 @@ int Mod_LoadTexinfo (lump_t *lump)
 			material->env_image = GL_FindImage (material->env_path, it_skin);
 			if (!material->env_image || material->env_image == r_notexture)
 			{
-				R_Printf (PRINT_ALL, "%s: env %s: no such image (the engine's reflection map is used)\n", imageName, material->env_path);
+				if (Mod_TexLogOnce (&logSet, 3u, imageName))
+					R_Printf (PRINT_ALL, "%s: env %s: no such image (the engine's reflection map is used)\n", imageName, material->env_path);
 				material->env_image = NULL;
 				material->env = 1;
 			}
 		}
 		if (material->normal_path[0])
-			WN_LoadTexinfoNormal (imageName, material, dst->flags);
+		{
+			Com_sprintf (normKey, sizeof(normKey), "%c|%s|%s",
+				(dst->flags & SURF_WARP) ? 'w' : 'r', imageName, material->normal_path);
+			if (Mod_TexLogHas (&logSet, 4u, normKey))
+			{
+				material->differs &= ~RMW_D_NORMAL;
+			}
+			else
+			{
+				WN_LoadTexinfoNormal (imageName, material, dst->flags);
+				if (!material->normal_image)
+					Mod_TexLogOnce (&logSet, 4u, normKey);
+			}
+		}
 	}
+
+	free (texUsed);
+	free (logSet.slots);
 
 	// the length of each texture animation chain (a chain that does not come back to its start is not one)
 	for (texNum = 0; texNum < count; texNum++)
@@ -1739,7 +1906,7 @@ static void Mod_LoadBrushModel (model_t *mod, void *buffer)
 	Mod_LoadSurfedges (&header->lumps[LUMP_SURFEDGES]);
 	Mod_LoadLighting (&header->lumps[LUMP_LIGHTING]);
 	Mod_LoadPlanes (&header->lumps[LUMP_PLANES]);
-	Mod_LoadTexinfo (&header->lumps[LUMP_TEXINFO]);
+	Mod_LoadTexinfo (&header->lumps[LUMP_TEXINFO], &header->lumps[LUMP_FACES]);
 	Mod_LoadFaces (&header->lumps[LUMP_FACES]);
 	Mod_LoadMarksurfaces (&header->lumps[LUMP_LEAFFACES]);
 	Mod_LoadVisibility (&header->lumps[LUMP_VISIBILITY]);

@@ -417,17 +417,19 @@ static const kp_feature_t kp_feature_table[] = {
     },
     {
         "cl_autorecord", "Client Auto-Record Demos", "Demos",
-        "Automatically records a timestamped client demo on each map load (off by default, with a rolling file cap via cl_autorecord_max).",
+        "Automatically records a timestamped client demo on each map load. 0 = off, >0 = max demos to keep, -1 = unlimited (no cap).",
         "Joyeuse",
         KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
-        "0", "1", 0u, NULL, NULL
+        "0", "20", 0u, NULL, NULL,
+        KP_FEAT_FLOAT, KP_SYNC_CLIENT, "0", -1.0f, 500.0f, 5.0f
     },
     {
-        "sv_autorecord", "Server Auto-Record Demos (serverrecord)", "KPX Server",
-        "Automatically starts a server-side demo recording (serverrecord) on each multiplayer map load with a rolling file cap (sv_autorecord_max).",
+        "sv_autorecord", "Server Auto-Record Demos", "KPX Server",
+        "Automatically starts a server-side demo recording (serverrecord) on each multiplayer map load. 0 = off, >0 = max demos to keep, -1 = unlimited (no cap).",
         "Joyeuse",
         KP_SCOPE_BOTH, KP_APPLY_MAP, COMPAT_ALL,
-        "0", "1", PM_EXTFULL, NULL, NULL
+        "0", "50", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_FLOAT, KP_SYNC_CLIENT, "50", -1.0f, 500.0f, 10.0f
     },
 
     /* Dedicated Server (kpded2) */
@@ -1513,6 +1515,8 @@ void KP_ProfileSetFloat (kp_profile_t *prof, int idx, float v)
     {
         if (has_distinct_off)
             prof->enabled[idx] = 1;
+        else if (f->preset_on_mask == 0u)
+            prof->enabled[idx] = 0;
         prof->has_custom[idx] = 0;
         prof->custom_val[idx][0] = 0;
     }
@@ -1807,7 +1811,7 @@ int KP_ProfileSave (const kp_profile_t *prof, const char *path)
 
     KP_ProfileFormatPackDirs(prof, packbuf, sizeof(packbuf));
     fprintf(f, "// Kingpin Extended Launcher Profile (valid Quake/Kingpin cfg)\n");
-    fprintf(f, "// kp_meta schema=3\n");
+    fprintf(f, "// kp_meta schema=4\n");
     fprintf(f, "// kp_meta target=%d\n", (int)prof->target);
     fprintf(f, "// kp_meta preset=%d\n", (int)KP_ProfileDetectPreset(prof));
     fprintf(f, "// kp_meta gamedir=%s\n", prof->gamedir);
@@ -2072,7 +2076,18 @@ int KP_ProfileLoad (kp_profile_t *prof, const char *path)
             if (feat->kind == KP_FEAT_FLOAT)
             {
                 if (feat_seen[i] && feat_has_fval[i])
-                    KP_ProfileSetFloat(prof, i, (float)atof(feat_fval[i]));
+                {
+                    float fv = (float)atof(feat_fval[i]);
+                    /* Schema < 4 migration: cl_autorecord and sv_autorecord were boolean 0/1 with separate caps (20 / 50) */
+                    if (meta_schema < 4 && fabs((double)(fv - 1.0f)) < 0.0005)
+                    {
+                        if (kp_stricmp(feat->cvar, "cl_autorecord") == 0)
+                            fv = 20.0f;
+                        else if (kp_stricmp(feat->cvar, "sv_autorecord") == 0)
+                            fv = 50.0f;
+                    }
+                    KP_ProfileSetFloat(prof, i, fv);
+                }
                 else if (feat_seen[i])
                     prof->enabled[i] = feat_val[i];
             }
@@ -2209,7 +2224,7 @@ int KP_FeaturesWriteJSON (const char *path)
     }
 
     count = KP_FeatureCount();
-    fprintf(f, "{\n  \"schema\": 3,\n  \"features\": [\n");
+    fprintf(f, "{\n  \"schema\": 4,\n  \"features\": [\n");
     for (i = 0; i < count; i++)
     {
         const kp_feature_t *feat = &kp_feature_table[i];

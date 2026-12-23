@@ -483,6 +483,102 @@ void KP_VR_ComputeConvergedAimAngles(const float eye_org[3],
     out_angles[2] = 0.0f;
 }
 
+static const char *kp_vr_stristr(const char *hay, const char *needle);
+
+void KP_VR_BasisToEntityAngles(const float col0[3], const float col1[3], const float col2[3],
+                               float out_angles[3])
+{
+    double sp, pitch, yaw, roll;
+
+    if (!col0 || !col1 || !col2 || !out_angles)
+        return;
+
+    sp = -(double)col0[2];
+    if (sp > 1.0)  sp = 1.0;
+    if (sp < -1.0) sp = -1.0;
+    pitch = asin(sp);
+
+    if (fabs(cos(pitch)) > 1e-4) {
+        yaw  = atan2((double)col0[1], (double)col0[0]);
+        roll = -atan2((double)col1[2], (double)col2[2]);
+    } else {
+        yaw  = atan2(-(double)col1[0], (double)col1[1]);
+        roll = 0.0;
+    }
+
+    out_angles[0] = (float)(pitch * KP_VR_RAD2DEG);
+    out_angles[1] = (float)(yaw   * KP_VR_RAD2DEG);
+    out_angles[2] = (float)(roll  * KP_VR_RAD2DEG);
+}
+
+void KP_VR_GetWeaponGripProfile(const char *model_name, float out_grip[3], float *out_scale)
+{
+    /* Measured idle-frame grip anchors (gx, gy, gz) in model space & 1:1 VR scale
+     * from Kingpin's models/weapons/**\/*.mdx viewmodel bounds. */
+    float gx = 9.0f, gy = -6.5f, gz = -7.0f, sc = 1.0f;
+
+    if (model_name && model_name[0]) {
+        if (kp_vr_stristr(model_name, "blakjak") || kp_vr_stristr(model_name, "pipe")) {
+            gx = 39.0f; gy = -22.5f; gz = -24.0f; sc = 0.42f;
+        } else if (kp_vr_stristr(model_name, "crowbar")) {
+            gx = 41.0f; gy = -22.0f; gz = -28.0f; sc = 0.34f;
+        } else if (kp_vr_stristr(model_name, "silencer") || kp_vr_stristr(model_name, "spistol")) {
+            gx = 6.5f;  gy = -2.8f;  gz = -9.2f;  sc = 1.00f;
+        } else if (kp_vr_stristr(model_name, "v_colt") || kp_vr_stristr(model_name, "pistol") || kp_vr_stristr(model_name, "magnum")) {
+            gx = 6.8f;  gy = -6.5f;  gz = -1.2f;  sc = 1.00f;
+        } else if (kp_vr_stristr(model_name, "shotg")) {
+            gx = 10.5f; gy = -6.5f;  gz = -10.5f; sc = 0.90f;
+        } else if (kp_vr_stristr(model_name, "tomgun")) {
+            gx = 10.8f; gy = -7.8f;  gz = -7.8f;  sc = 0.95f;
+        } else if (kp_vr_stristr(model_name, "hmg")) {
+            gx = 13.0f; gy = -9.6f;  gz = -10.2f; sc = 0.78f;
+        } else if (kp_vr_stristr(model_name, "flame")) {
+            gx = 8.5f;  gy = -7.3f;  gz = -7.5f;  sc = 0.90f;
+        } else if (kp_vr_stristr(model_name, "gren")) {
+            gx = 9.5f;  gy = -6.8f;  gz = -11.5f; sc = 0.85f;
+        } else if (kp_vr_stristr(model_name, "rocket") || kp_vr_stristr(model_name, "rlaunch")) {
+            gx = 9.5f;  gy = -5.0f;  gz = -5.2f;  sc = 0.95f;
+        }
+    }
+
+    if (out_grip) {
+        out_grip[0] = gx;
+        out_grip[1] = gy;
+        out_grip[2] = gz;
+    }
+    if (out_scale)
+        *out_scale = sc;
+}
+
+void KP_VR_ComputeHandGunOriginForModel(const char *model_name,
+                                        const float hand_org[3],
+                                        const float hand_fwd[3],
+                                        const float hand_right[3],
+                                        const float hand_up[3],
+                                        int left_handed,
+                                        float out_gun_org[3],
+                                        float *out_scale)
+{
+    float grip[3], sc = 1.0f;
+    float side_sign = left_handed ? -1.0f : 1.0f;
+    int i;
+
+    KP_VR_GetWeaponGripProfile(model_name, grip, &sc);
+    if (out_scale)
+        *out_scale = sc;
+    if (!hand_org || !hand_fwd || !hand_right || !hand_up || !out_gun_org)
+        return;
+
+    /* Model local +X -> hand_fwd, +Y -> -hand_right (mirrored to +hand_right when left_handed), +Z -> hand_up.
+     * Seat local grip point (gx*sc, gy*sc, gz*sc) directly at hand_org so the weapon pivots at the wrist. */
+    for (i = 0; i < 3; i++) {
+        out_gun_org[i] = hand_org[i]
+                       - (grip[0] * sc) * hand_fwd[i]
+                       + (side_sign * grip[1] * sc) * hand_right[i]
+                       - (grip[2] * sc) * hand_up[i];
+    }
+}
+
 void KP_VR_ComputeHandGunOrigin(const float hand_org[3],
                                 const float hand_fwd[3],
                                 const float hand_right[3],
@@ -490,21 +586,167 @@ void KP_VR_ComputeHandGunOrigin(const float hand_org[3],
                                 int left_handed,
                                 float out_gun_org[3])
 {
-    /* Kingpin's v_*.mdx view weapons have their origin at the player eye, with the handle/grip
-     * roughly 9u forward, 4.5u right (or -4.5u mirrored left), and 6.5u down from origin.
-     * Shifting gun.origin back by (-9u fwd, -4.5u right, +6.5u up) seats the grip right in the hand. */
-    float side = left_handed ? 4.5f : -4.5f;
-    int i;
+    KP_VR_ComputeHandGunOriginForModel(NULL, hand_org, hand_fwd, hand_right, hand_up,
+                                       left_handed, out_gun_org, NULL);
+}
 
-    if (!hand_org || !hand_fwd || !hand_right || !hand_up || !out_gun_org)
-        return;
+int KP_VR_UpdateTrackpadSwipe(kp_vr_swipe_state_t *st, int touched, float tp_y, float dt_sec)
+{
+    const float kSwipeThresh = 0.38f;
+    const float kCooldownSec = 0.14f;
 
-    for (i = 0; i < 3; i++) {
-        out_gun_org[i] = hand_org[i]
-                       - 9.0f * hand_fwd[i]
-                       + side * hand_right[i]
-                       + 6.5f * hand_up[i];
+    if (!st)
+        return 0;
+
+    if (dt_sec > 0.0f && st->cooldown_sec > 0.0f) {
+        st->cooldown_sec -= dt_sec;
+        if (st->cooldown_sec < 0.0f)
+            st->cooldown_sec = 0.0f;
     }
+
+    if (!touched) {
+        st->active = 0;
+        st->anchor_y = 0.0f;
+        st->last_y = 0.0f;
+        return 0;
+    }
+
+    if (!st->active) {
+        st->active = 1;
+        st->anchor_y = tp_y;
+        st->last_y = tp_y;
+        return 0;
+    }
+
+    st->last_y = tp_y;
+    if (st->cooldown_sec > 0.0f) {
+        st->anchor_y = tp_y;
+        return 0;
+    }
+
+    if (tp_y - st->anchor_y >= kSwipeThresh) {
+        st->anchor_y = tp_y;
+        st->cooldown_sec = kCooldownSec;
+        return 1;
+    }
+    if (tp_y - st->anchor_y <= -kSwipeThresh) {
+        st->anchor_y = tp_y;
+        st->cooldown_sec = kCooldownSec;
+        return -1;
+    }
+    return 0;
+}
+
+static float kp_vr_vec3_dist(kp_vr_vec3_t a, kp_vr_vec3_t b)
+{
+    double dx = (double)a.x - (double)b.x;
+    double dy = (double)a.y - (double)b.y;
+    double dz = (double)a.z - (double)b.z;
+    return (float)sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+int KP_VR_UpdateMeleeSwing(kp_vr_swing_state_t *st, int valid,
+                           const kp_vr_pose_xr_t *hand_pose,
+                           const kp_vr_vec3_t *head_pos,
+                           float dt_sec, float speed_thresh_mps)
+{
+    kp_vr_vec3_t rel_hand, tip_fwd, tip_up;
+    kp_vr_vec3_t off_fwd = { 0.0f, 0.0f, -0.32f };
+    kp_vr_vec3_t off_up  = { 0.0f, 0.32f,  0.0f };
+    kp_vr_quat_t q;
+    float d_hand, d_fwd, d_up, d_peak, inst_speed, alpha;
+
+    if (!st)
+        return 0;
+
+    if (speed_thresh_mps < 0.8f)
+        speed_thresh_mps = 0.8f;
+
+    if (dt_sec > 0.0f && st->cooldown_sec > 0.0f) {
+        st->cooldown_sec -= dt_sec;
+        if (st->cooldown_sec < 0.0f)
+            st->cooldown_sec = 0.0f;
+    }
+
+    if (!valid || !hand_pose || !head_pos || dt_sec <= 1e-4f || dt_sec > 0.2f) {
+        st->have_prev = 0;
+        st->smooth_speed = 0.0f;
+        st->arc_travel = 0.0f;
+        return 0;
+    }
+
+    q = KP_VR_QuatNormalize(hand_pose->ori);
+    rel_hand.x = hand_pose->pos.x - head_pos->x;
+    rel_hand.y = hand_pose->pos.y - head_pos->y;
+    rel_hand.z = hand_pose->pos.z - head_pos->z;
+
+    {
+        kp_vr_vec3_t rf = KP_VR_QuatRotateVec(q, off_fwd);
+        kp_vr_vec3_t ru = KP_VR_QuatRotateVec(q, off_up);
+        tip_fwd.x = rel_hand.x + rf.x; tip_fwd.y = rel_hand.y + rf.y; tip_fwd.z = rel_hand.z + rf.z;
+        tip_up.x  = rel_hand.x + ru.x; tip_up.y  = rel_hand.y + ru.y; tip_up.z  = rel_hand.z + ru.z;
+    }
+
+    if (!st->have_prev) {
+        st->have_prev = 1;
+        st->armed = 1;
+        st->prev_rel_hand = rel_hand;
+        st->prev_tip_fwd = tip_fwd;
+        st->prev_tip_up = tip_up;
+        st->smooth_speed = 0.0f;
+        st->arc_travel = 0.0f;
+        return 0;
+    }
+
+    d_hand = kp_vr_vec3_dist(rel_hand, st->prev_rel_hand);
+    d_fwd  = kp_vr_vec3_dist(tip_fwd,  st->prev_tip_fwd);
+    d_up   = kp_vr_vec3_dist(tip_up,   st->prev_tip_up);
+
+    st->prev_rel_hand = rel_hand;
+    st->prev_tip_fwd  = tip_fwd;
+    st->prev_tip_up   = tip_up;
+
+    d_peak = d_fwd > d_up ? d_fwd : d_up;
+    if (d_hand > d_peak)
+        d_peak = d_hand;
+
+    inst_speed = d_peak / dt_sec;
+
+    /* Reject tracking teleport spikes (> 18 m/s or > 0.30m in a single frame) */
+    if (d_hand > 0.30f || d_peak > 0.40f || inst_speed > 18.0f) {
+        st->smooth_speed = 0.0f;
+        st->arc_travel = 0.0f;
+        return 0;
+    }
+
+    alpha = dt_sec / 0.030f;
+    if (alpha < 0.15f) alpha = 0.15f;
+    if (alpha > 1.0f)  alpha = 1.0f;
+    st->smooth_speed += (inst_speed - st->smooth_speed) * alpha;
+
+    if (st->smooth_speed >= speed_thresh_mps * 0.50f) {
+        /* Cap per-frame arc contribution so a single-frame jitter spike can never satisfy 0.12m alone */
+        float step_arc = d_peak > 0.07f ? 0.07f : d_peak;
+        st->arc_travel += step_arc;
+        if (st->arc_travel > 2.0f)
+            st->arc_travel = 2.0f;
+    } else {
+        st->arc_travel = 0.0f;
+    }
+
+    if (st->smooth_speed < speed_thresh_mps * 0.50f)
+        st->armed = 1;
+
+    if (st->armed && st->cooldown_sec <= 0.0f
+        && st->smooth_speed >= speed_thresh_mps
+        && st->arc_travel >= 0.12f) {
+        st->armed = 0;
+        st->arc_travel = 0.0f;
+        st->cooldown_sec = 0.45f;
+        return 1;
+    }
+
+    return 0;
 }
 
 /* ---- Minimal OpenXR runtime manifest JSON parser ---- */

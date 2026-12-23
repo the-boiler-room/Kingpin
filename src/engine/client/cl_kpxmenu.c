@@ -1596,7 +1596,18 @@ void CL_KPXMenu_Draw (void)
 				qboolean p_hov = s_kpxm.cursor_valid && KPXM_PtInRect (s_kpxm.cursor_x, s_kpxm.cursor_y, r_plus);
 				int vtx;
 
-				KP_FormatFloat (cur_v, vbuf, sizeof(vbuf));
+				if (!Q_stricmp ((char *)f->cvar, "cl_autorecord") || !Q_stricmp ((char *)f->cvar, "sv_autorecord"))
+				{
+					int cap_v = (int)cur_v;
+					if (cap_v == 0)
+						Com_sprintf (vbuf, sizeof(vbuf), "OFF");
+					else if (cap_v < 0)
+						Com_sprintf (vbuf, sizeof(vbuf), "NO CAP");
+					else
+						Com_sprintf (vbuf, sizeof(vbuf), "%d", cap_v);
+				}
+				else
+					KP_FormatFloat (cur_v, vbuf, sizeof(vbuf));
 
 				KPXM_DrawBox (r_minus.x, r_minus.y, r_minus.w, r_minus.h,
 					m_hov ? 0.34f : 0.16f, m_hov ? 0.23f : 0.12f, m_hov ? 0.095f : 0.085f, 0.94f,

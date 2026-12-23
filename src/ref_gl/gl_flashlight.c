@@ -1301,14 +1301,16 @@ void FL_RenderShadowMaps (void)
 		if (!RC_DrawShadowDepth ())
 			RW_DrawShadowDepth ();
 
-		/* 2. Dynamic brush entities (doors, moving crates, platforms) & mesh entities (players, NPCs, props, ragdolls) */
+		/* 2. Dynamic brush entities (doors, moving crates, platforms) & mesh entities (players, NPCs, props, ragdolls, view weapons) */
 		for (e = 0; e < r_newrefdef.num_entities; e++)
 		{
 			entity_t *ent = &r_newrefdef.entities[e];
 
 			if (!ent->model)
 				continue;
-			if (ent->flags & (RF_WEAPONMODEL | RF_BEAM | RF_TRANSLUCENT))
+			if (ent->flags & (RF_BEAM | RF_TRANSLUCENT))
+				continue;
+			if ((ent->flags & RF_WEAPONMODEL) && (ent->renderfx2 & RF2_NOSHADOW))
 				continue;
 			if ((L->flags & RFL_LOCAL) && (ent->flags & RF_VIEWERMODEL))
 				continue;
@@ -1346,11 +1348,14 @@ void FL_RenderShadowMaps (void)
 					rad *= grow;
 				}
 				VectorSubtract (ent->origin, L->origin, d);
-				/* Skip the light owner's own body parts so they don't occlude their own beam */
-				if ((L->flags & RFL_LOCAL) && DotProduct (d, d) < 28.0f * 28.0f)
+				/* Skip the light owner's own body parts so they don't occlude their own beam
+				 * (but keep 1st-person view weapons so shining a flashlight across a held gun casts shadows!) */
+				if ((L->flags & RFL_LOCAL) && !(ent->flags & RF_WEAPONMODEL) && DotProduct (d, d) < 28.0f * 28.0f)
 					continue;
 				if (!(L->flags & RFL_LOCAL) && L->owner_entnum > 0 && DotProduct (d, d) < 30.0f * 30.0f)
 					continue;
+				if ((ent->flags & RF_WEAPONMODEL) && rad < 48.0f)
+					rad = 48.0f;
 				if (FL_CullSphere (ent->origin, rad))
 					continue;
 				RM_DrawShadowDepth (ent);
@@ -1599,6 +1604,86 @@ void FL_DrawVolumetricCones (void)
 				z_start * tan_outer, tan_outer, spill_rgb, 0.090f * vol_scale);
 			FL_EmitConeShell (cone_org, fwd, right, up, z_start, max_len * 0.85f,
 				z_start * tan_inner, tan_inner, core_rgb, 0.022f * vol_scale);
+
+			/* Front-facing directional bulb lightflare (visible ONLY when looking at the front lens,
+			 * e.g. shining your VR off-hand flashlight back into your own face -> blinding glare).
+			 * Drawn in the weapon depth range (R_GunPerspective + RF_DEPTHHACK) with depth test ON
+			 * so the flashlight housing and held weapon physically occlude the bulb. */
+			{
+				vec3_t gpos, to_eye;
+				float eye_dist, facing;
+
+				VectorMA (cone_org, z_start + 0.45f, fwd, gpos);
+				VectorSubtract (r_newrefdef.vieworg, gpos, to_eye);
+				eye_dist = VectorNormalize (to_eye);
+				facing = DotProduct (fwd, to_eye);
+
+				if (facing > 0.06f && eye_dist > 1.5f
+					&& (!check_bsp || OVL_SolidFrac (r_worldmodel, r_newrefdef.vieworg, gpos) >= 0.99f))
+				{
+					float core_a, glare_a, r_core, r_glare, close_fac;
+					vec3_t p0, p1, p2, p3;
+
+					close_fac = 1.0f - FL_SmoothStep (6.0f, 52.0f, eye_dist);
+					core_a  = (0.45f + 1.55f * powf (facing, 1.35f)) * (0.75f + 0.75f * close_fac);
+					r_core  = (1.65f + 1.10f * facing) * (0.85f + 0.35f * close_fac);
+					glare_a = 1.15f * powf (facing, 2.8f) * (0.20f + 0.95f * close_fac);
+					r_glare = (4.5f + 10.5f * powf (facing, 1.5f)) * (0.55f + 0.85f * close_fac);
+					if (r_glare > eye_dist * 1.45f)
+						r_glare = eye_dist * 1.45f;
+
+					params[0] = 2.0f;
+					params[1] = 0.0f;
+					params[2] = 0.0f;
+					params[3] = 1.0f;
+					GLP_Set4fv (&fl_cone_prog, fl_cone_u_params, params);
+
+					qglMatrixMode (GL_PROJECTION);
+					qglPushMatrix ();
+					qglLoadIdentity ();
+					R_GunPerspective (R_GunNear ());
+					qglMatrixMode (GL_MODELVIEW);
+					qglDepthRange (gldepthmin, gldepthmin + 0.3 * (gldepthmax - gldepthmin));
+					qglDisable (GL_CULL_FACE);
+
+					/* Crisp incandescent bulb core seated right on the front lens glass */
+					qglColor4f (core_rgb[0], core_rgb[1], core_rgb[2], core_a);
+					VectorMA (gpos, -r_core, vright, p0); VectorMA (p0, -r_core, vup, p0);
+					VectorMA (gpos,  r_core, vright, p1); VectorMA (p1, -r_core, vup, p1);
+					VectorMA (gpos,  r_core, vright, p2); VectorMA (p2,  r_core, vup, p2);
+					VectorMA (gpos, -r_core, vright, p3); VectorMA (p3,  r_core, vup, p3);
+					qglBegin (GL_QUADS);
+					qglTexCoord2f (0.0f, 0.0f); qglVertex3fv (p0);
+					qglTexCoord2f (1.0f, 0.0f); qglVertex3fv (p1);
+					qglTexCoord2f (1.0f, 1.0f); qglVertex3fv (p2);
+					qglTexCoord2f (0.0f, 1.0f); qglVertex3fv (p3);
+					qglEnd ();
+
+					/* Wide blinding glare bloom when aimed directly into your eyes */
+					if (glare_a > 0.02f)
+					{
+						vec3_t bpos;
+						VectorMA (gpos, 0.35f, to_eye, bpos);
+						qglColor4f (core_rgb[0], core_rgb[1], core_rgb[2], glare_a);
+						VectorMA (bpos, -r_glare, vright, p0); VectorMA (p0, -r_glare, vup, p0);
+						VectorMA (bpos,  r_glare, vright, p1); VectorMA (p1, -r_glare, vup, p1);
+						VectorMA (bpos,  r_glare, vright, p2); VectorMA (p2,  r_glare, vup, p2);
+						VectorMA (bpos, -r_glare, vright, p3); VectorMA (p3,  r_glare, vup, p3);
+						qglBegin (GL_QUADS);
+						qglTexCoord2f (0.0f, 0.0f); qglVertex3fv (p0);
+						qglTexCoord2f (1.0f, 0.0f); qglVertex3fv (p1);
+						qglTexCoord2f (1.0f, 1.0f); qglVertex3fv (p2);
+						qglTexCoord2f (0.0f, 1.0f); qglVertex3fv (p3);
+						qglEnd ();
+					}
+
+					qglEnable (GL_CULL_FACE);
+					qglDepthRange (gldepthmin, gldepthmax);
+					qglMatrixMode (GL_PROJECTION);
+					qglPopMatrix ();
+					qglMatrixMode (GL_MODELVIEW);
+				}
+			}
 		}
 		else
 		{
@@ -1633,36 +1718,41 @@ void FL_DrawVolumetricCones (void)
 			FL_EmitConeShell (cone_org, fwd, right, up, 0.8f, max_len * 0.88f,
 				0.95f, tan_full * 0.54f, core_rgb, 0.044f * vol_scale);
 
-			/* Restrained warm lens glint when other player aims roughly toward us */
+			/* Directional front bulb flare when another player/NPC aims their flashlight toward us */
 			VectorSubtract (r_newrefdef.vieworg, cone_org, to_eye);
 			eye_dist = VectorNormalize (to_eye);
 			facing = DotProduct (fwd, to_eye);
-			if (facing > 0.05f && eye_dist > 14.0f)
+			if (facing > 0.06f && eye_dist > 10.0f)
 			{
-				float glint_a = 0.32f * powf (facing, 1.35f) * FL_SmoothStep (14.0f, 44.0f, eye_dist) * vol_scale;
-				float r_g = 3.6f + 1.4f * facing;
-				vec3_t gpos, p0, p1, p2, p3;
-
+				vec3_t gpos;
 				VectorMA (cone_org, 1.5f, fwd, gpos);
-				params[0] = 2.0f;
-				params[1] = 0.0f;
-				params[2] = 0.0f;
-				params[3] = 1.0f;
-				GLP_Set4fv (&fl_cone_prog, fl_cone_u_params, params);
+				if (!check_bsp || OVL_SolidFrac (r_worldmodel, r_newrefdef.vieworg, gpos) >= 0.99f)
+				{
+					float close_fac = 1.0f - FL_SmoothStep (18.0f, 180.0f, eye_dist);
+					float glint_a = (0.36f + 0.55f * close_fac) * powf (facing, 1.35f) * FL_SmoothStep (10.0f, 28.0f, eye_dist) * vol_scale;
+					float r_g = 3.8f + 2.4f * facing + 3.0f * facing * close_fac;
+					vec3_t p0, p1, p2, p3;
 
-				qglDisable (GL_CULL_FACE);
-				qglColor4f (core_rgb[0], core_rgb[1], core_rgb[2], glint_a);
-				VectorMA (gpos, -r_g, vright, p0); VectorMA (p0, -r_g, vup, p0);
-				VectorMA (gpos,  r_g, vright, p1); VectorMA (p1, -r_g, vup, p1);
-				VectorMA (gpos,  r_g, vright, p2); VectorMA (p2,  r_g, vup, p2);
-				VectorMA (gpos, -r_g, vright, p3); VectorMA (p3,  r_g, vup, p3);
-				qglBegin (GL_QUADS);
-				qglTexCoord2f (0.0f, 0.0f); qglVertex3fv (p0);
-				qglTexCoord2f (1.0f, 0.0f); qglVertex3fv (p1);
-				qglTexCoord2f (1.0f, 1.0f); qglVertex3fv (p2);
-				qglTexCoord2f (0.0f, 1.0f); qglVertex3fv (p3);
-				qglEnd ();
-				qglEnable (GL_CULL_FACE);
+					params[0] = 2.0f;
+					params[1] = 0.0f;
+					params[2] = 0.0f;
+					params[3] = 1.0f;
+					GLP_Set4fv (&fl_cone_prog, fl_cone_u_params, params);
+
+					qglDisable (GL_CULL_FACE);
+					qglColor4f (core_rgb[0], core_rgb[1], core_rgb[2], glint_a);
+					VectorMA (gpos, -r_g, vright, p0); VectorMA (p0, -r_g, vup, p0);
+					VectorMA (gpos,  r_g, vright, p1); VectorMA (p1, -r_g, vup, p1);
+					VectorMA (gpos,  r_g, vright, p2); VectorMA (p2,  r_g, vup, p2);
+					VectorMA (gpos, -r_g, vright, p3); VectorMA (p3,  r_g, vup, p3);
+					qglBegin (GL_QUADS);
+					qglTexCoord2f (0.0f, 0.0f); qglVertex3fv (p0);
+					qglTexCoord2f (1.0f, 0.0f); qglVertex3fv (p1);
+					qglTexCoord2f (1.0f, 1.0f); qglVertex3fv (p2);
+					qglTexCoord2f (0.0f, 1.0f); qglVertex3fv (p3);
+					qglEnd ();
+					qglEnable (GL_CULL_FACE);
+				}
 			}
 		}
 	}

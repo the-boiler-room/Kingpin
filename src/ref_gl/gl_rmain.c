@@ -1826,15 +1826,14 @@ void R_RenderView (refdef_t *refdef)
 
 	currententity = NULL;
 
+	PROF_BEGIN (PROF_PUSHDLIGHTS);
+	R_PushDlights ();
 	if (GL_VR_EyeIndex () <= 0)
-	{
-		PROF_BEGIN (PROF_PUSHDLIGHTS);
-		R_PushDlights ();
 		LP_ApplyFrame ();
-		PROF_END (PROF_PUSHDLIGHTS);
+	PROF_END (PROF_PUSHDLIGHTS);
 
+	if (GL_VR_EyeIndex () <= 0)
 		FL_RenderShadowMaps ();
-	}
 
 	POST_Begin ();
 

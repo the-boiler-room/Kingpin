@@ -455,7 +455,7 @@ static void test_roundtrip_and_cli (void)
         CHECK(head[0] == '{', "json starts with brace");
     }
 
-    /* Verify KP_ProfileSave emits schema=3 tag */
+    /* Verify KP_ProfileSave emits schema=4 tag */
     {
         FILE *sf = fopen(tmp_path, "r");
         char buf[8192];
@@ -466,7 +466,7 @@ static void test_roundtrip_and_cli (void)
             n = fread(buf, 1, sizeof(buf) - 1, sf);
             buf[n] = 0;
             fclose(sf);
-            CHECK(strstr(buf, "// kp_meta schema=3") != NULL, "KP_ProfileSave writes schema=3 tag");
+            CHECK(strstr(buf, "// kp_meta schema=4") != NULL, "KP_ProfileSave writes schema=4 tag");
         }
     }
 
@@ -812,6 +812,57 @@ static void test_v0422_features_and_numerics (void)
     KP_ProfileResetFeature(&loaded, i_ra);
     KP_ProfileNormalize(&loaded);
     CHECK(loaded.preset == KP_PRESET_EXT_FULL, "resetting numeric features restores Full KPX preset");
+
+    /* Configurable auto-record demo caps (0 = off default, >0 = cap, -1 = no cap) + schema 3->4 migration */
+    {
+        int i_clar = KP_FeatureFind("cl_autorecord");
+        int i_svar = KP_FeatureFind("sv_autorecord");
+        const char *ar_path = "build-opt\\feattest\\test_autorecord.cfg";
+        const char *s3_path = "build-opt\\feattest\\test_schema3_ar.cfg";
+        FILE *f3;
+
+        CHECK(i_clar >= 0 && KP_FeatureIsNumeric(KP_FeatureGet(i_clar)), "cl_autorecord is numeric cap");
+        CHECK(i_svar >= 0 && KP_FeatureIsNumeric(KP_FeatureGet(i_svar)), "sv_autorecord is numeric cap");
+
+        KP_ProfileInitPreset(&prof, KP_PRESET_EXT_FULL, KP_TARGET_CLIENT);
+        CHECK(prof.enabled[i_clar] == 0 && KP_ProfileGetFloat(&prof, i_clar) == 0.0f, "Full KPX cl_autorecord defaults to 0 (off)");
+        CHECK(prof.enabled[i_svar] == 1 && KP_ProfileGetFloat(&prof, i_svar) == 50.0f, "Full KPX sv_autorecord defaults to 50");
+
+        KP_ProfileSetFloat(&prof, i_clar, -1.0f);
+        KP_ProfileNormalize(&prof);
+        CHECK(prof.enabled[i_clar] == 1 && KP_ProfileGetFloat(&prof, i_clar) == -1.0f && prof.preset == KP_PRESET_CUSTOM,
+              "cl_autorecord=-1 enables unlimited no-cap mode");
+
+        CHECK(KP_ProfileSave(&prof, ar_path) == 1, "save cl_autorecord=-1 profile");
+        CHECK(KP_ProfileLoad(&loaded, ar_path) == 1, "load cl_autorecord=-1 profile");
+        CHECK(loaded.enabled[i_clar] == 1 && KP_ProfileGetFloat(&loaded, i_clar) == -1.0f, "roundtrip cl_autorecord=-1");
+
+        KP_ProfileSetFloat(&loaded, i_clar, 0.0f);
+        KP_ProfileNormalize(&loaded);
+        CHECK(loaded.enabled[i_clar] == 0 && KP_ProfileGetFloat(&loaded, i_clar) == 0.0f && loaded.preset == KP_PRESET_EXT_FULL,
+              "setting cl_autorecord back to 0 clears enabled and restores Full KPX preset");
+
+        /* Schema=3 boolean "1" migrates cleanly to 20 (cl) / 50 (sv) without flipping Full KPX to Custom */
+        f3 = fopen(s3_path, "w");
+        CHECK(f3 != NULL, "write schema=3 autorecord migration cfg");
+        if (f3)
+        {
+            fprintf(f3, "// kp_meta schema=3\n// kp_meta target=0\n// kp_meta preset=2\nset cl_autorecord \"0\"\nset sv_autorecord \"1\"\n");
+            fclose(f3);
+            CHECK(KP_ProfileLoad(&loaded, s3_path) == 1, "load schema=3 Full KPX autorecord cfg");
+            CHECK(loaded.preset == KP_PRESET_EXT_FULL && KP_ProfileGetFloat(&loaded, i_svar) == 50.0f,
+                  "schema=3 sv_autorecord=1 upgrades to 50 and preserves Full KPX preset");
+        }
+        f3 = fopen(s3_path, "w");
+        if (f3)
+        {
+            fprintf(f3, "// kp_meta schema=3\n// kp_meta target=0\n// kp_meta preset=2\nset cl_autorecord \"1\"\nset sv_autorecord \"1\"\n");
+            fclose(f3);
+            CHECK(KP_ProfileLoad(&loaded, s3_path) == 1, "load schema=3 opted-in cl_autorecord cfg");
+            CHECK(loaded.enabled[i_clar] == 1 && KP_ProfileGetFloat(&loaded, i_clar) == 20.0f,
+                  "schema=3 cl_autorecord=1 upgrades to 20-demo cap");
+        }
+    }
 }
 
 static int g_mock_server_state = 1;

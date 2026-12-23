@@ -1115,12 +1115,6 @@ static void SCR_VR_UpdateWorldCrosshair (void)
 	if (CL_VR_ControllersActive ())
 	{
 		vec3_t hand_org, hand_fwd;
-		/* When the 3D laser sight is active in controller mode, omit the duplicate 2D crosshair sprite */
-		if (Cvar_VariableValue ("vr_laser") != 0.0f)
-		{
-			CL_VR_SetWorldCrosshair (&ch);
-			return;
-		}
 		if (!CL_VR_GetDomHandPose (hand_org, NULL, hand_fwd, NULL, NULL))
 		{
 			CL_VR_SetWorldCrosshair (&ch);

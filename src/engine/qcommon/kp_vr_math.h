@@ -122,13 +122,60 @@ void KP_VR_ComputeConvergedAimAngles(const float eye_org[3],
                                      const float fallback_angles[3],
                                      float out_angles[3]);
 
-/* Anchor Kingpin's eye-origin 1P weapon mesh cleanly onto a tracked 6DOF hand pose. */
+/* Extract Kingpin entity angles (PITCH, YAW, ROLL in degrees) so R_RotateForEntity
+ * (Rz(yaw) * Ry(pitch) * Rx(-roll), with gl_rmdraw pitch negation) maps model (+X, +Y, +Z)
+ * to world orthonormal basis (col0, col1, col2). Matches CL_FL_BasisToEntityAngles. */
+void KP_VR_BasisToEntityAngles(const float col0[3], const float col1[3], const float col2[3],
+                               float out_angles[3]);
+
+/* Look up model-space grip anchor (gx, gy, gz) and 1:1 VR scale for a Kingpin 1P weapon model. */
+void KP_VR_GetWeaponGripProfile(const char *model_name, float out_grip[3], float *out_scale);
+
+/* Anchor Kingpin's eye-origin 1P weapon mesh cleanly onto a tracked 6DOF hand pose
+ * using per-weapon model-space grip anchor and VR scale. */
+void KP_VR_ComputeHandGunOriginForModel(const char *model_name,
+                                        const float hand_org[3],
+                                        const float hand_fwd[3],
+                                        const float hand_right[3],
+                                        const float hand_up[3],
+                                        int left_handed,
+                                        float out_gun_org[3],
+                                        float *out_scale);
+
+/* Anchor Kingpin's eye-origin 1P weapon mesh cleanly onto a tracked 6DOF hand pose (generic fallback). */
 void KP_VR_ComputeHandGunOrigin(const float hand_org[3],
                                 const float hand_fwd[3],
                                 const float hand_right[3],
                                 const float hand_up[3],
                                 int left_handed,
                                 float out_gun_org[3]);
+
+/* Stateful vertical trackpad swipe detector (+1 = swipe up, -1 = swipe down, 0 = none). */
+typedef struct kp_vr_swipe_state_s {
+    int   active;
+    float anchor_y;
+    float last_y;
+    float cooldown_sec;
+} kp_vr_swipe_state_t;
+
+int KP_VR_UpdateTrackpadSwipe(kp_vr_swipe_state_t *st, int touched, float tp_y, float dt_sec);
+
+/* Stateful head-relative 6DOF melee swing detector (returns 1 on valid swing impulse). */
+typedef struct kp_vr_swing_state_s {
+    int          have_prev;
+    int          armed;
+    kp_vr_vec3_t prev_rel_hand;
+    kp_vr_vec3_t prev_tip_fwd;
+    kp_vr_vec3_t prev_tip_up;
+    float        smooth_speed;
+    float        arc_travel;
+    float        cooldown_sec;
+} kp_vr_swing_state_t;
+
+int KP_VR_UpdateMeleeSwing(kp_vr_swing_state_t *st, int valid,
+                           const kp_vr_pose_xr_t *hand_pose,
+                           const kp_vr_vec3_t *head_pos,
+                           float dt_sec, float speed_thresh_mps);
 
 /* Parse the OpenXR runtime JSON manifest text and extract runtime.library_path,
  * resolving relative paths against json_path's parent directory.

@@ -2062,10 +2062,29 @@ static void RebuildFilteredFeatures (void)
         if (!f) continue;
         if (g_ui.search_buf[0])
         {
-            if (!StrContainsCI(f->label, g_ui.search_buf)
-                && !StrContainsCI(f->category, g_ui.search_buf)
-                && !StrContainsCI(f->cvar, g_ui.search_buf)
-                && !StrContainsCI(f->contributor, g_ui.search_buf))
+            const char *p = g_ui.search_buf;
+            int matched = 1;
+            while (*p)
+            {
+                char tok[64];
+                int tlen = 0;
+                while (*p == ' ' || *p == '\t') p++;
+                if (!*p) break;
+                while (*p && *p != ' ' && *p != '\t' && tlen < (int)sizeof(tok) - 1)
+                    tok[tlen++] = *p++;
+                tok[tlen] = '\0';
+                while (*p && *p != ' ' && *p != '\t') p++;
+                if (!StrContainsCI(f->label, tok)
+                    && !StrContainsCI(f->category, tok)
+                    && !StrContainsCI(f->cvar, tok)
+                    && !StrContainsCI(f->description, tok)
+                    && !StrContainsCI(f->contributor, tok))
+                {
+                    matched = 0;
+                    break;
+                }
+            }
+            if (!matched)
                 continue;
         }
         g_ui.filtered[g_ui.filtered_count++] = i;
@@ -2574,6 +2593,16 @@ static void RenderUI (canvas_t *c)
                     {
                         int m = atoi(vbuf);
                         snprintf(vbuf, sizeof(vbuf), "%s", (m <= 0) ? "Off" : ((m >= 2) ? "Per Round" : "Per Map"));
+                    }
+                    else if (strcasecmp(f->cvar, "cl_autorecord") == 0 || strcasecmp(f->cvar, "sv_autorecord") == 0)
+                    {
+                        int cap = atoi(vbuf);
+                        if (cap == 0)
+                            snprintf(vbuf, sizeof(vbuf), "Off");
+                        else if (cap < 0)
+                            snprintf(vbuf, sizeof(vbuf), "No Cap");
+                        else
+                            snprintf(vbuf, sizeof(vbuf), "%d", cap);
                     }
                     DrawTextClip(c, f->category,    cx_cat, ry, 92,  row_h, 11.5, 0, 0, 0x9aa39c, 0);
                     DrawTextClip(c, f->label,       cx_lbl, ry, cx_val - cx_lbl - 8, row_h, 12.0, is_sel, 0,
@@ -3085,6 +3114,10 @@ static int HandleClick (int x, int y, int *should_quit)
                     const kp_feature_t *f = KP_FeatureGet(fi);
                     if (f && strcasecmp(f->cvar, "sv_auto_balance") == 0)
                         KP_ProfileSetFloat(&g_prof, fi, g_prof.enabled[fi] ? 0.0f : 1.0f);
+                    else if (f && strcasecmp(f->cvar, "cl_autorecord") == 0)
+                        KP_ProfileSetFloat(&g_prof, fi, g_prof.enabled[fi] ? 0.0f : 20.0f);
+                    else if (f && strcasecmp(f->cvar, "sv_autorecord") == 0)
+                        KP_ProfileSetFloat(&g_prof, fi, g_prof.enabled[fi] ? 0.0f : 50.0f);
                     else
                         g_prof.enabled[fi] = !g_prof.enabled[fi];
                     KP_ProfileNormalize(&g_prof);

@@ -2760,39 +2760,112 @@ void SCR_ExecuteLayoutString (char *s, int hud)
 
 		if (!strcmp(token, "stat_string"))
 		{	// the original game reuses it for the weapon icon (+ clip fade) and the stat 0 number
-			int		w, h;
+			int		w, h, str_index;
 			token = COM_Parse (&s);
 			index = atoi(token);
 			if (index < 0 || index >= CL_MAX_CONFIGSTRINGS())
 				Com_Error (ERR_DROP, "Bad stat_string index");
-			index = cl.frame.playerstate.stats[index];
-			if (index < 0 || index >= CL_MAX_CONFIGSTRINGS())
+			str_index = cl.frame.playerstate.stats[index];
+			if (str_index < 0 || str_index >= CL_MAX_CONFIGSTRINGS())
 				Com_Error (ERR_DROP, "Bad stat_string index");
 			token = COM_Parse (&s);
 			index = cl.frame.playerstate.stats[atoi (token)];
 			if (index >= CL_MAX_IMAGES())
 				Com_Error (ERR_DROP, "Pic >= MAX_IMAGES");
-			re.DrawGetPicSize (&w, &h, cl.configstrings[CL_CS_IMAGES()+index]);
-			alpha = cl.frame.playerstate.stats[0x11] * 0.00392156862745098;
-			value = cl.frame.playerstate.stats[STAT_CASH_PICKUP];
-			if (SCR_HudClassic ())
 			{
-				re.DrawStretchPicAlpha (HudX(302), HudY(438), (int)(w * 0.8), (int)(h * 0.8), cl.configstrings[CL_CS_IMAGES()+index], alpha);
-				if (value)
-					SCR_DrawFieldAlpha (HudX(335), HudY(445), 1, 3, value, zero_offsets, 0.75f * alpha);
-				continue;
-			}
+				const char *pic_name = (index > 0) ? cl.configstrings[CL_CS_IMAGES()+index] : "";
+				const char *item_name = (str_index > 0) ? cl.configstrings[str_index] : "";
+				w = h = -1;
+				if (pic_name[0])
+					re.DrawGetPicSize (&w, &h, (char *)pic_name);
+				alpha = cl.frame.playerstate.stats[0x11] * 0.00392156862745098;
+				value = cl.frame.playerstate.stats[STAT_CASH_PICKUP];
+				if (w <= 0 || h <= 0)
+				{
+					/* Built-in fallback icon for Pipe ("h_pipe" has no TGA in stock Pak0.pak and
+					 * kpded2 SV_ImageIndex returns 0 for non-"/pics/" names, so match STAT_PICKUP_STRING too). */
+					if ((pic_name[0] && (Q_stricmp (pic_name, "h_pipe") == 0 || strstr (pic_name, "pipe")))
+						|| (item_name[0] && Q_stricmp (item_name, "Pipe") == 0))
+					{
+						int bw = 72, bh = 30;
+						ix = SCR_HudClassic () ? HudX(302) : ((viddef.width - bw) / 2);
+						iy = HudY(438);
+						if (!SCR_HudClassic () && iy > viddef.height - bh)
+							iy = viddef.height - bh;
+						if (re.DrawQuadRGBA)
+						{
+							/* Angled threaded iron lead pipe matching Kingpin's h_cbar/h_pistol silhouette */
+							float x0 = (float)ix + 6.0f,  y0 = (float)iy + 8.0f;
+							float x1 = (float)ix + 66.0f, y1 = (float)iy + 23.0f;
+							float dx = x1 - x0, dy = y1 - y0;
+							float inv = 1.0f / sqrtf (dx * dx + dy * dy);
+							float ux = dx * inv, uy = dy * inv;
+							float nx = -dy * inv, ny = dx * inv;
+							float xy_rim[8] = {
+								x0 - nx * 4.8f, y0 - ny * 4.8f,
+								x1 - nx * 4.8f, y1 - ny * 4.8f,
+								x1 + nx * 4.8f, y1 + ny * 4.8f,
+								x0 + nx * 4.8f, y0 + ny * 4.8f
+							};
+							float rgba_rim[16] = {
+								0.06f, 0.06f, 0.07f, 0.85f * alpha,
+								0.06f, 0.06f, 0.07f, 0.85f * alpha,
+								0.06f, 0.06f, 0.07f, 0.85f * alpha,
+								0.06f, 0.06f, 0.07f, 0.85f * alpha
+							};
+							float xy_body[8] = {
+								x0 - nx * 3.4f, y0 - ny * 3.4f,
+								x1 - nx * 3.4f, y1 - ny * 3.4f,
+								x1 + nx * 3.4f, y1 + ny * 3.4f,
+								x0 + nx * 3.4f, y0 + ny * 3.4f
+							};
+							float rgba_body[16] = {
+								0.84f, 0.85f, 0.86f, alpha,
+								0.76f, 0.77f, 0.78f, alpha,
+								0.28f, 0.29f, 0.30f, alpha,
+								0.34f, 0.35f, 0.36f, alpha
+							};
+							/* Threaded end collar at top-left tip */
+							float tx0 = x0, ty0 = y0;
+							float tx1 = x0 + ux * 8.0f, ty1 = y0 + uy * 8.0f;
+							float xy_thr[8] = {
+								tx0 - nx * 3.6f, ty0 - ny * 3.6f,
+								tx1 - nx * 3.6f, ty1 - ny * 3.6f,
+								tx1 + nx * 3.6f, ty1 + ny * 3.6f,
+								tx0 + nx * 3.6f, ty0 + ny * 3.6f
+							};
+							float rgba_thr[16] = {
+								0.55f, 0.56f, 0.57f, alpha,
+								0.48f, 0.49f, 0.50f, alpha,
+								0.18f, 0.19f, 0.20f, alpha,
+								0.22f, 0.23f, 0.24f, alpha
+							};
+							re.DrawQuadRGBA (xy_rim, rgba_rim);
+							re.DrawQuadRGBA (xy_body, rgba_body);
+							re.DrawQuadRGBA (xy_thr, rgba_thr);
+						}
+					}
+					continue;
+				}
+				if (SCR_HudClassic ())
+				{
+					re.DrawStretchPicAlpha (HudX(302), HudY(438), (int)(w * 0.8), (int)(h * 0.8), (char *)pic_name, alpha);
+					if (value)
+						SCR_DrawFieldAlpha (HudX(335), HudY(445), 1, 3, value, zero_offsets, 0.75f * alpha);
+					continue;
+				}
 
-			// at its own size, centred, 20 pixels to the right when the cash pickup number goes with it
-			ix = (viddef.width - w) / 2;
-			if (value)
-				ix += 20;
-			iy = HudY(438);
-			if (iy > viddef.height - h)
-				iy = viddef.height - h;
-			re.DrawPicAlpha (ix, iy, cl.configstrings[CL_CS_IMAGES()+index], alpha);
-			if (value)
-				SCR_DrawFieldAlpha (ix - 52, iy + (h - 20) / 2, 1, 3, value, zero_offsets, alpha);
+				// at its own size, centred, 20 pixels to the right when the cash pickup number goes with it
+				ix = (viddef.width - w) / 2;
+				if (value)
+					ix += 20;
+				iy = HudY(438);
+				if (iy > viddef.height - h)
+					iy = viddef.height - h;
+				re.DrawPicAlpha (ix, iy, (char *)pic_name, alpha);
+				if (value)
+					SCR_DrawFieldAlpha (ix - 52, iy + (h - 20) / 2, 1, 3, value, zero_offsets, alpha);
+			}
 			continue;
 		}
 

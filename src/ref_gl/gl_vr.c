@@ -202,6 +202,10 @@ static struct {
     XrAction                act_btn_a;
     XrAction                act_btn_b;
     XrAction                act_btn_menu;
+    XrAction                act_trackpad;
+    XrAction                act_trackpad_touch;
+    XrAction                act_trackpad_force;
+    XrAction                act_trackpad_click;
     XrAction                act_haptic;
     XrSpace                 aim_space[2];
     XrSpace                 grip_space[2];
@@ -683,11 +687,11 @@ static void VR_RefreshInteractionProfiles(void)
 static void VR_SuggestProfile(const char *profile_path_str, const vr_bind_spec_t *specs, int count)
 {
     XrPath profile_path = XR_NULL_PATH;
-    XrActionSuggestedBinding bindings[32];
+    XrActionSuggestedBinding bindings[48];
     XrInteractionProfileSuggestedBinding ipsb;
     int i, n = 0;
 
-    if (!profile_path_str || !specs || count <= 0 || count > 32)
+    if (!profile_path_str || !specs || count <= 0 || count > 48)
         return;
     if (XR_FAILED(g_vr.xrStringToPath(g_vr.instance, profile_path_str, &profile_path)))
         return;
@@ -745,7 +749,9 @@ static void VR_DestroyActions(void)
         XrAction *acts[] = {
             &g_vr.act_aim_pose, &g_vr.act_grip_pose, &g_vr.act_trigger, &g_vr.act_trigger_click,
             &g_vr.act_grip, &g_vr.act_grip_click, &g_vr.act_stick, &g_vr.act_stick_click,
-            &g_vr.act_btn_a, &g_vr.act_btn_b, &g_vr.act_btn_menu, &g_vr.act_haptic
+            &g_vr.act_btn_a, &g_vr.act_btn_b, &g_vr.act_btn_menu,
+            &g_vr.act_trackpad, &g_vr.act_trackpad_touch, &g_vr.act_trackpad_force, &g_vr.act_trackpad_click,
+            &g_vr.act_haptic
         };
         int i;
         for (i = 0; i < (int)(sizeof(acts) / sizeof(acts[0])); i++) {
@@ -810,35 +816,45 @@ static void VR_InitActions(void)
         || !VR_CreateHandAction(XR_ACTION_TYPE_BOOLEAN_INPUT, "grip_click", "Activate / Sneak Grip Click", &g_vr.act_grip_click)
         || !VR_CreateHandAction(XR_ACTION_TYPE_VECTOR2F_INPUT, "thumbstick", "Move / Turn / Weapon Stick", &g_vr.act_stick)
         || !VR_CreateHandAction(XR_ACTION_TYPE_BOOLEAN_INPUT, "thumbstick_click", "Crouch / Recenter Click", &g_vr.act_stick_click)
-        || !VR_CreateHandAction(XR_ACTION_TYPE_BOOLEAN_INPUT, "button_primary", "Jump / Vote Menu (A / X)", &g_vr.act_btn_a)
-        || !VR_CreateHandAction(XR_ACTION_TYPE_BOOLEAN_INPUT, "button_secondary", "Reload / Pause Menu (B / Y)", &g_vr.act_btn_b)
+        || !VR_CreateHandAction(XR_ACTION_TYPE_BOOLEAN_INPUT, "button_primary", "Jump / Sneak (A / X)", &g_vr.act_btn_a)
+        || !VR_CreateHandAction(XR_ACTION_TYPE_BOOLEAN_INPUT, "button_secondary", "Activate-Reload / F1 Menu (B / Y)", &g_vr.act_btn_b)
         || !VR_CreateHandAction(XR_ACTION_TYPE_BOOLEAN_INPUT, "button_menu", "Pause Menu", &g_vr.act_btn_menu)
+        || !VR_CreateHandAction(XR_ACTION_TYPE_VECTOR2F_INPUT, "trackpad", "Weapon Swipe / Speech Trackpad", &g_vr.act_trackpad)
+        || !VR_CreateHandAction(XR_ACTION_TYPE_BOOLEAN_INPUT, "trackpad_touch", "Trackpad Touch", &g_vr.act_trackpad_touch)
+        || !VR_CreateHandAction(XR_ACTION_TYPE_FLOAT_INPUT, "trackpad_force", "Trackpad Force", &g_vr.act_trackpad_force)
+        || !VR_CreateHandAction(XR_ACTION_TYPE_BOOLEAN_INPUT, "trackpad_click", "Trackpad Click", &g_vr.act_trackpad_click)
         || !VR_CreateHandAction(XR_ACTION_TYPE_VIBRATION_OUTPUT, "haptic", "Controller Haptics", &g_vr.act_haptic)) {
         VR_DestroyActions();
         return;
     }
 
-    /* 1. Valve Index Knuckles */
+    /* 1. Valve Index Knuckles (trackpad has XY, /touch, /force — never /click per OpenXR 1.0 spec) */
     {
         const vr_bind_spec_t idx[] = {
-            { &g_vr.act_aim_pose,    "/user/hand/left/input/aim/pose" },
-            { &g_vr.act_aim_pose,    "/user/hand/right/input/aim/pose" },
-            { &g_vr.act_grip_pose,   "/user/hand/left/input/grip/pose" },
-            { &g_vr.act_grip_pose,   "/user/hand/right/input/grip/pose" },
-            { &g_vr.act_trigger,     "/user/hand/left/input/trigger/value" },
-            { &g_vr.act_trigger,     "/user/hand/right/input/trigger/value" },
-            { &g_vr.act_grip,        "/user/hand/left/input/squeeze/value" },
-            { &g_vr.act_grip,        "/user/hand/right/input/squeeze/value" },
-            { &g_vr.act_stick,       "/user/hand/left/input/thumbstick" },
-            { &g_vr.act_stick,       "/user/hand/right/input/thumbstick" },
-            { &g_vr.act_stick_click, "/user/hand/left/input/thumbstick/click" },
-            { &g_vr.act_stick_click, "/user/hand/right/input/thumbstick/click" },
-            { &g_vr.act_btn_a,       "/user/hand/left/input/a/click" },
-            { &g_vr.act_btn_a,       "/user/hand/right/input/a/click" },
-            { &g_vr.act_btn_b,       "/user/hand/left/input/b/click" },
-            { &g_vr.act_btn_b,       "/user/hand/right/input/b/click" },
-            { &g_vr.act_haptic,      "/user/hand/left/output/haptic" },
-            { &g_vr.act_haptic,      "/user/hand/right/output/haptic" }
+            { &g_vr.act_aim_pose,       "/user/hand/left/input/aim/pose" },
+            { &g_vr.act_aim_pose,       "/user/hand/right/input/aim/pose" },
+            { &g_vr.act_grip_pose,      "/user/hand/left/input/grip/pose" },
+            { &g_vr.act_grip_pose,      "/user/hand/right/input/grip/pose" },
+            { &g_vr.act_trigger,        "/user/hand/left/input/trigger/value" },
+            { &g_vr.act_trigger,        "/user/hand/right/input/trigger/value" },
+            { &g_vr.act_grip,           "/user/hand/left/input/squeeze/value" },
+            { &g_vr.act_grip,           "/user/hand/right/input/squeeze/value" },
+            { &g_vr.act_stick,          "/user/hand/left/input/thumbstick" },
+            { &g_vr.act_stick,          "/user/hand/right/input/thumbstick" },
+            { &g_vr.act_stick_click,    "/user/hand/left/input/thumbstick/click" },
+            { &g_vr.act_stick_click,    "/user/hand/right/input/thumbstick/click" },
+            { &g_vr.act_btn_a,          "/user/hand/left/input/a/click" },
+            { &g_vr.act_btn_a,          "/user/hand/right/input/a/click" },
+            { &g_vr.act_btn_b,          "/user/hand/left/input/b/click" },
+            { &g_vr.act_btn_b,          "/user/hand/right/input/b/click" },
+            { &g_vr.act_trackpad,       "/user/hand/left/input/trackpad" },
+            { &g_vr.act_trackpad,       "/user/hand/right/input/trackpad" },
+            { &g_vr.act_trackpad_touch, "/user/hand/left/input/trackpad/touch" },
+            { &g_vr.act_trackpad_touch, "/user/hand/right/input/trackpad/touch" },
+            { &g_vr.act_trackpad_force, "/user/hand/left/input/trackpad/force" },
+            { &g_vr.act_trackpad_force, "/user/hand/right/input/trackpad/force" },
+            { &g_vr.act_haptic,         "/user/hand/left/output/haptic" },
+            { &g_vr.act_haptic,         "/user/hand/right/output/haptic" }
         };
         VR_SuggestProfile("/interaction_profiles/valve/index_controller", idx, (int)(sizeof(idx) / sizeof(idx[0])));
     }
@@ -907,10 +923,16 @@ static void VR_InitActions(void)
             { &g_vr.act_stick,       "/user/hand/right/input/thumbstick" },
             { &g_vr.act_stick_click, "/user/hand/left/input/thumbstick/click" },
             { &g_vr.act_stick_click, "/user/hand/right/input/thumbstick/click" },
-            { &g_vr.act_btn_a,       "/user/hand/left/input/trackpad/click" },
-            { &g_vr.act_btn_a,       "/user/hand/right/input/trackpad/click" },
-            { &g_vr.act_btn_menu,    "/user/hand/left/input/menu/click" },
-            { &g_vr.act_btn_b,       "/user/hand/right/input/menu/click" },
+            { &g_vr.act_btn_a,          "/user/hand/left/input/trackpad/click" },
+            { &g_vr.act_btn_a,          "/user/hand/right/input/trackpad/click" },
+            { &g_vr.act_trackpad,       "/user/hand/left/input/trackpad" },
+            { &g_vr.act_trackpad,       "/user/hand/right/input/trackpad" },
+            { &g_vr.act_trackpad_touch, "/user/hand/left/input/trackpad/touch" },
+            { &g_vr.act_trackpad_touch, "/user/hand/right/input/trackpad/touch" },
+            { &g_vr.act_trackpad_click, "/user/hand/left/input/trackpad/click" },
+            { &g_vr.act_trackpad_click, "/user/hand/right/input/trackpad/click" },
+            { &g_vr.act_btn_menu,       "/user/hand/left/input/menu/click" },
+            { &g_vr.act_btn_b,          "/user/hand/right/input/menu/click" },
             { &g_vr.act_haptic,      "/user/hand/left/output/haptic" },
             { &g_vr.act_haptic,      "/user/hand/right/output/haptic" }
         };
@@ -1111,6 +1133,30 @@ static void VR_SyncControllers(kp_vr_frame_t *out)
         bs.type = XR_TYPE_ACTION_STATE_BOOLEAN;
         if (XR_SUCCEEDED(g_vr.xrGetActionStateBoolean(g_vr.session, &gi, &bs)) && bs.isActive)
             hs->btn_menu = bs.currentState ? 1 : 0;
+
+        /* Trackpad 2D / touch / force / click (Valve Index pill + WMR) */
+        gi.action = g_vr.act_trackpad;
+        memset(&v2s, 0, sizeof(v2s));
+        v2s.type = XR_TYPE_ACTION_STATE_VECTOR2F;
+        if (XR_SUCCEEDED(g_vr.xrGetActionStateVector2f(g_vr.session, &gi, &v2s)) && v2s.isActive) {
+            hs->trackpad_x = v2s.currentState.x;
+            hs->trackpad_y = v2s.currentState.y;
+        }
+        gi.action = g_vr.act_trackpad_touch;
+        memset(&bs, 0, sizeof(bs));
+        bs.type = XR_TYPE_ACTION_STATE_BOOLEAN;
+        if (XR_SUCCEEDED(g_vr.xrGetActionStateBoolean(g_vr.session, &gi, &bs)) && bs.isActive)
+            hs->trackpad_touch = bs.currentState ? 1 : 0;
+        gi.action = g_vr.act_trackpad_force;
+        memset(&fs, 0, sizeof(fs));
+        fs.type = XR_TYPE_ACTION_STATE_FLOAT;
+        if (XR_SUCCEEDED(g_vr.xrGetActionStateFloat(g_vr.session, &gi, &fs)) && fs.isActive)
+            hs->trackpad_force = fs.currentState;
+        gi.action = g_vr.act_trackpad_click;
+        memset(&bs, 0, sizeof(bs));
+        bs.type = XR_TYPE_ACTION_STATE_BOOLEAN;
+        if (XR_SUCCEEDED(g_vr.xrGetActionStateBoolean(g_vr.session, &gi, &bs)) && bs.isActive)
+            hs->trackpad_click = bs.currentState ? 1 : 0;
     }
 }
 

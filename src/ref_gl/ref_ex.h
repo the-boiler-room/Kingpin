@@ -151,6 +151,7 @@ typedef refexport_retail_t	(*GetRefAPI_t) (refimport_retail_t);
 #define RFL_LOCAL			0x00000001	// local player's flashlight (skip RF_VIEWERMODEL in shadow pass)
 #define RFL_FIRSTPERSON		0x00000002	// local flashlight viewed in 1st-person (subtle 7-o'clock cone from bezel)
 #define RFL_LEFTHAND		0x00000004	// viewmodel mirrored for r_lefthand 1 (5-o'clock mount)
+#define RFL_VR_HAND			0x00000008	// 1st-person flashlight tracked on a 6DOF VR controller hand
 #define RFL_RAISE_SHIFT		8			// quantized 1..255 raise progress for 1st-person cone origin tracking (0 = 1.0)
 #define RFL_RAISE_MASK		0x0000FF00
 
