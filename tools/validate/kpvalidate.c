@@ -457,10 +457,23 @@ static void ReportAnim (const char *model, const char *msg)
 		Finding (1, DiskName (side, disk, sizeof(disk)), 0, "%s", msg);
 }
 
-// design 20.4: images a glTF file of the folder reads by uri (they are not replacements of a requested image: no "no original" warning)
-#define MAX_GLTF_IMAGES	256
+// design 20.4: images a glTF file or a texture .props (normal texture) reads by path (no "no original" warning)
+#define MAX_GLTF_IMAGES	512
 static char		gltf_images[MAX_GLTF_IMAGES][MAX_QPATH];
 static int		n_gltf_images;
+
+static void NoteExtraImage (const char *path)
+{
+	int		i;
+
+	if (!path || !path[0])
+		return;
+	for (i = 0; i < n_gltf_images; i++)
+		if (!_stricmp (gltf_images[i], path))
+			return;
+	if (n_gltf_images < MAX_GLTF_IMAGES)
+		_snprintf (gltf_images[n_gltf_images++], MAX_QPATH - 1, "%s", path);
+}
 
 static void NoteGltfImages (const rmodel_t *g)
 {
@@ -468,8 +481,8 @@ static void NoteGltfImages (const rmodel_t *g)
 
 	for (m = 0; m < g->num_materials; m++)
 		for (k = 0; k < RM_TEX_SLOTS; k++)
-			if (g->materials[m].src_path[k][0] && n_gltf_images < MAX_GLTF_IMAGES)
-				_snprintf (gltf_images[n_gltf_images++], MAX_QPATH - 1, "%s", g->materials[m].src_path[k]);
+			if (g->materials[m].src_path[k][0])
+				NoteExtraImage (g->materials[m].src_path[k]);
 }
 
 static int IsGltfImage (const char *rel)
@@ -1123,6 +1136,150 @@ static void CheckEject (const char *rel, const char *disk)
 		Finding (1, NULL, 0, "%s has no 'event frame POS eject' or 'event clip CLIP SECONDS eject' line: nothing would trigger this file", frames);
 }
 
+static byte *TgaDecodeRgba (const byte *d, int len, int *w, int *h)
+{
+	int			bpp, cols, rows, row, col, i;
+	byte		*out;
+
+	if (len < 18 || (d[2] != 2 && d[2] != 10) || d[1] != 0 || (d[16] != 24 && d[16] != 32))
+		return NULL;
+	cols = d[12] | (d[13] << 8);
+	rows = d[14] | (d[15] << 8);
+	bpp = d[16] / 8;
+	if (cols < 1 || rows < 1 || cols > 8192 || rows > 8192)
+		return NULL;
+	i = 18 + d[0];
+	if (i > len)
+		return NULL;
+	out = (byte *)malloc ((size_t)cols * rows * 4);
+	if (!out)
+		return NULL;
+	if (d[2] == 2)
+	{
+		if (len - i < cols * rows * bpp)
+		{
+			free (out);
+			return NULL;
+		}
+		for (row = rows - 1; row >= 0; row--)
+		{
+			byte *dst = out + (size_t)row * cols * 4;
+			for (col = 0; col < cols; col++, dst += 4, i += bpp)
+			{
+				dst[0] = d[i + 2];
+				dst[1] = d[i + 1];
+				dst[2] = d[i + 0];
+				dst[3] = (bpp == 4) ? d[i + 3] : 255;
+			}
+		}
+	}
+	else
+	{
+		for (row = rows - 1; row >= 0; row--)
+		{
+			byte *dst = out + (size_t)row * cols * 4;
+			for (col = 0; col < cols; )
+			{
+				int hdr, cnt, k;
+				byte run[4];
+
+				if (i >= len) { free (out); return NULL; }
+				hdr = d[i++];
+				cnt = (hdr & 0x7f) + 1;
+				if (hdr & 0x80)
+				{
+					if (i + bpp > len) { free (out); return NULL; }
+					run[0] = d[i + 2]; run[1] = d[i + 1]; run[2] = d[i + 0]; run[3] = (bpp == 4) ? d[i + 3] : 255;
+					i += bpp;
+					for (k = 0; k < cnt; k++)
+					{
+						memcpy (dst, run, 4);
+						dst += 4;
+						if (++col == cols)
+						{
+							col = 0;
+							if (--row < 0) break;
+							dst = out + (size_t)row * cols * 4;
+						}
+					}
+				}
+				else
+				{
+					for (k = 0; k < cnt; k++)
+					{
+						if (i + bpp > len) { free (out); return NULL; }
+						dst[0] = d[i + 2]; dst[1] = d[i + 1]; dst[2] = d[i + 0]; dst[3] = (bpp == 4) ? d[i + 3] : 255;
+						i += bpp;
+						dst += 4;
+						if (++col == cols)
+						{
+							col = 0;
+							if (--row < 0) break;
+							dst = out + (size_t)row * cols * 4;
+						}
+					}
+				}
+				if (row < 0) break;
+			}
+		}
+	}
+	*w = cols;
+	*h = rows;
+	return out;
+}
+
+static void CheckWorldNormal (const rm_propset_t *set)
+{
+	char		normal_path[RMP_MAX_PATH] = "";
+	char		resolved[320] = "", p[600], msg[256];
+	int			normal_line = 0, has_ripple = 0, nlen, flen, w = 0, h = 0;
+	void		*fbuf = NULL;
+	byte		*px = NULL;
+	const char	*reason = NULL;
+
+	if (!RM_ImagePropsNormal (set, normal_path, sizeof (normal_path), &normal_line, &has_ripple))
+		return;
+
+	NoteExtraImage (normal_path);
+	nlen = (int)strlen (normal_path);
+	if (nlen > 4 && (EndsWithI (normal_path, ".tga") || EndsWithI (normal_path, ".pcx")))
+	{
+		_snprintf (resolved, sizeof (resolved), "%.*s.png", nlen - 4, normal_path);
+		if (Find (resolved, p, sizeof (p), NULL) < 0)
+		{
+			_snprintf (resolved, sizeof (resolved), "%.*s.jpg", nlen - 4, normal_path);
+			if (Find (resolved, p, sizeof (p), NULL) < 0)
+				_snprintf (resolved, sizeof (resolved), "%s", normal_path);
+		}
+	}
+	else
+		_snprintf (resolved, sizeof (resolved), "%s", normal_path);
+
+	NoteExtraImage (resolved);
+	flen = Stub_LoadFile (resolved, &fbuf);
+	if (flen <= 0 || !fbuf)
+	{
+		free (fbuf);
+		Finding (1, NULL, normal_line, "normal texture %s: no such file", normal_path);
+		return;
+	}
+	if (EndsWithI (resolved, ".tga"))
+		px = TgaDecodeRgba ((const byte *)fbuf, flen, &w, &h);
+	else
+		px = GL_DecodeImage ((const byte *)fbuf, flen, &w, &h, &reason);
+	free (fbuf);
+	if (!px)
+	{
+		Finding (1, NULL, normal_line, "normal texture %s: does not decode (%s)", normal_path, reason ? reason : "unsupported or damaged image");
+		return;
+	}
+	if (RM_NormalMapCheck (px, w, h, msg, sizeof (msg)))
+		Finding (1, NULL, normal_line, "normal texture %s: %s", normal_path, msg);
+	else if (!has_ripple && RM_NormalMapGreen (px, w, h, msg, sizeof (msg)))
+		Finding (1, NULL, normal_line, "normal texture %s: %s", normal_path, msg);
+	free (px);
+}
+
 static void CheckProps (const char *rel, const char *disk)
 {
 	static rm_propset_t	set;
@@ -1211,21 +1368,26 @@ static void CheckProps (const char *rel, const char *disk)
 		}
 		free (RM_ImagePropsLoad (rq));
 	}
-	if (RM_PropsParse (text, label, kind, &set, PropsReport) == 0 && kind == RMP_FILE_MODEL)
+	if (RM_PropsParse (text, label, kind, &set, PropsReport) == 0)
 	{
-		rm_arena_t	a;
-		rmodel_t	*rm;
+		if (kind == RMP_FILE_TEXTURE)
+			CheckWorldNormal (&set);
+		else if (kind == RMP_FILE_MODEL)
+		{
+			rm_arena_t	a;
+			rmodel_t	*rm;
 
-		char	mb[300], gp[600], gn[320];
+			char	mb[300], gp[600], gn[320];
 
-		_snprintf (mb, sizeof(mb), "%.*s", (int)strlen (base) - 4, base);		// models/x/y.mdx -> models/x/y
-		_snprintf (gn, sizeof(gn), "%s.glb", mb);
-		if (Find (gn, gp, sizeof(gp), NULL) < 0)
-			_snprintf (gn, sizeof(gn), "%s.gltf", mb);
-		if (Find (gn, gp, sizeof(gp), NULL) >= 0)
-			;	// design 22.2: the engine resolves this file against the glTF replacement, which CheckGlb did (with the file's own lines)
-		else if ((rm = LoadOriginal (mb, name, sizeof(name), &a)) != NULL && !_stricmp (name + strlen (name) - 4, base + strlen (base) - 4))
-			RM_PropsResolve (rm, name, 0);		// the whole resolve: blocks that name no material, values that need the model
+			_snprintf (mb, sizeof(mb), "%.*s", (int)strlen (base) - 4, base);		// models/x/y.mdx -> models/x/y
+			_snprintf (gn, sizeof(gn), "%s.glb", mb);
+			if (Find (gn, gp, sizeof(gp), NULL) < 0)
+				_snprintf (gn, sizeof(gn), "%s.gltf", mb);
+			if (Find (gn, gp, sizeof(gp), NULL) >= 0)
+				;	// design 22.2: the engine resolves this file against the glTF replacement, which CheckGlb did (with the file's own lines)
+			else if ((rm = LoadOriginal (mb, name, sizeof(name), &a)) != NULL && !_stricmp (name + strlen (name) - 4, base + strlen (base) - 4))
+				RM_PropsResolve (rm, name, 0);		// the whole resolve: blocks that name no material, values that need the model
+		}
 	}
 	free (buf);
 }

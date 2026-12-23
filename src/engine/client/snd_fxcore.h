@@ -109,6 +109,22 @@ int      SNDFX_ShouldUseHmgSingleSfx (int is_crash, int hmg_sfx_enabled, int hmg
 int      SNDFX_IsDopplerEligibleChannel (int is_autosound, int loopstart);
 int      SNDFX_ChaseTargetEnt (int is_pm_freeze, int is_no_prediction, int pm_time, int max_clients);
 
+/* Jump sound timing (s_jump_timing): leading-silence onset detection & local/server echo deduplication */
+#define SNDFX_JUMP_DEDUP_CAP        4
+#define SNDFX_JUMP_DEDUP_WINDOW_MS  550
+
+typedef struct sndfx_jump_dedup_s
+{
+    int     times_ms[SNDFX_JUMP_DEDUP_CAP];
+    int     count;
+} sndfx_jump_dedup_t;
+
+int      SNDFX_IsPlayerJumpSound (const char *name);
+int      SNDFX_FindJumpOnsetSample (const void *data, int length, int width, int stereo, int sample_rate);
+void     SNDFX_JumpDedupReset (sndfx_jump_dedup_t *d);
+void     SNDFX_JumpDedupRecord (sndfx_jump_dedup_t *d, int now_ms);
+int      SNDFX_JumpDedupConsume (sndfx_jump_dedup_t *d, int now_ms, int window_ms);
+
 /* Doppler math & velocity guards */
 float    SNDFX_ComputeDopplerPitch (const float listener_pos[3], const float listener_vel[3],
                                     const float source_pos[3], const float source_vel[3]);

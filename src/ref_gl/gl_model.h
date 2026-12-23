@@ -103,12 +103,14 @@ enum { RMW_DLIGHT_AUTO, RMW_DLIGHT_ON, RMW_DLIGHT_OFF };
 #define RMW_D_REFL		0x0010		// reflection strength (window reflections)
 #define RMW_D_FLOW		0x0020
 #define RMW_D_DLIGHT	0x0040
-#define RMW_D_SHADER	(RMW_D_SPEC | RMW_D_ENV | RMW_D_RGB)	// a lightmapped surface with one of these takes the world shader's PROPS program
+#define RMW_D_NORMAL	0x0080		// normal texture (+ normal scale / relief / ripple params)
+#define RMW_D_SHADER	(RMW_D_SPEC | RMW_D_ENV | RMW_D_RGB | RMW_D_NORMAL)	// a lightmapped surface with one of these takes the world shader's PROPS program
 
 typedef struct rm_wmat_s
 {
 	int			spec;				// specular: flag 0x400 (the BSP's, or gl_test_specular's name rules at load)
 	float		roughness;			// 1
+	int			roughness_set;		// 1 when roughness was explicitly written in .props
 	int			env;				// 0 none, 1 engine (textures/reflmap.tga), 2 PATH
 	char		env_path[64];
 	struct image_s	*env_image;
@@ -120,6 +122,16 @@ typedef struct rm_wmat_s
 	float		flow;				// flow speed, units per second: SURF_FLOWING -> 32 (64 units every 2 s), else 0
 	int			dlight;				// RMW_DLIGHT_*: auto = no dynamic lights on a specular surface while gl_specular is on
 	float		rgb[3];				// lighting rgb (1, 1, 1)
+	char		normal_path[64];	// normal texture = PATH (OpenGL +Y tangent-space normal map)
+	struct image_s	*normal_image;	// PBR_IMG_RELIEF (walls/floors/bmodels) or PBR_IMG_WATERN (SURF_WARP water)
+	float		normal_scale;		// normal scale (0..10, default 1)
+	float		normal_mean[3];		// mean level-0 vector (n_bar) of normal_image (PBR_IMG_RELIEF)
+	float		relief_direct;		// relief direct (0..4, default 0.6)
+	float		relief_spec[3];		// relief specular (0..100, default 0; auto 1 when specular=1 or on rippled water)
+	int			relief_spec_set;	// 1 when relief specular was explicitly written in .props
+	float		ripple_tiling[2];	// ripple tiling (0.01..64, default 1.0, 1.7)
+	float		ripple_scroll[2][2];// ripple scroll (-64..64, UV/sec for layers 0 & 1)
+	int			ripple_scroll_set;	// 1 when ripple scroll was explicitly written in .props
 	int			differs;			// RMW_D_*: keys a texture's .props set to another value than the derived one
 } rm_wmat_t;
 
@@ -127,6 +139,7 @@ typedef struct mtexinfo_s
 {
 	float		vecs[2][4];
 	int			flags;
+	int			value;				// BSP texinfo emission value (SURF_LIGHT)
 	int			numframes;
 	struct mtexinfo_s	*next;		// animation chain
 	image_t		*image;

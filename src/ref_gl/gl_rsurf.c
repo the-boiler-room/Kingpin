@@ -26,6 +26,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "gl_core.h"
 #include "gl_prof.h"
 #include "gl_flashlight.h"
+#include "gl_wnorm.h"
 
 static vec3_t	modelorg;		// relative to viewpoint
 
@@ -591,8 +592,15 @@ void R_RenderBrushPoly (msurface_t *surf)
 		for (tp = surf->polys; tp; tp = tp->next)
 			if (tp->numverts >= 3) tris += tp->numverts - 2;
 		PROF_COUNT (PROFC_WORLD_TRIS, tris);
+		if (mat->normal_image && WN_DrawWater (surf, image, tint, false, (currentmodel != r_worldmodel) ? currententity : NULL))
+		{
+			GL_TexEnv (GL_REPLACE);
+			if (r_bmodel_tinted)
+				qglColor4f (1, 1, 1, 1);
+			return;
+		}
 		if (!gl_lightmap->value && FL_ActiveCount () > 0)
-			fl_sh = FL_BeginSurfShader (0, 0.0f, 0, 1.0f, tint, currententity);
+			fl_sh = FL_BeginSurfShader (0, 0.0f, 0, 1.0f, tint, (currentmodel != r_worldmodel) ? currententity : NULL);
 		EmitWaterPolys (surf);
 		if (fl_sh)
 			FL_EndSurfShader ();
@@ -1224,8 +1232,24 @@ static void R_DrawAlphaSurface (msurface_t *surf, float intensity)
 	tint[1] = green;
 	tint[2] = blue;
 	tint[3] = alpha_tested ? 1.0f : mat->alpha_value;
+
+	if ((surf->flags & SURF_DRAWTURB) && mat->normal_image
+		&& WN_DrawWater (surf, image, tint, true, surf->alpha_entity))
+	{
+		if (alpha_tested)
+			R_AlphaTestOff ();
+		return;
+	}
+	if (!(surf->flags & SURF_DRAWTURB) && lit && mat->normal_image
+		&& RW_DrawAlphaNormalSurface (surf, image, tint, alpha_tested, surf->alpha_entity))
+	{
+		if (alpha_tested)
+			R_AlphaTestOff ();
+		return;
+	}
+
 	if (!gl_lightmap->value && FL_ActiveCount () > 0)
-		fl_sh = FL_BeginSurfShader (lit ? 1 : 0, cutoff, cutoff_gequal, 1.0f, tint, currententity);
+		fl_sh = FL_BeginSurfShader (lit ? 1 : 0, cutoff, cutoff_gequal, 1.0f, tint, surf->alpha_entity);
 
 	if (surf->flags & SURF_DRAWTURB)
 		EmitWaterPolys (surf);

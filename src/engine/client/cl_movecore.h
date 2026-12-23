@@ -35,4 +35,56 @@ typedef struct
 // turn (a whole number after every step) and running scales the result, as the original game builds its commands
 void CL_MoveFromInput (const movein_t *in, usercmd_t *cmd);
 
+/*
+ * KPX cl_fps_physics: framerate-independent fixed physics timestep scheduler and
+ * zero-drop jump / bunnyhop / double-jump input latch.
+ *
+ * Canonical step is 12 ms (83.33 Hz): matches 1999 Kingpin's integer-ms cl_maxfps 90
+ * sweet spot, has 0/8 flat-ground PMF_TIME_LAND lockouts and 8/8 crate double-jumps
+ * on both stock and kpded2 "snp" servers, and stays below sv_maxpps 90 limits.
+ */
+#define CL_PHYS_STEP_MSEC           12
+#define CL_PHYS_MAX_STEPS_PER_FRAME 4
+#define CL_PHYS_MAX_ACCUM_MS        200.0
+#define CL_JUMP_BUFFER_MS           28
+
+typedef struct
+{
+	double	accum_ms;		/* active fractional time accumulated toward next step_msec */
+	double	idle_ms;		/* elapsed ms banked while stationary with zero input */
+	int		in_idle;		/* 1 while previous frame was idle */
+} cl_phys_sched_t;
+
+typedef struct
+{
+	int		step_msec;		/* canonical fixed step for this frame (12 ms normally) */
+	int		idle_pad_msec;	/* >0: emit one zero-input idle command of this msec first */
+	int		num_steps;		/* 0..CL_PHYS_MAX_STEPS_PER_FRAME fixed-step commands to emit */
+	int		pending_msec;	/* whole ms remainder for CL_PendingCmd (0..step_msec-1) */
+	float	move_frac;		/* fractional ms remainder [0..1) for cl_move_frac */
+	int		is_idle_frame;	/* 1 if frame remained idle */
+} cl_phys_plan_t;
+
+typedef struct
+{
+	int		buffer_ms;		/* remaining ms of fresh jump-press buffer */
+	int		saw_release;	/* 1 if jump was released since previous press */
+	int		pending_repress;/* 1 if a genuine release+repress needs PMF_JUMP_HELD cleared */
+} cl_jump_latch_t;
+
+int		CL_PhysStepMsec (float cl_maxfps_val);
+void	CL_PhysSched_Reset (cl_phys_sched_t *s);
+double	CL_PhysSched_BankedMs (const cl_phys_sched_t *s);
+void	CL_PhysSched_Advance (cl_phys_sched_t *s, double frame_exact_ms, float cl_maxfps_val,
+							  double idle_interval_ms, int is_idle, int want_ack,
+							  cl_phys_plan_t *out_plan);
+
+void	CL_JumpLatch_Reset (cl_jump_latch_t *j);
+void	CL_JumpLatch_OnDown (cl_jump_latch_t *j);
+void	CL_JumpLatch_OnUp (cl_jump_latch_t *j);
+void	CL_JumpLatch_OnCrouchDown (cl_jump_latch_t *j);
+void	CL_JumpLatch_OnJumpTaken (cl_jump_latch_t *j);
+int		CL_JumpLatch_Active (const cl_jump_latch_t *j);
+float	CL_JumpLatch_ConsumeStep (cl_jump_latch_t *j, int key_is_down, int jump_held_active, int step_msec);
+
 #endif

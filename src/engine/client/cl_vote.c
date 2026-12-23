@@ -4357,6 +4357,22 @@ void CL_Vote_MousePos (int win_x, int win_y)
 	CL_Vote_UpdateHover ();
 }
 
+void CL_Vote_VRMousePos (int win_x, int win_y)
+{
+	float ui_s;
+
+	if (!cl_vote.menu_open)
+		return;
+	ui_s = CL_Vote_MenuScale ();
+	if (ui_s < 1.0f)
+		ui_s = 1.0f;
+	cl_vote.cursor_x = (float)win_x / ui_s;
+	cl_vote.cursor_y = (float)win_y / ui_s;
+	cl_vote.cursor_valid = true;
+	cl_vote.cursor_draw_custom = true;
+	CL_Vote_UpdateHover ();
+}
+
 void CL_Vote_MouseDelta (float dx, float dy)
 {
 	vote_layout_t L;

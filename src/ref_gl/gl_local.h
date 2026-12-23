@@ -120,6 +120,7 @@ typedef struct image_s
 	int			pbr;					// a pbr upload (PBR_IMG_*: 1 colour, 2 normal, 3 data, 4 environment, 5 water ripple normal)
 	int			levels;					// mip levels uploaded (pbr uploads)
 	float		lin_mean;				// environment images: the mean linear luminance (0 otherwise)
+	float		pbr_mean[3];			// PBR_IMG_RELIEF uploads: mean level-0 tangent-space vector (n_bar)
 	struct image_s	*tint;				// pictures: the cached brightness copy used by Draw_PicColor (freed with this image), or NULL
 	struct image_s	*tint_of;			// a brightness copy: the picture it was made from
 #ifdef KP_OPTIONAL_RAGDOLL
@@ -282,6 +283,7 @@ extern  cvar_t  *gl_monolightmap;
 extern  cvar_t  *r_worldshader;		// 1: world lighting per pixel (gl_rworld.c); a map overlay turns it on for its map
 extern  cvar_t  *r_worldfast;		// 1: chunked static world renderer (gl_rchunk.c)
 extern  cvar_t  *r_worldtexarray;	// 1: diffuse + lightmap 2D texture arrays
+extern  cvar_t  *r_world_normals;	// 1: BSP .tga.props normal-map relief and water ripples (gl_wnorm.c)
 extern	cvar_t	*gl_nobind;
 extern	cvar_t	*gl_round_down;
 extern	cvar_t	*gl_picmip;
@@ -394,6 +396,8 @@ void WL_SurfaceChanged (msurface_t *s);
 qboolean RW_OverlayPathOn (void);
 qboolean RW_WorldShaderReady (void);
 qboolean RW_Plain (const msurface_t *surf);
+qboolean RW_MapHasProps (void);
+qboolean RW_DrawAlphaNormalSurface (msurface_t *surf, image_t *image, const float tint[4], qboolean alpha_tested, const entity_t *ent);
 
 // gl_rchunk.c: pre-built spatial AABB chunks, static GPU EBO/VBO, texture arrays & MultiDraw world path
 void RC_Build (model_t *m);

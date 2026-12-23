@@ -39,6 +39,7 @@ See the GNU General Public License for more details.
 #include "gl_core.h"
 #include "gl_prof.h"
 #include "gl_flashlight.h"
+#include "gl_wnorm.h"
 
 #define RW_MAXBUCKETS	16384
 #define RW_HASHSIZE		32768
@@ -51,6 +52,7 @@ See the GNU General Public License for more details.
 #define WL_A_DLI		11
 #define WL_A_VEC0		12
 #define WL_A_VEC1		13
+#define WL_A_SLI		14			// PROPS_NORMAL: up to four static light palette indices (0..31, 255 = none)
 #define WL_MAXLIGHTS	4			// lights per surface the shader evaluates; more: the fixed-function path with the CPU lightmap
 
 typedef struct
@@ -83,7 +85,7 @@ static const void	*rw_surfaces;		// the model's surface array the buffer was bui
 static model_t		*rw_model;
 static int			rw_nverts;
 
-static rw_set_t		rw_old, rw_wl, rw_wlp;	// rw_wlp: surfaces whose texture's .props changed a shader value
+static rw_set_t		rw_old, rw_wl, rw_wlp, rw_wln;	// rw_wlp: .props shader; rw_wln: .props normal-map shader
 static rw_set_t		rw_alpha_lit, rw_alpha_unlit;
 static int			rw_active;			// 1 = world traversal, 2 = brush entity
 static int			wl_on;				// the shader path collects this traversal
@@ -93,6 +95,14 @@ static glbuf_t		wl_vbo;
 static unsigned		wl_dvbo;			// per-vertex light indices (dynamic), 4 bytes per vertex
 static byte			*wl_dshadow;		// CPU copy of it
 static int			wl_ddirty;
+static unsigned		wl_svbo;			// PROPS_NORMAL: per-vertex static light palette indices (4 bytes/vert)
+static byte			*wl_sshadow;
+static int			wl_sdirty;
+static const short	**wl_sptr_buf;
+static unsigned int	*wl_sweight_buf;
+static int			wl_sptr_cap;
+static int			wl_map_has_props;
+static int			wl_map_has_normals;
 static unsigned		(*wl_slot_tex)[4];
 static int			wl_slot_cap;
 static int			wl_npages;
@@ -111,6 +121,15 @@ static int			wlp_u_tex, wlp_u_lm[4], wlp_u_ls, wlp_u_dl, wlp_u_dc, wlp_u_fogon, 
 static fl_uniforms_t	wlp_fl;
 static int			wlp_uniform_frame = -1;
 static const entity_t	*wlp_uniform_ent;
+static glprog_t		wl_nprog;			// the same program with PROPS + PROPS_NORMAL
+static int			wl_nready, wl_nfailed;
+static int			wln_u_tex, wln_u_lm[4], wln_u_ls, wln_u_dl, wln_u_dc, wln_u_fogon;
+static int			wln_u_rgb, wln_u_env, wln_u_eye, wln_u_weye, wln_u_envtex, wln_u_xform;
+static int			wln_u_nrmtex, wln_u_nrm_mean, wln_u_nrm_spec;
+static int			wln_u_slpos, wln_u_slcol, wln_u_sldir, wln_u_sloff;
+static fl_uniforms_t	wln_fl;
+static int			wln_uniform_frame = -1;
+static const entity_t	*wln_uniform_ent;
 
 // dlight: auto (the derived value) = no dynamic lights on a specular surface while gl_specular is on; on / off from a texture's .props
 qboolean RW_NoDlights (const mtexinfo_t *ti)
@@ -129,10 +148,14 @@ static qboolean RW_Eligible (const msurface_t *s)
 		&& !s->texinfo->image->alpha_border
 		&& !(s->texinfo->flags & (SURF_NOLIGHTMAP | SURF_TRANS66))
 		&& !(s->flags & (SURF_DRAWTURB | SURF_DRAWSKY | SURF_OVERLAY | SURF_CLAMP_T));
+	qboolean		norm_lit = (s->texinfo->wmat->normal_image != NULL)
+		&& !(s->texinfo->flags & SURF_NOLIGHTMAP)
+		&& !(s->flags & (SURF_DRAWTURB | SURF_DRAWSKY | SURF_OVERLAY | SURF_UNLIT))
+		&& s->lightmaptexturenum > 0;
 
-	if (s->texinfo->flags & (SURF_NOLIGHTMAP | SURF_TRANS66))
+	if (s->texinfo->flags & SURF_NOLIGHTMAP)
 		return false;
-	if ((s->texinfo->flags & (SURF_TRANS33 | SURF_ALPHA)) && !alpha_mask)
+	if ((s->texinfo->flags & (SURF_TRANS33 | SURF_TRANS66 | SURF_ALPHA)) && !alpha_mask && !norm_lit)
 		return false;
 	return p && !p->chain && !p->next && p->numverts >= 3;
 }
@@ -157,10 +180,19 @@ static void WL_Free (void)
 	free (wl_dshadow);
 	wl_dshadow = NULL;
 	wl_ddirty = 0;
+	if (wl_svbo)
+		qglDeleteBuffers (1, &wl_svbo);
+	wl_svbo = 0;
+	free (wl_sshadow);
+	wl_sshadow = NULL;
+	wl_sdirty = 0;
+	wl_map_has_props = 0;
+	wl_map_has_normals = 0;
 	wl_ready = 0;
 	wl_uniform_frame = -1;
 	wlp_uniform_frame = -1;
-	wl_uniform_ent = wlp_uniform_ent = NULL;
+	wln_uniform_frame = -1;
+	wl_uniform_ent = wlp_uniform_ent = wln_uniform_ent = NULL;
 }
 
 void RW_Free (void)
@@ -196,6 +228,14 @@ void RW_Shutdown (void)
 	free (rw_wlp.items);
 	rw_wlp.items = NULL;
 	rw_wlp.itemcap = rw_wlp.nitems = 0;
+	free (rw_wln.items);
+	rw_wln.items = NULL;
+	rw_wln.itemcap = rw_wln.nitems = 0;
+	free ((void *)wl_sptr_buf);
+	wl_sptr_buf = NULL;
+	free (wl_sweight_buf);
+	wl_sweight_buf = NULL;
+	wl_sptr_cap = 0;
 	free (rw_alpha_lit.items);
 	rw_alpha_lit.items = NULL;
 	rw_alpha_lit.itemcap = rw_alpha_lit.nitems = 0;
@@ -204,6 +244,8 @@ void RW_Shutdown (void)
 	rw_alpha_unlit.itemcap = rw_alpha_unlit.nitems = 0;
 	GLP_Free (&wl_pprog);
 	wl_pready = wl_pfailed = 0;
+	GLP_Free (&wl_nprog);
+	wl_nready = wl_nfailed = 0;
 }
 
 /* ====================================================================================================================
@@ -215,11 +257,17 @@ static const char wl_vs[] =
 	"attribute vec4 a_dli;\n"			// WL_A_DLI: up to four dlight indices (255 = none)
 	"attribute vec3 a_vec0;\n"			// WL_A_VEC0: texinfo vecs[0].xyz
 	"attribute vec3 a_vec1;\n"			// WL_A_VEC1: texinfo vecs[1].xyz
+	"#ifdef PROPS_NORMAL\n"
+	"attribute vec4 a_sli;\n"			// WL_A_SLI: up to four static light palette indices (0..31, 255 = none)
+	"#endif\n"
 	"uniform vec3 u_ls[256];\n"			// lightstyle rgb * gl_modulate
 	"uniform vec4 u_fl_xform[3];\n"		// model-to-world 3x4 transform
 	"varying vec2 v_st, v_lm;\n"
 	"varying vec3 v_pos, v_wpos, v_s0, v_s1, v_s2, v_s3, v_vec0, v_vec1;\n"
 	"varying vec4 v_dli;\n"
+	"#ifdef PROPS_NORMAL\n"
+	"varying vec4 v_sli;\n"
+	"#endif\n"
 	"vec3 style (float s)\n"
 	"{\n"
 	"\tint i = int (s + 0.5);\n"
@@ -240,6 +288,9 @@ static const char wl_vs[] =
 	"\tv_dli = a_dli;\n"
 	"\tv_vec0 = a_vec0;\n"
 	"\tv_vec1 = a_vec1;\n"
+	"#ifdef PROPS_NORMAL\n"
+	"\tv_sli = a_sli;\n"
+	"#endif\n"
 	"\tfog_vertex (gl_ModelViewMatrix * gl_Vertex);\n"
 	"}\n";
 
@@ -256,6 +307,27 @@ static const char wl_fs[] =
 	"uniform vec3 u_eye;\n"
 	"uniform sampler2D u_envtex;\n"
 	"#endif\n"
+	"#ifdef PROPS_NORMAL\n"
+	"uniform sampler2D u_nrmtex;\n"
+	"uniform vec4 u_fl_xform[3];\n"
+	"uniform vec4 u_nrm_mean;\n"		// xyz: n_bar, w: relief_direct
+	"uniform vec4 u_nrm_spec;\n"		// xyz: relief_spec, w: alpha^2
+	"uniform vec3 u_weye;\n"
+	"uniform vec4 u_slpos[WN_FRAME_LIGHTS];\n"
+	"uniform vec4 u_slcol[WN_FRAME_LIGHTS];\n"
+	"uniform vec4 u_sldir[WN_FRAME_LIGHTS];\n"
+	"uniform float u_sloff[WN_FRAME_LIGHTS];\n"
+	"varying vec4 v_sli;\n"
+	"vec3 wn_dec (vec3 c)\n"
+	"{\n"
+	"\treturn mix (c / 12.92, pow ((c + 0.055) / 1.055, vec3 (2.4)), step (vec3 (0.04045), c));\n"
+	"}\n"
+	"vec3 wn_enc (vec3 x)\n"
+	"{\n"
+	"\tx = clamp (x, 0.0, 1.0);\n"
+	"\treturn mix (x * 12.92, 1.055 * pow (x, vec3 (1.0 / 2.4)) - 0.055, step (vec3 (0.0031308), x));\n"
+	"}\n"
+	"#endif\n"
 	"float axis_dist (vec3 dp, vec3 axis)\n"	// as R_AddDynamicLights: in world units, but under 16 texture units never longer
 	"{\n"
 	"\tfloat d = abs (dot (dp, axis)), k = inversesqrt (dot (axis, axis));\n"
@@ -267,6 +339,189 @@ static const char wl_fs[] =
 	"\tvec3 bl = texture2D (u_lm0, v_lm).rgb * v_s0 + texture2D (u_lm1, v_lm).rgb * v_s1\n"
 	"\t\t+ texture2D (u_lm2, v_lm).rgb * v_s2 + texture2D (u_lm3, v_lm).rgb * v_s3;\n"
 	"\tbl *= 255.0;\n"
+	"#ifdef PROPS_NORMAL\n"
+	"\tvec3 pcn = cross (dFdx (v_pos), dFdy (v_pos));\n"
+	"\tfloat pcnl = length (pcn);\n"
+	"\tvec3 N0 = pcnl > 1e-6 ? pcn / pcnl : vec3 (0.0, 0.0, 1.0);\n"
+	"\tvec3 vv = normalize (u_eye - v_pos);\n"
+	"\tif (dot (N0, vv) < 0.0)\n"
+	"\t\tN0 = -N0;\n"
+	"\tvec3 tu = v_vec0 - N0 * dot (N0, v_vec0);\n"
+	"\tfloat tul = length (tu);\n"
+	"\tvec3 tv = -(v_vec1 - N0 * dot (N0, v_vec1));\n"
+	"\tfloat tvl = length (tv);\n"
+	"\tvec3 T_loc, B_loc;\n"
+	"\tif (tul > 1e-6)\n"
+	"\t{\n"
+	"\t\tT_loc = tu / tul;\n"
+	"\t\tvec3 bo = normalize (cross (N0, T_loc));\n"
+	"\t\tfloat hw = (tvl > 1e-6 && dot (bo, tv) < 0.0) ? -1.0 : 1.0;\n"
+	"\t\tB_loc = bo * hw;\n"
+	"\t}\n"
+	"\telse if (tvl > 1e-6)\n"
+	"\t{\n"
+	"\t\tB_loc = tv / tvl;\n"
+	"\t\tT_loc = normalize (cross (B_loc, N0));\n"
+	"\t}\n"
+	"\telse\n"
+	"\t{\n"
+	"\t\tvec3 refv = abs (N0.z) < 0.9 ? vec3 (0.0, 0.0, 1.0) : vec3 (1.0, 0.0, 0.0);\n"
+	"\t\tT_loc = normalize (cross (refv, N0));\n"
+	"\t\tB_loc = cross (N0, T_loc);\n"
+	"\t}\n"
+	"\tvec3 wN0 = normalize (vec3 (dot (u_fl_xform[0].xyz, N0), dot (u_fl_xform[1].xyz, N0), dot (u_fl_xform[2].xyz, N0)));\n"
+	"\tvec3 wT = normalize (vec3 (dot (u_fl_xform[0].xyz, T_loc), dot (u_fl_xform[1].xyz, T_loc), dot (u_fl_xform[2].xyz, T_loc)));\n"
+	"\tvec3 wB = normalize (vec3 (dot (u_fl_xform[0].xyz, B_loc), dot (u_fl_xform[1].xyz, B_loc), dot (u_fl_xform[2].xyz, B_loc)));\n"
+	"\tvec3 n_raw = texture2D (u_nrmtex, v_st).xyz * 2.0 - 1.0;\n"
+	"\tfloat n_len = length (n_raw);\n"
+	"\tvec3 lN = normalize (T_loc * n_raw.x + B_loc * n_raw.y + N0 * n_raw.z);\n"
+	"\tvec3 wN = normalize (wT * n_raw.x + wB * n_raw.y + wN0 * n_raw.z);\n"
+	"\tvec3 dn = n_raw - u_nrm_mean.xyz;\n"
+	"\tvec3 wD = wT * dn.x + wB * dn.y + wN0 * dn.z;\n"
+	"\tfloat a2 = clamp (u_nrm_spec.w + (1.0 - n_len) / max (n_len, 0.05), 1e-4, 1.0);\n"
+	"\tvec3 wV = normalize (u_weye - v_wpos);\n"
+	"\tfloat wNV = max (dot (wN, wV), 1e-4);\n"
+	"\tfloat lm_luma = max (max (bl.r, bl.g), bl.b) / 255.0;\n"
+	"\tvec3 rnum = vec3 (0.0), rden = vec3 (0.0), spec_s = vec3 (0.0);\n"
+	"\tbool want_spec = (u_nrm_spec.r + u_nrm_spec.g + u_nrm_spec.b) > 0.0001;\n"
+	"\tfor (int si = 0; si < 4; si++)\n"
+	"\t{\n"
+	"\t\tfloat sli = v_sli[si];\n"
+	"\t\tif (sli > 254.0)\n"
+	"\t\t\tbreak;\n"
+	"\t\tint sj = int (sli + 0.5);\n"
+	"\t\tfloat kind = u_slcol[sj].w;\n"
+	"\t\tif (kind < 0.5)\n"
+	"\t\t\tcontinue;\n"
+	"\t\tvec3 sL = -u_sldir[sj].xyz;\n"
+	"\t\tfloat att = 1.0;\n"
+	"\t\tif (kind < 2.5)\n"
+	"\t\t{\n"
+	"\t\t\tvec3 d = u_slpos[sj].xyz - v_wpos;\n"
+	"\t\t\tfloat dd = max (dot (d, d), 1.0);\n"
+	"\t\t\tsL = d * inversesqrt (dd);\n"
+	"\t\t\tatt = 1.0 / dd;\n"
+	"\t\t\tif (u_slpos[sj].w > 0.0)\n"
+	"\t\t\t{\n"
+	"\t\t\t\tfloat r = dd / (u_slpos[sj].w * u_slpos[sj].w);\n"
+	"\t\t\t\tatt *= clamp (1.0 - r * r, 0.0, 1.0);\n"
+	"\t\t\t}\n"
+	"\t\t\tif (kind > 1.5)\n"
+	"\t\t\t{\n"
+	"\t\t\t\tfloat c = clamp (dot (u_sldir[sj].xyz, -sL) * u_sldir[sj].w + u_sloff[sj], 0.0, 1.0);\n"
+	"\t\t\t\tatt *= c * c;\n"
+	"\t\t\t}\n"
+	"\t\t}\n"
+	"\t\tfloat c0 = dot (wN0, sL);\n"
+	"\t\tfloat ww = smoothstep (0.0, 0.1, c0);\n"
+	"\t\tif (ww <= 0.0)\n"
+	"\t\t\tcontinue;\n"
+	"\t\tvec3 E = u_slcol[sj].rgb * (att * ww);\n"
+	"\t\trnum += E * dot (wD, sL);\n"
+	"\t\trden += E * max (c0, 0.25);\n"
+	"\t\tif (want_spec)\n"
+	"\t\t{\n"
+	"\t\t\tfloat NL = dot (wN, sL);\n"
+	"\t\t\tif (NL > 0.0)\n"
+	"\t\t\t{\n"
+	"\t\t\t\tvec3 H = normalize (sL + wV);\n"
+	"\t\t\t\tfloat NH = clamp (dot (wN, H), 0.0, 1.0);\n"
+	"\t\t\t\tfloat F = 0.04 + 0.96 * pow (1.0 - clamp (dot (wV, H), 0.0, 1.0), 5.0);\n"
+	"\t\t\t\tfloat q = NH * NH * (a2 - 1.0) + 1.0;\n"
+	"\t\t\t\tfloat Dg = a2 / (3.14159265 * q * q);\n"
+	"\t\t\t\tfloat gv = NL * sqrt (wNV * wNV * (1.0 - a2) + a2) + wNV * sqrt (NL * NL * (1.0 - a2) + a2);\n"
+	"\t\t\t\tspec_s += E * (F * Dg * (0.5 / max (gv, 1e-4)) * NL);\n"
+	"\t\t\t}\n"
+	"\t\t}\n"
+	"\t}\n"
+	"\tvec3 f_rel = clamp (vec3 (1.0) + u_nrm_mean.w * rnum / max (rden, vec3 (1e-30)), 0.0, 2.0);\n"
+	"\tbl *= f_rel;\n"
+	"\tspec_s *= smoothstep (0.04, 0.25, lm_luma) * u_nrm_spec.rgb;\n"
+	"\tif (v_dli.x < 254.0)\n"
+	"\t{\n"
+	"\t\tfor (int i = 0; i < 4; i++)\n"
+	"\t\t{\n"
+	"\t\t\tfloat li = v_dli[i];\n"
+	"\t\t\tif (li > 254.0)\n"
+	"\t\t\t\tbreak;\n"
+	"\t\t\tint k = int (li + 0.5);\n"
+	"\t\t\tvec4 L = u_dl[k];\n"
+	"\t\t\tvec4 C = u_dc[k];\n"
+	"\t\t\tvec3 d = L.xyz - v_pos;\n"
+	"\t\t\tfloat fdist = dot (d, N0);\n"
+	"\t\t\tfloat frad = L.w - abs (fdist);\n"
+	"\t\t\tif (frad < 0.0)\n"
+	"\t\t\t\tcontinue;\n"
+	"\t\t\tvec3 dp = d - N0 * fdist;\n"
+	"\t\t\tfloat sd = axis_dist (dp, v_vec0), td = axis_dist (dp, v_vec1);\n"
+	"\t\t\tfloat fd = sd > td ? sd + floor (td * 0.5) : td + floor (sd * 0.5);\n"
+	"\t\t\tif (fd >= frad)\n"
+	"\t\t\t\tcontinue;\n"
+	"\t\t\tfloat f = (frad - fd) / frad;\n"
+	"\t\t\tf = f * f;\n"
+	"\t\t\tif (C.w > 0.5)\n"
+	"\t\t\t\tbl -= floor (max (-(C.rgb * bl * f), 0.0));\n"
+	"\t\t\telse\n"
+	"\t\t\t{\n"
+	"\t\t\t\tvec3 dl_dir = d * inversesqrt (max (dot (d, d), 1.0));\n"
+	"\t\t\t\tfloat bmod = clamp (0.35 + 0.65 * max (dot (lN, dl_dir), 0.0) / max (dot (N0, dl_dir), 0.25), 0.25, 1.65);\n"
+	"\t\t\t\tbl = min (C.rgb * (f * bmod * 255.0) + bl, vec3 (255.0));\n"
+	"\t\t\t}\n"
+	"\t\t}\n"
+	"\t}\n"
+	"\tbl = max (bl, 0.0);\n"
+	"\tfloat m = max (max (bl.r, bl.g), bl.b);\n"
+	"\tif (m > 255.0)\n"
+	"\t\tbl *= 255.0 / m;\n"
+	"\tvec3 spec_total = spec_s;\n"
+	"\tif (u_fl_count > 0.5)\n"
+	"\t{\n"
+	"\t\tvec3 fl_d, fl_s;\n"
+	"\t\tfloat base_luma = max (max (bl.r, bl.g), bl.b) / 255.0;\n"
+	"\t\tfloat fl_headroom = clamp (1.05 - base_luma * 0.75, 0.22, 1.0);\n"
+	"\t\tfl_eval_bump (v_wpos, wN0, wN, wV, a2, 0.04, 0.0, fl_d, fl_s);\n"
+	"\t\tbl += fl_d * (255.0 * fl_headroom);\n"
+	"\t\tfloat fm = max (max (bl.r, bl.g), bl.b);\n"
+	"\t\tif (fm > 268.0)\n"
+	"\t\t\tbl *= 268.0 / fm;\n"
+	"\t\tspec_total += fl_s * (want_spec ? u_nrm_spec.rgb : vec3 (0.25));\n"
+	"\t}\n"
+	"\tvec3 lit = base.rgb * (bl / 255.0) * u_prgb;\n"
+	"\tif (u_penv.x > 0.0)\n"
+	"\t{\n"
+	"\t\tvec3 er = reflect (-vv, lN);\n"
+	"\t\tfloat em = 2.0 * sqrt (er.x * er.x + er.y * er.y + (er.z + 1.0) * (er.z + 1.0));\n"
+	"\t\tvec3 env = texture2D (u_envtex, er.xy / max (em, 1e-4) + 0.5).rgb;\n"
+	"\t\tlit = mix (lit, env * (bl / 255.0) * u_prgb * 2.0, u_penv.x);\n"
+	"\t}\n"
+	"\tif (u_penv.y > 0.0 && v_dli.x < 254.0)\n"
+	"\t{\n"
+	"\t\tfor (int i = 0; i < 4; i++)\n"
+	"\t\t{\n"
+	"\t\t\tfloat li = v_dli[i];\n"
+	"\t\t\tif (li > 254.0)\n"
+	"\t\t\t\tbreak;\n"
+	"\t\t\tint k = int (li + 0.5);\n"
+	"\t\t\tif (u_dc[k].w > 0.5)\n"
+	"\t\t\t\tcontinue;\n"
+	"\t\t\tvec3 d = u_dl[k].xyz - v_pos;\n"
+	"\t\t\tfloat dist = max (length (d), 1.0);\n"
+	"\t\t\tfloat att = clamp ((u_dl[k].w - dist) / u_dl[k].w, 0.0, 1.0);\n"
+	"\t\t\tvec3 hh = normalize (d / dist + vv);\n"
+	"\t\t\tlit += u_dc[k].rgb * (att * att * pow (max (dot (lN, hh), 0.0), u_penv.z) * step (0.0, dot (lN, d)));\n"
+	"\t\t}\n"
+	"\t}\n"
+	"\tif (spec_total.r + spec_total.g + spec_total.b > 1e-5)\n"
+	"\t{\n"
+	"\t\tvec3 b0 = min (max (lit, 0.0), vec3 (0.996));\n"
+	"\t\tvec3 b_lin = wn_dec (b0);\n"
+	"\t\tvec3 xd = b_lin / (1.0 - b_lin) + spec_total;\n"
+	"\t\tlit = wn_enc (xd / (1.0 + xd));\n"
+	"\t}\n"
+	"\tif (u_fl_count > 0.5)\n"
+	"\t\tlit = fl_tonemap (lit);\n"
+	"\tgl_FragColor = fog_apply (vec4 (lit, base.a * u_penv.w));\n"
+	"#else\n"
 	"\tif (v_dli.x < 254.0)\n"
 	"\t{\n"
 	"\t\tvec3 cn = cross (dFdx (v_pos), dFdy (v_pos));\n"
@@ -357,6 +612,7 @@ static const char wl_fs[] =
 	"\tif (u_fl_count > 0.5)\n"
 	"\t\twlit = fl_tonemap (wlit);\n"
 	"\tgl_FragColor = fog_apply (vec4 (wlit, base.a));\n"
+	"#endif\n"
 	"#endif\n"
 	"}\n";
 
@@ -455,7 +711,7 @@ static void WL_Prepare (model_t *m)
 	}
 	if (!wl_prog.id)
 	{
-		char	vs[8192], fs[12288], defs[64];
+		char	vs[8192], fs[24576], defs[64];
 
 		memset ((void *)attribs, 0, sizeof (attribs));
 		attribs[WL_A_STYLES] = "a_styles";
@@ -518,6 +774,30 @@ static void WL_Prepare (model_t *m)
 	qglBindBuffer (GLC_ARRAY_BUFFER, 0);
 	GLV_Invalidate ();
 	wl_ddirty = 0;
+
+	wl_map_has_props = 0;
+	wl_map_has_normals = 0;
+	for (i = 0; i < m->numtexinfo; i++)
+	{
+		const rm_wmat_t *w = m->texinfo[i].wmat;
+		if (!w)
+			continue;
+		if ((w->differs & RMW_D_SHADER) || ((w->differs & RMW_D_ALPHA) && w->alpha == RMW_ALPHA_MASK))
+			wl_map_has_props = 1;
+		if (w->normal_image)
+			wl_map_has_normals = 1;
+	}
+	if (wl_map_has_normals)
+	{
+		wl_sshadow = (byte *)R_Malloc ((size_t)rw_nverts * 4, "WL_PrepareNorm");
+		memset (wl_sshadow, 255, (size_t)rw_nverts * 4);
+		qglGenBuffers (1, &wl_svbo);
+		qglBindBuffer (GLC_ARRAY_BUFFER, wl_svbo);
+		qglBufferData (GLC_ARRAY_BUFFER, (glc_sizeiptr)rw_nverts * 4, wl_sshadow, GLC_STREAM_DRAW);
+		qglBindBuffer (GLC_ARRAY_BUFFER, 0);
+		GLV_Invalidate ();
+		wl_sdirty = 0;
+	}
 
 	// raw style pages (the map overlay's after the BSP's; its loader keeps the total within 128 in stock mode)
 	{
@@ -632,8 +912,13 @@ static int WL_Mode (void)
 {
 	if (!wl_ready || gl_lightmap->value || gl_saturatelighting->value || gl_monolightmap->string[0] != '0' || !gl_dynamic->value)
 		return 0;
-	// chosen by the player, needed by this map's overlay, or active projected flashlight
-	return (r_worldshader && r_worldshader->value) || (r_worldmodel && r_worldmodel->numovlsurfaces) || (FL_ActiveCount () > 0);
+	// chosen by the player, needed by this map's overlay or texture .props/normals, or active projected flashlight
+	return (r_worldshader && r_worldshader->value) || (r_worldmodel && r_worldmodel->numovlsurfaces) || wl_map_has_props || (FL_ActiveCount () > 0);
+}
+
+qboolean RW_MapHasProps (void)
+{
+	return (wl_ready && wl_map_has_props) ? true : false;
 }
 
 // the map overlay is drawn while this holds (the world shader exists for the map and is selected this frame)
@@ -729,7 +1014,7 @@ static void WL_LightsAny (msurface_t *surf, byte idx[4])
 static qboolean WL_PropsReady (void)
 {
 	const char	*attribs[16];
-	char		vs[8192], fs[12288], defs[64];
+	char		vs[8192], fs[24576], defs[64];
 
 	if (wl_pready)
 		return true;
@@ -768,6 +1053,64 @@ static qboolean WL_PropsReady (void)
 	return true;
 }
 
+// the PROPS_NORMAL program, built the first time a normal-mapped world surface needs it
+static qboolean WL_NormReady (void)
+{
+	const char	*attribs[16];
+	char		vs[8192], fs[24576], defs[128];
+
+	if (wl_nready)
+		return true;
+	if (wl_nfailed)
+		return false;
+	if (!wl_svbo || glcaps.max_texture_image_units < 9 || glcaps.max_vertex_attribs < 15
+		|| glcaps.max_varying_floats < 40 || glcaps.max_fragment_uniform_components < 1024)
+	{
+		wl_nfailed = 1;
+		return false;
+	}
+	memset ((void *)attribs, 0, sizeof (attribs));
+	attribs[WL_A_STYLES] = "a_styles";
+	attribs[WL_A_DLI] = "a_dli";
+	attribs[WL_A_VEC0] = "a_vec0";
+	attribs[WL_A_VEC1] = "a_vec1";
+	attribs[WL_A_SLI] = "a_sli";
+	sprintf (vs, "%s%s", glp_snip_fog_vs, wl_vs);
+	sprintf (fs, "%s%s%s", glp_snip_fog_fs, FL_SnipFS (), wl_fs);
+	sprintf (defs, "#define PROPS\n#define PROPS_NORMAL\n#define MAX_DLIGHTS %d\n#define WN_FRAME_LIGHTS %d\n", MAX_DLIGHTS, WN_FRAME_LIGHTS);
+	if (!GLP_Build (&wl_nprog, "world_props_normal", vs, fs, defs, attribs, 15))
+	{
+		R_Printf (PRINT_ALL, "world lighting: the PROPS_NORMAL program did not build: world normal maps drawn flat\n");
+		wl_nfailed = 1;
+		return false;
+	}
+	wln_u_tex = GLP_Uniform (&wl_nprog, "u_tex");
+	wln_u_lm[0] = GLP_Uniform (&wl_nprog, "u_lm0");
+	wln_u_lm[1] = GLP_Uniform (&wl_nprog, "u_lm1");
+	wln_u_lm[2] = GLP_Uniform (&wl_nprog, "u_lm2");
+	wln_u_lm[3] = GLP_Uniform (&wl_nprog, "u_lm3");
+	wln_u_ls = GLP_Uniform (&wl_nprog, "u_ls");
+	wln_u_dl = GLP_Uniform (&wl_nprog, "u_dl");
+	wln_u_dc = GLP_Uniform (&wl_nprog, "u_dc");
+	wln_u_fogon = GLP_Uniform (&wl_nprog, "u_fogon");
+	wln_u_rgb = GLP_Uniform (&wl_nprog, "u_prgb");
+	wln_u_env = GLP_Uniform (&wl_nprog, "u_penv");
+	wln_u_eye = GLP_Uniform (&wl_nprog, "u_eye");
+	wln_u_weye = GLP_Uniform (&wl_nprog, "u_weye");
+	wln_u_envtex = GLP_Uniform (&wl_nprog, "u_envtex");
+	wln_u_xform = GLP_Uniform (&wl_nprog, "u_fl_xform");
+	wln_u_nrmtex = GLP_Uniform (&wl_nprog, "u_nrmtex");
+	wln_u_nrm_mean = GLP_Uniform (&wl_nprog, "u_nrm_mean");
+	wln_u_nrm_spec = GLP_Uniform (&wl_nprog, "u_nrm_spec");
+	wln_u_slpos = GLP_Uniform (&wl_nprog, "u_slpos");
+	wln_u_slcol = GLP_Uniform (&wl_nprog, "u_slcol");
+	wln_u_sldir = GLP_Uniform (&wl_nprog, "u_sldir");
+	wln_u_sloff = GLP_Uniform (&wl_nprog, "u_sloff");
+	FL_QueryUniforms (&wl_nprog, &wln_fl);
+	wl_nready = 1;
+	return true;
+}
+
 // take the surface into the shader path; false: the caller draws it the old way
 qboolean WL_Queue (msurface_t *surf, image_t *image)
 {
@@ -780,7 +1123,12 @@ qboolean WL_Queue (msurface_t *surf, image_t *image)
 	if (!wl_on || surf->vbo_n <= 0 || lm_page <= 0 || lm_page >= wl_npages || (surf->flags & SURF_RECACHE))
 		return false;
 
-	if (WL_PropsSurface (surf->texinfo->wmat) && WL_PropsReady ())
+	if (surf->texinfo->wmat->normal_image && WN_Enabled () && WL_NormReady ())
+	{
+		set = &rw_wln;
+		WL_LightsAny (surf, light_idx);
+	}
+	else if (WL_PropsSurface (surf->texinfo->wmat) && WL_PropsReady ())
 	{
 		set = &rw_wlp;
 		WL_LightsAny (surf, light_idx);
@@ -901,6 +1249,8 @@ void RW_Begin (void)
 		rw_wl.nbuckets = 0;
 		rw_wlp.nitems = 0;
 		rw_wlp.nbuckets = 0;
+		rw_wln.nitems = 0;
+		rw_wln.nbuckets = 0;
 		rw_alpha_lit.nitems = 0;
 		rw_alpha_lit.nbuckets = 0;
 		rw_alpha_unlit.nitems = 0;
@@ -923,6 +1273,8 @@ void RW_BeginEntity (void)
 		rw_wl.nbuckets = 0;
 		rw_wlp.nitems = 0;
 		rw_wlp.nbuckets = 0;
+		rw_wln.nitems = 0;
+		rw_wln.nbuckets = 0;
 		rw_alpha_lit.nitems = 0;
 		rw_alpha_lit.nbuckets = 0;
 		rw_alpha_unlit.nitems = 0;
@@ -1067,6 +1419,68 @@ static void WL_BucketProps (const rm_wmat_t *w, int on)
 	}
 }
 
+// the material of a PROPS_NORMAL bucket (on = 1 before its draw, 0 after)
+static void WL_BucketNormProps (const rm_wmat_t *w, int on, const float *rgb_override, float alpha_mul, qboolean skip_alpha_test)
+{
+	float		env[4], nmean[4], nspec[4];
+	float		rough, a, n;
+	image_t		*ei;
+
+	if (!on)
+	{
+		if (!skip_alpha_test && w->alpha == RMW_ALPHA_MASK)
+		{
+			qglDisable (GL_ALPHA_TEST);
+			qglAlphaFunc (GL_GREATER, 0.666f);
+		}
+		return;
+	}
+	GLP_Set3fv (&wl_nprog, wln_u_rgb, rgb_override ? rgb_override : w->rgb);
+	ei = w->env == 2 ? w->env_image : w->env == 1 ? env_refl_image : NULL;
+	if (glcaps.max_texture_image_units < 6)
+		ei = NULL;
+	env[0] = (ei && (w->differs & RMW_D_ENV)) ? w->env_strength : 0.0f;
+	env[1] = (w->spec && (w->differs & RMW_D_SPEC)) ? 1.0f : 0.0f;
+	rough = w->roughness_set ? w->roughness : 0.35f;
+	if (rough < 0.05f)
+		rough = 0.05f;
+	a = rough * rough;
+	n = 2.0f / (a * a) - 2.0f;
+	env[2] = n < 2.0f ? 2.0f : (n > 1024.0f ? 1024.0f : n);
+	env[3] = alpha_mul;
+	GLP_Set4fv (&wl_nprog, wln_u_env, env);
+
+	nmean[0] = w->normal_mean[0];
+	nmean[1] = w->normal_mean[1];
+	nmean[2] = w->normal_mean[2];
+	nmean[3] = w->relief_direct;
+	GLP_Set4fv (&wl_nprog, wln_u_nrm_mean, nmean);
+
+	nspec[0] = w->relief_spec[0];
+	nspec[1] = w->relief_spec[1];
+	nspec[2] = w->relief_spec[2];
+	nspec[3] = a * a;
+	GLP_Set4fv (&wl_nprog, wln_u_nrm_spec, nspec);
+
+	if (env[0] > 0.0f)
+	{
+		qglSelectTextureSGIS (gl_texture0 + 5);
+		qglBindTexture (GL_TEXTURE_2D, ei->texnum);
+	}
+	if (w->normal_image)
+	{
+		qglSelectTextureSGIS (gl_texture0 + 8);
+		qglBindTexture (GL_TEXTURE_2D, w->normal_image->texnum);
+	}
+	qglSelectTextureSGIS (gl_state.currenttmu ? GL_TEXTURE1_SGIS : GL_TEXTURE0_SGIS);
+
+	if (!skip_alpha_test && w->alpha == RMW_ALPHA_MASK)
+	{
+		qglEnable (GL_ALPHA_TEST);
+		qglAlphaFunc (GL_GEQUAL, w->alpha_value);
+	}
+}
+
 // writes the buckets as index streams and draws them; wl: through the world shader (state set up by the caller), 2 = its PROPS program
 static void RW_DrawSet (rw_set_t *S, int wl)
 {
@@ -1115,6 +1529,8 @@ static void RW_DrawSet (rw_set_t *S, int wl)
 		{
 			if (wl == 2)
 				WL_BucketProps (S->buckets[b].wm, 1);
+			else if (wl == 3)
+				WL_BucketNormProps (S->buckets[b].wm, 1, NULL, 1.0f, false);
 			if (wl)
 			{
 				int		kk, pg = S->buckets[b].lmtex;
@@ -1145,6 +1561,8 @@ static void RW_DrawSet (rw_set_t *S, int wl)
 			PROF_COUNT (PROFC_WORLD_TRIS, S->buckets[b].nidx / 3);
 			if (wl == 2)
 				WL_BucketProps (S->buckets[b].wm, 0);
+			else if (wl == 3)
+				WL_BucketNormProps (S->buckets[b].wm, 0, NULL, 1.0f, false);
 		}
 		group_first = group_last;
 	}
@@ -1370,15 +1788,131 @@ static void WL_FrameUniformsProps (void)
 	GLP_Set4fvN (&wl_pprog, wlp_u_dc, MAX_DLIGHTS, dc);
 }
 
-static void WL_Draw (int props)
+// the frame's style table and lights for the PROPS_NORMAL program
+static void WL_FrameUniformsNorm (void)
 {
-	rw_set_t	*S = props ? &rw_wlp : &rw_wl;
-	glprog_t	*pr = props ? &wl_pprog : &wl_prog;
+	float		dl[MAX_DLIGHTS * 4], dc[MAX_DLIGHTS * 4];
+
+	WL_FrameUniforms ();
+	if (wln_uniform_frame == r_framecount && wln_uniform_ent == r_dlight_ent)
+		return;
+	GLP_Use (&wl_nprog);
+	if (wln_uniform_frame != r_framecount)
+		GLP_Set3fvN (&wl_nprog, wln_u_ls, 256, wl_ls);
+	wln_uniform_frame = r_framecount;
+	wln_uniform_ent = r_dlight_ent;
+	WL_LightArrays (dl, dc);
+	GLP_Set4fvN (&wl_nprog, wln_u_dl, MAX_DLIGHTS, dl);
+	GLP_Set4fvN (&wl_nprog, wln_u_dc, MAX_DLIGHTS, dc);
+}
+
+static void WL_Draw (int mode)
+{
+	rw_set_t	*S = (mode == 2) ? &rw_wln : (mode == 1 ? &rw_wlp : &rw_wl);
+	glprog_t	*pr = (mode == 2) ? &wl_nprog : (mode == 1 ? &wl_pprog : &wl_prog);
 
 	if (!S->nbuckets)
 		return;
 	PROF_BEGIN (PROF_WLFLUSH);
-	if (props)
+	if (mode == 2)
+	{
+		int			palette[WN_FRAME_LIGHTS];
+		signed char	map_to_slot[WN_MAX_MAP_LIGHTS];
+		float		slpos[WN_FRAME_LIGHTS * 4], slcol[WN_FRAME_LIGHTS * 4];
+		float		sldir[WN_FRAME_LIGHTS * 4], sloff[WN_FRAME_LIGHTS];
+		int			n_pal = 0, total_lights = WN_MapLightCount (), i, k, v;
+		const msurface_t *base_surfs = r_worldmodel ? r_worldmodel->surfaces : NULL;
+
+		if (S->nitems > wl_sptr_cap)
+		{
+			wl_sptr_cap = S->nitems + 256;
+			wl_sptr_buf = (const short **)R_Realloc ((void *)wl_sptr_buf, (size_t)wl_sptr_cap * sizeof (const short *), "WL_NormPtrs");
+			wl_sweight_buf = (unsigned int *)R_Realloc (wl_sweight_buf, (size_t)wl_sptr_cap * sizeof (unsigned int), "WL_NormWeights");
+		}
+		for (i = 0; i < S->nitems; i++)
+		{
+			const msurface_t *surf = S->items[i].surf;
+			int sidx = base_surfs ? (int)(surf - base_surfs) : -1;
+			unsigned int wt = 1u;
+
+			wl_sptr_buf[i] = WN_SurfaceLights (sidx);
+			if (surf->polys && surf->polys->numverts > 0)
+			{
+				const float *v0 = surf->polys->verts[0];
+				float wx = wl_xform[0] * v0[0] + wl_xform[1] * v0[1] + wl_xform[2] * v0[2] + wl_xform[3];
+				float wy = wl_xform[4] * v0[0] + wl_xform[5] * v0[1] + wl_xform[6] * v0[2] + wl_xform[7];
+				float wz = wl_xform[8] * v0[0] + wl_xform[9] * v0[1] + wl_xform[10] * v0[2] + wl_xform[11];
+				float dx = wx - r_origin[0], dy = wy - r_origin[1], dz = wz - r_origin[2];
+				float d2 = dx * dx + dy * dy + dz * dz;
+				float fwd = dx * vpn[0] + dy * vpn[1] + dz * vpn[2];
+
+				if (fwd > -192.0f)
+				{
+					if (d2 < 384.0f * 384.0f)
+						wt = 64u;
+					else if (d2 < 768.0f * 768.0f)
+						wt = 20u;
+					else if (d2 < 1536.0f * 1536.0f)
+						wt = 6u;
+					else
+						wt = 2u;
+				}
+			}
+			wl_sweight_buf[i] = wt;
+		}
+		if (total_lights > WN_MAX_MAP_LIGHTS)
+			total_lights = WN_MAX_MAP_LIGHTS;
+		if (total_lights > 0)
+			n_pal = WN_BuildFrameLightPalette (wl_sptr_buf, wl_sweight_buf, S->nitems, WN_SURF_LIGHTS, total_lights,
+				palette, WN_FRAME_LIGHTS, map_to_slot);
+
+		for (i = 0; i < S->nitems; i++)
+		{
+			const msurface_t *surf = S->items[i].surf;
+			const short *sl = wl_sptr_buf[i];
+			byte s_idx[4] = { 255, 255, 255, 255 };
+			byte *dst = wl_sshadow + (size_t)surf->vbo_first * 4;
+			int out_n = 0;
+
+			if (sl && total_lights > 0)
+			{
+				for (k = 0; k < WN_SURF_LIGHTS && out_n < 4; k++)
+				{
+					int lid = sl[k];
+					if (lid >= 0 && lid < total_lights && map_to_slot[lid] >= 0)
+						s_idx[out_n++] = (byte)map_to_slot[lid];
+				}
+			}
+			if (memcmp (dst, s_idx, 4))
+			{
+				for (v = 0; v < surf->vbo_n; v++)
+					memcpy (dst + v * 4, s_idx, 4);
+				wl_sdirty = 1;
+			}
+		}
+
+		WN_FillLightUniforms (palette, n_pal, WN_FRAME_LIGHTS, slpos, slcol, sldir, sloff);
+
+		WL_FrameUniformsNorm ();
+		GLP_Use (pr);
+		GLP_Set1i (pr, wln_u_tex, 0);
+		GLP_Set1i (pr, wln_u_lm[0], 1);
+		GLP_Set1i (pr, wln_u_lm[1], 2);
+		GLP_Set1i (pr, wln_u_lm[2], 3);
+		GLP_Set1i (pr, wln_u_lm[3], 4);
+		GLP_Set1i (pr, wln_u_envtex, 5);
+		GLP_Set1i (pr, wln_u_nrmtex, 8);
+		GLP_Set1f (pr, wln_u_fogon, GLS_FogOn () ? 1.0f : 0.0f);
+		GLP_Set3fv (pr, wln_u_eye, R_ModelOrg ());
+		GLP_Set3fv (pr, wln_u_weye, r_newrefdef.vieworg);
+		GLP_Set4fvN (pr, wln_u_xform, 3, wl_xform);
+		GLP_Set4fvN (pr, wln_u_slpos, WN_FRAME_LIGHTS, slpos);
+		GLP_Set4fvN (pr, wln_u_slcol, WN_FRAME_LIGHTS, slcol);
+		GLP_Set4fvN (pr, wln_u_sldir, WN_FRAME_LIGHTS, sldir);
+		GLP_Set1fv (pr, wln_u_sloff, WN_FRAME_LIGHTS, sloff);
+		FL_ApplyUniforms (pr, &wln_fl, 1);
+	}
+	else if (mode == 1)
 	{
 		WL_FrameUniformsProps ();
 		GLP_Use (pr);
@@ -1395,16 +1929,16 @@ static void WL_Draw (int props)
 	}
 	else
 	{
-	GLP_Use (&wl_prog);
-	WL_FrameUniforms ();
-	GLP_Set1i (&wl_prog, wl_u_tex, 0);
-	GLP_Set1i (&wl_prog, wl_u_lm[0], 1);
-	GLP_Set1i (&wl_prog, wl_u_lm[1], 2);
-	GLP_Set1i (&wl_prog, wl_u_lm[2], 3);
-	GLP_Set1i (&wl_prog, wl_u_lm[3], 4);
-	GLP_Set1f (&wl_prog, wl_u_fogon, GLS_FogOn () ? 1.0f : 0.0f);
-	GLP_Set4fvN (&wl_prog, wl_u_xform, 3, wl_xform);
-	FL_ApplyUniforms (&wl_prog, &wl_fl, 1);
+		GLP_Use (&wl_prog);
+		WL_FrameUniforms ();
+		GLP_Set1i (&wl_prog, wl_u_tex, 0);
+		GLP_Set1i (&wl_prog, wl_u_lm[0], 1);
+		GLP_Set1i (&wl_prog, wl_u_lm[1], 2);
+		GLP_Set1i (&wl_prog, wl_u_lm[2], 3);
+		GLP_Set1i (&wl_prog, wl_u_lm[3], 4);
+		GLP_Set1f (&wl_prog, wl_u_fogon, GLS_FogOn () ? 1.0f : 0.0f);
+		GLP_Set4fvN (&wl_prog, wl_u_xform, 3, wl_xform);
+		FL_ApplyUniforms (&wl_prog, &wl_fl, 1);
 	}
 
 	GLV_BindBuffer (GLC_ARRAY_BUFFER, wl_vbo.id);
@@ -1432,8 +1966,23 @@ static void WL_Draw (int props)
 	qglVertexAttribPointer (WL_A_DLI, 4, GL_UNSIGNED_BYTE, GL_FALSE, 4, (const void *)0);
 	qglEnableVertexAttribArray (WL_A_DLI);
 
-	RW_DrawSet (S, props ? 2 : 1);
+	if (mode == 2)
+	{
+		GLV_BindBuffer (GLC_ARRAY_BUFFER, wl_svbo);
+		if (wl_sdirty)
+		{
+			qglBufferData (GLC_ARRAY_BUFFER, (glc_sizeiptr)rw_nverts * 4, NULL, GLC_STREAM_DRAW);
+			qglBufferSubData (GLC_ARRAY_BUFFER, 0, (glc_sizeiptr)rw_nverts * 4, wl_sshadow);
+			wl_sdirty = 0;
+		}
+		qglVertexAttribPointer (WL_A_SLI, 4, GL_UNSIGNED_BYTE, GL_FALSE, 4, (const void *)0);
+		qglEnableVertexAttribArray (WL_A_SLI);
+	}
 
+	RW_DrawSet (S, mode == 2 ? 3 : (mode == 1 ? 2 : 1));
+
+	if (mode == 2)
+		qglDisableVertexAttribArray (WL_A_SLI);
 	qglDisableVertexAttribArray (WL_A_DLI);
 	qglDisableVertexAttribArray (WL_A_VEC1);
 	qglDisableVertexAttribArray (WL_A_VEC0);
@@ -1460,6 +2009,11 @@ void RW_Flush (void)
 		{
 			WL_Draw (1);
 			RW_Clear (&rw_wlp);
+		}
+		if (rw_wln.nbuckets)
+		{
+			WL_Draw (2);
+			RW_Clear (&rw_wln);
 		}
 	}
 	if (rw_old.nbuckets)
@@ -1495,6 +2049,162 @@ void RW_FlushAlpha (void)
 	RW_DrawAlphaUnlit (&rw_alpha_unlit);
 	RW_Clear (&rw_alpha_unlit);
 	GL_EnableMultitexture (false);
+}
+
+/* Lit translucent or alpha-masked normal-mapped world/bmodel surface (R_DrawAlphaSurface). */
+qboolean RW_DrawAlphaNormalSurface (msurface_t *surf, image_t *image, const float tint[4], qboolean alpha_tested, const entity_t *ent)
+{
+	const rm_wmat_t	*w;
+	const short		*sl;
+	float			xform[12], eye_loc[3];
+	float			slpos[WN_FRAME_LIGHTS * 4], slcol[WN_FRAME_LIGHTS * 4];
+	float			sldir[WN_FRAME_LIGHTS * 4], sloff[WN_FRAME_LIGHTS];
+	int				palette[WN_SURF_LIGHTS], pcnt = 0;
+	byte			d_idx[4], s_idx[4] = { 255, 255, 255, 255 };
+	byte			*ddst, *sdst;
+	int				lm_page, sidx, k, v, ntris;
+	unsigned		fan_stack[192], *fan_idx = fan_stack;
+
+	if (!WN_Enabled () || !wl_ready || !WL_NormReady () || gl_lightmap->value)
+		return false;
+	if (!surf || !image || surf->vbo_n < 3 || (surf->flags & SURF_RECACHE))
+		return false;
+	lm_page = surf->lightmaptexturenum;
+	if (lm_page <= 0 || lm_page >= wl_npages)
+		return false;
+	w = surf->texinfo ? surf->texinfo->wmat : NULL;
+	if (!w || !w->normal_image)
+		return false;
+
+	WL_LightsAny (surf, d_idx);
+	ddst = wl_dshadow + (size_t)surf->vbo_first * 4;
+	if (memcmp (ddst, d_idx, 4))
+	{
+		for (v = 0; v < surf->vbo_n; v++)
+			memcpy (ddst + v * 4, d_idx, 4);
+		GLV_BindBuffer (GLC_ARRAY_BUFFER, wl_dvbo);
+		qglBufferSubData (GLC_ARRAY_BUFFER, (glc_sizeiptr)surf->vbo_first * 4, (glc_sizeiptr)surf->vbo_n * 4, ddst);
+	}
+
+	sidx = (r_worldmodel && r_worldmodel->surfaces) ? (int)(surf - r_worldmodel->surfaces) : -1;
+	sl = WN_SurfaceLights (sidx);
+	if (sl)
+	{
+		for (k = 0; k < WN_SURF_LIGHTS; k++)
+		{
+			if (sl[k] >= 0)
+			{
+				s_idx[pcnt] = (byte)pcnt;
+				palette[pcnt++] = sl[k];
+			}
+		}
+	}
+	sdst = wl_sshadow + (size_t)surf->vbo_first * 4;
+	if (memcmp (sdst, s_idx, 4))
+	{
+		for (v = 0; v < surf->vbo_n; v++)
+			memcpy (sdst + v * 4, s_idx, 4);
+		GLV_BindBuffer (GLC_ARRAY_BUFFER, wl_svbo);
+		qglBufferSubData (GLC_ARRAY_BUFFER, (glc_sizeiptr)surf->vbo_first * 4, (glc_sizeiptr)surf->vbo_n * 4, sdst);
+	}
+
+	WN_FillLightUniforms (palette, pcnt, WN_FRAME_LIGHTS, slpos, slcol, sldir, sloff);
+	FL_BuildBrushXform (ent, xform);
+	if (ent)
+		R_BrushEntitySpace (ent, r_newrefdef.vieworg, eye_loc);
+	else
+		VectorCopy (r_newrefdef.vieworg, eye_loc);
+
+	WL_FrameUniformsNorm ();
+	GLP_Use (&wl_nprog);
+	GLP_Set1i (&wl_nprog, wln_u_tex, 0);
+	GLP_Set1i (&wl_nprog, wln_u_lm[0], 1);
+	GLP_Set1i (&wl_nprog, wln_u_lm[1], 2);
+	GLP_Set1i (&wl_nprog, wln_u_lm[2], 3);
+	GLP_Set1i (&wl_nprog, wln_u_lm[3], 4);
+	GLP_Set1i (&wl_nprog, wln_u_envtex, 5);
+	GLP_Set1i (&wl_nprog, wln_u_nrmtex, 8);
+	GLP_Set1f (&wl_nprog, wln_u_fogon, GLS_FogOn () ? 1.0f : 0.0f);
+	GLP_Set3fv (&wl_nprog, wln_u_eye, eye_loc);
+	GLP_Set3fv (&wl_nprog, wln_u_weye, r_newrefdef.vieworg);
+	GLP_Set4fvN (&wl_nprog, wln_u_xform, 3, xform);
+	GLP_Set4fvN (&wl_nprog, wln_u_slpos, WN_FRAME_LIGHTS, slpos);
+	GLP_Set4fvN (&wl_nprog, wln_u_slcol, WN_FRAME_LIGHTS, slcol);
+	GLP_Set4fvN (&wl_nprog, wln_u_sldir, WN_FRAME_LIGHTS, sldir);
+	GLP_Set1fv (&wl_nprog, wln_u_sloff, WN_FRAME_LIGHTS, sloff);
+	FL_ApplyUniforms (&wl_nprog, &wln_fl, 1);
+
+	WL_BucketNormProps (w, 1, tint, alpha_tested ? 1.0f : tint[3], true);
+
+	GL_MBind (GL_TEXTURE0_SGIS, image->texnum);
+	if (surf->flags & SURF_CLAMP_T)
+		qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F);
+	GL_MBind (GL_TEXTURE1_SGIS, wl_slot_tex[lm_page][0]);
+	for (k = 1; k < 4; k++)
+	{
+		qglSelectTextureSGIS (gl_texture0 + 1 + k);
+		qglBindTexture (GL_TEXTURE_2D, wl_slot_tex[lm_page][k]);
+	}
+	qglSelectTextureSGIS (gl_state.currenttmu ? GL_TEXTURE1_SGIS : GL_TEXTURE0_SGIS);
+
+	ntris = surf->vbo_n - 2;
+	if (ntris * 3 > (int)(sizeof (fan_stack) / sizeof (fan_stack[0])))
+		fan_idx = (unsigned *)R_Malloc ((size_t)ntris * 3 * sizeof (unsigned), "RW_AlphaNormIdx");
+	for (v = 0; v < ntris; v++)
+	{
+		fan_idx[v * 3 + 0] = (unsigned)surf->vbo_first;
+		fan_idx[v * 3 + 1] = (unsigned)(surf->vbo_first + v + 1);
+		fan_idx[v * 3 + 2] = (unsigned)(surf->vbo_first + v + 2);
+	}
+
+	GLV_BindBuffer (GLC_ELEMENT_ARRAY_BUFFER, 0);
+	GLV_BindBuffer (GLC_ARRAY_BUFFER, wl_vbo.id);
+	qglEnableClientState (GL_VERTEX_ARRAY);
+	qglVertexPointer (3, GL_FLOAT, WL_STRIDE, (const void *)0);
+	qglClientActiveTextureARB (GL_TEXTURE0_SGIS);
+	qglTexCoordPointer (2, GL_FLOAT, WL_STRIDE, (const void *)12);
+	qglEnableClientState (GL_TEXTURE_COORD_ARRAY);
+	qglClientActiveTextureARB (GL_TEXTURE1_SGIS);
+	qglTexCoordPointer (2, GL_FLOAT, WL_STRIDE, (const void *)20);
+	qglEnableClientState (GL_TEXTURE_COORD_ARRAY);
+	qglVertexAttribPointer (WL_A_STYLES, 4, GL_UNSIGNED_BYTE, GL_FALSE, WL_STRIDE, (const void *)28);
+	qglEnableVertexAttribArray (WL_A_STYLES);
+	qglVertexAttribPointer (WL_A_VEC0, 3, GL_FLOAT, GL_FALSE, WL_STRIDE, (const void *)32);
+	qglEnableVertexAttribArray (WL_A_VEC0);
+	qglVertexAttribPointer (WL_A_VEC1, 3, GL_FLOAT, GL_FALSE, WL_STRIDE, (const void *)44);
+	qglEnableVertexAttribArray (WL_A_VEC1);
+	GLV_BindBuffer (GLC_ARRAY_BUFFER, wl_dvbo);
+	qglVertexAttribPointer (WL_A_DLI, 4, GL_UNSIGNED_BYTE, GL_FALSE, 4, (const void *)0);
+	qglEnableVertexAttribArray (WL_A_DLI);
+	GLV_BindBuffer (GLC_ARRAY_BUFFER, wl_svbo);
+	qglVertexAttribPointer (WL_A_SLI, 4, GL_UNSIGNED_BYTE, GL_FALSE, 4, (const void *)0);
+	qglEnableVertexAttribArray (WL_A_SLI);
+
+	qglDrawElements (GL_TRIANGLES, ntris * 3, GL_UNSIGNED_INT, fan_idx);
+
+	qglDisableVertexAttribArray (WL_A_SLI);
+	qglDisableVertexAttribArray (WL_A_DLI);
+	qglDisableVertexAttribArray (WL_A_VEC1);
+	qglDisableVertexAttribArray (WL_A_VEC0);
+	qglDisableVertexAttribArray (WL_A_STYLES);
+	qglDisableClientState (GL_TEXTURE_COORD_ARRAY);
+	qglClientActiveTextureARB (GL_TEXTURE0_SGIS);
+	qglDisableClientState (GL_TEXTURE_COORD_ARRAY);
+	qglDisableClientState (GL_VERTEX_ARRAY);
+	GLV_BindBuffer (GLC_ARRAY_BUFFER, 0);
+	GLP_Use (NULL);
+
+	if (surf->flags & SURF_CLAMP_T)
+	{
+		GL_SelectTexture (GL_TEXTURE0_SGIS);
+		qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+	}
+	if (fan_idx != fan_stack)
+		free (fan_idx);
+
+	c_brush_polys++;
+	PROF_COUNT (PROFC_WORLD_TRIS, ntris);
+	return true;
 }
 
 /* ---- Flashlight shadow-map depth pass helpers (static world + moving brush models) ---- */

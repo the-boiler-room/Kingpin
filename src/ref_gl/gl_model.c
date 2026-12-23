@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #define R_LOG_AREA	LA_MODEL		// this file's prints are in this log area (R_Printf, gl_local.h)
 #include "gl_local.h"
+#include "gl_wnorm.h"
 #include "gl_prof.h"
 #include "gl_rmodel.h"
 #include "gl_core.h"
@@ -881,6 +882,7 @@ int Mod_LoadTexinfo (lump_t *lump)
 			(&dst->vecs[0][0])[component] = LittleFloat ((&src->vecs[0][0])[component]);
 
 		dst->flags = LittleLong (src->flags);
+		dst->value = LittleLong (src->value);
 		nextIndex = LittleLong (src->nexttexinfo);
 		if (nextIndex >= count)
 			ri.Sys_Error (ERR_DROP, "MOD_LoadBmodel: bad texinfo chain number %i in %s", nextIndex, loadmodel->name);
@@ -924,6 +926,8 @@ int Mod_LoadTexinfo (lump_t *lump)
 				material->env = 1;
 			}
 		}
+		if (material->normal_path[0])
+			WN_LoadTexinfoNormal (imageName, material, dst->flags);
 	}
 
 	// the length of each texture animation chain (a chain that does not come back to its start is not one)
@@ -1744,6 +1748,9 @@ static void Mod_LoadBrushModel (model_t *mod, void *buffer)
 	Mod_BuildClusterLeafIndex (loadmodel);
 	Mod_LoadSubmodels (&header->lumps[LUMP_MODELS]);
 	KP_EntColor_Load (&r_entcolors,
+		(const char *)(mod_base + header->lumps[LUMP_ENTITIES].fileofs),
+		(size_t)header->lumps[LUMP_ENTITIES].filelen);
+	WN_BuildMap (loadmodel,
 		(const char *)(mod_base + header->lumps[LUMP_ENTITIES].fileofs),
 		(size_t)header->lumps[LUMP_ENTITIES].filelen);
 	Mod_FreeLumpCopy ();
@@ -3019,6 +3026,7 @@ void Mod_Free (model_t *model)
 			R_EntColor_Clear ();
 		RC_FreeModel (model);
 		RW_FreeModel (model);
+		WN_FreeModel (model);
 		OVL_FreeModel (model);
 	}
 	Hunk_Free (model->extradata);

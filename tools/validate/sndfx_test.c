@@ -715,6 +715,175 @@ static void test_weapon_sfx_doppler_policy_and_player_occlusion (void)
     }
 }
 
+static void test_jump_sound_timing_and_dedup (void)
+{
+    /* 1. Path classification: player jump sounds match; jumppads/music/other sounds rejected */
+    CHECK(SNDFX_IsPlayerJumpSound("*jump1.wav") == 1, "*jump1.wav matches");
+    CHECK(SNDFX_IsPlayerJumpSound("*jump2.wav") == 1, "*jump2.wav matches");
+    CHECK(SNDFX_IsPlayerJumpSound("*jump3.wav") == 1, "*jump3.wav matches");
+    CHECK(SNDFX_IsPlayerJumpSound("actors/player/male/jump1.wav") == 1, "male jump1.wav matches");
+    CHECK(SNDFX_IsPlayerJumpSound("actors/player/female/jump2.wav") == 1, "female jump2.wav matches");
+    CHECK(SNDFX_IsPlayerJumpSound("sound/actors/player/custom_thug/JUMP3.ogg") == 1, "custom s_models jump3.ogg matches");
+    CHECK(SNDFX_IsPlayerJumpSound("q3/jumppad.wav") == 0, "q3/jumppad.wav excluded");
+    CHECK(SNDFX_IsPlayerJumpSound("turbo/jumppad1.wav") == 0, "turbo/jumppad1.wav excluded");
+    CHECK(SNDFX_IsPlayerJumpSound("ricochet/triggerjump.wav") == 0, "triggerjump.wav excluded");
+    CHECK(SNDFX_IsPlayerJumpSound("dmg/jump_icp.wav") == 0, "dmg/jump_icp.wav excluded");
+    CHECK(SNDFX_IsPlayerJumpSound("actors/player/male/land1.wav") == 0, "land1.wav excluded");
+    CHECK(SNDFX_IsPlayerJumpSound("actors/player/male/jump_pad.wav") == 0, "jump_pad.wav excluded");
+    CHECK(SNDFX_IsPlayerJumpSound(NULL) == 0 && SNDFX_IsPlayerJumpSound("") == 0, "null/empty rejected");
+
+    /* 2. Synthetic PCM onset detection: 16-bit mono, 8-bit mono, 16-bit stereo, and zero-crossing alignment */
+    {
+        const int sr = 22050;
+        const int len = 14000; /* ~635 ms */
+        const int silence_end = (sr * 220) / 1000; /* 220 ms of quiet lead-in */
+        short pcm16[14000];
+        signed char pcm8[14000];
+        short pcm_st[14000 * 2];
+        int i, pos16, pos8, pos_st;
+
+        for (i = 0; i < len; i++)
+        {
+            double env = 0.0;
+            double s;
+            if (i < silence_end)
+                env = 0.015; /* low lead-in noise floor */
+            else if (i < silence_end + 1100)
+                env = 0.015 + 0.985 * (double)(i - silence_end) / 1100.0;
+            else
+                env = 0.9 * exp(-(double)(i - silence_end - 1100) / 4000.0);
+            s = env * sin(2.0 * TEST_PI * 260.0 * (double)i / (double)sr);
+            pcm16[i] = (short)(s * 24000.0);
+            pcm8[i] = (signed char)(s * 96.0);
+            pcm_st[i * 2] = pcm16[i];
+            pcm_st[i * 2 + 1] = pcm16[i];
+        }
+
+        pos16 = SNDFX_FindJumpOnsetSample(pcm16, len, 2, 0, sr);
+        pos8 = SNDFX_FindJumpOnsetSample(pcm8, len, 1, 0, sr);
+        pos_st = SNDFX_FindJumpOnsetSample(pcm_st, len, 2, 1, sr);
+
+        /* Onset at ~224ms minus 20ms pre-roll -> ~200..210ms (~4410..4650 samples) */
+        CHECK(pos16 >= (sr * 185) / 1000 && pos16 <= (sr * 215) / 1000,
+              "16-bit mono onset trimmed lead-in cleanly (pos=%d = %.1f ms)", pos16, pos16 * 1000.0 / sr);
+        CHECK(pos8 >= (sr * 185) / 1000 && pos8 <= (sr * 215) / 1000,
+              "8-bit mono onset trimmed lead-in cleanly (pos=%d = %.1f ms)", pos8, pos8 * 1000.0 / sr);
+        CHECK(pos_st >= (sr * 185) / 1000 && pos_st <= (sr * 215) / 1000,
+              "16-bit stereo onset trimmed lead-in cleanly (pos=%d = %.1f ms)", pos_st, pos_st * 1000.0 / sr);
+        /* Zero-crossing / low-amplitude start prevents audible click */
+        CHECK(abs((int)pcm16[pos16]) < 600, "16-bit onset starts near zero crossing (val=%d)", (int)pcm16[pos16]);
+
+        /* Already-crisp sound (loud from sample 0) is NOT trimmed */
+        for (i = 0; i < 4000; i++)
+            pcm16[i] = (short)(24000.0 * sin(2.0 * TEST_PI * 300.0 * (double)i / (double)sr));
+        CHECK(SNDFX_FindJumpOnsetSample(pcm16, 4000, 2, 0, sr) == 0,
+              "already-crisp sound returns onset 0");
+
+        /* Silent clip returns 0 cleanly */
+        memset(pcm16, 0, sizeof(pcm16));
+        CHECK(SNDFX_FindJumpOnsetSample(pcm16, 4000, 2, 0, sr) == 0,
+              "silent clip returns onset 0");
+    }
+
+    /* 3. Real stock Kingpin jump WAVs (when local C:\Games\kingpin2 is present) */
+    {
+        static const struct { const char *path; int min_ms; int max_ms; } real_wavs[] = {
+            { "C:\\Games\\kingpin2\\main\\sound\\actors\\player\\male\\jump1.wav",   220, 290 },
+            { "C:\\Games\\kingpin2\\main\\sound\\actors\\player\\male\\jump2.wav",   185, 240 },
+            { "C:\\Games\\kingpin2\\main\\sound\\actors\\player\\male\\jump3.wav",   185, 235 },
+            { "C:\\Games\\kingpin2\\main\\sound\\actors\\player\\female\\jump1.wav",   0,   0 },
+            { "C:\\Games\\kingpin2\\main\\sound\\actors\\player\\female\\jump2.wav",  12,  35 },
+            { "C:\\Games\\kingpin2\\main\\sound\\actors\\player\\female\\jump3.wav",   0,   0 }
+        };
+        int wi;
+
+        for (wi = 0; wi < (int)(sizeof(real_wavs) / sizeof(real_wavs[0])); wi++)
+        {
+            FILE *fp = fopen(real_wavs[wi].path, "rb");
+            if (!fp)
+                continue;
+            fseek(fp, 0, SEEK_END);
+            {
+                long sz = ftell(fp);
+                unsigned char *buf;
+                if (sz > 44 && sz < 2000000)
+                {
+                    buf = (unsigned char *)malloc((size_t)sz);
+                    if (buf)
+                    {
+                        int sr, bits, ch, ofs = 12, data_ofs = 0, data_len = 0;
+                        fseek(fp, 0, SEEK_SET);
+                        if ((long)fread(buf, 1, (size_t)sz, fp) == sz)
+                        {
+                            sr = (int)buf[24] | ((int)buf[25] << 8) | ((int)buf[26] << 16) | ((int)buf[27] << 24);
+                            ch = (int)buf[22] | ((int)buf[23] << 8);
+                            bits = (int)buf[34] | ((int)buf[35] << 8);
+                            while (ofs + 8 <= sz)
+                            {
+                                int clen = (int)buf[ofs+4] | ((int)buf[ofs+5] << 8) | ((int)buf[ofs+6] << 16) | ((int)buf[ofs+7] << 24);
+                                if (memcmp(buf + ofs, "data", 4) == 0)
+                                {
+                                    data_ofs = ofs + 8;
+                                    data_len = clen;
+                                    break;
+                                }
+                                ofs += 8 + clen + (clen & 1);
+                            }
+                            if (data_ofs > 0 && data_len > 0 && data_ofs + data_len <= sz && sr > 0 && bits == 16 && ch == 1)
+                            {
+                                int frames = data_len / 2;
+                                int pos = SNDFX_FindJumpOnsetSample(buf + data_ofs, frames, 2, 0, sr);
+                                int ms = (int)((double)pos * 1000.0 / (double)sr + 0.5);
+                                CHECK(ms >= real_wavs[wi].min_ms && ms <= real_wavs[wi].max_ms,
+                                      "real WAV %s onset=%d ms within [%d..%d] ms",
+                                      real_wavs[wi].path, ms, real_wavs[wi].min_ms, real_wavs[wi].max_ms);
+                            }
+                        }
+                        free(buf);
+                    }
+                }
+            }
+            fclose(fp);
+        }
+    }
+
+    /* 4. FIFO server-echo deduplication (normal jump, rapid double-jump, expiry, reset) */
+    {
+        sndfx_jump_dedup_t d;
+        SNDFX_JumpDedupReset(&d);
+
+        CHECK(SNDFX_JumpDedupConsume(&d, 1000, SNDFX_JUMP_DEDUP_WINDOW_MS) == 0,
+              "empty dedup does not suppress server jump");
+
+        /* Normal jump: predicted at t=1000, server echo arrives at t=1090 */
+        SNDFX_JumpDedupRecord(&d, 1000);
+        CHECK(SNDFX_JumpDedupConsume(&d, 1090, SNDFX_JUMP_DEDUP_WINDOW_MS) == 1,
+              "matching server echo within window suppressed");
+        CHECK(SNDFX_JumpDedupConsume(&d, 1100, SNDFX_JUMP_DEDUP_WINDOW_MS) == 0,
+              "second duplicate without prediction is NOT suppressed");
+
+        /* Rapid double-jump: predicted at t=2000 & t=2140; echoes arrive at t=2110 & t=2250 */
+        SNDFX_JumpDedupRecord(&d, 2000);
+        SNDFX_JumpDedupRecord(&d, 2140);
+        CHECK(SNDFX_JumpDedupConsume(&d, 2110, SNDFX_JUMP_DEDUP_WINDOW_MS) == 1,
+              "double-jump echo #1 suppressed");
+        CHECK(SNDFX_JumpDedupConsume(&d, 2250, SNDFX_JUMP_DEDUP_WINDOW_MS) == 1,
+              "double-jump echo #2 suppressed");
+        CHECK(SNDFX_JumpDedupConsume(&d, 2260, SNDFX_JUMP_DEDUP_WINDOW_MS) == 0,
+              "queue empty after both double-jump echoes consumed");
+
+        /* Expired entry does NOT suppress a much later unpredicted server jump */
+        SNDFX_JumpDedupRecord(&d, 3000);
+        CHECK(SNDFX_JumpDedupConsume(&d, 3700, SNDFX_JUMP_DEDUP_WINDOW_MS) == 0,
+              "expired prediction (>550ms) dropped instead of suppressing later sound");
+
+        /* Clock reset (now < recorded) cleanly drops stale entry */
+        SNDFX_JumpDedupRecord(&d, 5000);
+        CHECK(SNDFX_JumpDedupConsume(&d, 100, SNDFX_JUMP_DEDUP_WINDOW_MS) == 0,
+              "stale prediction after clock reset dropped cleanly");
+    }
+}
+
 int main (void)
 {
     test_lpf_frequency_response_all_rates();
@@ -725,6 +894,7 @@ int main (void)
     test_doppler_resampler_timing_and_loops();
     test_disabled_byte_for_byte_stock_identity();
     test_weapon_sfx_doppler_policy_and_player_occlusion();
+    test_jump_sound_timing_and_dedup();
 
     if (g_fails == 0)
     {

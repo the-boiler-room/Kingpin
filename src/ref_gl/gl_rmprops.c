@@ -349,6 +349,8 @@ enum
 	RMK_FX_TEXTURE, RMK_FX_FRAMES, RMK_FX_FLIP, RMK_FX_RAMP, RMK_FX_WIDTH,
 	RMK_TEXWRAP,					// texture level (an image's own .props)
 	RMK_TEX_CLARITY, RMK_TEX_CLARITY_RADIUS, RMK_TEX_SHARPEN,	// texture level: the clarity filter at upload
+	RMK_WORLD_NORMAL, RMK_WORLD_NORMAL_SCALE, RMK_WORLD_RELIEF_DIRECT, RMK_WORLD_RELIEF_SPEC,	// texture level: BSP normal-map relief
+	RMK_WORLD_RIPPLE_TILING, RMK_WORLD_RIPPLE_SCROLL,											// texture level: BSP water ripple normals
 	RMK_LAST
 };
 
@@ -413,9 +415,16 @@ static const rmp_keydef_t rmp_keys[] =
 	{ "texture clarity",		RMK_TEX_CLARITY,		1, 1, 0, 4 },
 	{ "texture clarity radius",	RMK_TEX_CLARITY_RADIUS,	1, 1, 0.5f, 8 },
 	{ "texture sharpen",		RMK_TEX_SHARPEN,		1, 1, 0, 4 },
+	{ "normal texture",			RMK_WORLD_NORMAL },
+	{ "normal scale",			RMK_WORLD_NORMAL_SCALE,	1, 1, 0, 10 },
+	{ "relief direct",			RMK_WORLD_RELIEF_DIRECT, 1, 1, 0, 4 },
+	{ "relief specular",		RMK_WORLD_RELIEF_SPEC,	1, 3, 0, 100 },
+	{ "ripple tiling",			RMK_WORLD_RIPPLE_TILING, 1, 2, 0.01f, 64 },
+	{ "ripple scroll",			RMK_WORLD_RIPPLE_SCROLL, 2, 4, -64, 64 },
 };
 
 #define IS_CLARITY_KEY(k)	((k) == RMK_TEX_CLARITY || (k) == RMK_TEX_CLARITY_RADIUS || (k) == RMK_TEX_SHARPEN)
+#define IS_WNORM_KEY(k)		((k) >= RMK_WORLD_NORMAL && (k) <= RMK_WORLD_RIPPLE_SCROLL)
 
 #define SETANY(m, k)	(((m)->setany[(k) >> 5] >> ((k) & 31)) & 1)
 
@@ -564,6 +573,7 @@ static const char *const v_fxblend[] = { "auto", "alpha", "add", "modulate" };
 static const char *const v_fxfog[] = { "auto", "off", "fade" };
 static const char *const v_flip[] = { "auto", "off" };
 static const char *const v_wrap[] = { "repeat", "clamp" };
+static const char *const v_none[] = { "none" };
 
 #define NV(a)	a, (int)(sizeof(a) / sizeof(a[0]))
 
@@ -594,6 +604,10 @@ static const char *Props_Value (rm_propline_t *pl, const rmp_keydef_t *kd, char 
 			return "expected whole numbers";
 		if (kd->key == RMK_FX_RAMP && (pl->f[9] <= 0 || pl->f[9] >= 1))
 			return "expected 9 colour values 0..1024 and a threshold between 0 and 1 (exclusive)";
+		if (kd->key == RMK_WORLD_RELIEF_SPEC && n == 2)
+			return "expected one number or three numbers (r, g, b) in 0..100";
+		if (kd->key == RMK_WORLD_RIPPLE_SCROLL && n == 3)
+			return "expected two numbers (u, v) or four numbers (u1, v1, u2, v2) in -64..64";
 		return NULL;
 	}
 	switch (kd->key)
@@ -610,6 +624,21 @@ static const char *Props_Value (rm_propline_t *pl, const rmp_keydef_t *kd, char 
 	case RMK_FX_FOG:			pl->ival = Props_Word (v, NV (v_fxfog)); break;
 	case RMK_FX_FLIP:			pl->ival = Props_Word (v, NV (v_flip)); break;
 	case RMK_TEXWRAP:			pl->ival = Props_Word (v, NV (v_wrap)); break;
+	case RMK_WORLD_NORMAL:
+		w = Props_Word (v, NV (v_none));
+		if (w == 0)
+		{
+			pl->ival = 0;
+			pl->path[0] = 0;
+		}
+		else if (RM_PropsCheckPath (v))
+		{
+			pl->ival = 1;
+			strcpy (pl->path, v);
+		}
+		else
+			return "expected 'none' or a game-relative file name (no '..', no drive, no leading slash, under 64 characters)";
+		return NULL;
 	case RMK_FX_TEXTURE:
 		if (!RM_PropsCheckPath (v))
 			return "expected a game-relative file name (no '..', no drive, no leading slash, under 64 characters)";
@@ -950,7 +979,7 @@ int RM_PropsParse (const char *text, const char *label, int texture, rm_propset_
 			why = "an effect's alpha is 'auto', 'blend [FACTOR]' or 'mask CUTOFF'";
 			ok = 0;
 		}
-		if (ok && !texture && pl.key >= RMK_FX_BLEND && pl.key != RMK_TEXWRAP && !IS_CLARITY_KEY (pl.key))
+		if (ok && !texture && pl.key >= RMK_FX_BLEND && pl.key != RMK_TEXWRAP && !IS_CLARITY_KEY (pl.key) && !IS_WNORM_KEY (pl.key))
 		{
 			why = "an effect key: it belongs in sprites/effects.props, beside the effect's image or beside a sprite model";
 			ok = 0;
@@ -960,9 +989,9 @@ int RM_PropsParse (const char *text, const char *label, int texture, rm_propset_
 			why = "a texture's .props cannot name a skin";
 			ok = 0;
 		}
-		if (ok && texture != RMP_FILE_TEXTURE && (pl.key == RMK_TEXSCALE || pl.key == RMK_TEXMAX || pl.key == RMK_FLOW || pl.key == RMK_DLIGHT_SW || pl.key == RMK_TEXWRAP || IS_CLARITY_KEY (pl.key)))
+		if (ok && texture != RMP_FILE_TEXTURE && (pl.key == RMK_TEXSCALE || pl.key == RMK_TEXMAX || pl.key == RMK_FLOW || pl.key == RMK_DLIGHT_SW || pl.key == RMK_TEXWRAP || IS_CLARITY_KEY (pl.key) || IS_WNORM_KEY (pl.key)))
 		{
-			why = "texture scale / texture max size / texture wrap / texture clarity / texture clarity radius / texture sharpen / flow speed / dlight belong in the image's own .props";
+			why = "texture scale / texture max size / texture wrap / texture clarity / normal texture / flow speed / dlight belong in the image's own .props";
 			ok = 0;
 		}
 		if (!ok)
@@ -1595,6 +1624,13 @@ void RM_WorldMatDerive (rm_wmat_t *w, int flags)
 	w->flow = (flags & SURF_FLOWING) ? 32.0f : 0;
 	w->dlight = RMW_DLIGHT_AUTO;
 	w->rgb[0] = w->rgb[1] = w->rgb[2] = 1.0f;
+	w->normal_scale = 1.0f;
+	w->normal_mean[0] = 0.0f;
+	w->normal_mean[1] = 0.0f;
+	w->normal_mean[2] = 1.0f;
+	w->relief_direct = 0.6f;
+	w->ripple_tiling[0] = 1.0f;
+	w->ripple_tiling[1] = 1.7f;
 }
 
 int RM_WorldMat (rm_wmat_t *w, int flags, const rm_propset_t *set)
@@ -1614,7 +1650,7 @@ int RM_WorldMat (rm_wmat_t *w, int flags, const rm_propset_t *set)
 		switch (pl->key)
 		{
 		case RMK_SPECULAR:		w->spec = pl->f[0] != 0; break;
-		case RMK_ROUGHNESS:		w->roughness = pl->f[0]; break;
+		case RMK_ROUGHNESS:		w->roughness = pl->f[0]; w->roughness_set = 1; break;
 		case RMK_ENV:
 			w->env = pl->ival;			// 0 none, 1 engine, 2 PATH
 			strcpy (w->env_path, pl->path);
@@ -1644,10 +1680,59 @@ int RM_WorldMat (rm_wmat_t *w, int flags, const rm_propset_t *set)
 			for (k = 0; k < 3; k++)
 				w->rgb[k] = pl->f[k] / 255.0f;
 			break;
+		case RMK_WORLD_NORMAL:
+			if (pl->ival == 0)
+				w->normal_path[0] = 0;
+			else
+				strcpy (w->normal_path, pl->path);
+			break;
+		case RMK_WORLD_NORMAL_SCALE:
+			w->normal_scale = pl->f[0];
+			break;
+		case RMK_WORLD_RELIEF_DIRECT:
+			w->relief_direct = pl->f[0];
+			break;
+		case RMK_WORLD_RELIEF_SPEC:
+			w->relief_spec_set = 1;
+			if (pl->n == 1)
+				w->relief_spec[0] = w->relief_spec[1] = w->relief_spec[2] = pl->f[0];
+			else
+			{
+				w->relief_spec[0] = pl->f[0];
+				w->relief_spec[1] = pl->f[1];
+				w->relief_spec[2] = pl->f[2];
+			}
+			break;
+		case RMK_WORLD_RIPPLE_TILING:
+			w->ripple_tiling[0] = pl->f[0];
+			w->ripple_tiling[1] = (pl->n > 1) ? pl->f[1] : pl->f[0];
+			break;
+		case RMK_WORLD_RIPPLE_SCROLL:
+			w->ripple_scroll_set = 1;
+			w->ripple_scroll[0][0] = pl->f[0];
+			w->ripple_scroll[0][1] = pl->f[1];
+			if (pl->n >= 4)
+			{
+				w->ripple_scroll[1][0] = pl->f[2];
+				w->ripple_scroll[1][1] = pl->f[3];
+			}
+			else
+			{
+				w->ripple_scroll[1][0] = 0.55f * pl->f[0];
+				w->ripple_scroll[1][1] = 0.55f * pl->f[1] + 0.12f * pl->f[0];
+			}
+			break;
 		default:
 			n--;			// a model-only material key (metallic, skin ...): nothing on a world surface
 			break;
 		}
+	}
+	/* When normal texture is set and relief specular wasn't explicitly written,
+	 * derive a clean default (1.0) on specular walls or warped water so authors don't need boilerplate. */
+	if (w->normal_path[0] && !w->relief_spec_set)
+	{
+		if ((flags & SURF_WARP) || w->spec)
+			w->relief_spec[0] = w->relief_spec[1] = w->relief_spec[2] = 1.0f;
 	}
 	w->differs = 0;
 	if (w->spec != d.spec || w->roughness != d.roughness)
@@ -1664,6 +1749,8 @@ int RM_WorldMat (rm_wmat_t *w, int flags, const rm_propset_t *set)
 		w->differs |= RMW_D_FLOW;
 	if (w->dlight != d.dlight)
 		w->differs |= RMW_D_DLIGHT;
+	if (w->normal_path[0])
+		w->differs |= RMW_D_NORMAL;
 	return n;
 }
 
@@ -1891,6 +1978,43 @@ qboolean RM_ImagePropsAlpha (const rm_propset_t *set)
 		if (set->lines[i].key == RMK_ALPHA)
 			return true;
 	return false;
+}
+
+int RM_ImagePropsNormal (const rm_propset_t *set, char *path, int pathsize, int *out_line, int *out_has_ripple)
+{
+	int		i, line = 0, has_ripple = 0;
+
+	if (path && pathsize > 0)
+		path[0] = 0;
+	for (i = 0; set && i < set->num; i++)
+	{
+		const rm_propline_t *pl = &set->lines[i];
+		if (pl->key == RMK_WORLD_NORMAL)
+		{
+			if (pl->ival == 0)
+			{
+				if (path && pathsize > 0)
+					path[0] = 0;
+				line = 0;
+			}
+			else
+			{
+				if (path && pathsize > 0)
+				{
+					_snprintf (path, pathsize, "%s", pl->path);
+					path[pathsize - 1] = 0;
+				}
+				line = pl->line;
+			}
+		}
+		else if (pl->key == RMK_WORLD_RIPPLE_TILING || pl->key == RMK_WORLD_RIPPLE_SCROLL)
+			has_ripple = 1;
+	}
+	if (out_line)
+		*out_line = line;
+	if (out_has_ripple)
+		*out_has_ripple = has_ripple;
+	return (path && path[0]) ? 1 : 0;
 }
 
 //=============================================================================

@@ -64,7 +64,7 @@ A `material NAME:` or `material N:` block that names a material the model does n
 Messages you may see: `unknown key`, `unknown value`, `no value`, `expected numbers`, `expected one number`, `number out of range`,
 `expected 'key = value'`, `a model key inside a material block`, `a model key in a texture's .props`,
 `a texture's .props cannot name a skin`, `an effect key: it belongs in sprites/effects.props ...`, `not an effect key`, and
-`no material 'X' in this model`. Texture-level keys in a model's file (`texture scale`, `texture max size`, `texture wrap`, `flow speed`, `dlight`) are
+`no material 'X' in this model`. Texture-level keys in a model's file (`texture scale`, `texture max size`, `texture wrap`, `flow speed`, `dlight`, `normal texture`, `normal scale`, `relief direct`, `relief specular`, `ripple tiling`, `ripple scroll`) are
 rejected with "belong in the image's own .props".
 
 ## Model keys
@@ -216,7 +216,7 @@ material glass:
 
 - Standalone glTF models, so emitters, frame counts and sub-object hiding are data capabilities, not keys.
 - A per-skin table of embedded textures beyond `skin N = PATH`.
-- `.props` keys for the normal and occlusion textures (`normal texture`, `normal scale`, `occlusion strength`): the maps come from the glTF material only ([PBR materials](models.md#pbr)).
+- Model `.props` keys for glTF PBR normal and occlusion textures (`occlusion strength`): on glTF models those maps come from the glTF material ([PBR materials](models.md#pbr)). For plain BSP world textures, `normal texture`, `normal scale`, `relief direct`, `relief specular`, `ripple tiling`, and `ripple scroll` are supported in the texture's own `.props` ([World surface keys](textures.md#world)).
 
 ## Format version 1 { #format-version-1 }
 
@@ -227,7 +227,7 @@ Everything not in these tables is an "unknown key" error. The key names are not 
 |---|---|---|
 | Model keys (16) | `lighting`, `lighting directional`, `lighting rgb`, `lighting ambient`, `lighting min`, `lighting point scale`, `lighting lights`, `lighting fullbright`, `lighting dim`, `glow`, `dlight response`, `normals`, `shadow`, `shell normals`, `shell offset`, `reflection los` | `X.mdx.props`, `X.md2.props` |
 | Material keys (16) | `skin`, `skin N`, `alpha`, `reflection`, `reflection strength`, `specular`, `metallic`, `roughness`, `specular floor`, `env`, `env strength`, `env gain`, `mr texture`, `texture scale`, `texture max size`; `shading` (added 2026-12-02, [PBR materials](models.md#pbr)) | model files (outside or inside a block), image files |
-| World surface keys (3) | `lighting rgb`, `flow speed`, `dlight` | image files |
+| World surface keys (9) | `lighting rgb`, `flow speed`, `dlight`, `normal texture`, `normal scale`, `relief direct`, `relief specular`, `ripple tiling`, `ripple scroll` | image files |
 | Texture keys (3) | `texture scale`, `texture max size`, `texture wrap` | image files |
 | Effect keys (15) | see [Effects](effects.md#format-version-1) | `sprites/effects.props`, image files, `X.sp2.props` |
 | Blocks (2 + effect blocks) | `material NAME:`, `material N:` (model files); `effect ...:` blocks (effect files) | |

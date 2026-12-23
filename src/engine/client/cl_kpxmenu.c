@@ -1025,6 +1025,22 @@ void CL_KPXMenu_MousePos (int win_x, int win_y)
 	CL_KPXMenu_UpdateHover ();
 }
 
+void CL_KPXMenu_VRMousePos (int win_x, int win_y)
+{
+	float ui_s;
+
+	if (!s_kpxm.open)
+		return;
+	ui_s = CL_KPXMenu_Scale ();
+	if (ui_s < 1.0f)
+		ui_s = 1.0f;
+	s_kpxm.cursor_x = (float)win_x / ui_s;
+	s_kpxm.cursor_y = (float)win_y / ui_s;
+	s_kpxm.cursor_valid = true;
+	s_kpxm.cursor_draw_custom = true;
+	CL_KPXMenu_UpdateHover ();
+}
+
 qboolean CL_KPXMenu_KeyEvent (int key, qboolean down)
 {
 	kpxmenu_layout_t L;

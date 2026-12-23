@@ -92,6 +92,7 @@ cvar_t		*s_reverb;			// 0: no reverb, 1: the echoes of s_reverb_test (Kingpin 1.
 cvar_t		*s_async;		// sounds load on a thread (snd_async.c), as the community patch
 cvar_t		*s_spatial_eq;	// KPX: distance air-absorption + wall/underwater occlusion LPF
 cvar_t		*s_doppler;		// KPX: velocity-based Doppler pitch shift
+cvar_t		*s_jump_timing;	// KPX: trim leading jump silence + immediate local jump audio
 
 
 int		s_rawend;
@@ -359,6 +360,7 @@ void S_Init (void)
 		s_models = Cvar_Get ("s_models", "1", CVAR_ARCHIVE);	// as the community patch's "custom model sounds"
 		s_spatial_eq = Cvar_Get ("s_spatial_eq", "1", CVAR_ARCHIVE);
 		s_doppler = Cvar_Get ("s_doppler", "1", CVAR_ARCHIVE);
+		s_jump_timing = Cvar_Get ("s_jump_timing", "1", CVAR_ARCHIVE);
 		s_capture->modified = true;		// a +set s_capture on the command line starts with the first frame
 		S_SetInit ();					// sound sets (s_sets, the set voice pool)
 
@@ -620,6 +622,8 @@ void S_FreeSounds (void)
 			sfx->cache = NULL;
 		}
 		sfx->kp_refused = false;
+		sfx->kp_jump_onset_pos = 0;
+		sfx->kp_jump_onset_done = false;
 	}
 }
 
@@ -1231,6 +1235,28 @@ void S_IssuePlaysound (playsound_t *ps)
 		ch->pos = start_pos;
 		ch->end = paintedtime + (sc->length - start_pos);
 	}
+	else if (s_jump_timing && s_jump_timing->value && KP_OptEnabled ("s_jump_timing")
+		&& SNDFX_IsPlayerJumpSound (ch->sfx->name))
+	{
+		int start_pos;
+
+		if (!ch->sfx->kp_jump_onset_done)
+		{
+			int rate = (sc->speed > 0) ? sc->speed : dma.speed;
+			ch->sfx->kp_jump_onset_pos = SNDFX_FindJumpOnsetSample (sc->data, sc->length, sc->width, sc->stereo, rate);
+			ch->sfx->kp_jump_onset_done = true;
+		}
+		start_pos = ch->sfx->kp_jump_onset_pos;
+		if (start_pos > 0 && start_pos < sc->length)
+		{
+			ch->pos = start_pos;
+			ch->end = paintedtime + (sc->length - start_pos);
+		}
+		else
+		{
+			ch->end = paintedtime + sc->length;
+		}
+	}
 	else
 	{
 		ch->end = paintedtime + sc->length;
@@ -1472,6 +1498,11 @@ void S_StartSound(vec3_t origin, int entnum, int entchannel, sfx_t *sfx, float f
 void S_StartSoundOffset(vec3_t origin, int entnum, int entchannel, sfx_t *sfx, float fvol, float attenuation, float timeofs, float start_ofs_sec)
 {
 	S_StartSoundInternal (origin, entnum, entchannel, sfx, fvol, attenuation, timeofs, start_ofs_sec);
+}
+
+qboolean S_JumpTimingEnabled (void)
+{
+	return (sound_started && s_jump_timing && s_jump_timing->value && KP_OptEnabled ("s_jump_timing")) ? true : false;
 }
 
 

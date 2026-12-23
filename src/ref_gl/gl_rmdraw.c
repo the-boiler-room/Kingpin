@@ -31,6 +31,7 @@ See the GNU General Public License for more details.
 #include "gl_core.h"
 #include "gl_rmgpu.h"
 #include "gl_flashlight.h"
+#include "gl_vr.h"
 #ifdef KP_OPTIONAL_RAGDOLL
 #include "rd_renderer_bridge.h"
 #endif
@@ -2070,7 +2071,9 @@ static void RM_DrawEntity_ (entity_t *ent, int pass)
 	const rm_props_t	*props = &rm->props;
 	const rm_matprops_t	*first_mat = RM_FirstMat (rm);
 	const int			is_weapon = (ent->flags & RF_WEAPONMODEL) != 0;
-	const int			left_handed = is_weapon && r_lefthand->value == 1;
+	const int			vr_eye = GL_VR_EyeActive ();
+	const int			left_handed = is_weapon && !vr_eye && r_lefthand->value == 1;
+	const int			vr_left_mirror = is_weapon && vr_eye && GL_VR_WantLeftHandedWeapon ();
 	image_t				*skin;
 	GLenum				saved_src, saved_dst;
 	float				yaw_rad;
@@ -2323,6 +2326,12 @@ static void RM_DrawEntity_ (entity_t *ent, int pass)
 	ent->angles[PITCH] = -ent->angles[PITCH];
 	R_RotateForEntity (ent);
 	ent->angles[PITCH] = -ent->angles[PITCH];
+	if (vr_left_mirror)
+	{
+		/* Mirror weapon locally across Y in model space so VR stereo eye parallax stays exact */
+		qglScalef (1.0f, -1.0f, 1.0f);
+		qglCullFace (GL_BACK);
+	}
 	RM_RigidApply (RM_AnimRequest (ent));
 
 	// skin
@@ -2485,7 +2494,7 @@ static void RM_DrawEntity_ (entity_t *ent, int pass)
 		qglMatrixMode (GL_PROJECTION);
 		qglPopMatrix ();
 		qglMatrixMode (GL_MODELVIEW);
-		if (left_handed)
+		if (left_handed || vr_left_mirror)
 			qglCullFace (GL_FRONT);
 	}
 	if (ent->flags & RF_DEPTHHACK)

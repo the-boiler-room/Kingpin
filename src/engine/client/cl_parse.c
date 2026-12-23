@@ -2507,6 +2507,9 @@ void CL_ParseStartSoundPacket(void)
 
 	CL_Hurt_RecordSound (ent, pos, pos != NULL, channel, cl.configstrings[CL_CS_SOUNDS() + sound_num]);
 	CL_Reload_ObserveSound (ent, cl.configstrings[CL_CS_SOUNDS() + sound_num]);
+	if (ent == cl.playernum + 1 && channel == CHAN_VOICE && !cl.attractloop
+		&& CL_JumpSfx_ConsumeServerEcho (cl.configstrings[CL_CS_SOUNDS() + sound_num]))
+		return;
 	S_StartSound (pos, ent, channel, cl.sound_precache[sound_num], volume, attenuation, ofs);
 }       
 

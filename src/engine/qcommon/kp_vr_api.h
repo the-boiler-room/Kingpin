@@ -15,7 +15,10 @@
 extern "C" {
 #endif
 
-#define KP_VR_API_VERSION 3
+#define KP_VR_API_VERSION 4
+
+#define KP_VR_HAND_LEFT  0
+#define KP_VR_HAND_RIGHT 1
 
 typedef struct kp_vr_eye_view_s {
     kp_vr_pose_xr_t pose;       /* eye pose in XR LOCAL space */
@@ -24,23 +27,42 @@ typedef struct kp_vr_eye_view_s {
     int             height;     /* recommended swapchain eye height */
 } kp_vr_eye_view_t;
 
+typedef struct kp_vr_hand_state_s {
+    int             aim_valid;      /* 1 when aim pose is located (orientation + position valid) */
+    int             grip_valid;     /* 1 when grip pose is located */
+    kp_vr_pose_xr_t aim_pose;       /* aim pose in XR LOCAL space */
+    kp_vr_pose_xr_t grip_pose;      /* grip pose in XR LOCAL space */
+    float           trigger;        /* 0..1 analog trigger pull */
+    float           grip;           /* 0..1 analog grip/squeeze (or 0/1 on click-only grips) */
+    float           stick_x;        /* -1..1 thumbstick/trackpad X */
+    float           stick_y;        /* -1..1 thumbstick/trackpad Y */
+    int             stick_click;    /* 0/1 thumbstick/trackpad click */
+    int             btn_a;          /* 0/1 primary face button (A / X) */
+    int             btn_b;          /* 0/1 secondary face button (B / Y) */
+    int             btn_menu;       /* 0/1 dedicated menu button (Touch-L / Vive / WMR / Simple) */
+} kp_vr_hand_state_t;
+
 typedef struct kp_vr_frame_s {
-    int              session_active;    /* 1 when OpenXR session is running */
-    int              should_render;     /* 1 when OpenXR wants stereo + UI layers rendered */
-    int              poses_valid;       /* 1 when eye/head poses are valid this frame */
-    int              session_lost;      /* 1 if runtime asked us to exit/tear down VR */
-    int              recenter_requested;/* 1 if OpenXR runtime signaled seated/standing space recenter */
-    int              eye_width;
-    int              eye_height;
-    int              ui_width;
-    int              ui_height;
-    kp_vr_pose_xr_t  head_pose;         /* midpoint head pose in XR LOCAL space */
-    kp_vr_eye_view_t eyes[2];           /* 0 = left, 1 = right */
+    int                session_active;    /* 1 when OpenXR session is running */
+    int                should_render;     /* 1 when OpenXR wants stereo + UI layers rendered */
+    int                poses_valid;       /* 1 when eye/head poses are valid this frame */
+    int                session_lost;      /* 1 if runtime asked us to exit/tear down VR */
+    int                recenter_requested;/* 1 if OpenXR runtime signaled seated/standing space recenter */
+    int                controllers_ready; /* 1 when OpenXR action sets are attached and synced */
+    int                eye_width;
+    int                eye_height;
+    int                ui_width;
+    int                ui_height;
+    kp_vr_pose_xr_t    head_pose;         /* midpoint head pose in XR LOCAL space */
+    kp_vr_eye_view_t   eyes[2];           /* 0 = left, 1 = right */
+    kp_vr_hand_state_t hands[2];          /* 0 = left, 1 = right */
 } kp_vr_frame_t;
 
 typedef struct kp_vr_status_s {
     int  active;
     int  session_state;
+    int  controllers_ready;
+    int  hand_tracked[2];
     int  eye_width;
     int  eye_height;
     int  ui_width;
@@ -48,6 +70,7 @@ typedef struct kp_vr_status_s {
     char runtime_name[128];
     char system_name[256];
     char manifest_path[260];
+    char interaction_profile[2][128];
     char last_error[256];
 } kp_vr_status_t;
 
@@ -65,6 +88,27 @@ typedef struct kp_vr_crosshair_s {
     float rgba[4];      /* tint + alpha (respects crosshaircolor & crosshairalpha) */
     char  pic[64];      /* Kingpin crosshair pic name (e.g. "ch1") */
 } kp_vr_crosshair_t;
+
+typedef struct kp_vr_laser_s {
+    int   enabled;          /* 1 = draw 3D gameplay weapon laser beam + dot */
+    float start[3];         /* world start (dominant hand) */
+    float end[3];           /* world hit/end point */
+    int   hit_valid;        /* 1 = draw glowing hit dot at end */
+    float rgba[4];          /* beam color & alpha */
+    int   offhand_enabled;  /* 1 = draw compact 3D off-hand reticle/grip marker */
+    float offhand_pos[3];
+    float offhand_fwd[3];
+    float offhand_right[3];
+    float offhand_up[3];
+} kp_vr_laser_t;
+
+typedef struct kp_vr_menu_laser_s {
+    int          enabled;   /* 1 = draw LOCAL-space pointer ray onto stationary 3D menu quad */
+    kp_vr_vec3_t start_xr;
+    kp_vr_vec3_t end_xr;
+    int          hit_valid; /* 1 = draw bright cursor dot on menu quad at end_xr */
+    float        rgba[4];
+} kp_vr_menu_laser_t;
 
 typedef struct kp_vr_ref_s {
     int  api_version;
@@ -90,6 +134,12 @@ typedef struct kp_vr_ref_s {
 
     /* World-space 3D stereo crosshair anchored to mouse aim ray */
     void (*SetCrosshair)(const kp_vr_crosshair_t *ch);
+
+    /* Phase 2: 3D controller laser/marker visuals, menu pointer, comfort vignette, haptics */
+    void (*SetLaser)(const kp_vr_laser_t *laser);
+    void (*SetMenuLaser)(const kp_vr_menu_laser_t *menu_laser);
+    void (*SetVignette)(float intensity);
+    void (*TriggerHaptic)(int hand, float amplitude, float duration_sec, float frequency_hz);
 } kp_vr_ref_t;
 
 #ifdef __cplusplus

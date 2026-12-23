@@ -60,8 +60,10 @@ KP_XR_DEFINE_HANDLE(XrActionSet);
 #define XR_TRUE           1u
 #define XR_FALSE          0u
 
-#define XR_INFINITE_DURATION 0x7fffffffffffffffLL
-#define XR_NO_DURATION       0LL
+#define XR_INFINITE_DURATION    0x7fffffffffffffffLL
+#define XR_NO_DURATION          0LL
+#define XR_MIN_HAPTIC_DURATION  (-1LL)
+#define XR_FREQUENCY_UNSPECIFIED 0.0f
 
 #define XR_MAX_EXTENSION_NAME_SIZE    128
 #define XR_MAX_API_LAYER_NAME_SIZE    256
@@ -256,6 +258,15 @@ typedef enum XrEyeVisibility {
     XR_EYE_VISIBILITY_RIGHT = 2,
     XR_EYE_VISIBILITY_MAX_ENUM = 0x7FFFFFFF
 } XrEyeVisibility;
+
+typedef enum XrActionType {
+    XR_ACTION_TYPE_BOOLEAN_INPUT = 1,
+    XR_ACTION_TYPE_FLOAT_INPUT = 2,
+    XR_ACTION_TYPE_VECTOR2F_INPUT = 3,
+    XR_ACTION_TYPE_POSE_INPUT = 4,
+    XR_ACTION_TYPE_VIBRATION_OUTPUT = 100,
+    XR_ACTION_TYPE_MAX_ENUM = 0x7FFFFFFF
+} XrActionType;
 
 typedef XrFlags64 XrInstanceCreateFlags;
 typedef XrFlags64 XrSessionCreateFlags;
@@ -482,6 +493,136 @@ typedef struct XrEventDataReferenceSpaceChangePending {
     XrPosef              poseInPreviousSpace;
 } XrEventDataReferenceSpaceChangePending;
 
+typedef struct XrEventDataInteractionProfileChanged {
+    XrStructureType type;
+    const void     *next;
+    XrSession       session;
+} XrEventDataInteractionProfileChanged;
+
+typedef struct XrActionSetCreateInfo {
+    XrStructureType type;
+    const void     *next;
+    char            actionSetName[XR_MAX_ACTION_SET_NAME_SIZE];
+    char            localizedActionSetName[XR_MAX_LOCALIZED_ACTION_SET_NAME_SIZE];
+    uint32_t        priority;
+} XrActionSetCreateInfo;
+
+typedef struct XrActionCreateInfo {
+    XrStructureType type;
+    const void     *next;
+    char            actionName[XR_MAX_ACTION_NAME_SIZE];
+    XrActionType    actionType;
+    uint32_t        countSubactionPaths;
+    const XrPath   *subactionPaths;
+    char            localizedActionName[XR_MAX_LOCALIZED_ACTION_NAME_SIZE];
+} XrActionCreateInfo;
+
+typedef struct XrActionSuggestedBinding {
+    XrAction action;
+    XrPath   binding;
+} XrActionSuggestedBinding;
+
+typedef struct XrInteractionProfileSuggestedBinding {
+    XrStructureType                 type;
+    const void                     *next;
+    XrPath                          interactionProfile;
+    uint32_t                        countSuggestedBindings;
+    const XrActionSuggestedBinding *suggestedBindings;
+} XrInteractionProfileSuggestedBinding;
+
+typedef struct XrSessionActionSetsAttachInfo {
+    XrStructureType    type;
+    const void        *next;
+    uint32_t           countActionSets;
+    const XrActionSet *actionSets;
+} XrSessionActionSetsAttachInfo;
+
+typedef struct XrActiveActionSet {
+    XrActionSet actionSet;
+    XrPath      subactionPath;
+} XrActiveActionSet;
+
+typedef struct XrActionsSyncInfo {
+    XrStructureType          type;
+    const void              *next;
+    uint32_t                 countActiveActionSets;
+    const XrActiveActionSet *activeActionSets;
+} XrActionsSyncInfo;
+
+typedef struct XrActionSpaceCreateInfo {
+    XrStructureType type;
+    const void     *next;
+    XrAction        action;
+    XrPath          subactionPath;
+    XrPosef         poseInActionSpace;
+} XrActionSpaceCreateInfo;
+
+typedef struct XrActionStateGetInfo {
+    XrStructureType type;
+    const void     *next;
+    XrAction        action;
+    XrPath          subactionPath;
+} XrActionStateGetInfo;
+
+typedef struct XrActionStateBoolean {
+    XrStructureType type;
+    void           *next;
+    XrBool32        currentState;
+    XrBool32        changedSinceLastSync;
+    XrTime          lastChangeTime;
+    XrBool32        isActive;
+} XrActionStateBoolean;
+
+typedef struct XrActionStateFloat {
+    XrStructureType type;
+    void           *next;
+    float           currentState;
+    XrBool32        changedSinceLastSync;
+    XrTime          lastChangeTime;
+    XrBool32        isActive;
+} XrActionStateFloat;
+
+typedef struct XrActionStateVector2f {
+    XrStructureType type;
+    void           *next;
+    XrVector2f      currentState;
+    XrBool32        changedSinceLastSync;
+    XrTime          lastChangeTime;
+    XrBool32        isActive;
+} XrActionStateVector2f;
+
+typedef struct XrActionStatePose {
+    XrStructureType type;
+    void           *next;
+    XrBool32        isActive;
+} XrActionStatePose;
+
+typedef struct XrHapticBaseHeader {
+    XrStructureType type;
+    const void     *next;
+} XrHapticBaseHeader;
+
+typedef struct XrHapticVibration {
+    XrStructureType type;
+    const void     *next;
+    XrDuration      duration;
+    float           frequency;
+    float           amplitude;
+} XrHapticVibration;
+
+typedef struct XrHapticActionInfo {
+    XrStructureType type;
+    const void     *next;
+    XrAction        action;
+    XrPath          subactionPath;
+} XrHapticActionInfo;
+
+typedef struct XrInteractionProfileState {
+    XrStructureType type;
+    void           *next;
+    XrPath          interactionProfile;
+} XrInteractionProfileState;
+
 typedef struct XrFrameWaitInfo {
     XrStructureType type;
     const void     *next;
@@ -609,6 +750,23 @@ typedef XrResult (XRAPI_PTR *PFN_xrWaitFrame)(XrSession session, const XrFrameWa
 typedef XrResult (XRAPI_PTR *PFN_xrBeginFrame)(XrSession session, const XrFrameBeginInfo *frameBeginInfo);
 typedef XrResult (XRAPI_PTR *PFN_xrEndFrame)(XrSession session, const XrFrameEndInfo *frameEndInfo);
 typedef XrResult (XRAPI_PTR *PFN_xrLocateViews)(XrSession session, const XrViewLocateInfo *viewLocateInfo, XrViewState *viewState, uint32_t viewCapacityInput, uint32_t *viewCountOutput, XrView *views);
+typedef XrResult (XRAPI_PTR *PFN_xrStringToPath)(XrInstance instance, const char *pathString, XrPath *path);
+typedef XrResult (XRAPI_PTR *PFN_xrPathToString)(XrInstance instance, XrPath path, uint32_t bufferCapacityInput, uint32_t *bufferCountOutput, char *buffer);
+typedef XrResult (XRAPI_PTR *PFN_xrCreateActionSet)(XrInstance instance, const XrActionSetCreateInfo *createInfo, XrActionSet *actionSet);
+typedef XrResult (XRAPI_PTR *PFN_xrDestroyActionSet)(XrActionSet actionSet);
+typedef XrResult (XRAPI_PTR *PFN_xrCreateAction)(XrActionSet actionSet, const XrActionCreateInfo *createInfo, XrAction *action);
+typedef XrResult (XRAPI_PTR *PFN_xrDestroyAction)(XrAction action);
+typedef XrResult (XRAPI_PTR *PFN_xrSuggestInteractionProfileBindings)(XrInstance instance, const XrInteractionProfileSuggestedBinding *suggestedBindings);
+typedef XrResult (XRAPI_PTR *PFN_xrAttachSessionActionSets)(XrSession session, const XrSessionActionSetsAttachInfo *attachInfo);
+typedef XrResult (XRAPI_PTR *PFN_xrGetCurrentInteractionProfile)(XrSession session, XrPath topLevelUserPath, XrInteractionProfileState *interactionProfile);
+typedef XrResult (XRAPI_PTR *PFN_xrGetActionStateBoolean)(XrSession session, const XrActionStateGetInfo *getInfo, XrActionStateBoolean *state);
+typedef XrResult (XRAPI_PTR *PFN_xrGetActionStateFloat)(XrSession session, const XrActionStateGetInfo *getInfo, XrActionStateFloat *state);
+typedef XrResult (XRAPI_PTR *PFN_xrGetActionStateVector2f)(XrSession session, const XrActionStateGetInfo *getInfo, XrActionStateVector2f *state);
+typedef XrResult (XRAPI_PTR *PFN_xrGetActionStatePose)(XrSession session, const XrActionStateGetInfo *getInfo, XrActionStatePose *state);
+typedef XrResult (XRAPI_PTR *PFN_xrSyncActions)(XrSession session, const XrActionsSyncInfo *syncInfo);
+typedef XrResult (XRAPI_PTR *PFN_xrCreateActionSpace)(XrSession session, const XrActionSpaceCreateInfo *createInfo, XrSpace *space);
+typedef XrResult (XRAPI_PTR *PFN_xrApplyHapticFeedback)(XrSession session, const XrHapticActionInfo *hapticActionInfo, const XrHapticBaseHeader *hapticFeedback);
+typedef XrResult (XRAPI_PTR *PFN_xrStopHapticFeedback)(XrSession session, const XrHapticActionInfo *hapticActionInfo);
 
 /* ---- OpenXR Loader <-> Runtime Negotiation Interface (openxr_loader_negotiation.h) ---- */
 typedef enum XrLoaderInterfaceStructs {
@@ -652,8 +810,17 @@ _Static_assert(sizeof(XrInstance) == 8, "OpenXR handle must be 8 bytes");
 _Static_assert(sizeof(XrSession) == 8, "OpenXR handle must be 8 bytes");
 _Static_assert(sizeof(XrSwapchain) == 8, "OpenXR handle must be 8 bytes");
 _Static_assert(sizeof(XrSpace) == 8, "OpenXR handle must be 8 bytes");
+_Static_assert(sizeof(XrAction) == 8, "OpenXR handle must be 8 bytes");
+_Static_assert(sizeof(XrActionSet) == 8, "OpenXR handle must be 8 bytes");
+_Static_assert(sizeof(XrPath) == 8, "OpenXR path must be 8 bytes");
 _Static_assert(sizeof(XrPosef) == 28, "XrPosef must be 7 floats");
 _Static_assert(sizeof(XrFovf) == 16, "XrFovf must be 4 floats");
+_Static_assert(sizeof(XrActionSuggestedBinding) == 16, "XrActionSuggestedBinding ABI size");
+_Static_assert(sizeof(XrActionStateBoolean) == 32, "XrActionStateBoolean ABI size");
+_Static_assert(sizeof(XrActionStateFloat) == 32, "XrActionStateFloat ABI size");
+_Static_assert(sizeof(XrActionStateVector2f) == 40, "XrActionStateVector2f ABI size");
+_Static_assert(sizeof(XrHapticVibration) == 24, "XrHapticVibration ABI size");
+_Static_assert(sizeof(XrHapticActionInfo) == 24, "XrHapticActionInfo ABI size");
 #endif
 
 #ifdef __cplusplus

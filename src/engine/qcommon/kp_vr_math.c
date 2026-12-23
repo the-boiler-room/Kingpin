@@ -333,6 +333,180 @@ kp_vr_pose_xr_t KP_VR_BuildHudQuadPoseLocal(const kp_vr_pose_xr_t *raw_hmd, floa
     return out;
 }
 
+void KP_VR_ApplyRadialDeadzone(float in_x, float in_y, float deadzone, float *out_x, float *out_y)
+{
+    double mag = sqrt((double)in_x * in_x + (double)in_y * in_y);
+    float rx = 0.0f, ry = 0.0f;
+
+    if (deadzone < 0.0f)  deadzone = 0.0f;
+    if (deadzone > 0.95f) deadzone = 0.95f;
+
+    if (mag > (double)deadzone && mag > 1e-6) {
+        double scaled = (mag - (double)deadzone) / (1.0 - (double)deadzone);
+        if (scaled > 1.0)
+            scaled = 1.0;
+        rx = (float)((in_x / mag) * scaled);
+        ry = (float)((in_y / mag) * scaled);
+    }
+
+    if (out_x) *out_x = rx;
+    if (out_y) *out_y = ry;
+}
+
+void KP_VR_ProjectMoveToAimYaw(float stick_fwd, float stick_right,
+                               float move_yaw_deg, float aim_yaw_deg,
+                               float *out_cmd_fwd, float *out_cmd_side)
+{
+    /* In Kingpin (+X fwd, +Y left, +Yaw CCW):
+     *   V_world = stick_fwd * F(move_yaw) + stick_right * R(move_yaw)
+     *   dot(V, F(aim_yaw)) =  stick_fwd * cos(d) + stick_right * sin(d)
+     *   dot(V, R(aim_yaw)) = -stick_fwd * sin(d) + stick_right * cos(d), where d = move_yaw - aim_yaw */
+    double d_rad = (double)(move_yaw_deg - aim_yaw_deg) * KP_VR_DEG2RAD;
+    double c = cos(d_rad);
+    double s = sin(d_rad);
+    float cf = (float)((double)stick_fwd * c + (double)stick_right * s);
+    float cs = (float)(-(double)stick_fwd * s + (double)stick_right * c);
+
+    if (out_cmd_fwd)  *out_cmd_fwd  = cf;
+    if (out_cmd_side) *out_cmd_side = cs;
+}
+
+int KP_VR_IntersectRayQuadLocal(const kp_vr_pose_xr_t *ray_pose_local,
+                                const kp_vr_pose_xr_t *quad_pose_local,
+                                float width_m, float height_m,
+                                float *out_u, float *out_v,
+                                float *out_dist_m, kp_vr_vec3_t *out_hit_xr)
+{
+    kp_vr_quat_t q_ray, q_quad;
+    kp_vr_vec3_t xr_fwd = { 0.0f, 0.0f, -1.0f };
+    kp_vr_vec3_t xr_right = { 1.0f, 0.0f, 0.0f };
+    kp_vr_vec3_t ray_dir, quad_fwd, quad_right;
+    double denom, numer, t;
+    float hx, hy, hz, dx, dy, dz;
+    float x_local, u, v;
+
+    if (!ray_pose_local || !quad_pose_local || width_m <= 1e-4f || height_m <= 1e-4f)
+        return 0;
+
+    q_ray  = KP_VR_QuatNormalize(ray_pose_local->ori);
+    q_quad = KP_VR_QuatNormalize(quad_pose_local->ori);
+
+    ray_dir    = KP_VR_QuatRotateVec(q_ray, xr_fwd);
+    quad_fwd   = KP_VR_QuatRotateVec(q_quad, xr_fwd);
+    quad_right = KP_VR_QuatRotateVec(q_quad, xr_right);
+
+    /* Plane normal is quad_fwd (pointing away from viewer); require ray heading toward front face */
+    denom = (double)ray_dir.x * quad_fwd.x + (double)ray_dir.y * quad_fwd.y + (double)ray_dir.z * quad_fwd.z;
+    if (denom <= 1e-4)
+        return 0;
+
+    numer = ((double)quad_pose_local->pos.x - ray_pose_local->pos.x) * quad_fwd.x
+          + ((double)quad_pose_local->pos.y - ray_pose_local->pos.y) * quad_fwd.y
+          + ((double)quad_pose_local->pos.z - ray_pose_local->pos.z) * quad_fwd.z;
+    t = numer / denom;
+    if (t < 0.05 || t > 20.0)
+        return 0;
+
+    hx = (float)((double)ray_pose_local->pos.x + t * ray_dir.x);
+    hy = (float)((double)ray_pose_local->pos.y + t * ray_dir.y);
+    hz = (float)((double)ray_pose_local->pos.z + t * ray_dir.z);
+
+    dx = hx - quad_pose_local->pos.x;
+    dy = hy - quad_pose_local->pos.y;
+    dz = hz - quad_pose_local->pos.z;
+
+    /* Quad is strictly gravity-upright (+Y up, right = quad_right) matching VR_DrawStationaryMenuInEye */
+    x_local = dx * quad_right.x + dy * quad_right.y + dz * quad_right.z;
+    u = 0.5f + x_local / width_m;
+    v = 0.5f - dy / height_m;
+
+    if (out_dist_m) *out_dist_m = (float)t;
+    if (out_hit_xr) {
+        out_hit_xr->x = hx;
+        out_hit_xr->y = hy;
+        out_hit_xr->z = hz;
+    }
+
+    if (u < 0.0f || u > 1.0f || v < 0.0f || v > 1.0f)
+        return 0;
+
+    if (out_u) *out_u = u;
+    if (out_v) *out_v = v;
+    return 1;
+}
+
+void KP_VR_ComputeConvergedAimAngles(const float eye_org[3],
+                                     const float hand_org[3],
+                                     const float hand_fwd[3],
+                                     const float target_pt[3],
+                                     const float fallback_angles[3],
+                                     float out_angles[3])
+{
+    double dx, dy, dz, len, proj, horiz;
+    (void)hand_org;
+
+    if (!out_angles)
+        return;
+
+    if (!eye_org || !hand_fwd || !target_pt) {
+        if (fallback_angles) {
+            out_angles[0] = fallback_angles[0];
+            out_angles[1] = fallback_angles[1];
+            out_angles[2] = 0.0f;
+        }
+        return;
+    }
+
+    dx = (double)target_pt[0] - (double)eye_org[0];
+    dy = (double)target_pt[1] - (double)eye_org[1];
+    dz = (double)target_pt[2] - (double)eye_org[2];
+    len = sqrt(dx * dx + dy * dy + dz * dz);
+    proj = dx * hand_fwd[0] + dy * hand_fwd[1] + dz * hand_fwd[2];
+
+    if (len < 32.0 || proj < 24.0) {
+        if (fallback_angles) {
+            out_angles[0] = fallback_angles[0];
+            out_angles[1] = fallback_angles[1];
+            out_angles[2] = 0.0f;
+        }
+        return;
+    }
+
+    horiz = sqrt(dx * dx + dy * dy);
+    out_angles[0] = (float)(atan2(-dz, horiz) * KP_VR_RAD2DEG);
+    if (out_angles[0] > 89.0f)  out_angles[0] = 89.0f;
+    if (out_angles[0] < -89.0f) out_angles[0] = -89.0f;
+    if (horiz > 1e-4)
+        out_angles[1] = (float)(atan2(dy, dx) * KP_VR_RAD2DEG);
+    else
+        out_angles[1] = fallback_angles ? fallback_angles[1] : 0.0f;
+    out_angles[2] = 0.0f;
+}
+
+void KP_VR_ComputeHandGunOrigin(const float hand_org[3],
+                                const float hand_fwd[3],
+                                const float hand_right[3],
+                                const float hand_up[3],
+                                int left_handed,
+                                float out_gun_org[3])
+{
+    /* Kingpin's v_*.mdx view weapons have their origin at the player eye, with the handle/grip
+     * roughly 9u forward, 4.5u right (or -4.5u mirrored left), and 6.5u down from origin.
+     * Shifting gun.origin back by (-9u fwd, -4.5u right, +6.5u up) seats the grip right in the hand. */
+    float side = left_handed ? 4.5f : -4.5f;
+    int i;
+
+    if (!hand_org || !hand_fwd || !hand_right || !hand_up || !out_gun_org)
+        return;
+
+    for (i = 0; i < 3; i++) {
+        out_gun_org[i] = hand_org[i]
+                       - 9.0f * hand_fwd[i]
+                       + side * hand_right[i]
+                       + 6.5f * hand_up[i];
+    }
+}
+
 /* ---- Minimal OpenXR runtime manifest JSON parser ---- */
 
 static const char *kp_vr_find_json_string(const char *json, const char *key,

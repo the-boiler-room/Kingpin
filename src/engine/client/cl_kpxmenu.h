@@ -22,6 +22,7 @@ void     CL_KPXMenu_Close (void);
 qboolean CL_KPXMenu_KeyEvent (int key, qboolean down);
 qboolean CL_KPXMenu_CharEvent (int ch);
 void     CL_KPXMenu_MousePos (int win_x, int win_y);
+void     CL_KPXMenu_VRMousePos (int win_x, int win_y);
 
 /* Rendering hook (called from SCR_UpdateScreen) */
 void     CL_KPXMenu_Draw (void);

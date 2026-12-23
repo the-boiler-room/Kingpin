@@ -20,7 +20,87 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #define KPLOG_AREA	LA_CLIENT		// this file's prints are in this log area (qcommon.h, kplog.h)
 #include "client.h"
+#include "snd_fxcore.h"
 #include "../qcommon/kp_svopts.h"
+
+/* KPX s_jump_timing: immediate client-predicted jump sound + FIFO server-echo deduplication */
+static sndfx_jump_dedup_t	cl_jump_dedup;
+static int					cl_jump_pred_seq = -1;
+static int					cl_jump_last_play_ms = 0;
+static int					cl_jump_pred_held = 0;
+static struct sfx_s			*cl_jump_sfx[3];
+static int					cl_jump_sfx_count = 0;
+static qboolean				cl_jump_sfx_scanned = false;
+
+void CL_JumpPredictReset (void)
+{
+	SNDFX_JumpDedupReset (&cl_jump_dedup);
+	cl_jump_pred_seq = -1;
+	cl_jump_last_play_ms = 0;
+	cl_jump_pred_held = 0;
+	cl_jump_sfx[0] = cl_jump_sfx[1] = cl_jump_sfx[2] = NULL;
+	cl_jump_sfx_count = 0;
+	cl_jump_sfx_scanned = false;
+}
+
+int CL_PredJumpHeld (void)
+{
+	return cl_jump_pred_held;
+}
+
+static void CL_JumpPredictScanPrecache (void)
+{
+	int	i, max_s, cs_s;
+
+	if (cl_jump_sfx_scanned || !cl.refresh_prepped || !cl.configstrings || !cl.sound_precache)
+		return;
+	cl_jump_sfx_scanned = true;
+	cl_jump_sfx_count = 0;
+	max_s = CL_MAX_SOUNDS ();
+	cs_s = CL_CS_SOUNDS ();
+	for (i = 1; i < max_s && cl_jump_sfx_count < 3; i++)
+	{
+		const char *nm = cl.configstrings[cs_s + i];
+		if (!nm || !nm[0] || !cl.sound_precache[i])
+			continue;
+		if (!Q_strcasecmp ((char *)nm, "*jump1.wav")
+			|| !Q_strcasecmp ((char *)nm, "*jump2.wav")
+			|| !Q_strcasecmp ((char *)nm, "*jump3.wav"))
+		{
+			cl_jump_sfx[cl_jump_sfx_count++] = cl.sound_precache[i];
+		}
+	}
+}
+
+static void CL_JumpPredictPlayLocal (void)
+{
+	int	idx;
+
+	if (cl.attractloop || cls.state != ca_active || !S_JumpTimingEnabled ())
+		return;
+	if (!cl_jump_sfx_scanned)
+		CL_JumpPredictScanPrecache ();
+	if (cl_jump_sfx_count <= 0)
+		return;
+	if (cl_jump_last_play_ms > 0 && cls.realtime >= cl_jump_last_play_ms
+		&& cls.realtime - cl_jump_last_play_ms < 80)
+		return;
+
+	idx = (cl_jump_sfx_count > 1) ? (rand () % cl_jump_sfx_count) : 0;
+	if (!cl_jump_sfx[idx])
+		return;
+
+	S_StartSound (NULL, cl.playernum + 1, CHAN_VOICE, cl_jump_sfx[idx], 1.0f, ATTN_NORM, 0.0f);
+	SNDFX_JumpDedupRecord (&cl_jump_dedup, cls.realtime);
+	cl_jump_last_play_ms = cls.realtime;
+}
+
+qboolean CL_JumpSfx_ConsumeServerEcho (const char *soundname)
+{
+	if (!soundname || !SNDFX_IsPlayerJumpSound (soundname))
+		return false;
+	return SNDFX_JumpDedupConsume (&cl_jump_dedup, cls.realtime, SNDFX_JUMP_DEDUP_WINDOW_MS) ? true : false;
+}
 
 
 /*
@@ -587,10 +667,16 @@ void CL_PredictMovement (void)
 	pred_airlock = cl.kpx_kick_airlock;
 	pred_airborne = cl.kpx_kick_airlock_airborne;
 
+	if (cl_jump_pred_seq > current || cl_jump_pred_seq < ack - CMD_BACKUP)
+		cl_jump_pred_seq = ack;
+
 	// run frames
 	while (++ack < current)
 	{
-		int	k;
+		int			k;
+		qboolean	is_new_cmd = (ack > cl_jump_pred_seq) ? true : false;
+		pmtype_t	pre_type = pm.s.pm_type;
+		int			pre_jump_held = (pm.s.pm_flags & PMF_JUMP_HELD) ? 1 : 0;
 
 		frame = ack & (CMD_BACKUP-1);
 		cmd = &cl.cmds[frame];
@@ -600,6 +686,18 @@ void CL_PredictMovement (void)
 		PmoveEx (&pm, cur_org, cur_vel);
 		CL_UpdateKickAirlockPostStep (&pm, &pred_airlock, &pred_airborne);
 		frame_ran = 1;
+
+		if (is_new_cmd)
+		{
+			cl_jump_pred_seq = ack;
+			if (pre_type == PM_NORMAL && !pre_jump_held
+				&& (pm.s.pm_flags & PMF_JUMP_HELD) && !pm.groundentity
+				&& pm.cmd.upmove >= 10 && pm.waterlevel == 0)
+			{
+				CL_Input_OnPredictedJump ();
+				CL_JumpPredictPlayLocal ();
+			}
+		}
 
 		// save for debug checking
 		VectorCopy (cur_org, cl.predicted_origins32[frame]);
@@ -617,9 +715,11 @@ void CL_PredictMovement (void)
 	// the stair step of the last command sent. With cl_async several frames are drawn per command: the step is taken once
 	// per command (it restarted the smoothing on each of those frames), and not again if it was taken while the command
 	// was pending
+	cl_jump_pred_held = (pm.s.pm_flags & PMF_JUMP_HELD) ? 1 : 0;
 	if (!cl_async_on || (step_seq != current - 1 && pending_step_seq != current - 1))
 	{
-		int		oldframe = (ack-2) & (CMD_BACKUP-1);
+		int		prev_seq = (cl_async_on && step_seq > current - CMD_BACKUP && step_seq < current - 1) ? step_seq : (ack - 2);
+		int		oldframe = prev_seq & (CMD_BACKUP-1);
 
 		oldz = cl.predicted_origins32[oldframe][2];
 		CL_StepSmooth (cur_org[2] - oldz, &pm);

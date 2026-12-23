@@ -3290,32 +3290,44 @@ static void CL_AddViewFlashlight (const player_state_t *ps, float raise,
 	raise_back = -3.4f * down;
 
 	/* Position just the front bezel at ~7-o'clock (right of carried Bagman bags, left of weapon).
-	 * Uses the exact same stride bob & crouch lag as the 1P projected cookie and volumetric cone.
-	 * RF_WEAPONMODEL automatically mirrors X when hand == 1. */
+	 * In 6DOF VR motion-controller mode, attach the flashlight bezel directly to the tracked off-hand. */
 	{
-		vec3_t vf, vr, vu, aim_ang;
-		if (CL_VR_UsesWorldCrosshair () && CL_VR_GetAimPose (NULL, aim_ang))
+		vec3_t vf, vr, vu, aim_ang, oh_org;
+		if (CL_VR_GetOffHandPose (oh_org, NULL, vf, vr, vu))
 		{
-			AngleVectors (aim_ang, vf, vr, vu);
+			VectorCopy (oh_org, tip_pos);
+			VectorMA (tip_pos, 2.8f + raise_back, vf, tip_pos);
+			VectorMA (tip_pos, raise_drop * 0.4f, vu, tip_pos);
+
+			VectorCopy (vf, base_fwd);
+			CL_FL_ApplyRaisePitch (base_fwd, vu, down, beam_fwd, beam_right, beam_up);
+			VectorNegate (beam_fwd, neg_fwd);
 		}
 		else
 		{
-			VectorCopy (cl.v_forward, vf);
-			VectorCopy (cl.v_right, vr);
-			VectorCopy (cl.v_up, vu);
+			if (CL_VR_UsesWorldCrosshair () && CL_VR_GetAimPose (NULL, aim_ang))
+			{
+				AngleVectors (aim_ang, vf, vr, vu);
+			}
+			else
+			{
+				VectorCopy (cl.v_forward, vf);
+				VectorCopy (cl.v_right, vr);
+				VectorCopy (cl.v_up, vu);
+			}
+
+			VectorCopy (cl.refdef.vieworg, tip_pos);
+			VectorMA (tip_pos, 14.5f + raise_back, vf, tip_pos);
+			VectorMA (tip_pos, -3.7f + bob->pos_x, vr, tip_pos);
+			VectorMA (tip_pos, -8.1f + raise_drop + crouch_nudge + bob->pos_z, vu, tip_pos);
+
+			/* Aim barrel gently inward & slightly up toward the crosshair, synced to stride pitch/yaw & crouch lag */
+			VectorCopy (vf, base_fwd);
+			VectorMA (base_fwd, 0.14f + bob->yaw_rad, vr, base_fwd);
+			VectorMA (base_fwd, 0.16f + bob->pitch_rad + crouch_pitch, vu, base_fwd);
+			CL_FL_ApplyRaisePitch (base_fwd, vu, down, beam_fwd, beam_right, beam_up);
+			VectorNegate (beam_fwd, neg_fwd);
 		}
-
-		VectorCopy (cl.refdef.vieworg, tip_pos);
-		VectorMA (tip_pos, 14.5f + raise_back, vf, tip_pos);
-		VectorMA (tip_pos, -3.7f + bob->pos_x, vr, tip_pos);
-		VectorMA (tip_pos, -8.1f + raise_drop + crouch_nudge + bob->pos_z, vu, tip_pos);
-
-		/* Aim barrel gently inward & slightly up toward the crosshair, synced to stride pitch/yaw & crouch lag */
-		VectorCopy (vf, base_fwd);
-		VectorMA (base_fwd, 0.14f + bob->yaw_rad, vr, base_fwd);
-		VectorMA (base_fwd, 0.16f + bob->pitch_rad + crouch_pitch, vu, base_fwd);
-		CL_FL_ApplyRaisePitch (base_fwd, vu, down, beam_fwd, beam_right, beam_up);
-		VectorNegate (beam_fwd, neg_fwd);
 	}
 
 	memset (&fl_ent, 0, sizeof(fl_ent));
@@ -3680,24 +3692,38 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 			float aim_dist;
 			unsigned int raise_q;
 
+			qboolean vr_offhand_fl = false;
+
 			memset (L, 0, sizeof(*L));
 			if (!in_chase)
 			{
-				vec3_t fl_aim_ang;
-				if (CL_VR_UsesWorldCrosshair () && CL_VR_GetAimPose (NULL, fl_aim_ang))
+				vec3_t oh_org;
+				if (CL_VR_GetOffHandPose (oh_org, NULL, view_fwd, view_right, view_up))
 				{
-					AngleVectors (fl_aim_ang, view_fwd, view_right, view_up);
+					vr_offhand_fl = true;
+					VectorCopy (cl.refdef.vieworg, eye);
+					VectorCopy (oh_org, bezel_tip);
+					VectorMA (bezel_tip, 2.8f + raise_back, view_fwd, bezel_tip);
+					VectorMA (bezel_tip, raise_drop * 0.4f, view_up, bezel_tip);
 				}
 				else
 				{
-					VectorCopy (cl.v_forward, view_fwd);
-					VectorCopy (cl.v_right, view_right);
-					VectorCopy (cl.v_up, view_up);
+					vec3_t fl_aim_ang;
+					if (CL_VR_UsesWorldCrosshair () && CL_VR_GetAimPose (NULL, fl_aim_ang))
+					{
+						AngleVectors (fl_aim_ang, view_fwd, view_right, view_up);
+					}
+					else
+					{
+						VectorCopy (cl.v_forward, view_fwd);
+						VectorCopy (cl.v_right, view_right);
+						VectorCopy (cl.v_up, view_up);
+					}
+					VectorCopy (cl.refdef.vieworg, eye);
+					if (cl.refdef.gun_fov_y > 10.0f && cl.refdef.fov_y > 10.0f)
+						fov_ratio = tanf (cl.refdef.fov_y * (float)(M_PI / 360.0))
+							/ tanf (cl.refdef.gun_fov_y * (float)(M_PI / 360.0));
 				}
-				VectorCopy (cl.refdef.vieworg, eye);
-				if (cl.refdef.gun_fov_y > 10.0f && cl.refdef.fov_y > 10.0f)
-					fov_ratio = tanf (cl.refdef.fov_y * (float)(M_PI / 360.0))
-						/ tanf (cl.refdef.gun_fov_y * (float)(M_PI / 360.0));
 			}
 			else
 			{
@@ -3710,44 +3736,51 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 
 			/* Exact world-space position matching the screen-projected 7-o'clock flashlight bezel lens
 			 * (including identical stride bounce & crouch lag so model, cone, and cookie move as one) */
-			if (!in_chase)
+			if (vr_offhand_fl)
 			{
-				VectorMA (eye, (3.7f - local_bob.pos_x) * side_sign * fov_ratio, view_right, bezel_tip);
-				VectorMA (bezel_tip, (-8.1f + raise_drop + crouch_nudge + local_bob.pos_z) * fov_ratio, view_up, bezel_tip);
-				VectorMA (bezel_tip, 14.5f + raise_back, view_fwd, bezel_tip);
+				VectorCopy (view_fwd, base_fwd);
 			}
 			else
 			{
-				VectorMA (eye, 5.2f * side_sign + (-side_sign) * local_bob.pos_x * 2.5f, view_right, bezel_tip);
-				VectorMA (bezel_tip, -6.0f + raise_drop + local_bob.pos_z * 3.0f, view_up, bezel_tip);
-				VectorMA (bezel_tip, 12.0f + raise_back, view_fwd, bezel_tip);
-			}
+				if (!in_chase)
+				{
+					VectorMA (eye, (3.7f - local_bob.pos_x) * side_sign * fov_ratio, view_right, bezel_tip);
+					VectorMA (bezel_tip, (-8.1f + raise_drop + crouch_nudge + local_bob.pos_z) * fov_ratio, view_up, bezel_tip);
+					VectorMA (bezel_tip, 14.5f + raise_back, view_fwd, bezel_tip);
+				}
+				else
+				{
+					VectorMA (eye, 5.2f * side_sign + (-side_sign) * local_bob.pos_x * 2.5f, view_right, bezel_tip);
+					VectorMA (bezel_tip, -6.0f + raise_drop + local_bob.pos_z * 3.0f, view_up, bezel_tip);
+					VectorMA (bezel_tip, 12.0f + raise_back, view_fwd, bezel_tip);
+				}
 
-			/* Aim from the bezel lens directly toward the crosshair hit surface, apply synced stride bounce
-			 * & crouch pitch lag, then apply raise/lower pitch sweep */
-			{
-				vec3_t mins = { 0.0f, 0.0f, 0.0f };
-				vec3_t maxs = { 0.0f, 0.0f, 0.0f };
-				trace_t atr;
-				VectorMA (eye, 600.0f, view_fwd, aim_end);
-				atr = CM_BoxTrace (eye, aim_end, mins, maxs, 0, MASK_SHOT);
-				if (atr.fraction < 1.0f)
-					atr.ent = (struct edict_s *)1;
-				CL_ClipMoveToEntities (eye, mins, maxs, aim_end, &atr, MASK_SHOT, cl.playernum + 1);
-				aim_dist = atr.fraction * 600.0f;
-				if (aim_dist < 40.0f)
-					aim_dist = 40.0f;
-				else if (aim_dist > 380.0f)
-					aim_dist = 380.0f;
+				/* Aim from the bezel lens directly toward the crosshair hit surface, apply synced stride bounce
+				 * & crouch pitch lag, then apply raise/lower pitch sweep */
+				{
+					vec3_t mins = { 0.0f, 0.0f, 0.0f };
+					vec3_t maxs = { 0.0f, 0.0f, 0.0f };
+					trace_t atr;
+					VectorMA (eye, 600.0f, view_fwd, aim_end);
+					atr = CM_BoxTrace (eye, aim_end, mins, maxs, 0, MASK_SHOT);
+					if (atr.fraction < 1.0f)
+						atr.ent = (struct edict_s *)1;
+					CL_ClipMoveToEntities (eye, mins, maxs, aim_end, &atr, MASK_SHOT, cl.playernum + 1);
+					aim_dist = atr.fraction * 600.0f;
+					if (aim_dist < 40.0f)
+						aim_dist = 40.0f;
+					else if (aim_dist > 380.0f)
+						aim_dist = 380.0f;
+				}
+				VectorMA (eye, aim_dist, view_fwd, aim_pt);
+				VectorSubtract (aim_pt, bezel_tip, base_fwd);
+				if (VectorNormalize (base_fwd) < 0.01f)
+					VectorCopy (view_fwd, base_fwd);
+				VectorMA (base_fwd, (-side_sign) * local_bob.yaw_rad, view_right, base_fwd);
+				VectorMA (base_fwd, local_bob.pitch_rad + (in_chase ? 0.0f : crouch_pitch), view_up, base_fwd);
+				if (VectorNormalize (base_fwd) < 0.01f)
+					VectorCopy (view_fwd, base_fwd);
 			}
-			VectorMA (eye, aim_dist, view_fwd, aim_pt);
-			VectorSubtract (aim_pt, bezel_tip, base_fwd);
-			if (VectorNormalize (base_fwd) < 0.01f)
-				VectorCopy (view_fwd, base_fwd);
-			VectorMA (base_fwd, (-side_sign) * local_bob.yaw_rad, view_right, base_fwd);
-			VectorMA (base_fwd, local_bob.pitch_rad + (in_chase ? 0.0f : crouch_pitch), view_up, base_fwd);
-			if (VectorNormalize (base_fwd) < 0.01f)
-				VectorCopy (view_fwd, base_fwd);
 
 			CL_FL_ApplyRaisePitch (base_fwd, view_up, down, L->forward, L->right, L->up);
 			VectorCopy (L->forward, local_pitched_fwd);
@@ -5196,21 +5229,36 @@ void CL_AddViewWeapon (player_state_t *ps, player_state_t *ops)
 
 	// set up gun position
 	{
-		vec3_t gun_base_angles;
-		if (CL_VR_UsesWorldCrosshair () && CL_VR_GetAimPose (NULL, gun_base_angles))
+		vec3_t hand_org, hand_ang, hand_fwd, hand_right, hand_up;
+		if (CL_VR_GetDomHandPose (hand_org, hand_ang, hand_fwd, hand_right, hand_up))
 		{
-			/* Decoupled VR KB+M mode: keep 1P gun aimed along mouse control while headset looks around freely */
+			/* 6DOF VR motion-controller mode: seat weapon grip directly into dominant tracked hand */
+			KP_VR_ComputeHandGunOrigin (hand_org, hand_fwd, hand_right, hand_up,
+				CL_VR_IsLeftHanded (), gun.origin);
+			for (i=0 ; i<3 ; i++)
+			{
+				gun.angles[i] = hand_ang[i] + LerpAngle (ops->gunangles[i],
+					ps->gunangles[i], cl_lerp_move);
+			}
 		}
 		else
 		{
-			VectorCopy (cl.refdef.viewangles, gun_base_angles);
-		}
-		for (i=0 ; i<3 ; i++)
-		{
-			gun.origin[i] = cl.refdef.vieworg[i] + ops->gunoffset[i]
-				+ cl_lerp_move * (ps->gunoffset[i] - ops->gunoffset[i]);
-			gun.angles[i] = gun_base_angles[i] + LerpAngle (ops->gunangles[i],
-				ps->gunangles[i], cl_lerp_move);
+			vec3_t gun_base_angles;
+			if (CL_VR_UsesWorldCrosshair () && CL_VR_GetAimPose (NULL, gun_base_angles))
+			{
+				/* Decoupled VR KB+M mode: keep 1P gun aimed along mouse control while headset looks around freely */
+			}
+			else
+			{
+				VectorCopy (cl.refdef.viewangles, gun_base_angles);
+			}
+			for (i=0 ; i<3 ; i++)
+			{
+				gun.origin[i] = cl.refdef.vieworg[i] + ops->gunoffset[i]
+					+ cl_lerp_move * (ps->gunoffset[i] - ops->gunoffset[i]);
+				gun.angles[i] = gun_base_angles[i] + LerpAngle (ops->gunangles[i],
+					ps->gunangles[i], cl_lerp_move);
+			}
 		}
 	}
 

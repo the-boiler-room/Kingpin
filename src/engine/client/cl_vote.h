@@ -27,6 +27,7 @@ void CL_Vote_ToggleMenu (void);
 qboolean CL_Vote_KeyEvent (int key, qboolean down);
 qboolean CL_Vote_CharEvent (int ch);
 void CL_Vote_MousePos (int win_x, int win_y);
+void CL_Vote_VRMousePos (int win_x, int win_y);
 void CL_Vote_MouseDelta (float dx, float dy);
 
 /* Configurable vote keys (defaults F4 menu, F1-F3 situational Yes/No/Abstain) */

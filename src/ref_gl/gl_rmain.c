@@ -20,6 +20,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 // r_main.c
 #include "gl_local.h"
+#include "gl_wnorm.h"
 #include "gl_glstate.h"
 #include "gl_prof.h"
 #include "gl_fx.h"
@@ -1899,7 +1900,10 @@ void R_RenderView (refdef_t *refdef)
 	}
 
 	if (GL_VR_EyeActive ())
+	{
+		GL_VR_DrawControllerVisuals ();
 		GL_VR_DrawWorldCrosshair ();
+	}
 
 	PROF_BEGIN (PROF_FLASH);
 	R_Flash ();
@@ -2157,6 +2161,7 @@ static const struct
 	{ &r_worldshader,				"r_worldshader",			"0",		CVAR_ARCHIVE },	// 1: world lighting per pixel in a shader	// PBR materials, when a model is loaded
 	{ &r_worldfast,					"r_worldfast",				"1",		CVAR_ARCHIVE },	// 1: chunked static world renderer (gl_rchunk.c)
 	{ &r_worldtexarray,				"r_worldtexarray",			"1",		CVAR_ARCHIVE },	// 1: diffuse + lightmap 2D texture arrays
+	{ &r_world_normals,				"r_world_normals",			"1",		CVAR_ARCHIVE },	// 1: BSP .tga.props normal maps & water ripples
 	{ &r_debug_lighting,			"r_debug_lighting",			"0",		0 },
 	{ &r_painskins,					"r_painskins",				"1",		CVAR_ARCHIVE },
 	{ &r_painskins_fallback,		"r_painskins_fallback",		"1",		CVAR_ARCHIVE },
@@ -2490,6 +2495,7 @@ void R_Shutdown (void)
 	R_ShutdownPainSkins ();
 	WHL_SetWorldWheels (NULL, 0);
 	OVL_Shutdown ();
+	WN_Shutdown ();
 
 	ri.Cmd_RemoveCommand ("modellist");
 	ri.Cmd_RemoveCommand ("screenshot");

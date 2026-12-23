@@ -908,3 +908,246 @@ void SNDFX_MixChannelStereo16Mono (const short *data, int length, int loopstart,
             *io_pos = pos + count;
     }
 }
+
+/* ============================================================================
+ * Jump Sound Timing (s_jump_timing): Onset Detection & Local Echo Dedup
+ * ============================================================================ */
+
+static int sndfx_tolower_ascii (int c)
+{
+    if (c >= 'A' && c <= 'Z')
+        return c + ('a' - 'A');
+    return c;
+}
+
+static int sndfx_strncaseeq (const char *a, const char *b, int n)
+{
+    int i;
+    for (i = 0; i < n; i++)
+    {
+        if (!a[i] || !b[i])
+            return 0;
+        if (sndfx_tolower_ascii ((unsigned char)a[i]) != sndfx_tolower_ascii ((unsigned char)b[i]))
+            return 0;
+    }
+    return 1;
+}
+
+/* Match player jump sounds only: "*jump*" or "*actors/player/<dir>/jump*"
+ * (never map jumppads like q3/jumppad.wav or music like dmg/jump_icp.wav). */
+int SNDFX_IsPlayerJumpSound (const char *name)
+{
+    const char *p, *base, *slash;
+    int has_player_dir = 0;
+
+    if (!name || !name[0])
+        return 0;
+
+    if (name[0] == '*')
+    {
+        /* Sexed sound tag from server configstring: "*jump1.wav", "*jump2.wav", "*jump3.wav", "*jump.wav" */
+        if (!sndfx_strncaseeq (name + 1, "jump", 4))
+            return 0;
+        p = name + 5;
+        return (*p == '.' || (*p >= '0' && *p <= '9') || *p == '\0') ? 1 : 0;
+    }
+
+    /* Strip optional leading "sound/" or "#" */
+    p = name;
+    if (*p == '#')
+        p++;
+    if (sndfx_strncaseeq (p, "sound/", 6) || sndfx_strncaseeq (p, "sound\\", 6))
+        p += 6;
+
+    /* Must live under actors/player/ (handles male, female, and custom s_models folders) */
+    for (slash = p; *slash; slash++)
+    {
+        if ((slash == p || slash[-1] == '/' || slash[-1] == '\\') &&
+            (sndfx_strncaseeq (slash, "actors/player/", 14) ||
+             sndfx_strncaseeq (slash, "actors\\player\\", 14)))
+        {
+            has_player_dir = 1;
+            break;
+        }
+    }
+    if (!has_player_dir)
+        return 0;
+
+    base = p;
+    for (slash = p; *slash; slash++)
+    {
+        if (*slash == '/' || *slash == '\\')
+            base = slash + 1;
+    }
+
+    if (!sndfx_strncaseeq (base, "jump", 4))
+        return 0;
+    p = base + 4;
+    return (*p == '.' || (*p >= '0' && *p <= '9') || *p == '\0') ? 1 : 0;
+}
+
+static int sndfx_read_mono_sample (const void *data, int idx, int width, int stereo)
+{
+    if (stereo)
+    {
+        const short *s16 = (const short *)data;
+        return ((int)s16[idx * 2] + (int)s16[idx * 2 + 1]) >> 1;
+    }
+    if (width == 1)
+    {
+        const signed char *s8 = (const signed char *)data;
+        return ((int)s8[idx]) * 256;
+    }
+    return (int)((const short *)data)[idx];
+}
+
+/* Locate the audible grunt attack in a decoded player jump sound, backing off by
+ * a 20 ms natural-attack pre-roll and snapping to the nearest zero crossing so
+ * playback starts immediately on takeoff without clicking or mutating cached PCM. */
+int SNDFX_FindJumpOnsetSample (const void *data, int length, int width, int stereo, int sample_rate)
+{
+    int i, peak = 0;
+    int win_len, max_scan, preroll, min_trim, onset = -1;
+    int start_pos, zc_win, best_pos, best_abs;
+    double rms_thresh;
+
+    if (!data || length <= 0 || sample_rate <= 0)
+        return 0;
+    if (width != 1 && width != 2)
+        return 0;
+
+    for (i = 0; i < length; i++)
+    {
+        int v = sndfx_read_mono_sample (data, i, width, stereo);
+        int av = v < 0 ? -v : v;
+        if (av > peak)
+            peak = av;
+    }
+    /* Ignore silent / near-silent clips (noise floor only) */
+    if (peak < 512)
+        return 0;
+
+    win_len = (sample_rate * 4) / 1000;     /* 4 ms RMS window */
+    if (win_len < 16)
+        win_len = 16;
+    if (win_len > length)
+        return 0;
+
+    max_scan = (sample_rate * 350) / 1000;  /* never trim more than 350 ms */
+    if (max_scan > length / 2)
+        max_scan = length / 2;              /* never trim more than half the clip */
+    if (max_scan <= win_len)
+        return 0;
+
+    rms_thresh = (double)peak * 0.08;       /* 8% of peak RMS cleanly skips low wind-up rumble */
+
+    for (i = 0; i + win_len <= max_scan; i += win_len / 2)
+    {
+        double sum_sq = 0.0;
+        double rms;
+        int k;
+
+        for (k = 0; k < win_len; k++)
+        {
+            double s = (double)sndfx_read_mono_sample (data, i + k, width, stereo);
+            sum_sq += s * s;
+        }
+        rms = sqrt (sum_sq / (double)win_len);
+        if (rms >= rms_thresh)
+        {
+            onset = i;
+            break;
+        }
+    }
+
+    if (onset <= 0)
+        return 0;
+
+    preroll = (sample_rate * 20) / 1000;    /* keep 20 ms of natural breath attack */
+    start_pos = onset - preroll;
+    min_trim = (sample_rate * 8) / 1000;    /* don't bother trimming < 8 ms */
+    if (start_pos < min_trim)
+        return 0;
+
+    /* Walk backward up to 2 ms to the nearest zero crossing (or quietest sample) for click-free start */
+    zc_win = (sample_rate * 2) / 1000;
+    if (zc_win < 8)
+        zc_win = 8;
+    if (zc_win > start_pos)
+        zc_win = start_pos;
+
+    best_pos = start_pos;
+    best_abs = sndfx_read_mono_sample (data, start_pos, width, stereo);
+    if (best_abs < 0)
+        best_abs = -best_abs;
+
+    for (i = start_pos; i > start_pos - zc_win; i--)
+    {
+        int s_cur = sndfx_read_mono_sample (data, i, width, stereo);
+        int s_prev = sndfx_read_mono_sample (data, i - 1, width, stereo);
+        int acur = s_cur < 0 ? -s_cur : s_cur;
+
+        if ((s_cur >= 0 && s_prev <= 0) || (s_cur <= 0 && s_prev >= 0))
+            return i;
+        if (acur < best_abs)
+        {
+            best_abs = acur;
+            best_pos = i;
+        }
+    }
+
+    return best_pos;
+}
+
+void SNDFX_JumpDedupReset (sndfx_jump_dedup_t *d)
+{
+    if (!d)
+        return;
+    memset (d, 0, sizeof(*d));
+}
+
+void SNDFX_JumpDedupRecord (sndfx_jump_dedup_t *d, int now_ms)
+{
+    int i;
+
+    if (!d)
+        return;
+    if (d->count >= SNDFX_JUMP_DEDUP_CAP)
+    {
+        for (i = 1; i < SNDFX_JUMP_DEDUP_CAP; i++)
+            d->times_ms[i - 1] = d->times_ms[i];
+        d->times_ms[SNDFX_JUMP_DEDUP_CAP - 1] = now_ms;
+        d->count = SNDFX_JUMP_DEDUP_CAP;
+        return;
+    }
+    d->times_ms[d->count++] = now_ms;
+}
+
+int SNDFX_JumpDedupConsume (sndfx_jump_dedup_t *d, int now_ms, int window_ms)
+{
+    int i, j;
+
+    if (!d || d->count <= 0)
+        return 0;
+    if (window_ms <= 0)
+        window_ms = SNDFX_JUMP_DEDUP_WINDOW_MS;
+
+    /* Drop expired or clock-reset entries from the front, then consume the oldest live match */
+    while (d->count > 0)
+    {
+        int age = now_ms - d->times_ms[0];
+        if (age < 0 || age > window_ms)
+        {
+            for (i = 1; i < d->count; i++)
+                d->times_ms[i - 1] = d->times_ms[i];
+            d->count--;
+            continue;
+        }
+        /* Match found: pop front entry */
+        for (j = 1; j < d->count; j++)
+            d->times_ms[j - 1] = d->times_ms[j];
+        d->count--;
+        return 1;
+    }
+    return 0;
+}

@@ -1146,6 +1146,38 @@ overlay("overlay-relief-unlit", [(OV, 0, "warning", "material 'bricks': a normal
                                  (OV, 0, "warning", "node 'bricks': every material of the piece is unlit")],
         extra_pieces=relief_piece(unlit=True), exit_code=0)
 
+# world texture normal maps & water ripples in .tga.props (KPX plain-BSP path)
+TP = "textures/t/a.tga.props"
+case("props-world-normal-ok", {
+    TP: TXT("normal texture = textures/t/a_n.png\nnormal scale = 1.2\nrelief direct = 0.7\nrelief specular = 1, 0.9, 0.8\n"),
+    "textures/t/a_n.png": BUMPN,
+}, [], exit_code=0)
+case("props-world-water-ripple-ok", {
+    TP: TXT("normal texture = textures/t/sea_n.png\nripple tiling = 2.0, 3.3\nripple scroll = 0.04, -0.02, -0.02, 0.03\n"),
+    "textures/t/sea_n.png": FLATN,
+}, [], exit_code=0)
+case("props-world-normal-none", {TP: TXT("normal texture = none\n")}, [], exit_code=0)
+case("props-world-normal-missing", {TP: TXT("normal texture = textures/t/missing_n.png\n")},
+     [(TP, 1, "error", "no such file")])
+case("props-world-normal-grey", {
+    TP: TXT("normal texture = textures/t/grey_n.png\n"),
+    "textures/t/grey_n.png": GREYN,
+}, [(TP, 1, "error", "every texel is grey")])
+case("props-world-normal-directx", {
+    TP: TXT("normal texture = textures/t/dx_n.png\n"),
+    "textures/t/dx_n.png": BUMPN_DX,
+}, [(TP, 1, "error", "DirectX")])
+case("props-world-normal-in-model", {
+    T + "one.md2.props": TXT("normal texture = textures/t/a_n.png\nripple tiling = 2\n"),
+}, [(T + "one.md2.props", 1, "error", "belong in the image's own .props"),
+    (T + "one.md2.props", 2, "error", "belong in the image's own .props")])
+case("props-world-normal-range", {
+    TP: TXT("normal scale = 12\nrelief direct = 5\nripple tiling = 0\nripple scroll = 0.1\n"),
+}, [(TP, 1, "error", "number out of range"),
+    (TP, 2, "error", "number out of range"),
+    (TP, 3, "error", "number out of range"),
+    (TP, 4, "error", "wrong count of numbers")])
+
 
 # detail (design 25.20): extras.kingpin.detail on a lit opaque material: a tiling colour modulation (mean mid-grey) and / or detail normal map, drawn in
 # the relief pass with a fade-out by distance

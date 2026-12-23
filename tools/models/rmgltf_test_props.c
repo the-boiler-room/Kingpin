@@ -621,6 +621,59 @@ static int PropsTest (const char *gamedir, const char *game, const char *scratch
 		PT_CHECK (e == 2 && set.num == 0, "world-only keys rejected in a model's X.props");
 		e = PT_Parse ("dlight = sometimes\nflow speed = -5\n", 1, &set);
 		PT_CHECK (e == 2 && set.num == 0, "bad world values rejected");
+
+		/* World texture normal-map & water-ripple keys */
+		e = PT_Parse (
+			"normal texture = textures/rama/hull_n.png\n"
+			"normal scale = 1.4\n"
+			"relief direct = 0.8\n"
+			"relief specular = 1.2, 0.9, 0.7\n"
+			"ripple tiling = 2.0, 3.5\n"
+			"ripple scroll = 0.04, -0.02, -0.03, 0.05\n", 1, &set);
+		PT_CHECK (e == 0 && set.num == 6, "world normal/ripple keys parse in texture .props (%d errors, %d lines):\n%s", e, set.num, pt_msgs);
+		k = RM_WorldMat (&w, 0, &set);
+		PT_CHECK (k == 6 && !strcmp (w.normal_path, "textures/rama/hull_n.png")
+			&& PT_NEAR (w.normal_scale, 1.4) && PT_NEAR (w.relief_direct, 0.8)
+			&& PT_NEAR (w.relief_spec[0], 1.2) && PT_NEAR (w.relief_spec[1], 0.9) && PT_NEAR (w.relief_spec[2], 0.7)
+			&& w.relief_spec_set == 1 && w.roughness_set == 0
+			&& PT_NEAR (w.ripple_tiling[0], 2.0) && PT_NEAR (w.ripple_tiling[1], 3.5)
+			&& w.ripple_scroll_set == 1 && PT_NEAR (w.ripple_scroll[0][0], 0.04) && PT_NEAR (w.ripple_scroll[0][1], -0.02)
+			&& PT_NEAR (w.ripple_scroll[1][0], -0.03) && PT_NEAR (w.ripple_scroll[1][1], 0.05)
+			&& (w.differs & RMW_D_NORMAL) != 0 && (w.differs & RMW_D_SHADER) != 0,
+			"world: normal/ripple keys applied (k=%d differs=%x)", k, w.differs);
+
+		/* Single-value relief specular, 1-float ripple tiling, 2-float ripple scroll, auto-derived relief_spec */
+		e = PT_Parse ("normal texture = textures/rama/sea_n.png\nripple tiling = 2.5\nripple scroll = 0.1, 0.0\n", 1, &set);
+		PT_CHECK (e == 0 && set.num == 3, "world normal single-arg forms parse (%d errors)", e);
+		RM_WorldMat (&w, SURF_WARP, &set);
+		PT_CHECK (PT_NEAR (w.ripple_tiling[0], 2.5) && PT_NEAR (w.ripple_tiling[1], 2.5)
+			&& PT_NEAR (w.ripple_scroll[0][0], 0.1) && PT_NEAR (w.ripple_scroll[1][0], 0.055)
+			&& PT_NEAR (w.relief_spec[0], 1.0) && PT_NEAR (w.relief_spec[1], 1.0) && PT_NEAR (w.relief_spec[2], 1.0)
+			&& (w.differs & RMW_D_NORMAL) != 0,
+			"world: SURF_WARP auto-derives relief_spec=1 and 2-float ripple scroll derives layer 2");
+
+		/* Matte wall without specular/SURF_WARP keeps relief_spec=0 unless set; specular=1 auto-derives relief_spec=1 */
+		e = PT_Parse ("normal texture = textures/rama/wall_n.png\n", 1, &set);
+		RM_WorldMat (&w, 0, &set);
+		PT_CHECK (PT_NEAR (w.relief_spec[0], 0.0) && w.relief_spec_set == 0, "world: matte normal wall defaults relief_spec=0");
+		e = PT_Parse ("normal texture = textures/rama/metal_n.png\nspecular = 1\n", 1, &set);
+		RM_WorldMat (&w, 0, &set);
+		PT_CHECK (PT_NEAR (w.relief_spec[0], 1.0) && w.spec == 1, "world: specular=1 normal wall auto-derives relief_spec=1");
+		e = PT_Parse ("normal texture = textures/rama/metal_n.png\nspecular = 1\nrelief specular = 0\n", 1, &set);
+		RM_WorldMat (&w, 0, &set);
+		PT_CHECK (PT_NEAR (w.relief_spec[0], 0.0) && w.relief_spec_set == 1, "world: explicit relief specular=0 overrides auto-derive");
+
+		/* normal texture = none disables normal map cleanly */
+		e = PT_Parse ("normal texture = textures/rama/wall_n.png\nnormal texture = none\n", 1, &set);
+		PT_CHECK (e == 0 && set.num == 2, "normal texture = none parses");
+		RM_WorldMat (&w, 0, &set);
+		PT_CHECK (w.normal_path[0] == 0 && (w.differs & RMW_D_NORMAL) == 0, "normal texture = none clears RMW_D_NORMAL");
+
+		/* Rejected in model .props and bad values rejected in texture .props */
+		e = PT_Parse ("normal texture = textures/a.png\nnormal scale = 1\nrelief direct = 1\nrelief specular = 1\nripple tiling = 1\nripple scroll = 0.1, 0.1\n", 0, &set);
+		PT_CHECK (e == 6 && set.num == 0, "world normal/ripple keys rejected in model .props (%d errors)", e);
+		e = PT_Parse ("normal texture = ../escape.png\nnormal scale = 12\nrelief direct = 5\nrelief specular = 1, 2\nripple tiling = 0\nripple scroll = 0.1\n", 1, &set);
+		PT_CHECK (e == 6 && set.num == 0, "invalid world normal/ripple values rejected (%d errors)", e);
 	}
 
 	// ---- 9. fuzz: mutated and random texts, parsed and applied; every kept line must satisfy the value rules

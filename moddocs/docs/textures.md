@@ -130,7 +130,7 @@ What a texture-level `.props` file may contain:
 - the **upload keys**: `texture scale`, `texture max size`, `texture wrap`;
 - the **material keys** (see [Properties](props.md)): `alpha`, `reflection strength`, `specular`, `metallic`, `roughness`,
   `specular floor`, `env`, `env strength`, `env gain`, `mr texture`, `lighting rgb`;
-- the **world-surface keys**: `flow speed`, `dlight` (below);
+- the **world-surface keys**: `flow speed`, `dlight`, `normal texture`, `normal scale`, `relief direct`, `relief specular`, `ripple tiling`, `ripple scroll` (below);
 - the **effect keys** (see [Effects](effects.md)), for an image that an effect draws.
 
 It may **not** contain model keys (except `lighting rgb`), `skin` or `skin N`, or `material` blocks. Those lines are
@@ -159,26 +159,43 @@ files prints one line per changed texture at load: `textures/x.tga: material fro
 | `env` | `none`, `engine`, `PATH` | `engine` | environment map for the sphere-mapped shine. Only used where the `.props` asks for it. |
 | `env strength` | 0 to 1 | 0.4 | how much environment is mixed in |
 | `lighting rgb` | three numbers, 0 to 1024 | 255, 255, 255 | tints the lightmap of the surface. Above 255 brightens. |
+| `normal texture` | `none`, `PATH` | `none` | OpenGL (+Y up) tangent-space normal map (PNG, JPEG, or TGA) for BSP surface relief, specular/env perturbation, flashlight bump, and animated `SURF_WARP` water ripples. Controlled live by `r_world_normals` (default `1` in Full KPX). |
+| `normal scale` | 0 to 10 | 1 | normal-map slope multiplier (0 = flat). Baked into the linear mip pyramid at load. |
+| `relief direct` | 0 to 4 | 0.6 | share of the surface's static lightmap redistributed by the map's static lights (entities and emissive `SURF_LIGHT` faces). Higher values deepen directional relief; 0 keeps flat diffuse while keeping specular, env, and flashlight bump. |
+| `relief specular` | one or three numbers, 0 to 10000 | 0 on matte walls; 1 when `specular = 1` or on `SURF_WARP` water | strength (scalar or RGB) of GGX highlights from the map's static lights on normal-mapped surfaces and rippled water. |
+| `ripple tiling` | one or two numbers, 0.01 to 64 | 1.0, 1.7 | UV tiling scale for the two animated normal-map layers on `SURF_WARP` water surfaces. |
+| `ripple scroll` | two or four numbers, -64 to 64 | derived from `flow speed` (or gentle crossed drift on still water) | UV scroll speed (`u1, v1` or `u1, v1, u2, v2` in UV cycles per second) for the two animated ripple layers on `SURF_WARP` water. |
 
 Notes:
 
-- The world has no light direction, so a specular highlight comes from **dynamic lights only**. `specular = 1` on its own
-  adds nothing, because 1999 never drew a highlight there either. A surface takes the new shader only when its
-  `.props` changes a shader value (`lighting rgb`, `specular`/`roughness`, `env`/`env strength`, or `alpha = mask` on an
-  opaque surface).
-- Doors and lifts (brush models) read the same per-texture material.
+- Plain world surfaces without a normal map have no static light direction, so `specular = 1` alone only adds highlights from **dynamic lights** and the projected flashlight. Adding `normal texture = PATH` extracts unobstructed static lights from the BSP's entities and bright `SURF_LIGHT` faces to drive both mean-preserving diffuse relief and GGX specular highlights (as well as perturbed environment reflections and flashlight bump/specular).
+- Normal maps must use the **OpenGL (+Y up)** tangent-space convention (`R` = right, `G` = up, `B` = out). DirectX (-Y) normal maps and greyscale height maps are rejected with a console message (and by `kpvalidate`) and drawn flat.
+- On `SURF_WARP` water textures (both translucent and opaque), `normal texture = PATH` enables dual scrolling Toksvig-filtered ripples with Schlick Fresnel reflection and GGX highlights from BSP lights, dynamic lights, and the projected flashlight.
+- A surface takes the world shader automatically whenever its `.props` changes a shader value (`lighting rgb`, `specular`/`roughness`, `env`/`env strength`, `alpha = mask` on an opaque surface, or `normal texture`), including under `r_worldfast 1`.
+- Doors, trains, and lifts (brush entities) read the same per-texture material and transform normals into world space as they move or rotate.
 - Model-only material keys (`metallic`, `skin` ...) in a texture file do nothing on a world surface.
-- If the shader path is not available, `.props` values that need it do not show. The map load prints
-  `world lighting: CPU lightmap path (reason)` in that case. Values that do not need a shader (`alpha`, `flow speed`,
-  `reflection strength`, `dlight`) still apply.
+- If the shader path is not available or `r_world_normals 0` is set, normal maps fall back cleanly to flat lighting without re-loading the map. Values that do not need a shader (`alpha`, `flow speed`, `reflection strength`, `dlight`) still apply.
 
-Example: a glossy floor, and a window that reflects more.
+Example: a bumped hull panel, a rippled sea texture, and a reflective window.
 
 ```ini
-# textures/mymod/floor.tga.props
+# textures/mymod/hull_panel.tga.props
+normal texture = textures/mymod/hull_panel_n.png
+normal scale = 1.2
+relief direct = 0.7
 specular = 1
-roughness = 0.2
-env strength = 0.5
+roughness = 0.35
+env strength = 0.35
+```
+
+```ini
+# textures/mymod/sea_water.tga.props (SURF_WARP)
+normal texture = textures/mymod/sea_water_n.png
+normal scale = 1.0
+roughness = 0.08
+relief specular = 1.2
+ripple tiling = 1.5, 2.6
+ripple scroll = 0.03, 0.01, -0.02, 0.025
 ```
 
 ```ini

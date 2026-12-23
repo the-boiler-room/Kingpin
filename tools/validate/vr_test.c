@@ -5,6 +5,7 @@
  */
 #include "kp_vr_math.h"
 #include "kp_vr_xr.h"
+#include "kp_vr_api.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -91,6 +92,16 @@ static void test_abi_sizes(void)
     CHECK(sizeof(XrSwapchain) == 8, "XrSwapchain 8 bytes");
     CHECK(sizeof(XrPosef) == 28, "XrPosef 28 bytes");
     CHECK(sizeof(XrFovf) == 16, "XrFovf 16 bytes");
+    CHECK(sizeof(XrAction) == 8, "XrAction 8 bytes");
+    CHECK(sizeof(XrActionSet) == 8, "XrActionSet 8 bytes");
+    CHECK(sizeof(XrPath) == 8, "XrPath 8 bytes");
+    CHECK(sizeof(XrActionSuggestedBinding) == 16, "XrActionSuggestedBinding 16 bytes");
+    CHECK(sizeof(XrActionStateBoolean) == 32, "XrActionStateBoolean 32 bytes");
+    CHECK(sizeof(XrActionStateFloat) == 32, "XrActionStateFloat 32 bytes");
+    CHECK(sizeof(XrActionStateVector2f) == 40, "XrActionStateVector2f 40 bytes");
+    CHECK(sizeof(XrHapticVibration) == 24, "XrHapticVibration 24 bytes");
+    CHECK(sizeof(XrHapticActionInfo) == 24, "XrHapticActionInfo 24 bytes");
+    CHECK(KP_VR_API_VERSION == 4, "KP_VR_API_VERSION == 4");
     CHECK(sizeof(XrEventDataReferenceSpaceChangePending) >= 64, "XrEventDataReferenceSpaceChangePending ABI size");
     CHECK(XR_MAKE_VERSION(1, 0, 34) == ((1ULL << 48) | 34ULL), "XR_MAKE_VERSION bit layout");
 }
@@ -398,6 +409,145 @@ static void test_cutscene_base_angles(void)
     }
 }
 
+static void test_radial_deadzone(void)
+{
+    float ox, oy;
+
+    KP_VR_ApplyRadialDeadzone(0.10f, -0.10f, 0.20f, &ox, &oy);
+    CHECK_NEAR(ox, 0.0, 1e-5, "inside deadzone -> x=0");
+    CHECK_NEAR(oy, 0.0, 1e-5, "inside deadzone -> y=0");
+
+    KP_VR_ApplyRadialDeadzone(0.60f, 0.0f, 0.20f, &ox, &oy);
+    CHECK_NEAR(ox, 0.50, 1e-5, "halfway outside 0.2 deadzone -> 0.5");
+    CHECK_NEAR(oy, 0.00, 1e-5, "axis-aligned y=0");
+
+    /* Corner (1,1) clamped to unit circle radius 1.0 */
+    KP_VR_ApplyRadialDeadzone(1.0f, 1.0f, 0.20f, &ox, &oy);
+    CHECK_NEAR(sqrt((double)ox * ox + (double)oy * oy), 1.0, 1e-5, "diagonal clamped to unit disc");
+    CHECK_NEAR(ox, oy, 1e-5, "diagonal x == y");
+}
+
+static void test_move_projection_to_aim_yaw(void)
+{
+    float cf, cs;
+
+    /* Same yaw: stick forward stays forward, right stays right */
+    KP_VR_ProjectMoveToAimYaw(1.0f, 0.0f, 45.0f, 45.0f, &cf, &cs);
+    CHECK_NEAR(cf, 1.0, 1e-5, "aligned fwd=1");
+    CHECK_NEAR(cs, 0.0, 1e-5, "aligned side=0");
+
+    /* Aim straight +X (0), walk +Y (move_yaw = +90): stick fwd -> left strafe (side = -1) */
+    KP_VR_ProjectMoveToAimYaw(1.0f, 0.0f, 90.0f, 0.0f, &cf, &cs);
+    CHECK_NEAR(cf,  0.0, 1e-5, "move+90 aim0 -> cmd_fwd=0");
+    CHECK_NEAR(cs, -1.0, 1e-5, "move+90 aim0 -> cmd_side=-1 (left)");
+
+    /* Aim straight +X (0), walk -Y (move_yaw = -90): stick fwd -> right strafe (side = +1) */
+    KP_VR_ProjectMoveToAimYaw(1.0f, 0.0f, -90.0f, 0.0f, &cf, &cs);
+    CHECK_NEAR(cf, 0.0, 1e-5, "move-90 aim0 -> cmd_fwd=0");
+    CHECK_NEAR(cs, 1.0, 1e-5, "move-90 aim0 -> cmd_side=+1 (right)");
+
+    /* Arbitrary oblique angle: verify reconstructed world velocity matches desired world velocity */
+    {
+        double my = 123.0 * (M_PI / 180.0);
+        double ay = -41.0 * (M_PI / 180.0);
+        float sf = 0.7f, sr = -0.4f;
+        double want_wx = sf * cos(my) + sr * sin(my);
+        double want_wy = sf * sin(my) - sr * cos(my);
+        double got_wx, got_wy;
+
+        KP_VR_ProjectMoveToAimYaw(sf, sr, 123.0f, -41.0f, &cf, &cs);
+        got_wx = cf * cos(ay) + cs * sin(ay);
+        got_wy = cf * sin(ay) - cs * cos(ay);
+        CHECK_NEAR(got_wx, want_wx, 1e-5, "oblique world vel X preserved");
+        CHECK_NEAR(got_wy, want_wy, 1e-5, "oblique world vel Y preserved");
+    }
+}
+
+static void test_menu_ray_quad_intersection(void)
+{
+    kp_vr_pose_xr_t hmd, quad, ray;
+    kp_vr_vec3_t hit;
+    float u = -1.0f, v = -1.0f, dist = 0.0f;
+    float qw = 2.0f, qh = 1.0f;
+
+    /* Quad centered at (0, 1.5, -2.0) facing +Z_xr (user at origin looking -Z_xr) */
+    hmd.ori = quat_axis_angle(0, 1, 0, 0.0f);
+    hmd.pos.x = 0.0f; hmd.pos.y = 1.5f; hmd.pos.z = 0.0f;
+    quad = KP_VR_BuildHudQuadPoseLocal(&hmd, 2.0f);
+
+    /* Ray from origin straight along -Z hits exact center (0.5, 0.5) at dist=2.0m */
+    ray = hmd;
+    CHECK(KP_VR_IntersectRayQuadLocal(&ray, &quad, qw, qh, &u, &v, &dist, &hit) == 1, "center ray hits quad");
+    CHECK_NEAR(u, 0.5, 1e-4, "center hit u=0.5");
+    CHECK_NEAR(v, 0.5, 1e-4, "center hit v=0.5");
+    CHECK_NEAR(dist, 2.0, 1e-4, "center hit dist=2.0m");
+    CHECK_NEAR(hit.z, -2.0, 1e-4, "center hit z=-2.0m");
+
+    /* Ray shifted to top-left quadrant (-0.5m X, +0.25m Y) -> u=0.25, v=0.25 */
+    ray.pos.x = -0.5f; ray.pos.y = 1.75f; ray.pos.z = 0.0f;
+    CHECK(KP_VR_IntersectRayQuadLocal(&ray, &quad, qw, qh, &u, &v, &dist, &hit) == 1, "top-left ray hits quad");
+    CHECK_NEAR(u, 0.25, 1e-4, "top-left hit u=0.25");
+    CHECK_NEAR(v, 0.25, 1e-4, "top-left hit v=0.25");
+
+    /* Ray outside quad bounds (x = +1.5m > hw=1.0m) -> miss */
+    ray.pos.x = 1.5f; ray.pos.y = 1.5f; ray.pos.z = 0.0f;
+    CHECK(KP_VR_IntersectRayQuadLocal(&ray, &quad, qw, qh, &u, &v, &dist, &hit) == 0, "outside right edge misses");
+
+    /* Ray pointing away from quad (yawed 180 deg) -> miss */
+    ray = hmd;
+    ray.ori = quat_axis_angle(0, 1, 0, 180.0f);
+    CHECK(KP_VR_IntersectRayQuadLocal(&ray, &quad, qw, qh, &u, &v, &dist, &hit) == 0, "backward ray misses");
+
+    /* Rotated quad (HMD facing 90 deg left -> quad along -X_xr at (-2.0, 1.5, 0)) */
+    hmd.ori = quat_axis_angle(0, 1, 0, 90.0f);
+    quad = KP_VR_BuildHudQuadPoseLocal(&hmd, 2.0f);
+    ray = hmd;
+    CHECK(KP_VR_IntersectRayQuadLocal(&ray, &quad, qw, qh, &u, &v, &dist, &hit) == 1, "rotated quad center hit");
+    CHECK_NEAR(u, 0.5, 1e-4, "rotated quad u=0.5");
+    CHECK_NEAR(v, 0.5, 1e-4, "rotated quad v=0.5");
+    CHECK_NEAR(dist, 2.0, 1e-4, "rotated quad dist=2.0m");
+}
+
+static void test_converged_aim_and_hand_gun(void)
+{
+    float eye[3] = { 0.0f, 0.0f, 0.0f };
+    float hand[3] = { 10.0f, -10.0f, -8.0f };
+    float hand_fwd[3] = { 1.0f, 0.0f, 0.0f };
+    float hand_right[3] = { 0.0f, -1.0f, 0.0f };
+    float hand_up[3] = { 0.0f, 0.0f, 1.0f };
+    float fallback[3] = { 0.0f, 0.0f, 0.0f };
+    float target[3] = { 110.0f, -10.0f, -8.0f }; /* 100u straight ahead of right hand */
+    float ang[3], cf[3];
+    float gun_r[3], gun_l[3];
+
+    KP_VR_ComputeConvergedAimAngles(eye, hand, hand_fwd, target, fallback, ang);
+    /* Verify eye ray along converged ang passes straight through target */
+    kp_angle_vectors(ang, cf, NULL, NULL);
+    {
+        double dist = sqrt(110.0 * 110.0 + 10.0 * 10.0 + 8.0 * 8.0);
+        CHECK_NEAR(cf[0] * dist, target[0], 1e-3, "converged ray X hits laser dot");
+        CHECK_NEAR(cf[1] * dist, target[1], 1e-3, "converged ray Y hits laser dot");
+        CHECK_NEAR(cf[2] * dist, target[2], 1e-3, "converged ray Z hits laser dot");
+    }
+
+    /* Target behind eye -> cleanly returns fallback hand angles */
+    {
+        float behind[3] = { -10.0f, 0.0f, 0.0f };
+        float fb[3] = { -12.0f, 33.0f, 5.0f };
+        KP_VR_ComputeConvergedAimAngles(eye, hand, hand_fwd, behind, fb, ang);
+        CHECK_NEAR(ang[0], -12.0, 1e-4, "behind-eye fallback pitch");
+        CHECK_NEAR(ang[1],  33.0, 1e-4, "behind-eye fallback yaw");
+        CHECK_NEAR(ang[2],   0.0, 1e-4, "converged roll always 0");
+    }
+
+    /* Hand gun origin right vs left symmetry */
+    KP_VR_ComputeHandGunOrigin(hand, hand_fwd, hand_right, hand_up, 0, gun_r);
+    KP_VR_ComputeHandGunOrigin(hand, hand_fwd, hand_right, hand_up, 1, gun_l);
+    CHECK_NEAR(gun_r[0], gun_l[0], 1e-5, "gun origin forward symmetric");
+    CHECK_NEAR(gun_r[2], gun_l[2], 1e-5, "gun origin up symmetric");
+    CHECK_NEAR((gun_r[1] - hand[1]) + (gun_l[1] - hand[1]), 0.0, 1e-5, "gun origin side mirrors across hand");
+}
+
 int main(void)
 {
     test_abi_sizes();
@@ -408,6 +558,10 @@ int main(void)
     test_hud_quad_pose();
     test_runtime_manifest();
     test_cutscene_base_angles();
+    test_radial_deadzone();
+    test_move_projection_to_aim_yaw();
+    test_menu_ray_quad_intersection();
+    test_converged_aim_and_hand_gun();
 
     if (g_failures == 0) {
         printf("vr_test: ALL TESTS PASSED\n");

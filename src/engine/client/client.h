@@ -761,7 +761,11 @@ extern	float	con_mul;	// console scale factor, Con_CheckResize sets 1.0f, Con_Dr
 void CL_InitInput (void);
 void CL_ScriptFrame (void);
 void CL_SendCmd (void);
+void CL_SendCmdFixed (int msec, qboolean is_substep, qboolean zero_input);
 void CL_SendMove (usercmd_t *cmd);
+void CL_Input_ResetPhysics (void);
+void CL_Input_OnPredictedJump (void);
+qboolean CL_Input_JumpLatchActive (void);
 
 void CL_ClearState (void);
 
@@ -966,6 +970,9 @@ void CL_DrawInventory (void);
 // cl_pred.c
 //
 void CL_PredictMovement (void);
+void CL_JumpPredictReset (void);
+qboolean CL_JumpSfx_ConsumeServerEcho (const char *soundname);
+int CL_PredJumpHeld (void);
 trace_t CL_PMTrace (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end);	// (cl_pred.c)
 trace_t CL_FlareTrace (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end);	// (cl_pred.c)
 trace_t CL_TraceThroughAlpha (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, int mask, int ignore);	// (cl_pred.c)

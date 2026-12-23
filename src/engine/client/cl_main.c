@@ -33,9 +33,11 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "cl_vote.h"
 #include "../qcommon/cl_votecore.h"
 #include "cl_kpx_fx.h"
+#include "cl_movecore.h"
 #include "cl_vr.h"
 #include "cl_modbinds.h"
 #include "../qcommon/kp_svopts.h"
+static void CL_PhysSched_Clear (void);
 #include <errno.h>
 #include <time.h>
 #ifdef _WIN32
@@ -95,6 +97,7 @@ cvar_t	*cl_master;			// the master server of the Join Server list, "host[:port]"
 cvar_t	*cl_async;		// as the community patch
 cvar_t	*cl_async_smooth;	// 0 = with cl_async the view moves only when a command is sent, as before (for comparison)
 cvar_t	*r_maxfps;
+cvar_t	*cl_fps_physics;	// KPX: fixed 12ms physics command cadence & zero-drop jump input latch
 cvar_t	*cl_gun;
 cvar_t	*cl_gunalpha;
 
@@ -1433,6 +1436,9 @@ void CL_ClearState (void)
 	CL_Vote_ClearState ();
 	CL_EntColor_Clear ();
 	CL_KPX_FX_Clear ();		// item timers, Protocol 32 entity scales, dollar bills, Bagman banner: per map and connection
+	CL_JumpPredictReset ();	// KPX s_jump_timing: reset predicted jump audio & server-echo dedup queue
+	CL_Input_ResetPhysics ();	// KPX cl_fps_physics: reset jump input latch across map/disconnect transitions
+	CL_PhysSched_Clear ();	// KPX cl_fps_physics: reset fixed-timestep physics accumulator
 	KP_OptReset ();			// remote server options: a KPX server sends them again after each serverdata (sv_user.c SV_New_f)
 	cl_demo_look_angles[0] = 0.0f;
 	cl_demo_look_angles[1] = 0.0f;
@@ -3475,6 +3481,7 @@ void CL_InitLocal (void)
 	// when a command is sent, as before; for comparison and troubleshooting. Not saved, so a 0 cannot be left behind
 	cl_async_smooth = Cvar_Get ("cl_async_smooth", "1", 0);
 	r_maxfps = Cvar_Get ("r_maxfps", "120", CVAR_ARCHIVE);		// frame rate limit with cl_async 1; 0 = none (vertical sync still applies). 120 as the community patch (retail.cfg: 0)
+	cl_fps_physics = Cvar_Get ("cl_fps_physics", "1", CVAR_ARCHIVE);	// KPX: framerate-independent 12 ms physics step & zero-drop jump inputs
 
 	cl_upspeed = Cvar_Get ("cl_upspeed", "200", 0);
 	cl_forwardspeed = Cvar_Get ("cl_forwardspeed", "160", 0);
@@ -4690,6 +4697,21 @@ static qboolean CL_SmoothActive (void)
 	return CL_AsyncActive () && cl_async_smooth->value && !cl.attractloop && !fixedtime->value && (!timescale->value || timescale->value == 1);
 }
 
+static cl_phys_sched_t	cl_phys_sched;
+
+static void CL_PhysSched_Clear (void)
+{
+	CL_PhysSched_Reset (&cl_phys_sched);
+}
+
+static qboolean CL_FpsPhysicsActive (void)
+{
+	return (cl_fps_physics && cl_fps_physics->value && KP_OptEnabled ("cl_fps_physics")
+		&& cls.state == ca_active && !cl_paused->value && !cl_timedemo->value
+		&& !cl.attractloop && !fixedtime->value
+		&& (!timescale->value || timescale->value == 1.0f)) ? true : false;
+}
+
 /*
 ==================
 CL_ClockSync
@@ -4904,6 +4926,8 @@ void CL_Frame (int msec)
 			perf_cmd_real_ms += extra_exact;
 	}
 	rate_live = rate_live && !cl.attractloop;
+	{
+	double frame_exact_ms = extra_exact;
 	extra_exact = 0;
 
 	frame_ms = extratime;
@@ -4927,12 +4951,86 @@ void CL_Frame (int msec)
 	CL_ClockSync ();
 
 	// send a new command message to the server
-	if (CL_AsyncActive ())
+	if (CL_FpsPhysicsActive ())
+	{
+		double			dt_ms = (frame_exact_ms > 0.0) ? frame_exact_ms : (double)frame_ms;
+		double			idle_ms = cls.sv_fps > 10 ? 1000.0 / (double)cls.sv_fps : (double)CL_IDLE_MS;
+		double			bank0 = CL_PhysSched_BankedMs (&cl_phys_sched);
+		qboolean		is_idle, ack;
+		cl_phys_plan_t	plan;
+		int				s, sent_msec = 0, sent_cnt = 0;
+
+		Sys_SendKeyEvents ();
+		IN_Commands ();
+		CL_ExecuteCbuf ();
+		CL_AsyncInput ();
+
+		is_idle = (CL_InputIdle () && !CL_Input_JumpLatchActive ()
+			&& (cl.frame.playerstate.pmove.pm_flags & PMF_ON_GROUND)
+			&& cl.frame.kpx_pm_velocity[0] == 0
+			&& cl.frame.kpx_pm_velocity[1] == 0
+			&& cl.frame.kpx_pm_velocity[2] == 0) ? true : false;
+		ack = (is_idle && cl.frame.valid && cl.frame.serverframe != sent_frame) ? true : false;
+
+		CL_PhysSched_Advance (&cl_phys_sched, dt_ms, cl_maxfps->value, idle_ms,
+			is_idle ? 1 : 0, ack ? 1 : 0, &plan);
+
+		if (plan.is_idle_frame)
+			CL_NetStats_Idle (frame_ms);
+
+		if (plan.idle_pad_msec > 0 || plan.num_steps > 0)
+		{
+			CL_FixCvarCheats ();
+			CL_SyncKPXUserinfo ();
+
+			if (plan.idle_pad_msec > 0)
+			{
+				CL_SendCmdFixed (plan.idle_pad_msec, false, true);
+				sent_frame = cl.frame.serverframe;
+				sent_msec += cl.cmd.msec;
+				sent_cnt++;
+			}
+			for (s = 0; s < plan.num_steps; s++)
+			{
+				CL_SendCmdFixed (plan.step_msec, s > 0 ? true : false, false);
+				sent_frame = cl.frame.serverframe;
+				sent_msec += cl.cmd.msec;
+				sent_cnt++;
+			}
+			CL_CheckForResend ();
+		}
+
+		if (rate_live)
+			perf_cmd_ms += (double)sent_msec + CL_PhysSched_BankedMs (&cl_phys_sched) - bank0;
+
+		async_ms = 0;
+		async_credit = 0;
+		cl_async_on = 1;
+		if (cl_async_smooth && cl_async_smooth->value)
+		{
+			cl_pending_msec = plan.pending_msec;
+			cl_move_frac = plan.move_frac;
+		}
+		else
+		{
+			cl_pending_msec = 0;
+			cl_move_frac = 0.0f;
+		}
+		if (cl_lag_on)
+		{
+			lag_cur.sent = sent_cnt > 0 ? 1 : 0;
+			lag_cur.cmd_msec = sent_msec;
+			lag_cur.pend_ms = cl_pending_msec;
+		}
+	}
+	else if (CL_AsyncActive ())
 	{
 		float			interval = cl_maxfps->value > 0 ? 1000 / cl_maxfps->value : 0;
 		float			idle_ms = cls.sv_fps > 10 ? 1000.0f / cls.sv_fps : CL_IDLE_MS;	// a kpded2 server above 10 wants a command a server frame
 		qboolean		send, ack = false;
 
+		CL_PhysSched_Reset (&cl_phys_sched);
+		CL_Input_ResetPhysics ();
 		rate_pend = async_ms;
 		async_ms += frame_ms;
 		Sys_SendKeyEvents ();		// key events now, so a shot can go out in this frame
@@ -4979,6 +5077,8 @@ void CL_Frame (int msec)
 	}
 	else
 	{
+		CL_PhysSched_Reset (&cl_phys_sched);
+		CL_Input_ResetPhysics ();
 		cl_async_on = 0;
 		cl_pending_msec = 0;
 		async_ms = 0;
@@ -4991,6 +5091,7 @@ void CL_Frame (int msec)
 			lag_cur.sent = 1;
 			lag_cur.cmd_msec = cl.cmd.msec;
 		}
+	}
 	}
 
 	// predict all unacknowledged movements

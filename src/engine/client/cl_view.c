@@ -1112,20 +1112,40 @@ static void SCR_VR_UpdateWorldCrosshair (void)
 		return;
 	}
 
-	if (!CL_VR_GetAimPose (aim_org, aim_ang))
+	if (CL_VR_ControllersActive ())
 	{
-		CL_VR_SetWorldCrosshair (&ch);
-		return;
+		vec3_t hand_org, hand_fwd;
+		/* When the 3D laser sight is active in controller mode, omit the duplicate 2D crosshair sprite */
+		if (Cvar_VariableValue ("vr_laser") != 0.0f)
+		{
+			CL_VR_SetWorldCrosshair (&ch);
+			return;
+		}
+		if (!CL_VR_GetDomHandPose (hand_org, NULL, hand_fwd, NULL, NULL))
+		{
+			CL_VR_SetWorldCrosshair (&ch);
+			return;
+		}
+		dist = CL_VR_CrosshairFixedDist ();
+		VectorMA (hand_org, dist, hand_fwd, ch.origin);
+	}
+	else
+	{
+		if (!CL_VR_GetAimPose (aim_org, aim_ang))
+		{
+			CL_VR_SetWorldCrosshair (&ch);
+			return;
+		}
+
+		AngleVectors (aim_ang, aim_fwd, NULL, NULL);
+
+		/* Fixed stereo depth along the mouse aim ray from head center: prevents Emmert's-law
+		 * perceived size changes when walking close to walls or objects in KB+M VR mode. */
+		dist = CL_VR_CrosshairFixedDist ();
+		VectorMA (cl.refdef.vieworg, dist, aim_fwd, ch.origin);
 	}
 
-	AngleVectors (aim_ang, aim_fwd, NULL, NULL);
-
-	/* Fixed stereo depth along the mouse aim ray from head center: prevents Emmert's-law
-	 * perceived size changes when walking close to walls or objects in KB+M VR mode. */
-	dist = CL_VR_CrosshairFixedDist ();
-
 	ch.enabled = 1;
-	VectorMA (cl.refdef.vieworg, dist, aim_fwd, ch.origin);
 	s = SCR_CrosshairSize ();
 	/* ~0.75 deg angular diameter at crosshairsize=1.0 (~1.1 deg at 1.5), constant at all distances */
 	ch.size_rad = 0.0065f * s;
@@ -1690,6 +1710,7 @@ qboolean V_PrepareSceneVR (void)
 	if (!V_BuildScene (0.0f))
 	{
 		CL_VR_SetWorldCrosshair (NULL);
+		CL_VR_UpdateControllerVisuals ();
 		return false;
 	}
 
@@ -1697,6 +1718,7 @@ qboolean V_PrepareSceneVR (void)
 	if (cl_paused->value)
 		CL_VR_RefreshPosesPaused ();
 
+	CL_VR_UpdateControllerVisuals ();
 	SCR_VR_UpdateWorldCrosshair ();
 	return true;
 }

@@ -6,7 +6,7 @@
 #ifndef KP_FEATURES_H
 #define KP_FEATURES_H
 
-#define KP_MAX_FEATURES     160
+#define KP_MAX_FEATURES     256
 #define KP_MAX_PACKS        256
 #define KP_PROFILE_STR      260
 

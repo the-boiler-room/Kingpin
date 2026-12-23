@@ -20,6 +20,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // cl_fx.c -- entity effects parsing and management
 
 #include "client.h"
+#include "cl_vr.h"
 #include "cl_hudfx.h"
 #include "cl_kpx_fx.h"
 #include "snd_fxcore.h"
@@ -376,7 +377,10 @@ void CL_ParseMuzzleFlash (void)
 
 	CL_Reload_ObserveMuzzleFlash (i);
 	if (i == cl.playernum + 1)
+	{
 		CL_Hurt_RecordMuzzle (i, pl->current.origin, pl->current.angles, weapon, true);
+		CL_VR_OnWeaponFire (weapon, silenced);
+	}
 	else
 	{
 		vec3_t hang;

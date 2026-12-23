@@ -146,8 +146,11 @@ static void test_presets_and_normalization (void)
             "cl_crash_controls",
             "cl_flashlight_model",
             "r_md3",
+            "r_world_normals",
             "s_spatial_eq",
-            "s_doppler"
+            "s_doppler",
+            "s_jump_timing",
+            "cl_fps_physics"
         };
         const char *patched_mp_feats[] = {
             "dm_lightramp",

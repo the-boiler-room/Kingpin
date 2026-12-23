@@ -19,7 +19,9 @@ void         GL_VR_GetEyeSize(int *w, int *h);
 void         GL_VR_GetUISize(int *w, int *h);
 void         GL_VR_GetCurrentFov(kp_vr_fov_t *out_fov);
 int          GL_VR_TryUIBlendFunc(unsigned int sfactor, unsigned int dfactor);
+int          GL_VR_WantLeftHandedWeapon(void);
 void         GL_VR_DrawWorldCrosshair(void);
+void         GL_VR_DrawControllerVisuals(void);
 
 /* Called from R_Shutdown BEFORE glimp->Shutdown() */
 void         GL_VR_Shutdown(void);

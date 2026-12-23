@@ -108,7 +108,24 @@ kbutton_t	in_lookup, in_lookdown, in_moveleft, in_moveright;
 kbutton_t	in_strafe, in_speed, in_use, in_attack;
 kbutton_t	in_up, in_down;
 
+static cl_jump_latch_t	cl_jump_latch;
+
 int			in_impulse;
+
+void CL_Input_ResetPhysics (void)
+{
+	CL_JumpLatch_Reset (&cl_jump_latch);
+}
+
+void CL_Input_OnPredictedJump (void)
+{
+	CL_JumpLatch_OnJumpTaken (&cl_jump_latch);
+}
+
+qboolean CL_Input_JumpLatchActive (void)
+{
+	return CL_JumpLatch_Active (&cl_jump_latch) ? true : false;
+}
 
 
 void KeyDown (kbutton_t *b)
@@ -189,9 +206,25 @@ void KeyUp (kbutton_t *b)
 
 void IN_KLookDown (void) {KeyDown(&in_klook);}
 void IN_KLookUp (void) {KeyUp(&in_klook);}
-void IN_UpDown(void) {KeyDown(&in_up);}
-void IN_UpUp(void) {KeyUp(&in_up);}
-void IN_DownDown(void) {KeyDown(&in_down);}
+void IN_UpDown(void)
+{
+	int was_down = (in_up.state & 1);
+	KeyDown(&in_up);
+	if (!was_down && (in_up.state & 1))
+		CL_JumpLatch_OnDown (&cl_jump_latch);
+}
+void IN_UpUp(void)
+{
+	int was_down = (in_up.state & 1);
+	KeyUp(&in_up);
+	if (was_down && !(in_up.state & 1))
+		CL_JumpLatch_OnUp (&cl_jump_latch);
+}
+void IN_DownDown(void)
+{
+	KeyDown(&in_down);
+	CL_JumpLatch_OnCrouchDown (&cl_jump_latch);
+}
 void IN_DownUp(void) {KeyUp(&in_down);}
 void IN_LeftDown(void) {KeyDown(&in_left);}
 void IN_LeftUp(void) {KeyUp(&in_left);}
@@ -416,6 +449,8 @@ void CL_BaseMove (usercmd_t *cmd)
 	}
 
 	CL_MoveFromInput (&in, cmd);
+	if (CL_VR_IsActive ())
+		CL_VR_ApplyControllerMove (cmd, 0);
 
 	cl_basemove_cmd[0] = ((int *)cmd)[0];
 	cl_basemove_cmd[1] = ((int *)cmd)[1];
@@ -624,6 +659,9 @@ void CL_FinishMove (usercmd_t *cmd)
 		cmd->buttons |= 4;	// Kingpin: third button bit (+activate; name from the data map)
 	in_activate.state &= ~2;
 
+	if (CL_VR_IsActive ())
+		CL_VR_ApplyControllerMove (cmd, 1);
+
 	if (anykeydown && cls.key_dest == key_game)
 		cmd->buttons |= BUTTON_ANY;
 
@@ -667,7 +705,7 @@ void CL_AsyncInput (void)
 // the fire button went down since the last command was built (the patch's "instant shots")
 qboolean CL_AsyncFirePressed (void)
 {
-	return (in_attack.state & 2) != 0;
+	return (in_attack.state & 2) != 0 || CL_VR_ControllerFirePressed ();
 }
 
 // nothing to tell the server: no movement, turning, button or impulse (the patch's "reduced idle bandwidth usage")
@@ -675,6 +713,8 @@ qboolean CL_InputIdle (void)
 {
 	int		i;
 
+	if (CL_VR_ControllerHasInput ())
+		return false;
 	if ((in_left.state | in_right.state | in_forward.state | in_back.state | in_lookup.state | in_lookdown.state
 		| in_moveleft.state | in_moveright.state | in_use.state | in_attack.state | in_up.state | in_down.state | in_activate.state) & 7)
 		return false;
@@ -710,11 +750,13 @@ void CL_PendingCmd (usercmd_t *cmd, int msec)
 	in.left = (float)(in_left.state & 1);
 	in.moveright = (float)(in_moveright.state & 1);
 	in.moveleft = (float)(in_moveleft.state & 1);
-	in.up = (float)(in_up.state & 1);
+	in.up = (float)((in_up.state & 1) || (cl_jump_latch.buffer_ms > 0 && !cl_jump_latch.pending_repress));
 	in.down = (float)(in_down.state & 1);
 	in.forward = (float)(in_forward.state & 1);
 	in.back = (float)(in_back.state & 1);
 	CL_MoveFromInput (&in, cmd);
+	if (CL_VR_IsActive ())
+		CL_VR_ApplyControllerMove (cmd, 0);
 
 	cmd->forwardmove += cl_async_move.forwardmove;
 	cmd->sidemove += cl_async_move.sidemove;
@@ -764,6 +806,166 @@ usercmd_t CL_CreateCmd (void)
 
 //cmd.impulse = cls.framecount;
 
+	return cmd;
+}
+
+static float CL_FixedKeyState (kbutton_t *key, qboolean is_substep)
+{
+	float	val;
+
+	if (is_substep)
+		return (float)(key->state & 1);
+	val = CL_KeyState (key);
+	if ((key->state & 1) && val <= 0.0f)
+		val = 1.0f;
+	return val;
+}
+
+static void CL_AdjustAnglesFixed (qboolean is_substep)
+{
+	float	speed;
+	float	up, down;
+
+	if (in_speed.state & 1)
+		speed = cls.frametime * cl_anglespeedkey->value;
+	else
+		speed = cls.frametime;
+
+	in_left_down = in_left.state & 1;
+	in_right_down = in_right.state & 1;
+	in_moveleft_down = in_moveleft.state & 1;
+	in_moveright_down = in_moveright.state & 1;
+
+	if (!(in_strafe.state & 1))
+	{
+		float dyaw = -CL_FixedKeyState (&in_right, is_substep) * cl_yawspeed->value * speed
+		             + CL_FixedKeyState (&in_left, is_substep) * speed * cl_yawspeed->value;
+		if (cl.frame.playerstate.pmove.pm_type == PM_BIKE)
+		{
+			dyaw -= (in_moveright.state & 1) * speed * cl_yawspeed->value;
+			dyaw += (in_moveleft.state & 1) * speed * cl_yawspeed->value;
+		}
+		if (CL_VR_IsActive ())
+		{
+			if (dyaw != 0.0f)
+				CL_VR_AddMouseLook (dyaw, 0.0f);
+		}
+		else
+		{
+			cl.viewangles[YAW] += dyaw;
+		}
+	}
+	if (in_klook.state & 1)
+	{
+		cl.viewangles[PITCH] -= CL_FixedKeyState (&in_forward, is_substep) * cl_pitchspeed->value * speed;
+		cl.viewangles[PITCH] += CL_FixedKeyState (&in_back, is_substep) * cl_pitchspeed->value * speed;
+	}
+
+	up = CL_FixedKeyState (&in_lookup, is_substep);
+	down = CL_FixedKeyState (&in_lookdown, is_substep);
+
+	cl.viewangles[PITCH] -= speed * up * cl_pitchspeed->value;
+	cl.viewangles[PITCH] += down * speed * cl_pitchspeed->value;
+}
+
+static void CL_BaseMoveFixed (usercmd_t *cmd, int step_msec, qboolean is_substep)
+{
+	movein_t	in;
+	unsigned	now = CL_InputTime ();
+
+	CL_AdjustAnglesFixed (is_substep);
+
+	memset (cmd, 0, sizeof(*cmd));
+	VectorCopy (cl.viewangles, cmd->angles);
+
+	CL_MoveSettings (&in);
+	if (in.strafe)
+	{
+		in.right = CL_FixedKeyState (&in_right, is_substep);
+		in.left = CL_FixedKeyState (&in_left, is_substep);
+	}
+	in.moveright = CL_FixedKeyState (&in_moveright, is_substep);
+	in.moveleft = CL_FixedKeyState (&in_moveleft, is_substep);
+
+	/* Keep in_up's kbutton timers clean while delegating jump output to the zero-drop latch */
+	in_up.state &= 1;
+	in_up.msec = 0;
+	if (in_up.state)
+		in_up.downtime = now;
+	in.up = CL_JumpLatch_ConsumeStep (&cl_jump_latch, (in_up.state & 1) ? 1 : 0, CL_PredJumpHeld (), step_msec);
+
+	in.down = CL_FixedKeyState (&in_down, is_substep);
+	if (!in.klook)
+	{
+		in.forward = CL_FixedKeyState (&in_forward, is_substep);
+		in.back = CL_FixedKeyState (&in_back, is_substep);
+	}
+
+	CL_MoveFromInput (&in, cmd);
+	if (CL_VR_IsActive ())
+		CL_VR_ApplyControllerMove (cmd, 0);
+
+	cl_basemove_cmd[0] = ((int *)cmd)[0];
+	cl_basemove_cmd[1] = ((int *)cmd)[1];
+	cl_basemove_cmd[2] = ((int *)cmd)[2];
+	cl_basemove_cmd[3] = ((int *)cmd)[3];
+}
+
+static usercmd_t CL_CreateCmdFixed (int msec, qboolean is_substep, qboolean zero_input)
+{
+	usercmd_t	cmd;
+	unsigned	now = CL_InputTime ();
+	float		saved_ft = cls.frametime;
+
+	if (msec < 1)
+		msec = 1;
+	if (msec > 200)
+		msec = 200;
+
+	cls.frametime = (float)msec * 0.001f;
+
+	if (zero_input)
+	{
+		int	i;
+
+		memset (&cmd, 0, sizeof(cmd));
+		CL_ClampPitch ();
+		for (i = 0; i < 3; i++)
+			cmd.angles[i] = ANGLE2SHORT (cl.viewangles[i]);
+		cmd.msec = (byte)msec;
+		if (cl_lightlevel->value >= 255)
+			cmd.lightlevel = 255;
+		else if (cl_lightlevel->value > 0)
+			cmd.lightlevel = (byte)cl_lightlevel->value;
+		cls.frametime = saved_ft;
+		old_sys_frame_time = now;
+		return cmd;
+	}
+
+	frame_msec = now - old_sys_frame_time;
+	if (frame_msec < 1)
+		frame_msec = 1;
+	if (frame_msec > 200)
+		frame_msec = 200;
+
+	CL_BaseMoveFixed (&cmd, msec, is_substep);
+
+	if (!is_substep && cl_async_input_frame != cls.framecount + 1 && !in_script->value)
+		IN_Move (&cmd);
+
+	if (!is_substep)
+	{
+		cmd.forwardmove += cl_async_move.forwardmove;
+		cmd.sidemove += cl_async_move.sidemove;
+		cmd.upmove += cl_async_move.upmove;
+		memset (&cl_async_move, 0, sizeof(cl_async_move));
+	}
+
+	CL_FinishMove (&cmd);
+	cmd.msec = (byte)msec;
+
+	cls.frametime = saved_ft;
+	old_sys_frame_time = now;
 	return cmd;
 }
 
@@ -836,7 +1038,7 @@ void CL_InitInput (void)
 CL_SendCmd
 =================
 */
-void CL_SendCmd (void)
+static void CL_SendCmdInternal (qboolean fixed, int fixed_msec, qboolean is_substep, qboolean zero_input)
 {
 	sizebuf_t	buf;
 	byte		data[128];
@@ -852,7 +1054,10 @@ void CL_SendCmd (void)
 	cmd = &cl.cmds[i];
 	cl.cmd_time[i] = cls.realtime;	// for netgraph ping calculation
 
-	*cmd = CL_CreateCmd ();
+	if (fixed)
+		*cmd = CL_CreateCmdFixed (fixed_msec, is_substep, zero_input);
+	else
+		*cmd = CL_CreateCmd ();
 
 	cl.cmd = *cmd;
 
@@ -932,6 +1137,16 @@ void CL_SendCmd (void)
 	// net.window / net.shot (cl_netstats.c)
 	CL_NetStats_Sent ((cl_nodelta->value || !cl.frame.valid || cls.demowaiting) ? -1 : cl.frame.serverframe, cmd->buttons);
 	cl_netstats_early = 0;
+}
+
+void CL_SendCmd (void)
+{
+	CL_SendCmdInternal (false, 0, false, false);
+}
+
+void CL_SendCmdFixed (int msec, qboolean is_substep, qboolean zero_input)
+{
+	CL_SendCmdInternal (true, msec, is_substep, zero_input);
 }
 
 

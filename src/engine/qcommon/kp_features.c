@@ -83,6 +83,14 @@ static const kp_feature_t kp_feature_table[] = {
         "0", "1", PM_EXTFULL, "r_overlay", NULL
     },
     {
+        "r_world_normals", "BSP World Normal Maps & Water Ripples", "Graphics",
+        "Enables tangent-space normal-map relief, lighting highlights, and animated water ripples declared in world texture .props files.",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
         "gl_pow2", "Legacy 1999 Power-of-Two Texture Rescale", "Graphics",
         "Forces all textures to be rescaled to powers of two as in 1999 retail Kingpin.",
         "Monkey Harris / Steve Carratt",
@@ -258,6 +266,14 @@ static const kp_feature_t kp_feature_table[] = {
     {
         "s_doppler", "Doppler Pitch Shift", "Audio",
         "Applies velocity-based Doppler pitch shifting to moving positional sounds and the listener.",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "s_jump_timing", "Instant Jump Sound Timing", "Audio",
+        "Trims leading wind-up silence from player jump sounds and plays your own jump audio immediately on takeoff without double-playing the server echo.",
         "Joyeuse",
         KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
         "0", "1", PM_EXTFULL, NULL, NULL,
@@ -593,6 +609,14 @@ static const kp_feature_t kp_feature_table[] = {
         "Allows firing or reloading to override active taunt animations and keeps leg animations running while taunting.",
         "Joyeuse",
         KP_SCOPE_BOTH, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "cl_fps_physics", "Framerate-Independent Physics & Jump Input Fix", "Gameplay",
+        "Runs player movement on a fixed 12 ms timestep across all display framerates and fixes dropped jump, bunnyhop, and double-jump inputs while keeping smooth high-FPS camera motion.",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
         "0", "1", PM_EXTFULL, NULL, NULL,
         KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
     },
@@ -1128,11 +1152,59 @@ static const kp_feature_t kp_feature_table[] = {
     /* Virtual Reality (OpenXR) */
     {
         "vr_enable", "VR Mode (OpenXR Stereo Headset)", "Virtual Reality",
-        "Renders stereo 3D and floating HUD/menus directly to your OpenXR VR headset (Valve Index / SteamVR) with seated keyboard+mouse head tracking and wall-clamped anti-peek lean.",
+        "Renders stereo 3D and floating HUD/menus directly to your OpenXR VR headset (Valve Index / SteamVR / Oculus / WMR) with 6DOF motion controllers or seated keyboard+mouse.",
         "Joyeuse",
         KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
         "0", "1", 0u, NULL, NULL,
         KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "vr_controllers", "VR Motion Controllers (Index / Touch / Vive / WMR)", "Virtual Reality",
+        "Enables 6DOF tracked VR hands (dominant hand weapon + laser sight, off-hand movement + flashlight, menu laser pointer, haptics). Automatically falls back to KB+M when controllers are off.",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "vr_handedness", "VR Left-Handed Mode (Swap Gun & Off-Hand)", "Virtual Reality",
+        "Swaps dominant weapon/aim/turn hand and off-hand movement/flashlight controls for left-handed players.",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", 0u, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "vr_move_mode", "VR Head-Directed Movement (Off = Off-Hand)", "Virtual Reality",
+        "Steers off-hand thumbstick movement relative to headset look direction instead of your off-hand controller orientation.",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", 0u, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "vr_laser", "VR Weapon Laser Sight", "Virtual Reality",
+        "Draws a 3D laser sight and hit dot from your dominant VR controller so shots converge accurately with zero parallax.",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "vr_haptics", "VR Controller Haptics (Recoil, Hits, Menus)", "Virtual Reality",
+        "Triggers tactile controller vibration for weapon fire, taking damage, snap turns, flashlight clicks, and menu interactions.",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "vr_vignette", "VR Motion Comfort Vignette (0 = Off)", "Virtual Reality",
+        "Softly darkens peripheral vision while moving or smooth-turning in VR to reduce motion sickness (0.0 off to 1.0 strong).",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0.0", "0.5", 0u, NULL, NULL,
+        KP_FEAT_FLOAT, KP_SYNC_CLIENT, "0.0", 0.0f, 1.0f, 0.1f
     },
     {
         "vr_comfort_nokick", "VR Comfort: Disable View Kick/Recoil", "Virtual Reality",
@@ -1191,12 +1263,20 @@ static const kp_feature_t kp_feature_table[] = {
         KP_FEAT_FLOAT, KP_SYNC_CLIENT, "32", 16.0f, 64.0f, 2.0f
     },
     {
-        "vr_turn_snap", "VR Mouse Snap-Turn Degrees (0 = Smooth)", "Virtual Reality",
-        "Snaps horizontal turns by this many degrees (e.g. 30 or 45) for VR comfort, or 0 for smooth mouse turning.",
+        "vr_turn_snap", "VR Snap-Turn Degrees (0 = Smooth)", "Virtual Reality",
+        "Snaps horizontal turns by this many degrees (e.g. 30 or 45) for VR comfort, or 0 for smooth turning.",
         "Joyeuse",
         KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
         "0", "30", 0u, NULL, NULL,
         KP_FEAT_FLOAT, KP_SYNC_CLIENT, "0", 0.0f, 90.0f, 15.0f
+    },
+    {
+        "vr_turn_speed", "VR Smooth Turn Speed (Deg/Sec)", "Virtual Reality",
+        "Horizontal smooth-turning speed for the dominant VR thumbstick when vr_turn_snap is 0 (default 150 deg/sec).",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "150", "150", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_FLOAT, KP_SYNC_CLIENT, "150", 45.0f, 360.0f, 15.0f
     }
 };
 

@@ -96,6 +96,40 @@ void KP_VR_BuildAsymmetricFrustumNormals(const float vpn[3], const float vright[
 /* Build a horizon-level XR LOCAL pose in front of raw_hmd at distance_m meters (for floating UI quad). */
 kp_vr_pose_xr_t KP_VR_BuildHudQuadPoseLocal(const kp_vr_pose_xr_t *raw_hmd, float distance_m);
 
+/* Smoothly rescale a 2D analog thumbstick vector outside a radial deadzone (clamped to unit disc). */
+void KP_VR_ApplyRadialDeadzone(float in_x, float in_y, float deadzone, float *out_x, float *out_y);
+
+/* Rotate a desired (forward, right) movement vector in move_yaw_deg space into Kingpin usercmd_t
+ * (forwardmove, sidemove) relative to aim_yaw_deg so walking stays true while aiming off-axis. */
+void KP_VR_ProjectMoveToAimYaw(float stick_fwd, float stick_right,
+                               float move_yaw_deg, float aim_yaw_deg,
+                               float *out_cmd_fwd, float *out_cmd_side);
+
+/* Intersect a LOCAL-space controller aim ray against a gravity-upright stationary menu quad.
+ * Returns 1 if the ray hits within [0,1]x[0,1] (u: left->right, v: top->bottom), 0 otherwise. */
+int KP_VR_IntersectRayQuadLocal(const kp_vr_pose_xr_t *ray_pose_local,
+                                const kp_vr_pose_xr_t *quad_pose_local,
+                                float width_m, float height_m,
+                                float *out_u, float *out_v,
+                                float *out_dist_m, kp_vr_vec3_t *out_hit_xr);
+
+/* Compute parallax-converged Kingpin server aim angles (pitch, yaw, 0) from player eye_org
+ * to a hand-aimed world target_pt, falling back to fallback_angles if target_pt is behind eye. */
+void KP_VR_ComputeConvergedAimAngles(const float eye_org[3],
+                                     const float hand_org[3],
+                                     const float hand_fwd[3],
+                                     const float target_pt[3],
+                                     const float fallback_angles[3],
+                                     float out_angles[3]);
+
+/* Anchor Kingpin's eye-origin 1P weapon mesh cleanly onto a tracked 6DOF hand pose. */
+void KP_VR_ComputeHandGunOrigin(const float hand_org[3],
+                                const float hand_fwd[3],
+                                const float hand_right[3],
+                                const float hand_up[3],
+                                int left_handed,
+                                float out_gun_org[3]);
+
 /* Parse the OpenXR runtime JSON manifest text and extract runtime.library_path,
  * resolving relative paths against json_path's parent directory.
  * Returns 1 on success, 0 on parse failure. */

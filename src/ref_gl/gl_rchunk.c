@@ -319,7 +319,7 @@ static const char rc_arr_depth_fs[] =
 
 static qboolean RC_EnsureShader (rc_shader_t *sh, const char *name, const char *defs)
 {
-	char		vs[4096], fs[8192];
+	char		vs[4096], fs[16384];
 	const char	*attribs[16];
 
 	if (sh->ready)
@@ -556,6 +556,8 @@ static qboolean RC_SurfStaticEligible (const msurface_t *s, int *out_pass)
 		}
 		return false;
 	}
+	if (mat->differs & RMW_D_SHADER)
+		return false;
 	*out_pass = RC_PASS_OPAQUE;
 	return true;
 }
@@ -1687,7 +1689,17 @@ static void RC_QueueChunkExtras (const rc_chunk_t *ch, qboolean check_dlights)
 	for (j = 0; j < ch->num_refl; j++)
 		R_AddReflSurface (ch->refl_surfs[j]);
 	for (j = 0; j < ch->num_special; j++)
-		R_QueueDynamicWorldSurface (ch->special_surfs[j]);
+	{
+		msurface_t *s = ch->special_surfs[j];
+		if (s->plane)
+		{
+			float dist = DotProduct (r_origin, s->plane->normal) - s->plane->dist;
+			int side_flag = (dist >= 0.0f) ? 0 : SURF_PLANEBACK;
+			if ((s->flags & SURF_PLANEBACK) != side_flag)
+				continue;
+		}
+		R_QueueDynamicWorldSurface (s);
+	}
 
 	if (check_dlights && RC_BoxOverlapsDlight (ch->mins, ch->maxs))
 	{
@@ -1781,7 +1793,17 @@ qboolean RC_DrawWorld (void)
 		}
 	}
 
-	/* Collect visible world chunks (*0) */
+	/* Ensure the opaque world shader is ready before claiming ownership of world drawing */
+	if (!RC_EnsureShader (&rc_sh_2d_opaque, "rc_2d_opaque", ""))
+		return false;
+	if (rc_built_texarray && !RC_EnsureShader (&rc_sh_arr_opaque, "rc_arr_opaque", "#extension GL_EXT_texture_array : enable\n#define TEX_ARRAY\n"))
+		return false;
+
+	/* Collect visible world chunks (*0). When the map has .tga.props shader/normal materials,
+	 * open RW_Begin so special_surfs queue cleanly into the world PROPS/NORMAL shader batches. */
+	if (RW_MapHasProps ())
+		RW_Begin ();
+
 	nsubs = rc_submodels ? rc_num_submodels : 0;
 	if (nsubs > 0)
 	{
@@ -1864,16 +1886,22 @@ qboolean RC_DrawWorld (void)
 		}
 	}
 
-	/* Ensure the opaque world shader is ready before claiming ownership of world drawing */
-	if (!RC_EnsureShader (&rc_sh_2d_opaque, "rc_2d_opaque", ""))
-		return false;
-	if (rc_built_texarray && !RC_EnsureShader (&rc_sh_arr_opaque, "rc_arr_opaque", "#extension GL_EXT_texture_array : enable\n#define TEX_ARRAY\n"))
-		return false;
-
 	/* Draw opaque world + static submodels */
 	qglDisable (GL_BLEND);
 	qglDepthMask (1);
 	RC_DrawPass (RC_PASS_OPAQUE);
+
+	/* Flush batched .tga.props / normal-mapped opaque surfaces */
+	if (RW_MapHasProps ())
+	{
+		GL_EnableMultitexture (true);
+		GL_SelectTexture (GL_TEXTURE0_SGIS);
+		GL_TexEnv (GL_REPLACE);
+		GL_SelectTexture (GL_TEXTURE1_SGIS);
+		GL_TexEnv (gl_lightmap->value ? GL_REPLACE : GL_MODULATE);
+		RW_Flush ();
+		GL_EnableMultitexture (false);
+	}
 
 	/* Dynamic light overlay for lit opaque faces */
 	if (rc_num_dl_opaque > 0)
@@ -2091,6 +2119,8 @@ qboolean RC_DrawShadowDepth (void)
 		return false;
 	if (!r_worldfast || !r_worldfast->value)
 		return false;
+	if (RW_MapHasProps ())
+		return false;		/* let RW_DrawShadowDepth cast shadows for all .tga.props / normal-mapped special_surfs too */
 
 	rc_num_vis_chunks = 0;
 

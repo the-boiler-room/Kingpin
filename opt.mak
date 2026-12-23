@@ -17,6 +17,7 @@ OBJS = \
 	$(OBJ)\q_shared.obj $(OBJ)\q_shwin.obj $(OBJ)\qgl_win.obj $(OBJ)\gl_envmap.obj $(OBJ)\gl_sprfx.obj $(OBJ)\gl_part.obj $(OBJ)\gl_mlight.obj $(OBJ)\gl_refl.obj $(OBJ)\gl_lpaint.obj \
 	$(OBJ)\gl_prof.obj $(OBJ)\gl_fx.obj $(OBJ)\gl_glstate.obj $(OBJ)\gl_fxtest.obj $(OBJ)\gl_mdigest.obj $(OBJ)\gl_imgdec.obj $(OBJ)\gl_imgenc.obj $(OBJ)\gl_rmload.obj $(OBJ)\gl_rmhd.obj $(OBJ)\gl_rmgltf.obj $(OBJ)\gl_rmmd3.obj $(OBJ)\gl_rmskel.obj $(OBJ)\gl_rmanim.obj $(OBJ)\gl_rmprops.obj $(OBJ)\gl_cgltf.obj $(OBJ)\gl_rmdraw.obj $(OBJ)\gl_rmgpu.obj $(OBJ)\gl_rworld.obj $(OBJ)\gl_rchunk.obj $(OBJ)\gl_rovl.obj $(OBJ)\gl_rdrip.obj $(OBJ)\gl_post.obj $(OBJ)\gl_flashlight.obj $(OBJ)\gl_handskin.obj $(OBJ)\gl_armorskin.obj $(OBJ)\gl_painskin.obj $(OBJ)\gl_wheels.obj $(OBJ)\gl_rmtest.obj \
 	$(OBJ)\gl_caps.obj $(OBJ)\gl_buffer.obj $(OBJ)\gl_program.obj $(OBJ)\gl_vstate.obj $(OBJ)\gl_selftest.obj $(OBJ)\mikktspace.obj $(OBJ)\gl_logstats.obj $(OBJ)\gl_clarity.obj $(OBJ)\gl_crash.obj \
+	$(OBJ)\gl_wnormcore.obj $(OBJ)\gl_wnorm.obj \
 	$(OBJ)\sha256.obj $(OBJ)\kp_entcolor.obj $(OBJ)\kp_vr_math.obj $(OBJ)\gl_vr.obj \
 	$(OBJ)\rd_bridge.obj $(OBJ)\rd_renderer_bridge_joy.obj
 
@@ -1017,3 +1018,25 @@ vrtest: $(VROUT)\vr_test.exe
 $(VROUT)\vr_test.exe: tools\validate\vr_test.c src\engine\qcommon\kp_vr_math.c src\engine\qcommon\kp_vr_math.h src\engine\qcommon\kp_vr_xr.h
 	@if not exist $(VROUT) mkdir $(VROUT)
 	cl $(CFLAGS) /GL- $(GTX) /Isrc\engine\qcommon /Fo$(VROUT)\ /Fe$@ tools\validate\vr_test.c src\engine\qcommon\kp_vr_math.c
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Offline test of Framerate-Independent Physics (cl_fps_physics), jump input latch, and PmoveEx invariance across 30..360 FPS.
+#   build-opt.cmd phystest   ->   build-opt\phystest\phys_test.exe
+PHOUT = build-opt\phystest
+
+phystest: $(PHOUT)\phys_test.exe
+
+$(PHOUT)\phys_test.exe: tools\validate\phys_test.c src\engine\client\cl_movecore.c src\engine\client\cl_movecore.h src\engine\qcommon\pmove.c src\engine\game\q_shared.c src\engine\qcommon\qcommon.h src\engine\game\q_shared.h
+	@if not exist $(PHOUT) mkdir $(PHOUT)
+	cl $(CFLAGS) /GL- $(GTX) /Isrc\engine\client /Isrc\engine\qcommon /Isrc\engine\game /Fo$(PHOUT)\ /Fe$@ tools\validate\phys_test.c src\engine\client\cl_movecore.c src\engine\qcommon\pmove.c src\engine\game\q_shared.c
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Offline test of BSP world normal-map math, entity light parsing, visibility light selection, and frame light palette (tools\validate\wnorm_test.c).
+#   build-opt.cmd wnormtest   ->   build-opt\wnormtest\wnorm_test.exe
+WNOUT = build-opt\wnormtest
+
+wnormtest: $(WNOUT)\wnorm_test.exe
+
+$(WNOUT)\wnorm_test.exe: tools\validate\wnorm_test.c $(SRC)\gl_wnormcore.c $(SRC)\gl_wnormcore.h
+	@if not exist $(WNOUT) mkdir $(WNOUT)
+	cl $(CFLAGS) /GL- $(GTX) /I$(SRC) /Fo$(WNOUT)\ /Fe$@ tools\validate\wnorm_test.c $(SRC)\gl_wnormcore.c
