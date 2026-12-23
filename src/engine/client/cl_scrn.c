@@ -1524,8 +1524,6 @@ float SCR_HudScale (void)
 	{
 		s = 1.0f;
 	}
-	if (in_vr)
-		s *= 1.15f;
 
 	return SCR_Clamp2DScale (s);
 }

@@ -35,6 +35,7 @@ int      CL_VR_ControllerHasInput(void);
 int      CL_VR_ControllerFirePressed(void);
 int      CL_VR_UsesWorldCrosshair(void);
 int      CL_VR_GetAimPose(vec3_t out_org, vec3_t out_angles);
+int      CL_VR_GetLaserTarget(vec3_t out_pt, int *out_hit);
 void     CL_VR_SetWorldCrosshair(const kp_vr_crosshair_t *ch);
 float    CL_VR_CrosshairFixedDist(void);
 void     CL_VR_GetHudInset(int virt_w, int virt_h, int *out_x, int *out_y);

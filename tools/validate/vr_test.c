@@ -531,6 +531,19 @@ static void test_converged_aim_and_hand_gun(void)
         CHECK_NEAR(cf[2] * dist, target[2], 1e-3, "converged ray Z hits laser dot");
     }
 
+    /* Close-range target (18u ahead of eye, off-axis to right hand) still converges accurately */
+    {
+        float close_t[3] = { 18.0f, -6.0f, -4.0f };
+        KP_VR_ComputeConvergedAimAngles(eye, hand, hand_fwd, close_t, fallback, ang);
+        kp_angle_vectors(ang, cf, NULL, NULL);
+        {
+            double dist = sqrt(18.0 * 18.0 + 6.0 * 6.0 + 4.0 * 4.0);
+            CHECK_NEAR(cf[0] * dist, close_t[0], 1e-3, "close-range converged ray X hits target");
+            CHECK_NEAR(cf[1] * dist, close_t[1], 1e-3, "close-range converged ray Y hits target");
+            CHECK_NEAR(cf[2] * dist, close_t[2], 1e-3, "close-range converged ray Z hits target");
+        }
+    }
+
     /* Target behind eye -> cleanly returns fallback hand angles */
     {
         float behind[3] = { -10.0f, 0.0f, 0.0f };
@@ -670,13 +683,18 @@ static void test_trackpad_swipe(void)
     /* Immediate continuation within cooldown -> 0 */
     CHECK(KP_VR_UpdateTrackpadSwipe(&st, 1, 0.45f, 0.011f) == 0, "cooldown suppresses immediate double trigger");
 
-    /* Advance past cooldown (0.18s) and swipe UP again -> +1 */
-    CHECK(KP_VR_UpdateTrackpadSwipe(&st, 1, 0.46f, 0.20f) == 0, "cooldown expires cleanly");
+    /* Advance past cooldown (0.22s) and swipe UP again -> +1 */
+    CHECK(KP_VR_UpdateTrackpadSwipe(&st, 1, 0.46f, 0.25f) == 0, "cooldown expires cleanly");
     CHECK(KP_VR_UpdateTrackpadSwipe(&st, 1, 0.85f, 0.011f) == 1, "second swipe up emits +1");
 
-    /* Release and touch near top, then swipe DOWN -> -1 */
-    CHECK(KP_VR_UpdateTrackpadSwipe(&st, 0, 0.0f, 0.20f) == 0, "release resets anchor");
-    CHECK(KP_VR_UpdateTrackpadSwipe(&st, 1, 0.50f, 0.011f) == 0, "re-touch at top");
+    /* Valve Index release snap-to-zero before touch clears -> MUST NOT fire false reverse swipe */
+    CHECK(KP_VR_UpdateTrackpadSwipe(&st, 1, 0.85f, 0.25f) == 0, "cooldown expires while holding top");
+    CHECK(KP_VR_UpdateTrackpadSwipe(&st, 1, 0.0f, 0.011f) == 0, "release zero-snap ignored");
+    CHECK(KP_VR_UpdateTrackpadSwipe(&st, 0, 0.0f, 0.011f) == 0, "release clears cleanly");
+
+    /* Arrival zero frame before real touch coord -> MUST NOT fire false swipe */
+    CHECK(KP_VR_UpdateTrackpadSwipe(&st, 1, 0.0f, 0.011f) == 0, "arrival zero ignored");
+    CHECK(KP_VR_UpdateTrackpadSwipe(&st, 1, 0.50f, 0.011f) == 0, "re-anchor on first real coord");
     CHECK(KP_VR_UpdateTrackpadSwipe(&st, 1, 0.05f, 0.011f) == -1, "swipe down emits -1");
 }
 
@@ -745,7 +763,17 @@ static void test_melee_swing(void)
         if (KP_VR_UpdateMeleeSwing(&st, 1, &hand, &head, 0.011f, 2.3f))
             fired++;
     }
-    CHECK(fired == 1, "re-armed backhand swing triggers cleanly");
+    /* 7. Compact seated pistol-whip swing (~1.9 m/s over ~12cm) with archived 2.2 threshold -> triggers */
+    for (i = 0; i < 50; i++) {
+        KP_VR_UpdateMeleeSwing(&st, 1, &hand, &head, 0.011f, 2.2f);
+    }
+    fired = 0;
+    for (i = 0; i < 8; i++) {
+        hand.pos.x -= 0.021f; /* ~1.91 m/s compact seated swing */
+        if (KP_VR_UpdateMeleeSwing(&st, 1, &hand, &head, 0.011f, 2.2f))
+            fired++;
+    }
+    CHECK(fired == 1, "compact seated 1.9 m/s swing triggers cleanly with archived 2.2 threshold");
 }
 
 int main(void)

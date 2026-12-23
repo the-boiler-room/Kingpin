@@ -241,9 +241,19 @@ static int CL_VR_CurrentWeaponIsMelee(void)
 {
     int idx = cl.frame.playerstate.gunindex;
     const char *mname = NULL;
+    int p;
 
     if (cl.configstrings && idx > 0 && idx < CL_MAX_MODELS())
         mname = cl.configstrings[CL_CS_MODELS() + idx];
+    if ((!mname || !mname[0]) && cl.configstrings) {
+        for (p = 0; p < MAX_MODEL_PARTS; p++) {
+            int midx = cl.frame.playerstate.model_parts[p].modelindex;
+            if (midx > 0 && midx < CL_MAX_MODELS() && cl.configstrings[CL_CS_MODELS() + midx][0]) {
+                mname = cl.configstrings[CL_CS_MODELS() + midx];
+                break;
+            }
+        }
+    }
     if (!mname || !mname[0])
         return 0;
     if (strstr(mname, "blakjak") || strstr(mname, "BLAKJAK")
@@ -546,7 +556,7 @@ void CL_VR_Init(void)
     vr_haptics         = Cvar_Get("vr_haptics", "1", CVAR_ARCHIVE);
     vr_vignette        = Cvar_Get("vr_vignette", "0.0", CVAR_ARCHIVE);
     vr_gun_pitch       = Cvar_Get("vr_gun_pitch", "0.0", CVAR_ARCHIVE);
-    vr_melee_speed     = Cvar_Get("vr_melee_speed", "2.2", CVAR_ARCHIVE);
+    vr_melee_speed     = Cvar_Get("vr_melee_speed", "1.8", CVAR_ARCHIVE);
 
     Cmd_AddCommand("vr_recenter", CL_VR_Recenter_f);
     Cmd_AddCommand("vr_restart", CL_VR_Restart_f);
@@ -837,6 +847,17 @@ int CL_VR_GetAimPose(vec3_t out_org, vec3_t out_angles)
     return 1;
 }
 
+int CL_VR_GetLaserTarget(vec3_t out_pt, int *out_hit)
+{
+    if (!cl_vr.active || !cl_vr.world_poses_valid || !cl_vr.laser_valid)
+        return 0;
+    if (out_pt)
+        VectorCopy(cl_vr.laser_end, out_pt);
+    if (out_hit)
+        *out_hit = cl_vr.laser_hit ? 1 : 0;
+    return 1;
+}
+
 void CL_VR_SetWorldCrosshair(const kp_vr_crosshair_t *ch)
 {
     if (cl_vr.active && cl_vr.api && cl_vr.api->SetCrosshair)
@@ -864,24 +885,12 @@ float CL_VR_CrosshairFixedDist(void)
 
 void CL_VR_GetHudInset(int virt_w, int virt_h, int *out_x, int *out_y)
 {
-    int ix = 0, iy = 0;
-
-    if (cl_vr.active && virt_w > 0 && virt_h > 0) {
-        /* Modest VR edge margin (~9% X, ~3% Y) so HUD elements stay cleanly readable near
-         * the corners/sides without crowding the center of the player's view. */
-        int max_ix = (virt_w - 520) / 2;
-        int max_iy = (virt_h - 400) / 2;
-
-        ix = (int)((float)virt_w * 0.09f + 0.5f);
-        iy = (int)((float)virt_h * 0.03f + 0.5f);
-        if (max_ix < 0) max_ix = 0;
-        if (max_iy < 0) max_iy = 0;
-        if (ix > max_ix) ix = max_ix;
-        if (iy > max_iy) iy = max_iy;
-    }
-
-    if (out_x) *out_x = ix;
-    if (out_y) *out_y = iy;
+    /* Zero inward HUD inset: the VR UI quad already sits well inside the HMD lens FOV,
+     * so placing HUD elements at the natural edges keeps corners clear and center unobstructed. */
+    (void)virt_w;
+    (void)virt_h;
+    if (out_x) *out_x = 0;
+    if (out_y) *out_y = 0;
 }
 
 void CL_VR_UpdateHeadAnglesFromFrame(void)
@@ -928,7 +937,10 @@ static void CL_VR_BuildUIParams(int menu_open, kp_vr_ui_params_t *out_params, fl
 
     memset(out_params, 0, sizeof(*out_params));
     out_params->distance_m = vr_hud_dist ? vr_hud_dist->value : 2.2f;
-    out_params->width_m    = (vr_hud_width ? vr_hud_width->value : 2.0f) * gui_scale * hud_fac;
+    /* Give the gameplay HUD quad a wider peripheral span (+20%) so portrait/health/ammo/cash
+     * rest comfortably toward the corners, while keeping stationary menus compact for reading. */
+    out_params->width_m    = (vr_hud_width ? vr_hud_width->value : 2.0f) * gui_scale * hud_fac
+                           * (menu_open ? 1.0f : 1.20f);
     if (out_params->width_m < 0.4f)  out_params->width_m = 0.4f;
     if (out_params->width_m > 12.0f) out_params->width_m = 12.0f;
 
@@ -1217,16 +1229,22 @@ static void CL_VR_ProcessControllers(void)
         }
 
         if (cls.state == ca_active && !cl.attractloop && !cl_vr.in_cutscene) {
-            int dom_tp_touch = (hd->trackpad_touch || hd->trackpad_force > 0.05f || fabsf(hd->trackpad_y) > 0.02f) ? 1 : 0;
-            int off_tp_touch = (ho->trackpad_touch || ho->trackpad_force > 0.05f || fabsf(ho->trackpad_y) > 0.02f) ? 1 : 0;
-            int dom_swipe_dir, off_swipe_dir;
+            int dom_tp_touch = (hd->trackpad_touch || hd->trackpad_force > 0.08f) ? 1 : 0;
+            int dom_swipe_dir;
+            int is_melee_weap = CL_VR_CurrentWeaponIsMelee();
 
-            /* Dominant Trigger -> Fire (+attack) */
-            if (trig_now[dom] && !cl_vr.prev_trigger[dom]) {
-                cl_vr.ctrl_fire_just_pressed = 1;
-                CL_NetStats_FirePressed(false);
+            /* Dominant Trigger -> Fire (+attack) for firearms. When holding Pipe or Crowbar
+             * in 6DOF motion mode, suppress canned trigger swing animations (swing physically instead). */
+            if (is_melee_weap) {
+                cl_vr.ctrl_attack_down = 0;
+                cl_vr.ctrl_fire_just_pressed = 0;
+            } else {
+                if (trig_now[dom] && !cl_vr.prev_trigger[dom]) {
+                    cl_vr.ctrl_fire_just_pressed = 1;
+                    CL_NetStats_FirePressed(false);
+                }
+                cl_vr.ctrl_attack_down = trig_now[dom];
             }
-            cl_vr.ctrl_attack_down = trig_now[dom];
             cl_vr.ctrl_activate_down = 0;
 
             /* Dominant A -> Jump */
@@ -1304,24 +1322,20 @@ static void CL_VR_ProcessControllers(void)
                 CL_VR_TriggerHaptic(off, 0.32f, 0.024f, 0.0f);
             }
 
-            /* Off-Hand Trackpad Up -> Positive (key1), Down -> Negative (key3) */
-            off_swipe_dir = KP_VR_UpdateTrackpadSwipe(&cl_vr.off_swipe, off_tp_touch, ho->trackpad_y, dt);
-            if (now_ms >= cl_vr.off_tp_cooldown_ms) {
+            /* Off-Hand Trackpad Press Up -> Positive (key1), Press Down -> Negative (key3).
+             * Press-only (no accidental swipe fires when sliding/lifting thumb on Index trackpad). */
+            if (now_ms >= cl_vr.off_tp_cooldown_ms && tp_press_now[off] && !cl_vr.prev_tp_press[off]) {
                 int speech_dir = 0;
-                if (tp_press_now[off] && !cl_vr.prev_tp_press[off]) {
-                    if (ho->trackpad_y > 0.15f)       speech_dir = 1;
-                    else if (ho->trackpad_y < -0.15f) speech_dir = -1;
-                } else if (off_swipe_dir != 0) {
-                    speech_dir = off_swipe_dir;
-                }
+                if (ho->trackpad_y > 0.12f)       speech_dir = 1;
+                else if (ho->trackpad_y < -0.12f) speech_dir = -1;
                 if (speech_dir > 0) {
                     Cbuf_AddText("key1\n");
                     CL_VR_TriggerHaptic(off, 0.20f, 0.018f, 0.0f);
-                    cl_vr.off_tp_cooldown_ms = now_ms + 350u;
+                    cl_vr.off_tp_cooldown_ms = now_ms + 320u;
                 } else if (speech_dir < 0) {
                     Cbuf_AddText("key3\n");
                     CL_VR_TriggerHaptic(off, 0.20f, 0.018f, 0.0f);
-                    cl_vr.off_tp_cooldown_ms = now_ms + 350u;
+                    cl_vr.off_tp_cooldown_ms = now_ms + 320u;
                 }
             }
 
@@ -1358,17 +1372,27 @@ static void CL_VR_ProcessControllers(void)
                 cl_vr.ctrl_move_side = 0.0f;
             }
 
-            /* Dominant Hand 6DOF Motion Melee Swing (pipe-level hit with any weapon; crowbar keeps bonus) */
+            /* Dominant Hand 6DOF Motion Melee Swing (pipe-level hit with any weapon; crowbar keeps bonus).
+             * Pass head gaze angles + hand offset from player body so fast sideways swings hit
+             * enemies directly in front of the player even at nose-to-nose range. */
             if (cl.frame.playerstate.pmove.pm_type < PM_DEAD && cl.frame.playerstate.stats[STAT_HEALTH] > 0) {
                 const kp_vr_pose_xr_t *hp = hd->aim_valid ? &hd->aim_pose : &hd->grip_pose;
                 int hand_ok = (hd->aim_valid || hd->grip_valid) && cl_vr.frame.poses_valid;
-                float thresh = vr_melee_speed ? vr_melee_speed->value : 2.2f;
+                float thresh = vr_melee_speed ? vr_melee_speed->value : 1.8f;
                 if (KP_VR_UpdateMeleeSwing(&cl_vr.dom_swing, hand_ok, hp,
                                            &cl_vr.frame.head_pose.pos, dt, thresh)) {
                     if (CL_VR_HasServerVRAPI()) {
-                        Cbuf_AddText("vr_melee\n");
+                        float sp = cl_vr.world_poses_valid ? cl_vr.head_angles[PITCH] : cl_vr.aim_angles[PITCH];
+                        float sy = cl_vr.world_poses_valid ? cl_vr.head_angles[YAW]   : cl_vr.aim_angles[YAW];
+                        float hx = 0.0f, hy = 0.0f, hz = 24.0f;
+                        if (cl_vr.dom_pose_valid) {
+                            hx = cl_vr.dom_org[0] - cl.predicted_origin[0];
+                            hy = cl_vr.dom_org[1] - cl.predicted_origin[1];
+                            hz = cl_vr.dom_org[2] - cl.predicted_origin[2];
+                        }
+                        Cbuf_AddText(va("vr_melee %.1f %.1f %.1f %.1f %.1f\n", sp, sy, hx, hy, hz));
                         CL_VR_TriggerHaptic(dom, 0.45f, 0.040f, 0.0f);
-                    } else if (CL_VR_CurrentWeaponIsMelee()) {
+                    } else if (is_melee_weap) {
                         cl_vr.ctrl_melee_attack_until = now_ms + 120u;
                         CL_VR_TriggerHaptic(dom, 0.40f, 0.035f, 0.0f);
                     }
@@ -1542,33 +1566,38 @@ static void CL_VR_WallClampPoint(const vec3_t start, const vec3_t target, float 
 
 /*
  * Compensate narrow telephoto cutscene FOVs (e.g. sr1 intro cam_2 deadticks=10 deg) in VR:
- * since VR lenses keep true wide-angle stereo FOV, dollying forward along the camera ray
- * toward the framed subject preserves the intended close-up and clears foreground clutter.
+ * since VR lenses keep true wide-angle stereo FOV, dollying forward to eye-level portrait
+ * distance in front of the framed actor (and aiming directly at their face instead of tilting
+ * steeply upward into the sky/fence) reproduces the intended close-up comfortably in VR.
  */
 static void CL_VR_ApplyCutsceneTelephotoDolly(const vec3_t base_org, const vec3_t base_angles,
-                                            float fov_deg, vec3_t out_org)
+                                            float fov_deg, vec3_t out_org, vec3_t out_angles)
 {
     vec3_t fwd, end, mins = { -2.0f, -2.0f, -2.0f }, maxs = { 2.0f, 2.0f, 2.0f };
     vec3_t wall_mins = { -4.0f, -4.0f, -4.0f }, wall_maxs = { 4.0f, 4.0f, 4.0f };
     trace_t tr, wtr;
     float subject_dist = 0.0f, target_dist, advance;
+    int best_actor_found = 0;
+    float best_actor_perp2 = 1e9f;
     float best_actor_along = 1e9f;
+    vec3_t best_actor_org = { 0.0f, 0.0f, 0.0f };
     double half_cut_rad, half_vr_rad;
     int pnum;
 
     VectorCopy(base_org, out_org);
+    VectorCopy(base_angles, out_angles);
     if (!cl.model_clip[1] || fov_deg <= 4.0f || fov_deg >= 72.0f)
         return;
 
     AngleVectors((float *)base_angles, fwd, NULL, NULL);
 
-    /* Prefer the closest visible humanoid/actor along the camera ray (handles e.g. sr1 cam_2
-     * where IntroGuy begins lying down and stands up 0.5s later, preventing wall overshoot). */
+    /* Find the humanoid actor closest to the telephoto camera's intended sightline.
+     * Check both chest (+20u) and head (+36u) heights so rising/crouching actors match cleanly. */
     for (pnum = 0; pnum < cl.frame.num_entities; pnum++) {
         entity_state_t *s1 = &cl_parse_entities[(cl.frame.parse_entities + pnum) & cl_parse_entities_mask];
         centity_t *cent;
-        vec3_t target_pt, to_e;
-        float along, perp2;
+        vec3_t pt1, pt2, to1, to2;
+        float along1, along2, perp2_1, perp2_2, along, perp2;
 
         if (s1->number < 1 || s1->number >= CL_MAX_EDICTS() || s1->number == cl.playernum + 1)
             continue;
@@ -1578,45 +1607,104 @@ static void CL_VR_ApplyCutsceneTelephotoDolly(const vec3_t base_org, const vec3_
         if (cent->current.solid == 0 || cent->current.solid == 31 || cent->current.num_parts <= 0)
             continue;
 
-        VectorCopy(cent->lerp_origin, target_pt);
-        target_pt[2] += 20.0f;
-        VectorSubtract(target_pt, base_org, to_e);
-        along = DotProduct(to_e, fwd);
+        VectorCopy(cent->lerp_origin, pt1); pt1[2] += 20.0f;
+        VectorCopy(cent->lerp_origin, pt2); pt2[2] += 36.0f;
+        VectorSubtract(pt1, base_org, to1);
+        VectorSubtract(pt2, base_org, to2);
+        along1 = DotProduct(to1, fwd);
+        along2 = DotProduct(to2, fwd);
+        perp2_1 = DotProduct(to1, to1) - along1 * along1;
+        perp2_2 = DotProduct(to2, to2) - along2 * along2;
+        if (perp2_2 < perp2_1) {
+            along = along2;
+            perp2 = perp2_2;
+        } else {
+            along = along1;
+            perp2 = perp2_1;
+        }
         if (along < 36.0f || along > 640.0f)
             continue;
-        perp2 = DotProduct(to_e, to_e) - along * along;
-        if (perp2 > 44.0f * 44.0f)
+        if (perp2 > 48.0f * 48.0f)
             continue;
-        if (along < best_actor_along)
+        if (!best_actor_found || perp2 < best_actor_perp2) {
+            best_actor_found = 1;
+            best_actor_perp2 = perp2;
             best_actor_along = along;
+            VectorCopy(cent->lerp_origin, best_actor_org);
+        }
     }
 
-    if (best_actor_along < 1e8f) {
-        subject_dist = best_actor_along;
-    } else {
-        VectorMA(base_org, 1024.0f, fwd, end);
-        tr = CM_BoxTrace((float *)base_org, end, mins, maxs, 0, MASK_SHOT);
-        if (tr.fraction < 1.0f)
-            tr.ent = (struct edict_s *)1;
-        CL_ClipMoveToEntities((float *)base_org, mins, maxs, end, &tr, MASK_SHOT, cl.playernum + 1);
-        if (tr.startsolid || tr.fraction >= 0.999f)
+    half_cut_rad = (double)fov_deg * (M_PI / 360.0);
+    half_vr_rad  = 38.0 * (M_PI / 180.0);
+
+    if (best_actor_found) {
+        vec3_t actor_head, back_xy, cand_org, look_dir;
+        float horiz_len;
+
+        VectorCopy(best_actor_org, actor_head);
+        actor_head[2] += 34.0f; /* standing actor face/chin level (e.g. sr1 IntroGuy head) */
+
+        target_dist = (float)((double)best_actor_along * tan(half_cut_rad) / tan(half_vr_rad));
+        if (target_dist < 24.0f)
+            target_dist = 24.0f;
+        if (target_dist > 44.0f)
+            target_dist = 44.0f;
+        if (target_dist >= best_actor_along)
             return;
-        subject_dist = tr.fraction * 1024.0f;
+
+        /* Position VR camera at comfortable portrait distance & eye level along the horizontal
+         * approach direction from the original camera, aimed directly at the actor's face. */
+        back_xy[0] = base_org[0] - actor_head[0];
+        back_xy[1] = base_org[1] - actor_head[1];
+        back_xy[2] = 0.0f;
+        horiz_len = VectorNormalize(back_xy);
+        if (horiz_len < 0.01f) {
+            back_xy[0] = -fwd[0];
+            back_xy[1] = -fwd[1];
+            back_xy[2] = 0.0f;
+            if (VectorNormalize(back_xy) < 0.01f)
+                return;
+        }
+
+        VectorMA(actor_head, target_dist, back_xy, cand_org);
+        cand_org[2] = actor_head[2] - 2.0f;
+
+        wtr = CM_BoxTrace(actor_head, cand_org, wall_mins, wall_maxs, 0, MASK_SOLID);
+        if (!wtr.startsolid)
+            VectorCopy(wtr.endpos, out_org);
+        else
+            VectorCopy(cand_org, out_org);
+
+        VectorSubtract(actor_head, out_org, look_dir);
+        if (VectorNormalize(look_dir) > 0.01f) {
+            vectoangles(look_dir, out_angles);
+            out_angles[PITCH] = CL_VR_WrapAngle180(out_angles[PITCH]);
+            out_angles[YAW]   = CL_VR_WrapAngle180(out_angles[YAW]);
+            out_angles[ROLL]  = 0.0f;
+        }
+        return;
     }
+
+    VectorMA(base_org, 1024.0f, fwd, end);
+    tr = CM_BoxTrace((float *)base_org, end, mins, maxs, 0, MASK_SHOT);
+    if (tr.fraction < 1.0f)
+        tr.ent = (struct edict_s *)1;
+    CL_ClipMoveToEntities((float *)base_org, mins, maxs, end, &tr, MASK_SHOT, cl.playernum + 1);
+    if (tr.startsolid || tr.fraction >= 0.999f)
+        return;
+    subject_dist = tr.fraction * 1024.0f;
 
     if (subject_dist <= 40.0f)
         return;
 
-    half_cut_rad = (double)fov_deg * (M_PI / 360.0);
-    half_vr_rad  = 42.0 * (M_PI / 180.0); /* comfortable VR framing half-angle */
     target_dist = (float)((double)subject_dist * tan(half_cut_rad) / tan(half_vr_rad));
-    if (target_dist < 38.0f)
-        target_dist = 38.0f;
+    if (target_dist < 26.0f)
+        target_dist = 26.0f;
     if (target_dist >= subject_dist)
         return;
 
     advance = subject_dist - target_dist;
-    if (best_actor_along >= 1e8f && advance > subject_dist * 0.65f)
+    if (advance > subject_dist * 0.65f)
         advance = subject_dist * 0.65f;
     VectorMA(base_org, advance, fwd, end);
     wtr = CM_BoxTrace((float *)base_org, end, wall_mins, wall_maxs, 0, MASK_SOLID);
@@ -1635,6 +1723,7 @@ void CL_VR_ComputeWorldPoses(const vec3_t base_eye_org, const vec3_t base_world_
     float head_off[3] = { 0, 0, 0 };
     vec3_t eff_base_org;
     vec3_t norm_base_angles;
+    vec3_t eff_base_angles;
     float body_world_yaw;
     float pitch_offset = 0.0f;
     const kp_vr_recenter_t *rc;
@@ -1655,8 +1744,11 @@ void CL_VR_ComputeWorldPoses(const vec3_t base_eye_org, const vec3_t base_world_
     norm_base_angles[ROLL]  = CL_VR_WrapAngle180(base_world_angles[ROLL]);
 
     VectorCopy(base_eye_org, eff_base_org);
-    if (is_cutscene)
-        CL_VR_ApplyCutsceneTelephotoDolly(base_eye_org, norm_base_angles, cl.refdef.fov_x, eff_base_org);
+    VectorCopy(norm_base_angles, eff_base_angles);
+    if (is_cutscene) {
+        float cut_fov = (cl.frame.playerstate.fov > 1.0f) ? cl.frame.playerstate.fov : cl.refdef.fov_x;
+        CL_VR_ApplyCutsceneTelephotoDolly(base_eye_org, norm_base_angles, cut_fov, eff_base_org, eff_base_angles);
+    }
 
     /* For active 1P gameplay, derive body_world_yaw from body_yaw_rel + delta_angles[YAW];
      * for cutscenes / Pawn-O-Matic / dead / chasecam / demos, anchor to the camera's full
@@ -1667,8 +1759,8 @@ void CL_VR_ComputeWorldPoses(const vec3_t base_eye_org, const vec3_t base_world_
         if (!CL_VR_ControllersActive() && (!vr_kbm_pitch || vr_kbm_pitch->value != 0.0f))
             pitch_offset = cl_vr.aim_pitch;
     } else {
-        body_world_yaw = norm_base_angles[YAW];
-        pitch_offset = norm_base_angles[PITCH];
+        body_world_yaw = eff_base_angles[YAW];
+        pitch_offset = eff_base_angles[PITCH];
         if (pitch_offset > 89.0f)  pitch_offset = 89.0f;
         if (pitch_offset < -89.0f) pitch_offset = -89.0f;
     }
@@ -1774,12 +1866,16 @@ void CL_VR_ComputeWorldPoses(const vec3_t base_eye_org, const vec3_t base_world_
             CL_VR_WallClampPoint(out_head_org, target_h, 2.0f, cl_vr.dom_org);
             cl_vr.dom_pose_valid = 1;
 
-            /* Trace world laser ray from dominant hand to exact hit surface */
+            /* Trace world + entity aim ray from dominant hand to exact hit surface (world brushes,
+             * bmodels, enemies, and players) so crosshair and bullets converge dead-center on targets. */
             VectorCopy(cl_vr.dom_org, cl_vr.laser_start);
             VectorMA(cl_vr.dom_org, 4096.0f, cl_vr.dom_fwd, trace_end);
             if (cl.model_clip[1]) {
                 vec3_t zero_v = { 0.0f, 0.0f, 0.0f };
                 trace_t tr = CM_BoxTrace(cl_vr.dom_org, trace_end, zero_v, zero_v, 0, MASK_SHOT);
+                if (tr.fraction < 1.0f)
+                    tr.ent = (struct edict_s *)1;
+                CL_ClipMoveToEntities(cl_vr.dom_org, zero_v, zero_v, trace_end, &tr, MASK_SHOT, cl.playernum + 1);
                 VectorCopy(tr.endpos, cl_vr.laser_end);
                 cl_vr.laser_hit = (tr.fraction < 1.0f && !tr.startsolid) ? 1 : 0;
             } else {
@@ -1788,9 +1884,15 @@ void CL_VR_ComputeWorldPoses(const vec3_t base_eye_org, const vec3_t base_world_
             }
             cl_vr.laser_valid = 1;
 
-            /* Converge server shot angles from base_eye_org -> laser_end so shots hit the laser dot */
-            KP_VR_ComputeConvergedAimAngles(base_eye_org, cl_vr.dom_org, cl_vr.dom_fwd,
-                                            cl_vr.laser_end, cl_vr.dom_angles, cl_vr.aim_angles);
+            /* Converge server shot angles from exact server hitscan origin (viewheight - 1.5u) -> laser_end
+             * so shots hit dead-center on the VR crosshair at close, mid, and long range. */
+            {
+                vec3_t shot_org;
+                VectorCopy(base_eye_org, shot_org);
+                shot_org[2] -= 1.5f;
+                KP_VR_ComputeConvergedAimAngles(shot_org, cl_vr.dom_org, cl_vr.dom_fwd,
+                                                cl_vr.laser_end, cl_vr.dom_angles, cl_vr.aim_angles);
+            }
         }
 
         if (ho->aim_valid || ho->grip_valid) {

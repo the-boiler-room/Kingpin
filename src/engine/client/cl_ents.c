@@ -2164,6 +2164,7 @@ static int			fl_local_cmd_on_ms = -10000;
 static int			fl_local_cmd_off_ms = -10000;
 static int			fl_local_auth_known = 0;
 static int			fl_local_auth_on = 0;
+static int			fl_local_ever_on = 0;
 static int			fl_map_load_rt = 0;
 static cl_fl_ext_t	fl_ext_slots[FL_MAX_SPOTS];
 static float		fl_smooth_viewz = 36.0f;
@@ -2209,6 +2210,7 @@ void CL_FL_SetAuthoritativeLocal (int on)
 	{
 		fl_local_active_until = cls.realtime + 450;
 		fl_local_missed = 0;
+		fl_local_ever_on = 1;
 		fl_local_cmd_on_ms = cls.realtime;
 		fl_local_cmd_off_ms = -10000;
 	}
@@ -2236,6 +2238,7 @@ void CL_ClearFlashlightSmooth (void)
 	fl_local_cmd_off_ms = -10000;
 	fl_local_auth_known = 0;
 	fl_local_auth_on = 0;
+	fl_local_ever_on = 0;
 	fl_map_load_rt = cls.realtime;
 	fl_smooth_viewz_valid = false;
 	fl_view_raise = 0.0f;
@@ -3320,7 +3323,7 @@ static void CL_AddViewFlashlight (const player_state_t *ps, float raise,
 		if (CL_VR_GetOffHandPose (oh_org, NULL, vf, vr, vu))
 		{
 			VectorCopy (oh_org, tip_pos);
-			VectorMA (tip_pos, 2.8f + raise_back, vf, tip_pos);
+			VectorMA (tip_pos, 1.6f + raise_back, vf, tip_pos);
 			VectorMA (tip_pos, raise_drop * 0.4f, vu, tip_pos);
 
 			VectorCopy (vf, base_fwd);
@@ -3509,26 +3512,29 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 			for (s = 0; s < spot_count; s++)
 			{
 				float other_d = CL_BestOtherPlayerRayDist (frame, fl_snap_spots[s]);
-				int was_on = (fl_local_active_until >= cls.realtime || (fl_local_auth_known && fl_local_auth_on)) ? 1 : 0;
+				int auth_on = (fl_local_auth_known && fl_local_auth_on) ? 1 : 0;
+				int was_on = (fl_local_active_until >= cls.realtime || auth_on) ? 1 : 0;
+				float along_self = 0.0f;
+				float self_ray_d = CL_FL_RayPointDist (player_org, aim_fwd, fl_snap_spots[s], &along_self);
+				float self_hit_d = VectorDistance (fl_snap_spots[s], live_hit);
+				float self_score = (self_hit_d < self_ray_d) ? self_hit_d : self_ray_d;
 
 				if (fl_local_auth_known && !fl_local_auth_on)
 					continue;
 
 				/* Never hijack another player's or NPC's flashlight when local player hasn't toggled theirs on
-				 * (or just toggled theirs off). Only allow passive claim right after map/save load (e.g. SP
-				 * savegame reloaded with flashlight already active) when no other player/NPC owns the spot. */
+				 * (or just toggled theirs off). Allow passive claim right after map/save load, OR re-claim
+				 * if the player already had their flashlight active earlier in this map (e.g. after looking
+				 * briefly up at the sky on a non-KPX server). */
 				if (!was_on && !recent_on)
 				{
-					float along = 0.0f;
-					float ray_d;
 					if (ps->pmove.pm_type == PM_FREEZE)
 						continue;
-					if (cls.realtime - fl_map_load_rt > 2500)
+					if (!fl_local_ever_on && cls.realtime - fl_map_load_rt > 2500)
 						continue;
 					if (other_d < 72.0f)
 						continue;
-					ray_d = CL_FL_RayPointDist (player_org, aim_fwd, fl_snap_spots[s], &along);
-					if (VectorDistance (fl_snap_spots[s], live_hit) > 28.0f && !(along >= 0.0f && ray_d <= 18.0f))
+					if (self_hit_d > 36.0f && !(along_self >= 0.0f && self_ray_d <= 24.0f))
 						continue;
 				}
 				if (recent_off && other_d < 72.0f)
@@ -3537,24 +3543,24 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 				if (CL_FL_MatchLocalSpot (fl_pose_hist, fl_pose_count, cls.realtime, 480,
 						live_hit, 1, fl_snap_spots[s], other_d, was_on))
 				{
-					float d = VectorDistance (fl_snap_spots[s], live_hit);
-					if (d < local_best_dist)
+					if (self_hit_d < local_best_dist)
 					{
-						local_best_dist = d;
+						local_best_dist = self_hit_d;
 						local_idx = s;
 					}
 				}
-				else if ((was_on || (fl_local_auth_known && fl_local_auth_on)) && !recent_off && other_d >= 96.0f)
+				else if ((was_on || auth_on) && !recent_off)
 				{
-					/* In 6DOF VR controller mode, rapid right-hand aiming can swing the server's
-					 * Think_FlashLight spot past the 88u history ray slack for a couple snapshots.
-					 * If local flashlight is already active (and not just toggled off) and a spot
-					 * clearly belongs to no other player or NPC, keep claiming it as local instead
-					 * of dropping into a stock Kingpin dlight blob. */
-					float d = VectorDistance (fl_snap_spots[s], live_hit);
-					if (d < unowned_fallback_dist)
+					/* In 6DOF VR mode, rapid right-hand aiming can swing the server's Think_FlashLight
+					 * spot past history slack, and standing NPCs without flashlights (e.g. sr1 alley thugs)
+					 * can lower other_d even when the spot is ours. When local flashlight is authoritatively
+					 * ON (or active), claim any spot that is not decisively owned by another player/NPC so
+					 * our own beam never leaks into fl_ext_slots as a stock Kingpin dlight blob. */
+					qboolean clearly_other = (!auth_on && other_d < 96.0f)
+						|| (auth_on && spot_count > 1 && other_d < 36.0f && other_d + 48.0f < self_score);
+					if (!clearly_other && self_hit_d < unowned_fallback_dist)
 					{
-						unowned_fallback_dist = d;
+						unowned_fallback_dist = self_hit_d;
 						unowned_fallback_idx = s;
 					}
 				}
@@ -3567,16 +3573,21 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 		{
 			fl_local_active_until = cls.realtime + 450;
 			fl_local_missed = 0;
+			fl_local_ever_on = 1;
 		}
 		else if (fl_local_auth_known && fl_local_auth_on && local_alive)
 		{
 			fl_local_active_until = cls.realtime + 450;
 			fl_local_missed = 0;
+			fl_local_ever_on = 1;
 		}
 		else if (fl_local_active_until >= cls.realtime)
 		{
+			/* On non-KPX servers without vrfl sync, pointing up at the sky can push the server spot
+			 * out of PVS for several frames; allow extra slack before turning off when aiming upward. */
+			int miss_limit = (aim_fwd[2] > 0.30f) ? 10 : 2;
 			fl_local_missed++;
-			if (fl_local_missed >= 2)
+			if (fl_local_missed >= miss_limit)
 				fl_local_active_until = 0;
 		}
 
@@ -3754,7 +3765,7 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 					vr_offhand_fl = true;
 					VectorCopy (cl.refdef.vieworg, eye);
 					VectorCopy (oh_org, bezel_tip);
-					VectorMA (bezel_tip, 2.8f + raise_back, view_fwd, bezel_tip);
+					VectorMA (bezel_tip, 1.6f + raise_back, view_fwd, bezel_tip);
 					VectorMA (bezel_tip, raise_drop * 0.4f, view_up, bezel_tip);
 				}
 				else
@@ -3853,11 +3864,18 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 			{
 				VectorCopy (bezel_tip, L->origin);
 			}
-			/* Clamp apex against solid world geometry so pressing up against a wall never puts light behind it */
+			/* Clamp apex against solid world geometry (and enemies/NPCs in 6DOF VR hand mode)
+			 * so pressing up against a wall or an enemy's chest never pushes the light behind them */
 			{
 				vec3_t mins = { -2.0f, -2.0f, -2.0f };
 				vec3_t maxs = {  2.0f,  2.0f,  2.0f };
 				trace_t tr = CM_BoxTrace (eye, L->origin, mins, maxs, 0, MASK_SOLID);
+				if (vr_offhand_fl)
+				{
+					if (tr.fraction < 1.0f)
+						tr.ent = (struct edict_s *)1;
+					CL_ClipMoveToEntities (eye, mins, maxs, L->origin, &tr, MASK_SHOT, cl.playernum + 1);
+				}
 				if (tr.fraction < 1.0f)
 					VectorCopy (tr.endpos, L->origin);
 			}
@@ -5283,6 +5301,7 @@ void CL_AddViewWeapon (player_state_t *ps, player_state_t *ops)
 	// set up gun position
 	{
 		vec3_t hand_org, hand_ang, hand_fwd, hand_right, hand_up;
+		qboolean vr_hand_melee = false;
 		if (CL_VR_GetDomHandPose (hand_org, hand_ang, hand_fwd, hand_right, hand_up))
 		{
 			const char *wname = NULL;
@@ -5303,6 +5322,12 @@ void CL_AddViewWeapon (player_state_t *ps, player_state_t *ops)
 						break;
 					}
 				}
+			}
+
+			if (wname && (strstr (wname, "blakjak") || strstr (wname, "BLAKJAK")
+				|| strstr (wname, "crowbar") || strstr (wname, "CROWBAR")))
+			{
+				vr_hand_melee = true;
 			}
 
 			/* 6DOF VR motion-controller mode: seat weapon grip directly into dominant tracked hand
@@ -5336,37 +5361,58 @@ void CL_AddViewWeapon (player_state_t *ps, player_state_t *ops)
 					ps->gunangles[i], cl_lerp_move);
 			}
 		}
-	}
 
-	if (gun_frame)
-	{
-		gun.frame = gun_frame;	// development tool
-		gun.oldframe = gun_frame;	// development tool
-	}
-	else
-	{
-		gun.frame = ps->gunframe;
-		if (gun.frame == 0)
-			gun.oldframe = 0;	// just changed weapons, don't lerp from old
+		if (gun_frame)
+		{
+			gun.frame = gun_frame;	// development tool
+			gun.oldframe = gun_frame;	// development tool
+		}
 		else
-			gun.oldframe = ops->gunframe;
-	}
+		{
+			gun.frame = ps->gunframe;
+			if (gun.frame == 0)
+				gun.oldframe = 0;	// just changed weapons, don't lerp from old
+			else
+				gun.oldframe = ops->gunframe;
+		}
 
-	gun.flags = RF_MINLIGHT | RF_DEPTHHACK | RF_WEAPONMODEL;
-	if (cl_gunalpha->value > 0.0f && cl_gunalpha->value < 1.0f)
-	{
-		gun.flags |= RF_TRANSLUCENT;
-		gun.alpha = cl_gunalpha->value;
-	}
-	if (view_rf2 & RF2_DIR_LIGHTS)
-		gun.renderfx2 |= RF2_DIR_LIGHTS;
-	if (ps->rdflags & RDF_NOLERP)
-		gun.renderfx2 |= RF2_8;
-	gun.backlerp = 1.0 - cl.lerpfrac;
-	if (!gun_frame && !(ps->rdflags & RDF_NOLERP) && cls.frame_msec < 100)
-	{
-		float now_ms = (float)cl.frame.servertime - (1.0f - cl.lerpfrac) * (float)cls.frame_msec;
-		CL_AnimLerp_Eval (&cl_vwep_anim_lerp, gun.frame, now_ms, &gun.oldframe, &gun.backlerp);
+		gun.flags = RF_MINLIGHT | RF_DEPTHHACK | RF_WEAPONMODEL;
+		if (cl_gunalpha->value > 0.0f && cl_gunalpha->value < 1.0f)
+		{
+			gun.flags |= RF_TRANSLUCENT;
+			gun.alpha = cl_gunalpha->value;
+		}
+		if (view_rf2 & RF2_DIR_LIGHTS)
+			gun.renderfx2 |= RF2_DIR_LIGHTS;
+		if (ps->rdflags & RDF_NOLERP)
+			gun.renderfx2 |= RF2_8;
+		gun.backlerp = 1.0 - cl.lerpfrac;
+		if (vr_hand_melee && !gun_frame)
+		{
+			/* Suppress canned Pipe/Crowbar swing animation frames (5..13) in 6DOF VR motion mode
+			 * so the weapon stays locked 1:1 in the player's physical swinging hand. */
+			if (gun.frame >= 5 && gun.frame <= 13)
+			{
+				gun.frame = 14;
+				gun.oldframe = 14;
+				gun.backlerp = 0.0f;
+			}
+			else if (gun.oldframe >= 5 && gun.oldframe <= 13)
+			{
+				gun.oldframe = 14;
+				gun.backlerp = 0.0f;
+			}
+			else if (!(ps->rdflags & RDF_NOLERP) && cls.frame_msec < 100)
+			{
+				float now_ms = (float)cl.frame.servertime - (1.0f - cl.lerpfrac) * (float)cls.frame_msec;
+				CL_AnimLerp_Eval (&cl_vwep_anim_lerp, gun.frame, now_ms, &gun.oldframe, &gun.backlerp);
+			}
+		}
+		else if (!gun_frame && !(ps->rdflags & RDF_NOLERP) && cls.frame_msec < 100)
+		{
+			float now_ms = (float)cl.frame.servertime - (1.0f - cl.lerpfrac) * (float)cls.frame_msec;
+			CL_AnimLerp_Eval (&cl_vwep_anim_lerp, gun.frame, now_ms, &gun.oldframe, &gun.backlerp);
+		}
 	}
 	VectorCopy (gun.origin, gun.oldorigin);	// don't lerp at all
 	CL_KPX_ApplyBombLowerView (&gun, ps);

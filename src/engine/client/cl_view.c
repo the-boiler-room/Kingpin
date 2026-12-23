@@ -1114,14 +1114,21 @@ static void SCR_VR_UpdateWorldCrosshair (void)
 
 	if (CL_VR_ControllersActive ())
 	{
-		vec3_t hand_org, hand_fwd;
-		if (!CL_VR_GetDomHandPose (hand_org, NULL, hand_fwd, NULL, NULL))
+		vec3_t hit_pt, to_eye;
+		int hit_valid = 0;
+		if (!CL_VR_GetLaserTarget (hit_pt, &hit_valid))
 		{
 			CL_VR_SetWorldCrosshair (&ch);
 			return;
 		}
-		dist = CL_VR_CrosshairFixedDist ();
-		VectorMA (hand_org, dist, hand_fwd, ch.origin);
+		/* Place the 6DOF crosshair directly on the traced hand-aim hit point (pulled 1.5u toward
+		 * the eye to avoid z-fighting on walls/enemies) so bullets converge dead-center on it at
+		 * every distance with zero stereo parallax while keeping constant angular size. */
+		VectorSubtract (cl.refdef.vieworg, hit_pt, to_eye);
+		if (VectorNormalize (to_eye) > 0.01f && hit_valid)
+			VectorMA (hit_pt, 1.5f, to_eye, ch.origin);
+		else
+			VectorCopy (hit_pt, ch.origin);
 	}
 	else
 	{

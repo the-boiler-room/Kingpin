@@ -463,7 +463,7 @@ void KP_VR_ComputeConvergedAimAngles(const float eye_org[3],
     len = sqrt(dx * dx + dy * dy + dz * dz);
     proj = dx * hand_fwd[0] + dy * hand_fwd[1] + dz * hand_fwd[2];
 
-    if (len < 32.0 || proj < 24.0) {
+    if (len < 10.0 || proj < 6.0) {
         if (fallback_angles) {
             out_angles[0] = fallback_angles[0];
             out_angles[1] = fallback_angles[1];
@@ -592,8 +592,8 @@ void KP_VR_ComputeHandGunOrigin(const float hand_org[3],
 
 int KP_VR_UpdateTrackpadSwipe(kp_vr_swipe_state_t *st, int touched, float tp_y, float dt_sec)
 {
-    const float kSwipeThresh = 0.38f;
-    const float kCooldownSec = 0.14f;
+    const float kSwipeThresh = 0.34f;
+    const float kCooldownSec = 0.22f;
 
     if (!st)
         return 0;
@@ -611,8 +611,20 @@ int KP_VR_UpdateTrackpadSwipe(kp_vr_swipe_state_t *st, int touched, float tp_y, 
         return 0;
     }
 
+    /* Valve Index trackpad lifts often report a 1-frame snap to exact 0.0 right before
+     * trackpad_touch clears; ignore that release artifact so lifting never fires a reverse swipe. */
+    if (st->active && fabsf(tp_y) < 0.001f && fabsf(st->last_y) > 0.12f)
+        return 0;
+
     if (!st->active) {
         st->active = 1;
+        st->anchor_y = tp_y;
+        st->last_y = tp_y;
+        return 0;
+    }
+
+    /* If initial touch arrived with tp_y == 0.0 before valid finger coordinate, re-anchor cleanly */
+    if (fabsf(st->anchor_y) < 0.001f && fabsf(st->last_y) < 0.001f && fabsf(tp_y) > 0.001f) {
         st->anchor_y = tp_y;
         st->last_y = tp_y;
         return 0;
@@ -654,13 +666,16 @@ int KP_VR_UpdateMeleeSwing(kp_vr_swing_state_t *st, int valid,
     kp_vr_vec3_t off_fwd = { 0.0f, 0.0f, -0.32f };
     kp_vr_vec3_t off_up  = { 0.0f, 0.32f,  0.0f };
     kp_vr_quat_t q;
-    float d_hand, d_fwd, d_up, d_peak, inst_speed, alpha;
+    float d_hand, d_fwd, d_up, d_peak, inst_speed, alpha, eff_thresh;
 
     if (!st)
         return 0;
 
-    if (speed_thresh_mps < 0.8f)
-        speed_thresh_mps = 0.8f;
+    /* Calibrate effective swing speed so compact seated/standing VR wrist & arm swings
+     * (including existing archived vr_melee_speed 2.2) trigger crisply without false fires. */
+    eff_thresh = speed_thresh_mps * 0.72f;
+    if (eff_thresh < 0.85f)
+        eff_thresh = 0.85f;
 
     if (dt_sec > 0.0f && st->cooldown_sec > 0.0f) {
         st->cooldown_sec -= dt_sec;
@@ -724,9 +739,9 @@ int KP_VR_UpdateMeleeSwing(kp_vr_swing_state_t *st, int valid,
     if (alpha > 1.0f)  alpha = 1.0f;
     st->smooth_speed += (inst_speed - st->smooth_speed) * alpha;
 
-    if (st->smooth_speed >= speed_thresh_mps * 0.50f) {
-        /* Cap per-frame arc contribution so a single-frame jitter spike can never satisfy 0.12m alone */
-        float step_arc = d_peak > 0.07f ? 0.07f : d_peak;
+    if (st->smooth_speed >= eff_thresh * 0.48f) {
+        /* Cap per-frame arc contribution so a single-frame jitter spike can never satisfy 0.085m alone */
+        float step_arc = d_peak > 0.055f ? 0.055f : d_peak;
         st->arc_travel += step_arc;
         if (st->arc_travel > 2.0f)
             st->arc_travel = 2.0f;
@@ -734,15 +749,15 @@ int KP_VR_UpdateMeleeSwing(kp_vr_swing_state_t *st, int valid,
         st->arc_travel = 0.0f;
     }
 
-    if (st->smooth_speed < speed_thresh_mps * 0.50f)
+    if (st->smooth_speed < eff_thresh * 0.48f)
         st->armed = 1;
 
     if (st->armed && st->cooldown_sec <= 0.0f
-        && st->smooth_speed >= speed_thresh_mps
-        && st->arc_travel >= 0.12f) {
+        && st->smooth_speed >= eff_thresh
+        && st->arc_travel >= 0.085f) {
         st->armed = 0;
         st->arc_travel = 0.0f;
-        st->cooldown_sec = 0.45f;
+        st->cooldown_sec = 0.36f;
         return 1;
     }
 
