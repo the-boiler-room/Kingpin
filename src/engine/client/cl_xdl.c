@@ -345,7 +345,7 @@ int XDL_ParsePatchCmd (const char *s, xdl_pcmd_t *p)
 		return p->kind = XDL_P_SNP;
 	// KPX sideband: synced server options and client visuals (the words are checked whole, "optsend" before "opts")
 	{
-		static const char	*fxwords[] = { "itmc", "itm", "escale", "bmwin", "cradar", "sndofs", "ckick", "ckickend", "ckicklock", "autobal", "chold", NULL };
+		static const char	*fxwords[] = { "itmc", "itm", "escale", "vrfl", "vrapi", "bmwin", "cradar", "sndofs", "ckick", "ckickend", "ckicklock", "cround", "autobal", "chold", NULL };
 		int					k;
 
 		for (n = 0; w[n] && w[n] != ' ' && w[n] != '\n' && w[n] != '\r'; n++)

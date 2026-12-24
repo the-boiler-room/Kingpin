@@ -418,6 +418,9 @@ static void TestCommands (void)
 	CHECK (XDL_ParsePatchCmd ("\x7fp ckick 1 420 0 1\n", &p) == XDL_P_KPXFX, "ckick hold_air");
 	CHECK (XDL_ParsePatchCmd ("\x7fp ckickend 1 160\n", &p) == XDL_P_KPXFX, "ckickend");
 	CHECK (XDL_ParsePatchCmd ("\x7fp chold 2800 3000\n", &p) == XDL_P_KPXFX && !strcmp (p.text, "chold") && !strcmp (p.args, "2800 3000\n"), "chold active");
+	CHECK (XDL_ParsePatchCmd ("\x7fp cround 4\n", &p) == XDL_P_KPXFX && !strcmp (p.text, "cround") && !strcmp (p.args, "4\n"), "cround");
+	CHECK (XDL_ParsePatchCmd ("\x7fp vrfl 1\n", &p) == XDL_P_KPXFX && !strcmp (p.text, "vrfl") && !strcmp (p.args, "1\n"), "vrfl");
+	CHECK (XDL_ParsePatchCmd ("\x7fp vrapi 1\n", &p) == XDL_P_KPXFX && !strcmp (p.text, "vrapi") && !strcmp (p.args, "1\n"), "vrapi");
 	CHECK (XDL_ParsePatchCmd ("\x7fp chold 0 0\n", &p) == XDL_P_KPXFX && !strcmp (p.text, "chold"), "chold clear");
 	CHECK (XDL_ParsePatchCmd ("\x7fp httpdl base https://dl.example.com/kingpin/\n", &p) == XDL_P_HTTPDL
 		&& !strcmp (p.text, "httpdl") && p.args && !strcmp (p.args, "base https://dl.example.com/kingpin/\n"), "httpdl base");
