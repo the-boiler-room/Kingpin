@@ -728,8 +728,127 @@ void MSG_ReadDir (sizebuf_t *sb, vec3_t dir)
 
 	b = MSG_ReadByte (sb);
 	if (b < 0 || b >= NUMVERTEXNORMALS)
-		Com_Error (ERR_DROP, "MSF_ReadDir: out of range");
+	{
+		static int	last_bad_dir_ms = -10000;
+		int			now_ms = Sys_Milliseconds ();
+
+		if (now_ms - last_bad_dir_ms >= 5000 || now_ms < last_bad_dir_ms)
+		{
+			last_bad_dir_ms = now_ms;
+			KPLOG (LA_NET, LL_WARN, "net.bad_dir", "byte=%d max=%d", b, NUMVERTEXNORMALS);
+		}
+		VectorClear (dir);
+		return;
+	}
 	VectorCopy (bytedirs[b], dir);
+}
+
+qboolean MSG_ReadStartSound (sizebuf_t *sb, int max_edicts, int max_sounds, msg_sound_t *out, int *bad_field)
+{
+	int		flags;
+	int		sound_num;
+	int		channel, ent;
+	float	volume, attenuation, ofs;
+	vec3_t	pos_v;
+	qboolean has_pos = false;
+
+	if (bad_field)
+		*bad_field = 0;
+
+	flags = MSG_ReadByte (sb);
+	if (flags & SND_INDEX16)
+		sound_num = (unsigned short)MSG_ReadShort (sb);
+	else
+		sound_num = MSG_ReadByte (sb);
+
+	if (flags & SND_VOLUME)
+		volume = MSG_ReadByte (sb) / 255.0f;
+	else
+		volume = DEFAULT_SOUND_PACKET_VOLUME;
+
+	if (flags & SND_ATTENUATION)
+		attenuation = MSG_ReadByte (sb) / 64.0f;
+	else
+		attenuation = DEFAULT_SOUND_PACKET_ATTENUATION;
+
+	if (flags & SND_OFFSET)
+		ofs = MSG_ReadByte (sb) / 1000.0f;
+	else if (flags & SND_OFFSET_NEG)
+	{
+		ofs = MSG_ReadByte (sb) / 64.0f;
+		ofs *= -1.0f;
+	}
+	else
+		ofs = 0.0f;
+
+	if (flags & SND_ENT)
+	{
+		if (flags & SND_ENT32)
+			channel = MSG_ReadLong (sb);
+		else
+			channel = (unsigned short)MSG_ReadShort (sb);
+		ent = channel >> 3;
+		channel &= 7;
+	}
+	else
+	{
+		ent = 0;
+		channel = 0;
+	}
+
+	if (flags & SND_POS)
+	{
+		MSG_ReadPos (sb, pos_v);
+		has_pos = true;
+	}
+	else
+	{
+		VectorClear (pos_v);
+	}
+
+	if (out)
+	{
+		out->flags = flags;
+		out->sound_num = sound_num;
+		out->ent = ent;
+		out->channel = channel;
+		out->volume = volume;
+		out->attenuation = attenuation;
+		out->ofs = ofs;
+		out->has_pos = has_pos;
+		VectorCopy (pos_v, out->pos);
+	}
+
+	if ((flags & SND_ENT) && (ent < 0 || ent >= max_edicts))
+	{
+		if (bad_field)
+			*bad_field = 1;
+		return false;
+	}
+	if (sound_num < 0 || sound_num >= max_sounds)
+	{
+		if (bad_field)
+			*bad_field = 2;
+		return false;
+	}
+	return true;
+}
+
+qboolean MSG_ReadCompressedPacketFrame (sizebuf_t *sb, qboolean kpx_proto, const byte **payload_out, int *len_out)
+{
+	int	len;
+
+	len = kpx_proto ? (int)(unsigned short)MSG_ReadShort (sb) : MSG_ReadShort (sb);
+	if (len_out)
+		*len_out = len;
+	if (payload_out)
+		*payload_out = NULL;
+	if (len < 0 || sb->readcount + len > sb->cursize)
+		return false;
+	if (payload_out)
+		*payload_out = sb->data + sb->readcount;
+	sb->readcount += len;
+	return true;
 }
 
 

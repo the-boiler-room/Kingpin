@@ -1092,6 +1092,7 @@ static int is_allowed_update_relpath (const char *rel)
         "ragdoll.dll",
         "gamex86_kpx.dll",
         "kpx_launcher.exe",
+        "kpxded2.exe",
         "kpded2_kpx.exe",
         "README-KPX.txt",
         "kpx_crash_stock_arms.pak",
@@ -1125,6 +1126,7 @@ static int probe_update_targets_unlocked (const char *install_dir, char *err, in
 {
     static const char *const targets[] = {
         "kingpin_kpx.exe",
+        "kpxded2.exe",
         "kpded2_kpx.exe",
         "ref_kpx.dll",
         "ragdoll.dll",

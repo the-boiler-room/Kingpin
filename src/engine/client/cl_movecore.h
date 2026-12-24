@@ -78,6 +78,29 @@ double	CL_PhysSched_BankedMs (const cl_phys_sched_t *s);
 void	CL_PhysSched_Advance (cl_phys_sched_t *s, double frame_exact_ms, float cl_maxfps_val,
 							  double idle_interval_ms, int is_idle, int want_ack,
 							  cl_phys_plan_t *out_plan);
+/* Instant-shot fast-path: flush banked time (or borrow 1 ms without double-charging) so
+ * fire edges go out immediately even between 12 ms physics boundaries. Returns flushed msec (>0) or 0. */
+int		CL_PhysSched_FlushShot (cl_phys_sched_t *s, cl_phys_plan_t *plan);
+
+/* Step 5a 1.3: adaptive snapshot interpolation delay [1.0*frame_msec, 2.0*frame_msec] */
+typedef struct
+{
+	double	last_snap_ms;
+	int		last_serverframe;
+	int		has_snap;
+	float	snap_jitter_ms;
+	float	snap_loss_pct;
+	float	target_delay_ms;
+	float	current_delay_ms;
+} cl_interp_auto_t;
+
+void	CL_InterpAuto_ResetState (cl_interp_auto_t *st, float frame_msec);
+void	CL_InterpAuto_OnSnapshot (cl_interp_auto_t *st, int serverframe, double now_ms, float frame_msec, int netchan_dropped);
+void	CL_InterpAuto_StepDelay (cl_interp_auto_t *st, float frame_msec, int enabled);
+float	CL_InterpAuto_ExtraDelayMs (const cl_interp_auto_t *st, float frame_msec, int enabled);
+
+/* Step 5a 1.3: framerate-independent exponential decay for cl.prediction_error (~80 ms tau, 0.05u floor) */
+void	CL_DecayPredictionError (vec3_t err, float frametime);
 
 void	CL_JumpLatch_Reset (cl_jump_latch_t *j);
 void	CL_JumpLatch_OnDown (cl_jump_latch_t *j);

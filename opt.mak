@@ -127,7 +127,7 @@ EOUT  = build-opt\engine
 EOBJ  = $(EOUT)\obj
 ECFLAGS = $(CFLAGS) /I$(EOUT)\gen /Isrc\ref_gl /D KP_NO_CDCHECK /D KP_TIMEDEMO_UNCAPPED
 ELFLAGS = /nologo /subsystem:windows /LTCG /OPT:REF /OPT:ICF /DEBUG /INCREMENTAL:NO /RELEASE /DYNAMICBASE /NXCOMPAT /MANIFEST:EMBED /MANIFESTUAC:"level='asInvoker' uiAccess='false'" /PDBALTPATH:kingpin_kpx.pdb /Brepro /machine:X86 /safeseh:no /LARGEADDRESSAWARE
-ELIBS = winmm.lib ws2_32.lib kernel32.lib user32.lib gdi32.lib advapi32.lib ole32.lib bcrypt.lib
+ELIBS = winmm.lib ws2_32.lib kernel32.lib user32.lib gdi32.lib advapi32.lib ole32.lib bcrypt.lib winhttp.lib
 !IFDEF RESEXE
 ERES = $(EOUT)\original-windows.res
 !ELSE
@@ -154,6 +154,7 @@ EOBJS = \
 	$(EOBJ)\cl_movecore.obj \
 	$(EOBJ)\cl_srvlist.obj \
 	$(EOBJ)\cl_dlsched.obj \
+	$(EOBJ)\cl_httpdl.obj \
 	$(EOBJ)\cl_inflate.obj \
 	$(EOBJ)\cl_xdl.obj \
 	$(EOBJ)\cl_master.obj \
@@ -298,6 +299,9 @@ $(EOBJ)\cl_srvlist.obj: src\engine\client\cl_srvlist.c src\engine\client\cl_srvl
 
 $(EOBJ)\cl_dlsched.obj: src\engine\client\cl_dlsched.c src\engine\client\cl_dlsched.h
 	cl $(ECFLAGS) /Fo$@ /c src\engine\client\cl_dlsched.c
+
+$(EOBJ)\cl_httpdl.obj: src\engine\client\cl_httpdl.c src\engine\client\cl_httpdl.h src\engine\qcommon\sha256.h
+	cl $(ECFLAGS) /Fo$@ /c src\engine\client\cl_httpdl.c
 
 $(EOBJ)\cl_inflate.obj: src\engine\client\cl_inflate.c src\engine\client\cl_inflate.h
 	cl $(ECFLAGS) /Fo$@ /c src\engine\client\cl_inflate.c
@@ -591,7 +595,7 @@ crashtest: $(CRTOUT)\crash_test.exe
 
 $(CRTOUT)\crash_test.exe: tools\validate\crash_test.c src\engine\win32\sys_crash.c src\engine\qcommon\kplog.c src\engine\qcommon\kplog.h src\engine\qcommon\sha256.c src\engine\qcommon\sha256.h
 	@if not exist $(CRTOUT) mkdir $(CRTOUT)
-	cl $(CFLAGS) /GL- $(GTX) /Fo$(CRTOUT)\ /Fe$@ tools\validate\crash_test.c src\engine\win32\sys_crash.c src\engine\qcommon\kplog.c src\engine\qcommon\sha256.c advapi32.lib
+	cl $(CFLAGS) /GL- $(GTX) /Fo$(CRTOUT)\ /Fe$@ tools\validate\crash_test.c src\engine\win32\sys_crash.c src\engine\qcommon\kplog.c src\engine\qcommon\sha256.c advapi32.lib user32.lib
 
 # ---------------------------------------------------------------------------------------------------------------------
 # Offline test of the sound-set parser, picker and gain arithmetic (tools\validate\sndset_test.c, design log 21). No game.
@@ -648,6 +652,16 @@ xdltest: $(XDOUT)\xdl_test.exe
 $(XDOUT)\xdl_test.exe: tools\validate\xdl_test.c tools\validate\xdl_vectors.h src\engine\client\cl_xdl.c src\engine\client\cl_xdl.h src\engine\client\cl_inflate.c src\engine\client\cl_inflate.h src\engine\client\cl_dlsched.c src\engine\client\cl_dlsched.h
 	@if not exist $(XDOUT) mkdir $(XDOUT)
 	cl $(CFLAGS) /GL- $(GTX) /Fo$(XDOUT)\ /Fe$@ tools\validate\xdl_test.c src\engine\client\cl_xdl.c src\engine\client\cl_inflate.c src\engine\client\cl_dlsched.c
+
+# Offline & loopback test of native WinHTTP FastDL (anti-SSRF, $cvar rejection, @moddir mapping, SHA-256, UDP fallback).
+#   build-opt.cmd httpdltest   then   build-opt\httpdltest\httpdl_test.exe
+HDTOUT = build-opt\httpdltest
+
+httpdltest: $(HDTOUT)\httpdl_test.exe
+
+$(HDTOUT)\httpdl_test.exe: tools\validate\httpdl_test.c src\engine\client\cl_httpdl.c src\engine\client\cl_httpdl.h src\engine\client\cl_xdl.c src\engine\client\cl_xdl.h src\engine\client\cl_inflate.c src\engine\client\cl_inflate.h src\engine\qcommon\sha256.c src\engine\qcommon\sha256.h
+	@if not exist $(HDTOUT) mkdir $(HDTOUT)
+	cl $(CFLAGS) /GL- $(GTX) /Fo$(HDTOUT)\ /Fe$@ tools\validate\httpdl_test.c src\engine\client\cl_httpdl.c src\engine\client\cl_xdl.c src\engine\client\cl_inflate.c src\engine\qcommon\sha256.c winhttp.lib ws2_32.lib
 
 # Live check of the master server fetch with the engine's own code (needs the network, one TCP connection).
 #   build-opt.cmd masterprobe   then   build-opt\masterprobe\master_probe.exe
@@ -714,9 +728,9 @@ KNOUT = build-opt\kpxnettest
 
 kpxnettest: edirs engine_buildid $(KNOUT)\kpxnet_test.exe
 
-$(KNOUT)\kpxnet_test.exe: tools\validate\kpxnet_test.c src\engine\qcommon\common.c src\engine\qcommon\net_chan.c src\engine\qcommon\pmove.c src\engine\game\q_shared.c src\engine\qcommon\md4.c src\engine\qcommon\kp_features.c src\engine\qcommon\kpx_proto.h src\engine\game\game_sdk.h $(EOUT)\gen\kp_build.h
+$(KNOUT)\kpxnet_test.exe: tools\validate\kpxnet_test.c src\engine\qcommon\common.c src\engine\qcommon\net_chan.c src\engine\qcommon\pmove.c src\engine\client\cl_inflate.c src\engine\client\cl_inflate.h src\engine\game\q_shared.c src\engine\qcommon\md4.c src\engine\qcommon\kp_features.c src\engine\qcommon\kpx_proto.h src\engine\game\game_sdk.h $(EOUT)\gen\kp_build.h
 	@if not exist $(KNOUT) mkdir $(KNOUT)
-	cl $(CFLAGS) /GL- $(GTX) /I$(EOUT)\gen /Isrc\engine\qcommon /Isrc\engine\game /Fo$(KNOUT)\ /Fe$@ tools\validate\kpxnet_test.c src\engine\qcommon\common.c src\engine\qcommon\net_chan.c src\engine\qcommon\pmove.c src\engine\game\q_shared.c src\engine\qcommon\md4.c src\engine\qcommon\kp_features.c
+	cl $(CFLAGS) /GL- $(GTX) /I$(EOUT)\gen /Isrc\engine\qcommon /Isrc\engine\client /Isrc\engine\game /Fo$(KNOUT)\ /Fe$@ tools\validate\kpxnet_test.c src\engine\qcommon\common.c src\engine\qcommon\net_chan.c src\engine\qcommon\pmove.c src\engine\client\cl_inflate.c src\engine\game\q_shared.c src\engine\qcommon\md4.c src\engine\qcommon\kp_features.c
 
 # ---------------------------------------------------------------------------------------------------------------------
 # Modern MSVC gamex86.dll built from your external Kingpin 1.21 SDK (SDKZIP=... or SDKDIR=...), plus src\navlib and the

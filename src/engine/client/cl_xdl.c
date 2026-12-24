@@ -364,6 +364,14 @@ int XDL_ParsePatchCmd (const char *s, xdl_pcmd_t *p)
 				p->args++;
 			return p->kind = XDL_P_OPTS;
 		}
+		if (n == 6 && !strncmp (w, "httpdl", 6))
+		{
+			strcpy (p->text, "httpdl");
+			p->args = w + 6;
+			while (*p->args == ' ')
+				p->args++;
+			return p->kind = XDL_P_HTTPDL;
+		}
 		for (k = 0; fxwords[k]; k++)
 		{
 			if (n == (int)strlen (fxwords[k]) && !strncmp (w, fxwords[k], n))

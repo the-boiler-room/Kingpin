@@ -6,6 +6,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include "qcommon.h"
+#include "../client/cl_inflate.h"
 #include "../game/game_sdk.h"
 #include <math.h>
 #include <setjmp.h>
@@ -563,6 +564,178 @@ static void test_netchan_kpx (void)
 	Netchan_FreeKPX(&rx);
 }
 
+static void build_frag_pkt (sizebuf_t *msg, byte *buf, int bufcap, unsigned seq, unsigned ack,
+							unsigned frag_off, unsigned short frag_hdr, const byte *payload, int paylen)
+{
+	SZ_Init(msg, buf, bufcap);
+	MSG_WriteLong(msg, (int)((seq & 0x3FFFFFFFu) | NETCHAN_FRAG_BIT));
+	MSG_WriteLong(msg, (int)(ack & 0x3FFFFFFFu));
+	MSG_WriteLong(msg, (int)frag_off);
+	MSG_WriteShort(msg, (int)frag_hdr);
+	if (payload && paylen > 0)
+		SZ_Write(msg, (void *)payload, paylen);
+}
+
+static void test_netchan_frag_hardening_and_recovery (void)
+{
+	netchan_t	rx;
+	netadr_t	adr;
+	sizebuf_t	msg;
+	byte		buf[2048];
+	byte		chunk[64];
+	int			i;
+
+	memset(&adr, 0, sizeof(adr));
+	adr.type = NA_IP;
+	adr.port = 31510;
+	memset(chunk, 0x42, sizeof(chunk));
+
+	Netchan_Setup(NS_CLIENT, &rx, adr, 1234);
+	Netchan_EnableKPX(&rx, KPX_MAX_MSGLEN);
+
+	/* 1. Truncated 3-byte fragment header (fewer than 6 bytes after seq+ack) */
+	SZ_Init(&msg, buf, sizeof(buf));
+	MSG_WriteLong(&msg, (int)(10u | NETCHAN_FRAG_BIT));
+	MSG_WriteLong(&msg, 0);
+	MSG_WriteByte(&msg, 0x01);
+	MSG_WriteByte(&msg, 0x02);
+	MSG_WriteByte(&msg, 0x03);
+	CHECK(Netchan_Process(&rx, &msg) == false, "Step 6.6: truncated 3-byte fragment header rejected");
+	CHECK(rx.kpx_frag_recv_seq == 0 && rx.kpx_frag_recv_len == 0 && rx.kpx_frag_recv_count == 0,
+		"Step 6.6: truncated header leaves reassembly clean");
+
+	/* 2. Overflow attack: frag_off = 0xFFFF / frag_len = 0x0010 (exceeds 64K max_msglen) */
+	build_frag_pkt(&msg, buf, sizeof(buf), 11u, 0u, 0xFFFFu, 0x0010u, chunk, 16);
+	CHECK(Netchan_Process(&rx, &msg) == false, "Step 6.6: frag_off=0xFFFF frag_len=0x0010 rejected");
+	CHECK(rx.kpx_frag_recv_seq == 0 && rx.kpx_frag_recv_len == 0, "Step 6.6: 0xFFFF overflow resets state");
+
+	/* 2b. 32-bit unsigned wraparound attack: frag_off = 0xFFFFFFF8 / frag_len = 0x0010 */
+	build_frag_pkt(&msg, buf, sizeof(buf), 12u, 0u, 0xFFFFFFF8u, 0x0010u, chunk, 16);
+	CHECK(Netchan_Process(&rx, &msg) == false, "Step 6.6: 32-bit wraparound frag_off=0xFFFFFFF8 rejected");
+	CHECK(rx.kpx_frag_recv_seq == 0 && rx.kpx_frag_recv_len == 0, "Step 6.6: wraparound resets state");
+
+	/* 3. 65-fragment sequence rejection (> 64 fragment cap) */
+	curtime = 2000;
+	for (i = 0; i < 64; i++)
+	{
+		build_frag_pkt(&msg, buf, sizeof(buf), 20u, 0u, (unsigned)(i * 16), (unsigned short)(16u | 0x8000u), chunk, 16);
+		CHECK(Netchan_Process(&rx, &msg) == false, "Step 6.6: fragments 0..63 accumulate without completing");
+	}
+	CHECK(rx.kpx_frag_recv_count == 64 && rx.kpx_frag_recv_seq == 20u, "Step 6.6: 64 fragments buffered");
+	/* 65th fragment must reject and reset */
+	build_frag_pkt(&msg, buf, sizeof(buf), 20u, 0u, (unsigned)(64 * 16), 16u, chunk, 16);
+	CHECK(Netchan_Process(&rx, &msg) == false, "Step 6.6: 65th fragment rejected");
+	CHECK(rx.kpx_frag_recv_seq == 0 && rx.kpx_frag_recv_len == 0 && rx.kpx_frag_recv_count == 0,
+		"Step 6.6: >64 fragments resets reassembly state");
+
+	/* 4. Stale reassembly timeout (> 5000 ms) resets wedged state cleanly */
+	curtime = 10000;
+	build_frag_pkt(&msg, buf, sizeof(buf), 30u, 0u, 0u, (unsigned short)(16u | 0x8000u), chunk, 16);
+	CHECK(Netchan_Process(&rx, &msg) == false, "Step 6.6: frag 0 of seq 30 buffered at t=10000");
+	CHECK(rx.kpx_frag_recv_seq == 30u && rx.kpx_frag_start_ms == 10000, "Step 6.6: start_ms recorded");
+
+	curtime = 15500; /* 5500 ms later -> stale! */
+	build_frag_pkt(&msg, buf, sizeof(buf), 30u, 0u, 16u, 16u, chunk, 16);
+	CHECK(Netchan_Process(&rx, &msg) == false, "Step 6.6: stale seq 30 frag 1 after >5000ms rejected");
+	CHECK(rx.kpx_frag_recv_seq == 0 && rx.kpx_frag_recv_len == 0 && rx.kpx_frag_recv_count == 0,
+		"Step 6.6: stale partial reassembly cleared after >5000ms");
+
+	/* Recovery: fresh 2-fragment sequence 31 completes cleanly */
+	build_frag_pkt(&msg, buf, sizeof(buf), 31u, 0u, 0u, (unsigned short)(16u | 0x8000u), chunk, 16);
+	CHECK(Netchan_Process(&rx, &msg) == false, "Step 6.6: recovery seq 31 frag 0 buffered");
+	build_frag_pkt(&msg, buf, sizeof(buf), 31u, 0u, 16u, 16u, chunk, 16);
+	CHECK(Netchan_Process(&rx, &msg) == true && msg.cursize == 32, "Step 6.6: recovery seq 31 completes cleanly");
+	CHECK(rx.kpx_frag_recv_seq == 0 && rx.kpx_frag_recv_count == 0, "Step 6.6: completed seq resets counters");
+
+	Netchan_FreeKPX(&rx);
+
+	/* 5. Step 6.3: MSG_ReadDir(255) & MSG_ReadDir(162) clamp to vec3_origin with 0 ERR_DROP */
+	{
+		vec3_t	dir;
+
+		SZ_Init(&msg, buf, sizeof(buf));
+		MSG_WriteByte(&msg, 255);
+		MSG_WriteByte(&msg, 162);
+		MSG_WriteByte(&msg, 0);
+		MSG_BeginReading(&msg);
+
+		dir[0] = dir[1] = dir[2] = 99.0f;
+		MSG_ReadDir(&msg, dir);
+		CHECK(dir[0] == 0.0f && dir[1] == 0.0f && dir[2] == 0.0f, "Step 6.3: MSG_ReadDir(255) clamps to vec3_origin without ERR_DROP");
+
+		dir[0] = dir[1] = dir[2] = 99.0f;
+		MSG_ReadDir(&msg, dir);
+		CHECK(dir[0] == 0.0f && dir[1] == 0.0f && dir[2] == 0.0f, "Step 6.3: MSG_ReadDir(162) clamps to vec3_origin without ERR_DROP");
+
+		MSG_ReadDir(&msg, dir);
+		CHECK(dir[0] != 0.0f || dir[1] != 0.0f || dir[2] != 0.0f, "Step 6.3: valid MSG_ReadDir(0) still decodes normal");
+	}
+
+	/* 6. Step 6.3: MSG_ReadStartSound consumes all fixed fields (preserving alignment) on bad ent & bad sound */
+	{
+		msg_sound_t	snd;
+		int			bad_field = 0;
+		vec3_t		pos = { 10.0f, 20.0f, 30.0f };
+
+		MSG_SetWriteProtocol(PROTOCOL_VERSION);
+		MSG_SetReadProtocol(PROTOCOL_VERSION);
+
+		/* Bad entity (ent=3000 >= 2048) WITH SND_POS set, followed by sentinel 0xA5 */
+		SZ_Init(&msg, buf, sizeof(buf));
+		MSG_WriteByte(&msg, SND_ENT | SND_POS | SND_VOLUME);
+		MSG_WriteByte(&msg, 5);
+		MSG_WriteByte(&msg, 200);
+		MSG_WriteShort(&msg, (3000 << 3) | 1);
+		MSG_WritePos(&msg, pos);
+		MSG_WriteByte(&msg, 0xA5);
+
+		MSG_BeginReading(&msg);
+		CHECK(MSG_ReadStartSound(&msg, 2048, 384, &snd, &bad_field) == false && bad_field == 1,
+			"Step 6.3: out-of-range sound ent rejected without ERR_DROP");
+		CHECK(MSG_ReadByte(&msg) == 0xA5, "Step 6.3: bad sound ent still consumed SND_POS and preserved stream alignment");
+
+		/* Bad sound index (sound_num=500 >= 384) WITH SND_INDEX16 | SND_POS, followed by sentinel 0x5A */
+		SZ_Init(&msg, buf, sizeof(buf));
+		MSG_WriteByte(&msg, SND_INDEX16 | SND_POS);
+		MSG_WriteShort(&msg, 500);
+		MSG_WritePos(&msg, pos);
+		MSG_WriteByte(&msg, 0x5A);
+
+		MSG_BeginReading(&msg);
+		CHECK(MSG_ReadStartSound(&msg, 2048, 384, &snd, &bad_field) == false && bad_field == 2,
+			"Step 6.3: out-of-range sound_num rejected without ERR_DROP");
+		CHECK(MSG_ReadByte(&msg) == 0x5A, "Step 6.3: bad sound_num preserved stream alignment");
+	}
+
+	/* 7. Step 6.3: svc_cpacket valid framing + corrupt deflate payload recovers cleanly without ERR_DROP */
+	{
+		static const byte	corrupt_deflate[8] = { 0xFF, 0xFF, 0x06, 0xDE, 0xAD, 0xBE, 0xEF, 0x00 };
+		const byte			*payload = NULL;
+		int					len = 0, inf_res;
+		byte				outbuf[256];
+
+		SZ_Init(&msg, buf, sizeof(buf));
+		MSG_WriteShort(&msg, (int)sizeof(corrupt_deflate));
+		SZ_Write(&msg, (void *)corrupt_deflate, (int)sizeof(corrupt_deflate));
+		MSG_WriteByte(&msg, 0x77); /* sentinel following cpacket */
+
+		MSG_BeginReading(&msg);
+		CHECK(MSG_ReadCompressedPacketFrame(&msg, false, &payload, &len) == true && len == 8 && payload != NULL,
+			"Step 6.3: valid svc_cpacket framing accepted and readcount advanced");
+		inf_res = Inf_Buffer(payload, len, outbuf, (int)sizeof(outbuf));
+		CHECK(inf_res < 0, "Step 6.3: corrupted deflate bytes fail Inf_Buffer cleanly (<0)");
+		CHECK(MSG_ReadByte(&msg) == 0x77, "Step 6.3: stream stays aligned after discarded corrupted svc_cpacket");
+
+		/* Malformed framing (len exceeds packet size) must still fail framing check */
+		SZ_Init(&msg, buf, sizeof(buf));
+		MSG_WriteShort(&msg, 500);
+		MSG_WriteLong(&msg, 0);
+		MSG_BeginReading(&msg);
+		CHECK(MSG_ReadCompressedPacketFrame(&msg, false, &payload, &len) == false,
+			"Step 6.3: malformed svc_cpacket length beyond cursize fails framing");
+	}
+}
+
 static void test_wire_protocol_and_kpxs (void)
 {
 	byte buf[4096];
@@ -916,6 +1089,7 @@ int main (void)
 
 	Netchan_Init();
 	test_netchan_kpx();
+	test_netchan_frag_hardening_and_recovery();
 	test_wire_protocol_and_kpxs();
 	test_pmove_ex();
 	test_monkeymod_dual_abi();

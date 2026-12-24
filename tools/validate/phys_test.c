@@ -511,11 +511,402 @@ static void test_real_pmove_invariance (void)
 	}
 }
 
+static void test_instant_shot_fast_path (void)
+{
+	static const double fps_list[] = { 125.0, 144.0, 240.0, 360.0, 500.0, 1000.0, 2000.0 };
+	int fi;
+
+	for (fi = 0; fi < (int)(sizeof(fps_list) / sizeof(fps_list[0])); fi++)
+	{
+		double			fps = fps_list[fi];
+		double			dt = 1000.0 / fps;
+		int				nframes = (int)(10.0 * fps + 0.5);
+		cl_phys_sched_t	s;
+		int				f, total_msec = 0, shots_fired = 0, early_flushes = 0, bad_pend = 0;
+		double			total_real = 0.0, max_shot_delay_ms = 0.0;
+		int				shot_period = (int)(fps / 4.0); /* ~4 shots/sec, hitting non-boundary frames */
+
+		if (shot_period < 3)
+			shot_period = 3;
+
+		CL_PhysSched_Reset (&s);
+		for (f = 0; f < nframes; f++)
+		{
+			cl_phys_plan_t	plan;
+			int				fire_edge = ((f % shot_period) == 1) ? 1 : 0;
+			int				sent_this_frame = 0;
+
+			CL_PhysSched_Advance (&s, dt, 90.0f, 60.0, 0, 0, &plan);
+			total_real += dt;
+			if (plan.num_steps > 0)
+			{
+				total_msec += plan.num_steps * plan.step_msec;
+				sent_this_frame = 1;
+			}
+			else if (fire_edge && plan.idle_pad_msec == 0)
+			{
+				int flush_ms = CL_PhysSched_FlushShot (&s, &plan);
+				CHECK (flush_ms >= 1, "%.0f FPS: FlushShot returned >= 1 ms (got %d)", fps, flush_ms);
+				total_msec += flush_ms;
+				sent_this_frame = 1;
+				early_flushes++;
+			}
+
+			if (fire_edge)
+			{
+				shots_fired++;
+				CHECK (sent_this_frame == 1, "%.0f FPS: fire edge sent immediately on click frame", fps);
+				if (dt > max_shot_delay_ms)
+					max_shot_delay_ms = dt;
+			}
+			if (plan.pending_msec < 0 || plan.pending_msec >= 12 || plan.move_frac < 0.0f || plan.move_frac >= 1.0f)
+				bad_pend++;
+		}
+
+		CHECK (shots_fired >= 30, "%.0f FPS: exercised >=30 fire edges (got %d)", fps, shots_fired);
+		CHECK (early_flushes > 0, "%.0f FPS: exercised instant-shot early flush path (got %d)", fps, early_flushes);
+		CHECK (bad_pend == 0, "%.0f FPS: pending_msec/move_frac remained valid after FlushShot", fps);
+		CHECK (fabs ((double)total_msec + CL_PhysSched_BankedMs (&s) - total_real) < 1.0e-4,
+			   "%.0f FPS: zero double-charging / zero speedhack drift over 10s (sent=%d banked=%.4f real=%.4f)",
+			   fps, total_msec, CL_PhysSched_BankedMs (&s), total_real);
+		if (fps >= 500.0)
+			CHECK (max_shot_delay_ms <= 2.0 + 1.0e-6, "%.0f FPS: worst-case frame-to-send <= 2.0ms (got %.3f)", fps, max_shot_delay_ms);
+	}
+
+	/* Debt cap: synthetic sub-ms spam cannot borrow unbounded time */
+	{
+		cl_phys_sched_t	s;
+		cl_phys_plan_t	plan;
+		int				i, refused = 0;
+
+		CL_PhysSched_Reset (&s);
+		memset (&plan, 0, sizeof(plan));
+		plan.step_msec = CL_PHYS_STEP_MSEC;
+		for (i = 0; i < 32; i++)
+		{
+			if (CL_PhysSched_FlushShot (&s, &plan) == 0)
+				refused++;
+		}
+		CHECK (refused > 0, "FlushShot caps unbounded borrow debt on synthetic 0ms spam");
+		CHECK (CL_PhysSched_BankedMs (&s) >= -(double)CL_PHYS_STEP_MSEC, "borrow debt stays bounded >= -step_msec");
+	}
+}
+
+/* Mock water/ledge helpers for testing all 5 PMR_* flags */
+static float	g_water_z = -9999.0f;
+static float	g_ledge_lo_z = -9999.0f;
+static float	g_ledge_hi_z = -9999.0f;
+static float	g_ledge_x = 9999.0f;
+
+static int mock_pmr_pointcontents (vec3_t point)
+{
+	if (point[0] >= g_ledge_x && point[2] >= g_ledge_lo_z && point[2] <= g_ledge_hi_z)
+		return CONTENTS_SOLID;
+	if (point[2] <= g_water_z)
+		return CONTENTS_WATER;
+	return 0;
+}
+
+static trace_t mock_open_trace (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end)
+{
+	trace_t tr;
+	(void)start; (void)mins; (void)maxs;
+	memset (&tr, 0, sizeof(tr));
+	tr.fraction = 1.0f;
+	tr.surface = &g_null_surf;
+	VectorCopy (end, tr.endpos);
+	return tr;
+}
+
+static void test_pmove_rules_parity (void)
+{
+	pmove_t	pm;
+	int		org32[3], vel32[3];
+
+	/* Default must be stock 1.21 (0) */
+	CHECK (PM_GetRulesMask () == PM_RULES_STOCK_121, "pm_rules_mask defaults to PM_RULES_STOCK_121 (0)");
+
+	/* 1. PMR_WATERLEVEL_FIX (0x01): sample1 = 0.6 vs 0.5 & waterjump probes +10/+22 vs +4/+16 */
+	{
+		/* Standing: origin.z = 24, mins.z = -24, viewheight = 36 -> sample2 = 60.
+		 * Water at z = 33 (33u above feet): 0.5*60 = 30 <= 33 (stock -> wl=2), 0.6*60 = 36 > 33 (fix -> wl=1). */
+		g_water_z = 33.0f;
+		g_ledge_x = 9999.0f;
+
+		memset (&pm, 0, sizeof(pm));
+		pm.trace = mock_floor_trace;
+		pm.pointcontents = mock_pmr_pointcontents;
+		pm.s.pm_type = PM_NORMAL;
+		pm.s.gravity = 800;
+		pm.cmd.msec = 12;
+		org32[0] = 0; org32[1] = 0; org32[2] = 24 * 8;
+		vel32[0] = 0; vel32[1] = 0; vel32[2] = 0;
+
+		PM_SetRulesMask (PM_RULES_STOCK_121);
+		PmoveEx (&pm, org32, vel32);
+		CHECK (pm.waterlevel == 2, "PMR_WATERLEVEL_FIX=0: 55%% water depth gives waterlevel 2 (got %d)", pm.waterlevel);
+
+		memset (&pm, 0, sizeof(pm));
+		pm.trace = mock_floor_trace;
+		pm.pointcontents = mock_pmr_pointcontents;
+		pm.s.pm_type = PM_NORMAL;
+		pm.s.gravity = 800;
+		pm.cmd.msec = 12;
+		org32[0] = 0; org32[1] = 0; org32[2] = 24 * 8;
+		vel32[0] = 0; vel32[1] = 0; vel32[2] = 0;
+
+		PM_SetRulesMask (PMR_WATERLEVEL_FIX);
+		PmoveEx (&pm, org32, vel32);
+		CHECK (pm.waterlevel == 1, "PMR_WATERLEVEL_FIX=1: 55%% water depth gives waterlevel 1 (got %d)", pm.waterlevel);
+
+		/* Waterjump probes: player origin.z = 24, water_z = 40 (wl == 2 under both 0.5 and 0.6).
+		 * Solid ledge at x >= 20 covering z in [32, 36] (origin+8 .. origin+12):
+		 *   - Fix probes z = 24 + 10 = 34 (SOLID) and z = 34 + 22 = 56 (EMPTY) -> WATERJUMP!
+		 *   - Stock probes z = 24 + 4 = 28 (WATER, not SOLID) -> NO WATERJUMP! */
+		g_water_z = 40.0f;
+		g_ledge_x = 20.0f;
+		g_ledge_lo_z = 32.0f;
+		g_ledge_hi_z = 36.0f;
+
+		memset (&pm, 0, sizeof(pm));
+		pm.trace = mock_open_trace;
+		pm.pointcontents = mock_pmr_pointcontents;
+		pm.s.pm_type = PM_NORMAL;
+		pm.s.gravity = 800;
+		pm.cmd.msec = 12;
+		org32[0] = 0; org32[1] = 0; org32[2] = 24 * 8;
+		vel32[0] = 0; vel32[1] = 0; vel32[2] = 0;
+		PM_SetRulesMask (PM_RULES_STOCK_121);
+		PmoveEx (&pm, org32, vel32);
+		CHECK ((pm.s.pm_flags & PMF_TIME_WATERJUMP) == 0, "PMR_WATERLEVEL_FIX=0: +4 probe misses ledge at +10");
+
+		memset (&pm, 0, sizeof(pm));
+		pm.trace = mock_open_trace;
+		pm.pointcontents = mock_pmr_pointcontents;
+		pm.s.pm_type = PM_NORMAL;
+		pm.s.gravity = 800;
+		pm.cmd.msec = 12;
+		org32[0] = 0; org32[1] = 0; org32[2] = 24 * 8;
+		vel32[0] = 0; vel32[1] = 0; vel32[2] = 0;
+		PM_SetRulesMask (PMR_WATERLEVEL_FIX);
+		PmoveEx (&pm, org32, vel32);
+		CHECK ((pm.s.pm_flags & PMF_TIME_WATERJUMP) != 0, "PMR_WATERLEVEL_FIX=1: +10/+22 probe triggers waterjump");
+
+		g_water_z = -9999.0f;
+		g_ledge_x = 9999.0f;
+	}
+
+	/* 2. PMR_DEADHEIGHT_FIX (0x02): maxs[2]=-4, viewheight=-8 vs stock PMF_DUCKED (24, 18) */
+	{
+		memset (&pm, 0, sizeof(pm));
+		pm.trace = mock_floor_trace;
+		pm.pointcontents = mock_pointcontents;
+		pm.s.pm_type = PM_DEAD;
+		pm.s.gravity = 800;
+		pm.cmd.msec = 12;
+		org32[0] = 0; org32[1] = 0; org32[2] = 24 * 8;
+		vel32[0] = 0; vel32[1] = 0; vel32[2] = 0;
+		PM_SetRulesMask (PM_RULES_STOCK_121);
+		PmoveEx (&pm, org32, vel32);
+		CHECK ((pm.s.pm_flags & PMF_DUCKED) != 0 && pm.maxs[2] == 24.0f && pm.viewheight == 18.0f,
+			   "PMR_DEADHEIGHT_FIX=0: stock dead sets PMF_DUCKED, maxs[2]=24, viewheight=18");
+
+		memset (&pm, 0, sizeof(pm));
+		pm.trace = mock_floor_trace;
+		pm.pointcontents = mock_pointcontents;
+		pm.s.pm_type = PM_DEAD;
+		pm.s.gravity = 800;
+		pm.cmd.msec = 12;
+		org32[0] = 0; org32[1] = 0; org32[2] = 24 * 8;
+		vel32[0] = 0; vel32[1] = 0; vel32[2] = 0;
+		PM_SetRulesMask (PMR_DEADHEIGHT_FIX);
+		PmoveEx (&pm, org32, vel32);
+		CHECK ((pm.s.pm_flags & PMF_DUCKED) == 0 && pm.maxs[2] == -4.0f && pm.viewheight == -8.0f,
+			   "PMR_DEADHEIGHT_FIX=1: dead sets maxs[2]=-4, viewheight=-8 without PMF_DUCKED");
+	}
+
+	/* 3. PMR_SNAP_ORDER_FIX (0x04): {0,-1,1} vs stock {1,0,-1} */
+	{
+		memset (&pm, 0, sizeof(pm));
+		pm.trace = mock_open_trace;
+		pm.pointcontents = mock_pointcontents;
+		pm.s.pm_type = PM_NORMAL;
+		pm.s.gravity = 0;
+		pm.snapinitial = true;
+		pm.cmd.msec = 1;
+		org32[0] = 100; org32[1] = 200; org32[2] = 300;
+		vel32[0] = 0; vel32[1] = 0; vel32[2] = 0;
+		PM_SetRulesMask (PM_RULES_STOCK_121);
+		PmoveEx (&pm, org32, vel32);
+		CHECK (org32[0] == 101 && org32[1] == 201 && org32[2] == 301,
+			   "PMR_SNAP_ORDER_FIX=0: stock {1,0,-1} picks +1,+1,+1 (got %d,%d,%d)", org32[0], org32[1], org32[2]);
+
+		memset (&pm, 0, sizeof(pm));
+		pm.trace = mock_open_trace;
+		pm.pointcontents = mock_pointcontents;
+		pm.s.pm_type = PM_NORMAL;
+		pm.s.gravity = 0;
+		pm.snapinitial = true;
+		pm.cmd.msec = 1;
+		org32[0] = 100; org32[1] = 200; org32[2] = 300;
+		vel32[0] = 0; vel32[1] = 0; vel32[2] = 0;
+		PM_SetRulesMask (PMR_SNAP_ORDER_FIX);
+		PmoveEx (&pm, org32, vel32);
+		CHECK (org32[0] == 100 && org32[1] == 200 && org32[2] == 300,
+			   "PMR_SNAP_ORDER_FIX=1: fix {0,-1,1} keeps exact 0,0,0 (got %d,%d,%d)", org32[0], org32[1], org32[2]);
+	}
+
+	/* 4. PMR_FLYVIEW_36 (0x08): spectator/fly viewheight 36 vs stock 40 */
+	{
+		memset (&pm, 0, sizeof(pm));
+		pm.trace = mock_open_trace;
+		pm.pointcontents = mock_pointcontents;
+		pm.s.pm_type = PM_SPECTATOR;
+		pm.cmd.msec = 12;
+		org32[0] = 0; org32[1] = 0; org32[2] = 0;
+		vel32[0] = 0; vel32[1] = 0; vel32[2] = 0;
+		PM_SetRulesMask (PM_RULES_STOCK_121);
+		PmoveEx (&pm, org32, vel32);
+		CHECK (pm.viewheight == 40.0f, "PMR_FLYVIEW_36=0: spectator viewheight == 40 (got %.1f)", pm.viewheight);
+
+		memset (&pm, 0, sizeof(pm));
+		pm.trace = mock_open_trace;
+		pm.pointcontents = mock_pointcontents;
+		pm.s.pm_type = PM_SPECTATOR;
+		pm.cmd.msec = 12;
+		org32[0] = 0; org32[1] = 0; org32[2] = 0;
+		vel32[0] = 0; vel32[1] = 0; vel32[2] = 0;
+		PM_SetRulesMask (PMR_FLYVIEW_36);
+		PmoveEx (&pm, org32, vel32);
+		CHECK (pm.viewheight == 36.0f, "PMR_FLYVIEW_36=1: spectator viewheight == 36 (got %.1f)", pm.viewheight);
+	}
+
+	/* 5. PMR_ROUND_VELOCITY (0x10): nearest 1/8 rounding vs truncation toward zero */
+	{
+		/* Airborne fall for 12 ms with gravity 800: dvz = -9.6 u/s = -76.8 eighths.
+		 * Starting vz = 0 -> stock truncates -76.8 to -76; round rounds to -77.
+		 * Starting vz = +100 eighths (12.5 u/s) -> 12.5 - 9.6 = +2.9 u/s = +23.2?
+		 * Use gravity = 800, msec = 11 -> dvz = -8.8 u/s = -70.4 eighths; start vz = +200 -> 200 - 70.4 = +129.6 eighths!
+		 * Stock truncates +129.6 to +129; PMR_ROUND_VELOCITY rounds to +130! */
+		memset (&pm, 0, sizeof(pm));
+		pm.trace = mock_open_trace;
+		pm.pointcontents = mock_pointcontents;
+		pm.s.pm_type = PM_NORMAL;
+		pm.s.gravity = 800;
+		pm.cmd.msec = 11;
+		org32[0] = 0; org32[1] = 0; org32[2] = 1000 * 8;
+		vel32[0] = 0; vel32[1] = 0; vel32[2] = 200;
+		PM_SetRulesMask (PM_RULES_STOCK_121);
+		PmoveEx (&pm, org32, vel32);
+		CHECK (vel32[2] == 129, "PMR_ROUND_VELOCITY=0: +129.6 truncates to 129 (got %d)", vel32[2]);
+
+		memset (&pm, 0, sizeof(pm));
+		pm.trace = mock_open_trace;
+		pm.pointcontents = mock_pointcontents;
+		pm.s.pm_type = PM_NORMAL;
+		pm.s.gravity = 800;
+		pm.cmd.msec = 11;
+		org32[0] = 0; org32[1] = 0; org32[2] = 1000 * 8;
+		vel32[0] = 0; vel32[1] = 0; vel32[2] = 200;
+		PM_SetRulesMask (PMR_ROUND_VELOCITY);
+		PmoveEx (&pm, org32, vel32);
+		CHECK (vel32[2] == 130, "PMR_ROUND_VELOCITY=1: +129.6 rounds to 130 (got %d)", vel32[2]);
+
+		/* Negative velocity: start vz = 0, msec = 12, gravity = 800 -> -76.8 eighths */
+		memset (&pm, 0, sizeof(pm));
+		pm.trace = mock_open_trace;
+		pm.pointcontents = mock_pointcontents;
+		pm.s.pm_type = PM_NORMAL;
+		pm.s.gravity = 800;
+		pm.cmd.msec = 12;
+		org32[0] = 0; org32[1] = 0; org32[2] = 1000 * 8;
+		vel32[0] = 0; vel32[1] = 0; vel32[2] = 0;
+		PM_SetRulesMask (PM_RULES_STOCK_121);
+		PmoveEx (&pm, org32, vel32);
+		CHECK (vel32[2] == -76, "PMR_ROUND_VELOCITY=0: -76.8 truncates to -76 (got %d)", vel32[2]);
+
+		memset (&pm, 0, sizeof(pm));
+		pm.trace = mock_open_trace;
+		pm.pointcontents = mock_pointcontents;
+		pm.s.pm_type = PM_NORMAL;
+		pm.s.gravity = 800;
+		pm.cmd.msec = 12;
+		org32[0] = 0; org32[1] = 0; org32[2] = 1000 * 8;
+		vel32[0] = 0; vel32[1] = 0; vel32[2] = 0;
+		PM_SetRulesMask (PMR_ROUND_VELOCITY);
+		PmoveEx (&pm, org32, vel32);
+		CHECK (vel32[2] == -77, "PMR_ROUND_VELOCITY=1: -76.8 rounds to -77 (got %d)", vel32[2]);
+	}
+
+	PM_SetRulesMask (PM_RULES_STOCK_121);
+}
+
+static void test_interp_auto_and_pred_decay (void)
+{
+	cl_interp_auto_t	st;
+	int					i;
+	double				t = 1000.0;
+
+	/* Clean LAN at 20 Hz (50 ms): jitter < 2 ms, loss == 0 -> target 52.0 ms, slew <= 0.5 ms/frame */
+	CL_InterpAuto_ResetState (&st, 50.0f);
+	for (i = 1; i <= 20; i++)
+	{
+		CL_InterpAuto_OnSnapshot (&st, i, t, 50.0f, 0);
+		t += 50.0 + ((i & 1) ? 0.4 : -0.4);
+	}
+	CHECK (fabsf (st.target_delay_ms - 52.0f) < 0.01f, "clean LAN target delay == frame_msec + 2.0 (got %.2f)", st.target_delay_ms);
+	CL_InterpAuto_StepDelay (&st, 50.0f, 1);
+	CHECK (fabsf (st.current_delay_ms - 50.5f) < 0.001f, "interp slew rate-limited to <= 0.5 ms/frame (got %.2f)", st.current_delay_ms);
+	for (i = 0; i < 10; i++)
+		CL_InterpAuto_StepDelay (&st, 50.0f, 1);
+	CHECK (fabsf (CL_InterpAuto_ExtraDelayMs (&st, 50.0f, 1) - 2.0f) < 0.01f, "LAN converges smoothly to +2.0 ms bias");
+	CHECK (CL_InterpAuto_ExtraDelayMs (&st, 50.0f, 0) == 0.0f, "disabled cl_interp_auto yields 0.0 ms bias");
+
+	/* Jittery/lossy connection: target rises cleanly and clamps at 2.0 * frame_msec */
+	for (i = 21; i <= 60; i++)
+	{
+		t += 50.0 + ((i & 1) ? 18.0 : -18.0);
+		CL_InterpAuto_OnSnapshot (&st, i, t, 50.0f, (i % 5 == 0) ? 1 : 0);
+	}
+	CHECK (st.target_delay_ms > 70.0f && st.target_delay_ms <= 100.0f,
+		   "jittery/lossy target rises inside (70, 100] (got %.2f)", st.target_delay_ms);
+	{
+		float prev = st.current_delay_ms;
+		CL_InterpAuto_StepDelay (&st, 50.0f, 1);
+		CHECK (st.current_delay_ms - prev <= 0.501f && st.current_delay_ms > prev,
+			   "upward slew capped at 0.5 ms per frame (delta=%.3f)", st.current_delay_ms - prev);
+	}
+
+	/* Exponential prediction error decay: framerate-independent across 60 vs 240 FPS + 0.05u floor */
+	{
+		vec3_t	e60 = { 16.0f, -8.0f, 4.0f };
+		vec3_t	e240 = { 16.0f, -8.0f, 4.0f };
+		vec3_t	e_small = { 0.06f, -0.06f, 0.0f };
+		float	expected_x = 16.0f * expf (-1.0f); /* after 1 tau = 80 ms */
+
+		for (i = 0; i < 4; i++)
+			CL_DecayPredictionError (e60, 0.020f); /* 4 * 20 ms = 80 ms */
+		for (i = 0; i < 16; i++)
+			CL_DecayPredictionError (e240, 0.005f); /* 16 * 5 ms = 80 ms */
+
+		CHECK (fabsf (e60[0] - expected_x) < 0.01f && fabsf (e240[0] - expected_x) < 0.01f,
+			   "exponential decay matches 16*e^-1 at 80ms (60Hz=%.4f 240Hz=%.4f exp=%.4f)", e60[0], e240[0], expected_x);
+		CHECK (fabsf (e60[0] - e240[0]) < 1.0e-4f && fabsf (e60[1] - e240[1]) < 1.0e-4f,
+			   "exponential decay is framerate-independent across 50Hz vs 200Hz");
+
+		CL_DecayPredictionError (e_small, 0.020f);
+		CHECK (e_small[0] == 0.0f && e_small[1] == 0.0f, "values below 0.05u snap cleanly to 0.0");
+	}
+}
+
 int main (void)
 {
 	test_scheduler_all_framerates ();
 	test_jump_latch_edge_cases ();
 	test_real_pmove_invariance ();
+	test_instant_shot_fast_path ();
+	test_pmove_rules_parity ();
+	test_interp_auto_and_pred_decay ();
 
 	if (g_fails == 0)
 	{

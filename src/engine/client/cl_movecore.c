@@ -211,6 +211,213 @@ void CL_PhysSched_Advance (cl_phys_sched_t *s, double frame_exact_ms, float cl_m
 	}
 }
 
+int CL_PhysSched_FlushShot (cl_phys_sched_t *s, cl_phys_plan_t *plan)
+{
+	int		step_ms;
+	int		flush_ms;
+	double	rem;
+
+	if (!s)
+		return 0;
+
+	step_ms = (plan && plan->step_msec > 0) ? plan->step_msec : CL_PHYS_STEP_MSEC;
+
+	if (s->in_idle)
+	{
+		s->accum_ms += s->idle_ms;
+		s->idle_ms = 0.0;
+		s->in_idle = 0;
+	}
+
+	/* Guard against synthetic sub-millisecond fire spam accumulating unbounded borrow debt */
+	if (s->accum_ms <= -(double)step_ms)
+		return 0;
+
+	flush_ms = (int)floor (s->accum_ms);
+	if (flush_ms < 1)
+		flush_ms = 1;
+	if (flush_ms > 200)
+		flush_ms = 200;
+
+	s->accum_ms -= (double)flush_ms;
+
+	if (plan)
+	{
+		rem = s->accum_ms;
+		if (rem < 0.0)
+			rem = 0.0;
+		else if (rem > 200.0)
+			rem = 200.0;
+		{
+			int		pms = (int)floor (rem);
+			float	mfr = (float)(rem - (double)pms);
+
+			if (mfr >= 1.0f)
+			{
+				if (pms + 1 < step_ms)
+				{
+					pms++;
+					mfr = 0.0f;
+				}
+				else
+				{
+					mfr = 0.9999f;
+				}
+			}
+			else if (mfr < 0.0f)
+			{
+				mfr = 0.0f;
+			}
+			plan->pending_msec = pms;
+			plan->move_frac = mfr;
+		}
+	}
+
+	return flush_ms;
+}
+
+void CL_InterpAuto_ResetState (cl_interp_auto_t *st, float frame_msec)
+{
+	if (!st)
+		return;
+	memset (st, 0, sizeof(*st));
+	if (frame_msec < 10.0f)
+		frame_msec = 100.0f;
+	st->last_serverframe = -1;
+	st->target_delay_ms = frame_msec;
+	st->current_delay_ms = frame_msec;
+}
+
+void CL_InterpAuto_OnSnapshot (cl_interp_auto_t *st, int serverframe, double now_ms, float frame_msec, int netchan_dropped)
+{
+	float	extra;
+
+	if (!st)
+		return;
+	if (frame_msec < 10.0f)
+		frame_msec = 100.0f;
+
+	if (st->has_snap && serverframe > st->last_serverframe)
+	{
+		int	df = serverframe - st->last_serverframe;
+		int	gap = df - 1;
+
+		if (netchan_dropped > gap && netchan_dropped < 32)
+			gap = netchan_dropped;
+
+		if (df == 1 && gap <= 0)
+		{
+			double	dt = now_ms - st->last_snap_ms;
+			float	j = (float)fabs (dt - (double)frame_msec);
+
+			if (j > 250.0f)
+				j = 250.0f;
+			st->snap_jitter_ms += 0.15f * (j - st->snap_jitter_ms);
+			st->snap_loss_pct *= 0.90f;
+			if (st->snap_loss_pct < 0.0005f)
+				st->snap_loss_pct = 0.0f;
+		}
+		else if (gap > 0 && gap < 32)
+		{
+			float	sample_loss = (float)gap / (float)(gap + 1);
+			st->snap_loss_pct += 0.15f * (sample_loss - st->snap_loss_pct);
+		}
+	}
+	else
+	{
+		st->snap_jitter_ms = 0.0f;
+		st->snap_loss_pct = 0.0f;
+		st->current_delay_ms = frame_msec;
+	}
+
+	st->last_snap_ms = now_ms;
+	st->last_serverframe = serverframe;
+	st->has_snap = 1;
+
+	if (st->snap_jitter_ms < 2.0f && st->snap_loss_pct == 0.0f)
+	{
+		extra = 2.0f;
+	}
+	else
+	{
+		float	loss_bonus = st->snap_loss_pct * frame_msec;
+		extra = 2.5f * st->snap_jitter_ms + loss_bonus;
+	}
+	if (extra < 0.0f)
+		extra = 0.0f;
+	if (extra > frame_msec)
+		extra = frame_msec;
+	st->target_delay_ms = frame_msec + extra;
+}
+
+void CL_InterpAuto_StepDelay (cl_interp_auto_t *st, float frame_msec, int enabled)
+{
+	float	diff, max_delay;
+
+	if (!st)
+		return;
+	if (frame_msec < 10.0f)
+		frame_msec = 100.0f;
+	max_delay = 2.0f * frame_msec;
+
+	if (!enabled)
+	{
+		st->current_delay_ms = frame_msec;
+		return;
+	}
+
+	if (st->target_delay_ms < frame_msec)
+		st->target_delay_ms = frame_msec;
+	else if (st->target_delay_ms > max_delay)
+		st->target_delay_ms = max_delay;
+
+	if (st->current_delay_ms < frame_msec)
+		st->current_delay_ms = frame_msec;
+	else if (st->current_delay_ms > max_delay)
+		st->current_delay_ms = max_delay;
+
+	diff = st->target_delay_ms - st->current_delay_ms;
+	if (diff > 0.5f)
+		diff = 0.5f;
+	else if (diff < -0.5f)
+		diff = -0.5f;
+	st->current_delay_ms += diff;
+}
+
+float CL_InterpAuto_ExtraDelayMs (const cl_interp_auto_t *st, float frame_msec, int enabled)
+{
+	float	extra;
+
+	if (!st || !enabled)
+		return 0.0f;
+	if (frame_msec < 10.0f)
+		frame_msec = 100.0f;
+	extra = st->current_delay_ms - frame_msec;
+	if (extra < 0.0f)
+		extra = 0.0f;
+	else if (extra > frame_msec)
+		extra = frame_msec;
+	return extra;
+}
+
+void CL_DecayPredictionError (vec3_t err, float frametime)
+{
+	int		i;
+	float	scale;
+
+	if (!err || frametime <= 0.0f)
+		return;
+	if (frametime > 0.25f)
+		frametime = 0.25f;
+	scale = expf (-frametime / 0.080f);
+	for (i = 0; i < 3; i++)
+	{
+		err[i] *= scale;
+		if (fabsf (err[i]) < 0.05f)
+			err[i] = 0.0f;
+	}
+}
+
 void CL_JumpLatch_Reset (cl_jump_latch_t *j)
 {
 	if (!j)

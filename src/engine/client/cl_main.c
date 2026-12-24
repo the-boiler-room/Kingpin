@@ -28,6 +28,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "../qcommon/kpx_version.h"
 #endif
 #include "cl_dlsched.h"
+#include "cl_httpdl.h"
 #include "cl_xdl.h"
 #include "cl_master.h"
 #include "cl_vote.h"
@@ -98,6 +99,9 @@ cvar_t	*cl_async;		// as the community patch
 cvar_t	*cl_async_smooth;	// 0 = with cl_async the view moves only when a command is sent, as before (for comparison)
 cvar_t	*r_maxfps;
 cvar_t	*cl_fps_physics;	// KPX: fixed 12ms physics command cadence & zero-drop jump input latch
+cvar_t	*cl_interp_auto;	// KPX Step 5a 1.3: adaptive snapshot interpolation smoothing
+cvar_t	*cl_autoreconnect;	// KPX Step 6.2: automatic reconnect on svc_reconnect / live-match timeout
+cvar_t	*cl_autoreconnect_max;	// KPX Step 6.2: maximum auto-reconnect retries (2s, 4s, 6s)
 cvar_t	*cl_gun;
 cvar_t	*cl_gunalpha;
 
@@ -1248,6 +1252,83 @@ static qboolean	cl_vercheck_pending = false;
 static int		cl_vercheck_time = 0;
 #endif
 
+static int CL_AutoReconnectMaxCount (void)
+{
+	int m = cl_autoreconnect_max ? (int)cl_autoreconnect_max->value : 3;
+	if (m < 1)
+		m = 1;
+	if (m > 10)
+		m = 10;
+	return m;
+}
+
+void CL_AutoReconnect_Cancel (void)
+{
+	cls.autoreconnect_active = false;
+	cls.autoreconnect_attempt = 0;
+	cls.autoreconnect_max = 0;
+	cls.autoreconnect_next_ms = 0;
+	cls.autoreconnect_banner_ms = 0;
+}
+
+void CL_AutoReconnect_Start (const char *server, qboolean immediate_probe)
+{
+	if (!server || !server[0])
+		return;
+	if (server != cls.servername)
+	{
+		strncpy (cls.servername, server, sizeof(cls.servername) - 1);
+		cls.servername[sizeof(cls.servername) - 1] = 0;
+	}
+	cls.autoreconnect_active = true;
+	cls.autoreconnect_max = CL_AutoReconnectMaxCount ();
+	cls.state = ca_connecting;
+	if (immediate_probe)
+	{
+		cls.autoreconnect_attempt = 0;
+		cls.autoreconnect_next_ms = 0;
+		cls.autoreconnect_banner_ms = cls.realtime + 500;
+		cls.connect_time = -99999;
+	}
+	else
+	{
+		cls.autoreconnect_attempt = 1;
+		cls.autoreconnect_next_ms = cls.realtime + 2000;
+		cls.autoreconnect_banner_ms = cls.realtime;
+		cls.connect_time = cls.realtime;
+	}
+}
+
+qboolean CL_AutoReconnect_BannerVisible (void)
+{
+	if (!cls.autoreconnect_active || cls.state != ca_connecting)
+		return false;
+	if (cls.autoreconnect_attempt == 0)
+		return false;
+	return (cls.realtime >= cls.autoreconnect_banner_ms) ? true : false;
+}
+
+void CL_SyncPmoveRules (void)
+{
+	if (Com_ServerState ())
+	{
+		cvar_t *cv = Cvar_FindVar ("sv_pmove_rules");
+		PM_SetRulesMask (cv && cv->string ? (uint32_t)strtoul (cv->string, NULL, 0) : PM_RULES_STOCK_121);
+	}
+	else if (cls.pm_rules_explicit)
+	{
+		PM_SetRulesMask (cls.pm_rules_remote);
+	}
+	else if (cls.kpded2_proto || (cls.snapfix && !KP_OptIsRemoteKPX ()))
+	{
+		PM_SetRulesMask (PM_RULES_KPDED2_DEFAULT);
+	}
+	else
+	{
+		PM_SetRulesMask (PM_RULES_STOCK_121);
+	}
+}
+
 /*
 =================
 CL_CheckForResend
@@ -1277,7 +1358,35 @@ void CL_CheckForResend (void)
 	if (cls.state != ca_connecting)
 		return;
 
-	if (cls.realtime - cls.connect_time < 3000)
+	if (cls.autoreconnect_active)
+	{
+		if (cls.autoreconnect_attempt == 0)
+		{
+			/* Immediate probe after svc_reconnect (normal map change: zero added delay) */
+			cls.autoreconnect_attempt = 1;
+			cls.autoreconnect_next_ms = cls.realtime + 2000;
+			cls.autoreconnect_banner_ms = cls.realtime + 500;
+		}
+		else
+		{
+			if (cls.realtime < cls.autoreconnect_next_ms)
+				return;
+			if (cls.autoreconnect_attempt > cls.autoreconnect_max)
+			{
+				Com_Printf ("Auto-reconnect failed after %d attempt%s.\n",
+					cls.autoreconnect_max, cls.autoreconnect_max == 1 ? "" : "s");
+				CL_AutoReconnect_Cancel ();
+				cls.state = ca_disconnected;
+				return;
+			}
+			cls.autoreconnect_attempt++;
+			if (cls.autoreconnect_attempt <= cls.autoreconnect_max)
+				cls.autoreconnect_next_ms = cls.realtime + 2000 * cls.autoreconnect_attempt;
+			else
+				cls.autoreconnect_next_ms = cls.realtime + 3000;
+		}
+	}
+	else if (cls.realtime - cls.connect_time < 3000)
 		return;
 
 	if (!NET_StringToAdr (cls.servername, &adr))
@@ -1345,6 +1454,7 @@ void CL_Connect_f (void)
 	NET_Config (true);		// allow remote
 
 	CL_Disconnect ();
+	CL_AutoReconnect_Cancel ();
 
 	cls.state = ca_connecting;
 	cl_connect_adr.type = NA_BROADCAST;		// no reply is accepted until CL_CheckForResend has resolved the name
@@ -1442,7 +1552,10 @@ void CL_ClearState (void)
 	CL_JumpPredictReset ();	// KPX s_jump_timing: reset predicted jump audio & server-echo dedup queue
 	CL_Input_ResetPhysics ();	// KPX cl_fps_physics: reset jump input latch across map/disconnect transitions
 	CL_PhysSched_Clear ();	// KPX cl_fps_physics: reset fixed-timestep physics accumulator
+	CL_InterpAuto_Reset ();	// KPX Step 5a 1.3: reset adaptive snapshot interp EWMA/target
+	CL_ParseResetConnection ();	// KPX Step 6.3: reset per-connection inflate fallback flag
 	KP_OptReset ();			// remote server options: a KPX server sends them again after each serverdata (sv_user.c SV_New_f)
+	CL_SyncPmoveRules ();	// KPX Step 5a 1.2: keep pmove_rules synchronized with server/local state
 	cl_demo_look_angles[0] = 0.0f;
 	cl_demo_look_angles[1] = 0.0f;
 	CL_ClearTEnts ();
@@ -1488,6 +1601,7 @@ void CL_Disconnect (void)
 #ifdef KP_OPTIONAL_RAGDOLL
 	cl_vercheck_pending = false;
 #endif
+	CL_AutoReconnect_Cancel ();
 	if (cls.state == ca_disconnected)
 		return;
 
@@ -2384,6 +2498,7 @@ void CL_ConnectionlessPacket (void)
 		MSG_WriteChar (&cls.netchan.message, clc_stringcmd);
 		MSG_WriteString (&cls.netchan.message, "new");
 		cls.state = ca_connected;
+		CL_AutoReconnect_Cancel ();
 		// one client.connect event when the server accepts (a map change's reconnect: debug)
 		cl_connected_t = KPLog_Time ();
 		KPLOG (LA_CLIENT, cl_log_reconnect ? LL_DEBUG : LL_INFO, "client.connect", "server=%s address=%s loopback=%d attempts=%d ms=%d",
@@ -2569,8 +2684,19 @@ void CL_ReadPackets (void)
 	{
 		if (++cl.timeoutcount > 5)	// timeoutcount saves debugger
 		{
+			qboolean	was_live_remote = (cls.state == ca_active && !Com_ServerState ()
+				&& !cl.attractloop && cl_autoreconnect && cl_autoreconnect->value && cls.servername[0]) ? true : false;
+			char		saved_server[MAX_OSPATH];
+
 			Com_Printf ("\nServer connection timed out.\n");
+			if (was_live_remote)
+			{
+				strncpy (saved_server, cls.servername, sizeof(saved_server) - 1);
+				saved_server[sizeof(saved_server) - 1] = 0;
+			}
 			CL_Disconnect ();
+			if (was_live_remote)
+				CL_AutoReconnect_Start (saved_server, false);
 			return;
 		}
 	}
@@ -3473,6 +3599,7 @@ void CL_InitLocal (void)
 	download_rate = Cvar_Get ("download_rate", "0", CVAR_ARCHIVE);			// community patch KB/s download cap, 0 = unlimited
 	download_pps = Cvar_Get ("download_pps", "100", CVAR_ARCHIVE);		// fast-downloads: packets per second the client sends while downloading (kpded2's sv_maxpps kicks above its limit)
 	net_compress = Cvar_Get ("net_compress", "1", 0);		// fast-downloads (community patch name and default): 0 = do not announce "cmp=1" to kpded2 servers
+	cl_httpdl = Cvar_Get ("cl_httpdl", "1", CVAR_ARCHIVE);		// KPX Step 5a: native HTTP/HTTPS FastDL ("\x7Fp httpdl") with automatic UDP fallback
 	cl_updaterate = Cvar_Get ("cl_updaterate", "0", CVAR_ARCHIVE);		// kpded2: snapshots a second to ask a server above 10 for; 0 = its rate
 	Cvar_Get ("nocurse", "0", CVAR_ARCHIVE);	// kpded2 reads it (with the parental lock): 1 = no cursing sounds from mods that have them
 	CL_ResetServerRate ();
@@ -3485,6 +3612,10 @@ void CL_InitLocal (void)
 	cl_async_smooth = Cvar_Get ("cl_async_smooth", "1", 0);
 	r_maxfps = Cvar_Get ("r_maxfps", "120", CVAR_ARCHIVE);		// frame rate limit with cl_async 1; 0 = none (vertical sync still applies). 120 as the community patch (retail.cfg: 0)
 	cl_fps_physics = Cvar_Get ("cl_fps_physics", "1", CVAR_ARCHIVE);	// KPX: framerate-independent 12 ms physics step & zero-drop jump inputs
+	cl_interp_auto = Cvar_Get ("cl_interp_auto", "1", CVAR_ARCHIVE);	// KPX Step 5a 1.3: adaptive snapshot interpolation smoothing
+	cl_autoreconnect = Cvar_Get ("cl_autoreconnect", "1", CVAR_ARCHIVE);	// KPX Step 6.2: seamless reconnect retries on restart/timeout
+	cl_autoreconnect_max = Cvar_Get ("cl_autoreconnect_max", "3", CVAR_ARCHIVE);
+	Cvar_Get ("sv_pmove_rules", "0", 0);								// KPX Step 5a 1.2: pmove parity rules bitmask (0 = stock 1.21)
 
 	cl_upspeed = Cvar_Get ("cl_upspeed", "200", 0);
 	cl_forwardspeed = Cvar_Get ("cl_forwardspeed", "160", 0);
@@ -4700,10 +4831,37 @@ static qboolean CL_SmoothActive (void)
 }
 
 static cl_phys_sched_t	cl_phys_sched;
+static cl_interp_auto_t	cl_interp_state;
 
 static void CL_PhysSched_Clear (void)
 {
 	CL_PhysSched_Reset (&cl_phys_sched);
+}
+
+static qboolean CL_InterpAutoActive (void)
+{
+	return (cl_interp_auto && cl_interp_auto->value && KP_OptEnabled ("cl_interp_auto")
+		&& cl_clock_smooth && cls.state == ca_active && !cl.attractloop) ? true : false;
+}
+
+void CL_InterpAuto_Reset (void)
+{
+	CL_InterpAuto_ResetState (&cl_interp_state, (float)(cls.frame_msec > 0 ? cls.frame_msec : 100));
+}
+
+void CL_InterpAuto_ObserveFrame (int serverframe, int netchan_dropped)
+{
+	if (cls.state != ca_active || cl.attractloop)
+		return;
+	CL_InterpAuto_OnSnapshot (&cl_interp_state, serverframe, Sys_MicroSeconds () * 0.001,
+		(float)(cls.frame_msec > 0 ? cls.frame_msec : 100), netchan_dropped);
+}
+
+float CL_InterpAuto_BiasMs (void)
+{
+	return CL_InterpAuto_ExtraDelayMs (&cl_interp_state,
+		(float)(cls.frame_msec > 0 ? cls.frame_msec : 100),
+		CL_InterpAutoActive () ? 1 : 0);
 }
 
 static qboolean CL_FpsPhysicsActive (void)
@@ -4734,8 +4892,12 @@ static void CL_ClockSync (void)
 		cl_clock_smooth = 0;
 		cl_clock_err = 0;
 		far_side = 0;
+		CL_InterpAuto_StepDelay (&cl_interp_state, (float)(cls.frame_msec > 0 ? cls.frame_msec : 100), 0);
 		return;
 	}
+	/* Step 5a 1.3: rate-limit adaptive render delay target slew to <= 0.5 ms per rendered frame */
+	CL_InterpAuto_StepDelay (&cl_interp_state, (float)(cls.frame_msec > 0 ? cls.frame_msec : 100),
+		CL_InterpAutoActive () ? 1 : 0);
 	if (!cl_clock_new)
 		return;
 
@@ -4752,7 +4914,7 @@ static void CL_ClockSync (void)
 	{
 		if (cl_showclamp->value)
 			Com_Printf ("clock set %i\n", (int)cl_clock_err);
-		cl.time = cl.frame.servertime - cls.frame_msec;
+		cl.time = cl.frame.servertime - cls.frame_msec - (int)(CL_InterpAuto_BiasMs () + 0.5f);
 		cl_time_frac = 0;
 		cl_clock_err = 0;
 		far_side = 0;
@@ -4958,7 +5120,7 @@ void CL_Frame (int msec)
 		double			dt_ms = (frame_exact_ms > 0.0) ? frame_exact_ms : (double)frame_ms;
 		double			idle_ms = cls.sv_fps > 10 ? 1000.0 / (double)cls.sv_fps : (double)CL_IDLE_MS;
 		double			bank0 = CL_PhysSched_BankedMs (&cl_phys_sched);
-		qboolean		is_idle, ack;
+		qboolean		is_idle, ack, fire_edge, early_shot = false;
 		cl_phys_plan_t	plan;
 		int				s, sent_msec = 0, sent_cnt = 0;
 
@@ -4966,8 +5128,9 @@ void CL_Frame (int msec)
 		IN_Commands ();
 		CL_ExecuteCbuf ();
 		CL_AsyncInput ();
+		fire_edge = CL_AsyncFirePressed ();
 
-		is_idle = (CL_InputIdle () && !CL_Input_JumpLatchActive ()
+		is_idle = (!fire_edge && CL_InputIdle () && !CL_Input_JumpLatchActive ()
 			&& (cl.frame.playerstate.pmove.pm_flags & PMF_ON_GROUND)
 			&& cl.frame.kpx_pm_velocity[0] == 0
 			&& cl.frame.kpx_pm_velocity[1] == 0
@@ -5001,6 +5164,23 @@ void CL_Frame (int msec)
 			}
 			CL_CheckForResend ();
 		}
+		else if (fire_edge)
+		{
+			/* Step 5a 1.1: instant-shot fast-path under cl_fps_physics without double-charging */
+			int flush_msec = CL_PhysSched_FlushShot (&cl_phys_sched, &plan);
+			if (flush_msec > 0)
+			{
+				CL_FixCvarCheats ();
+				CL_SyncKPXUserinfo ();
+				cl_netstats_early = 1;
+				early_shot = true;
+				CL_SendCmdFixed (flush_msec, false, false);
+				sent_frame = cl.frame.serverframe;
+				sent_msec += cl.cmd.msec;
+				sent_cnt++;
+				CL_CheckForResend ();
+			}
+		}
 
 		if (rate_live)
 			perf_cmd_ms += (double)sent_msec + CL_PhysSched_BankedMs (&cl_phys_sched) - bank0;
@@ -5020,7 +5200,7 @@ void CL_Frame (int msec)
 		}
 		if (cl_lag_on)
 		{
-			lag_cur.sent = sent_cnt > 0 ? 1 : 0;
+			lag_cur.sent = early_shot ? 2 : (sent_cnt > 0 ? 1 : 0);
 			lag_cur.cmd_msec = sent_msec;
 			lag_cur.pend_ms = cl_pending_msec;
 		}
@@ -5414,6 +5594,7 @@ void CL_Init (void)
 		CL_Vote_Init ();
 	}
 	CL_KPX_FX_Init ();
+	CL_HttpDL_Init ();
 	CL_VR_Init ();
 	IN_Init ();
 
@@ -5471,6 +5652,7 @@ void CL_Shutdown(void)
 	VID_Shutdown();
 	V_ShutdownPools ();
 	CL_FreeParticles ();
+	CL_HttpDL_Shutdown ();
 	Netchan_FreeKPX (&cls.netchan);
 	CL_FreeStatePools ();
 	free (cl_parse_entities);

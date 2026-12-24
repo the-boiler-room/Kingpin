@@ -222,9 +222,18 @@ void CL_CheckPredictionError (void)
 			cl.predicted_origins[frame][i] = (short)((v < -32768) ? -32768 : (v > 32767 ? 32767 : v));
 		}
 
-		// save for error itnerpolation
-		for (i=0 ; i<3 ; i++)
-			cl.prediction_error[i] = delta[i]*0.125;
+		// accumulate into exponential prediction-error smoother (decayed per render frame in CL_CalcViewValues)
+		if (len)
+		{
+			float	total_err = 0.0f;
+			for (i=0 ; i<3 ; i++)
+			{
+				cl.prediction_error[i] += delta[i]*0.125f;
+				total_err += fabsf (cl.prediction_error[i]);
+			}
+			if (total_err > 80.0f)
+				VectorClear (cl.prediction_error);
+		}
 	}
 
 	oldframe = &cl.frames[(cl.frame.serverframe - 1) & UPDATE_MASK];
@@ -663,6 +672,7 @@ void CL_PredictMovement (void)
 
 	frame = 0;
 
+	CL_SyncPmoveRules ();
 	pm_snap_nearest = cls.snapfix;	// the server rounds this client's position the same way (kpded2's "snp")
 	pred_airlock = cl.kpx_kick_airlock;
 	pred_airborne = cl.kpx_kick_airlock_airborne;

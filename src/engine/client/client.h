@@ -310,6 +310,16 @@ typedef struct
 	int			update_fps;			// snapshots a second sent to this client ("\x7Fp upd"); 10 until told
 	int			frame_msec;			// milliseconds between two snapshots (XDL_UpdateMsec); 100 until told
 	qboolean	snapfix;			// "\x7Fp snp": prediction rounds the position to the nearest eighth, as the server does
+	qboolean	kpded2_proto;		// kpded2/kpxded2 wire features seen ("\x7Fp dlr/fps/cmp")
+	qboolean	pm_rules_explicit;	// server explicitly sent sv_pmove_rules via "\x7Fp opts"
+	unsigned	pm_rules_remote;	// explicit remote pm_rules_mask
+
+	// KPX auto-reconnect backoff (Step 6.2)
+	qboolean	autoreconnect_active;
+	int			autoreconnect_attempt;
+	int			autoreconnect_max;
+	int			autoreconnect_next_ms;
+	int			autoreconnect_banner_ms;
 } client_static_t;
 
 extern client_static_t	cls;
@@ -381,6 +391,9 @@ extern	cvar_t	*cl_fireworks, *cl_bloodtime;
 extern	cvar_t	*cl_captions, *cl_oldchat;
 extern	cvar_t	*cl_parental_lock, *cl_parental_override;
 extern	cvar_t	*cl_gunanyfov;			// cl_view.c
+extern	cvar_t	*cl_interp_auto;		// cl_main.c (Step 5a 1.3)
+extern	cvar_t	*cl_autoreconnect;		// cl_main.c (Step 6.2)
+extern	cvar_t	*cl_autoreconnect_max;	// cl_main.c (Step 6.2)
 
 typedef struct
 {
@@ -430,6 +443,15 @@ extern	int			cl_lag_clamp;		// cl.time was clamped to the snapshot this frame (-
 extern	int			cl_async_on;		// this frame took the cl_async path
 extern	int			cl_pending_msec;	// the time the pending command covers; 0 = none
 extern	entity_t	*cl_player_entity_ptr;	// entity_t built for the local player in CL_AddPacketEntities (view code reads it)
+
+void		CL_InterpAuto_Reset (void);
+void		CL_InterpAuto_ObserveFrame (int serverframe, int netchan_dropped);
+float		CL_InterpAuto_BiasMs (void);
+void		CL_SyncPmoveRules (void);
+void		CL_AutoReconnect_Start (const char *server, qboolean immediate_probe);
+void		CL_AutoReconnect_Cancel (void);
+qboolean	CL_AutoReconnect_BannerVisible (void);
+void		CL_ParseResetConnection (void);
 
 extern	int			pm_trace_mask_extra;	// nonzero: CL_PMTrace also stops at water, slime and lava
 
@@ -744,6 +766,7 @@ extern	cvar_t	*max_download_rate;
 extern	cvar_t	*download_rate;
 extern	cvar_t	*download_pps;
 extern	cvar_t	*net_compress;
+extern	cvar_t	*cl_httpdl;
 /* kpded2's update rate (cl_parse.c, cl_xdl.h) */
 extern	cvar_t	*cl_updaterate;
 void CL_ResetServerRate (void);		// a new connection or a disconnect: 10 updates a second, no snap rounding

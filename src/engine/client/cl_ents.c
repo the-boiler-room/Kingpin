@@ -25,6 +25,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "cl_hudcore.h"
 #include "cl_hudfx.h"
 #include "cl_kpx_fx.h"
+#include "cl_movecore.h"
 #include "cl_vr.h"
 #include "../qcommon/kp_svopts.h"
 #ifndef SFX_FLAG_VEL_IS_COLOR_MODULATION
@@ -1190,6 +1191,7 @@ void CL_ParseFrame (void)
 	if (cl_parsed_msec != cls.frame_msec)
 	{	// the update rate changed (kpded2's "\x7Fp upd"): frame numbers count on another scale from here
 		cl_parsed_msec = cls.frame_msec;
+		CL_InterpAuto_Reset ();
 		cl.time = cl.frame.servertime - cls.frame_msec;
 		cl_time_frac = 0;
 		cl_clock_err = 0;
@@ -1199,7 +1201,11 @@ void CL_ParseFrame (void)
 	else if (cl_clock_smooth && cls.state == ca_active)
 	{	// cl_async: the clock is not set to the snapshot, the distance is measured and taken out slowly (cl_main.c). The
 		// frame trace still says where the clock would have been clamped here
-		cl_clock_err = (cl.time - (cl.frame.servertime - cls.frame_msec)) + cl_time_frac;
+		float	interp_bias;
+		if (cl.frame.valid)
+			CL_InterpAuto_ObserveFrame (cl.frame.serverframe, cls.netchan.dropped);
+		interp_bias = CL_InterpAuto_BiasMs ();
+		cl_clock_err = (cl.time - (cl.frame.servertime - cls.frame_msec - interp_bias)) + cl_time_frac;
 		cl_clock_new = 1;
 		if (cl_clock_err > cls.frame_msec)
 			cl_lag_clamp = 1;
@@ -2967,9 +2973,8 @@ static void CL_GetLocalFlashlightPose (vec3_t out_org, vec3_t out_fwd)
 
 	if (cl_predict->value && !(ps->pmove.pm_flags & (PMF_NO_PREDICTION | PMF_CHASECAM)) && !cl.attractloop)
 	{
-		float backlerp = 1.0f - cl.lerpfrac;
 		for (i = 0; i < 3; i++)
-			out_org[i] = cl.predicted_origin[i] - backlerp * cl.prediction_error[i];
+			out_org[i] = cl.predicted_origin[i] - cl.prediction_error[i];
 		AngleVectors (cl.predicted_angles, out_fwd, NULL, NULL);
 		return;
 	}
@@ -5677,13 +5682,23 @@ Sets cl.refdef view values
 void CL_CalcViewValues (void)
 {
 	int			i;
-	float		lerp, backlerp;
+	float		lerp;
 	frame_t		*oldframe;
 	player_state_t	*ps, *ops;
 	qboolean	teleported;
 	int			dt;
 	vec3_t		fwd, up, angs, dir, diff, tmp, endpt, target;
 	trace_t		trace;
+
+	/* Step 5a 1.3: exponential per-render-frame prediction-error decay (once per frame, VR/stereo safe) */
+	{
+		static int	last_pred_decay_frame = -1;
+		if (!cl_paused->value && last_pred_decay_frame != cls.framecount)
+		{
+			last_pred_decay_frame = cls.framecount;
+			CL_DecayPredictionError (cl.prediction_error, cls.frametime);
+		}
+	}
 
 	ps = &cl.frame.playerstate;
 	oldframe = CL_OldFrame (&teleported);
@@ -5696,12 +5711,11 @@ void CL_CalcViewValues (void)
 	{	// use predicted values
 		unsigned	delta;
 
-		backlerp = 1.0 - cl.lerpfrac;		// the prediction error runs out within the interval
 		for (i=0 ; i<3 ; i++)
 		{
 			cl.refdef.vieworg[i] = cl.predicted_origin[i] + ops->viewoffset[i] 
 				+ lerp * (ps->viewoffset[i] - ops->viewoffset[i])
-				- backlerp * cl.prediction_error[i];
+				- cl.prediction_error[i];
 		}
 
 		// smooth out stair climbing
@@ -6017,15 +6031,19 @@ void CL_AddEntities (void)
 		// between the two snapshots keeps cl.lerpfrac. The frame trace says where the clock would have been clamped
 		int		fm = cls.frame_msec;
 		float	extrap = CL_CLOCK_EXTRAP * fm / 100.0f;		// the same share of a longer or shorter interval
+		float	interp_bias = CL_InterpAuto_BiasMs ();
+		float	low_limit = -(extrap + interp_bias);
 		float	ms = (cl.time - (cl.frame.servertime - fm)) + cl_time_frac;
 
+		if (low_limit < -(float)fm)
+			low_limit = -(float)fm;
 		if (ms > fm)
 		{
 			if (cl_showclamp->value)
 				Com_Printf ("past snapshot %.1f\n", ms - fm);
 			cl_lag_clamp = 1;
 		}
-		else if (ms < 0)
+		else if (ms < -interp_bias)
 		{
 			if (cl_showclamp->value)
 				Com_Printf ("before snapshot %.1f\n", -ms);
@@ -6033,8 +6051,8 @@ void CL_AddEntities (void)
 		}
 		if (ms > fm + extrap)
 			ms = fm + extrap;
-		else if (ms < -extrap)
-			ms = -extrap;
+		else if (ms < low_limit)
+			ms = low_limit;
 		cl_lerp_move = ms * CL_FRAME_SCALE;
 		cl.lerpfrac = cl_lerp_move > 1 ? 1 : cl_lerp_move < 0 ? 0 : cl_lerp_move;
 	}

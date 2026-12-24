@@ -150,7 +150,8 @@ static void test_presets_and_normalization (void)
             "s_spatial_eq",
             "s_doppler",
             "s_jump_timing",
-            "cl_fps_physics"
+            "cl_fps_physics",
+            "cl_interp_auto"
         };
         const char *patched_mp_feats[] = {
             "dm_lightramp",

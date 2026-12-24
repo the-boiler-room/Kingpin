@@ -21,6 +21,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "client.h"
 #include "cl_vote.h"
 #include "cl_kpxmenu.h"
+#include "cl_httpdl.h"
 #include "cl_sys.h"
 
 /*
@@ -1310,6 +1311,22 @@ void Key_Event (int key, qboolean down, unsigned time)
 	{
 		if (!down)
 			return;
+
+		if (cls.autoreconnect_active)
+		{
+			CL_AutoReconnect_Cancel ();
+			cls.state = ca_disconnected;
+			Com_Printf ("Auto-reconnect cancelled.\n");
+			return;
+		}
+
+		if (cls.state == ca_connected && CL_HttpDL_IsActive ())
+		{
+			CL_HttpDL_Cancel ();
+			CL_Disconnect ();
+			Com_Printf ("Download cancelled.\n");
+			return;
+		}
 
 		// layout bit 1 is the scoreboard; 2 and 4 are the inventory and the help computer
 		if ((cl.frame.playerstate.stats[STAT_LAYOUTS] & (2 | 4)) && cls.key_dest == key_game)

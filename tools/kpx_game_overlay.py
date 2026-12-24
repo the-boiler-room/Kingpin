@@ -609,7 +609,7 @@ def patch_g_main_c(text):
             'game_export_ex_t *GetGameAPIEx (game_import_ex_t *import_ex)\n'
             '{\n'
             '\tif (!import_ex || import_ex->apiversion != GAME_API_VERSION_KPX ||\n'
-            '\t\timport_ex->struct_size < (int)sizeof(game_import_ex_t))\n'
+            '\t\timport_ex->struct_size < (int)offsetof(game_import_ex_t, BeginFireScope))\n'
             '\t\treturn NULL;\n\n'
             '\tGetGameAPI (&import_ex->base);\n\n'
             '\tkpx_limits = import_ex->limits;\n'

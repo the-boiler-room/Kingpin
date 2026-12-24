@@ -19,6 +19,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 
 #include "qcommon.h"
+#include "pmove_rules.h"
+
+uint32_t pm_rules_mask = PM_RULES_STOCK_121;
 
 
 
@@ -1011,8 +1014,8 @@ void PM_CatagorizePosition (void)
 	vec3_t		point;
 	int			cont;
 	trace_t		trace;
-	int			sample1;
-	int			sample2;
+	float		sample1;
+	float		sample2;
 	int			vehicle;
 
 // if the player hull point one unit down is solid, the player
@@ -1124,7 +1127,10 @@ void PM_CatagorizePosition (void)
 	pm->watertype = 0;
 
 	sample2 = pm->viewheight - pm->mins[2];
-	sample1 = sample2 / 2;
+	if (pm_rules_mask & PMR_WATERLEVEL_FIX)
+		sample1 = sample2 * 0.6f; // MH: weapon is higher than half way up
+	else
+		sample1 = sample2 * 0.5f;
 
 	point[2] = pml.origin[2] + pm->mins[2] + 1;	
 	cont = pm->pointcontents (point);
@@ -1133,12 +1139,12 @@ void PM_CatagorizePosition (void)
 	{
 		pm->watertype = cont;
 		pm->waterlevel = 1;
-		point[2] = sample1 + pm->mins[2] + pml.origin[2];
+		point[2] = pml.origin[2] + pm->mins[2] + sample1;
 		cont = pm->pointcontents (point);
 		if (cont & MASK_WATER)
 		{
 			pm->waterlevel = 2;
-			point[2] = sample2 + pm->mins[2] + pml.origin[2];
+			point[2] = pml.origin[2] + pm->mins[2] + sample2;
 			cont = pm->pointcontents (point);
 			if (cont & MASK_WATER)
 				pm->waterlevel = 3;
@@ -1259,6 +1265,10 @@ void PM_CheckSpecialMovement (void)
 	vec3_t	flatforward;
 	trace_t	trace;
 
+	// MH: don't do ladders or waterjumps if dead
+	if ((pm_rules_mask & PMR_DEADHEIGHT_FIX) && pm->s.pm_type >= PM_DEAD)
+		return;
+
 	if (pm->s.pm_time)
 		return;
 
@@ -1358,12 +1368,12 @@ void PM_CheckSpecialMovement (void)
 		return;
 
 	VectorMA (pml.origin, 30, flatforward, spot);
-	spot[2] += 4;
+	spot[2] += (pm_rules_mask & PMR_WATERLEVEL_FIX) ? 10 : 4;
 	cont = pm->pointcontents (spot);
 	if (!(cont & CONTENTS_SOLID))
 		return;
 
-	spot[2] += 16;
+	spot[2] += (pm_rules_mask & PMR_WATERLEVEL_FIX) ? 22 : 16;
 	cont = pm->pointcontents (spot);
 	if (cont)
 		return;
@@ -1394,7 +1404,7 @@ void PM_FlyMove (qboolean doclip)
 	vec3_t		end;
 	trace_t	trace;
 
-	pm->viewheight = 40;
+	pm->viewheight = (pm_rules_mask & PMR_FLYVIEW_36) ? 36.0f : 40.0f;
 
 	// friction
 
@@ -1510,6 +1520,12 @@ void PM_CheckDuck (void)
 	}
 	else if (pm->s.pm_type == PM_DEAD)
 	{
+		if (pm_rules_mask & PMR_DEADHEIGHT_FIX)
+		{
+			pm->maxs[2] = -4;
+			pm->viewheight = -8;
+			return;
+		}
 		pm->s.pm_flags |= PMF_DUCKED;
 	}
 	else if (pm->cmd.upmove < 0 && (pm->s.pm_flags & PMF_ON_GROUND) )
@@ -1608,10 +1624,21 @@ void PM_SnapPosition (void)
 	static int jitterbits[8] = {0,4,1,2,3,5,6,7};
 
 	// snap velocity to eigths
-	for (i=0 ; i<3 ; i++)
+	if (pm_rules_mask & PMR_ROUND_VELOCITY)
 	{
-		pm_velocity32[i] = (int)(pml.velocity[i]*8);
-		pm->s.velocity[i] = PM_ClampShort (pm_velocity32[i]);
+		for (i=0 ; i<3 ; i++)
+		{
+			pm_velocity32[i] = (int)(pml.velocity[i] * 8.0f + (pml.velocity[i] < 0.0f ? -0.5f : 0.5f));
+			pm->s.velocity[i] = PM_ClampShort (pm_velocity32[i]);
+		}
+	}
+	else
+	{
+		for (i=0 ; i<3 ; i++)
+		{
+			pm_velocity32[i] = (int)(pml.velocity[i]*8);
+			pm->s.velocity[i] = PM_ClampShort (pm_velocity32[i]);
+		}
 	}
 
 	for (i=0 ; i<3 ; i++)
@@ -1717,17 +1744,20 @@ void PM_InitialSnapPosition(void)
 {
 	int        x, y, z;
 	int        base[3];
+	static const int offset_fix[3] = { 0, -1, 1 };
+	static const int offset_stock[3] = { 1, 0, -1 };
+	const int *offset = (pm_rules_mask & PMR_SNAP_ORDER_FIX) ? offset_fix : offset_stock;
 
 	base[0] = pm_origin32[0];
 	base[1] = pm_origin32[1];
 	base[2] = pm_origin32[2];
 
-	for ( z =1 ; z>=-1 ; z--) {
-		pm_origin32[2] = base[2] + z;
-		for ( y =1 ; y>=-1 ; y--) {
-			pm_origin32[1] = base[1] + y;
-			for ( x =1 ; x>=-1 ; x--) {
-				pm_origin32[0] = base[0] + x;
+	for ( z = 0 ; z < 3 ; z++) {
+		pm_origin32[2] = base[2] + offset[z];
+		for ( y = 0 ; y < 3 ; y++) {
+			pm_origin32[1] = base[1] + offset[y];
+			for ( x = 0 ; x < 3 ; x++) {
+				pm_origin32[0] = base[0] + offset[x];
 				if (PM_GoodPosition ()) {
 					pml.origin[0] = pm_origin32[0]*0.125f;
 					pml.origin[1] = pm_origin32[1]*0.125f;

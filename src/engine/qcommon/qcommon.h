@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "../game/q_shared.h"
 #include "kplog.h"
 #include "kpx_proto.h"
+#include "pmove_rules.h"
 
 
 // this build's release (SemVer), the one place it is set. Shown in the menus (bottom left), by the `version` console command
@@ -134,6 +135,24 @@ float	MSG_ReadAngle16 (sizebuf_t *sb);
 void	MSG_ReadDeltaUsercmd (sizebuf_t *sb, struct usercmd_s *from, struct usercmd_s *cmd);
 
 void	MSG_ReadDir (sizebuf_t *sb, vec3_t vector);
+
+typedef struct
+{
+	int			flags;
+	int			sound_num;
+	int			ent;
+	int			channel;
+	float		volume;
+	float		attenuation;
+	float		ofs;
+	qboolean	has_pos;
+	vec3_t		pos;
+} msg_sound_t;
+
+/* Consumes all fixed svc_sound fields (preserving stream alignment). Returns false with *bad_field = 1 (bad ent) or 2 (bad sound). */
+qboolean MSG_ReadStartSound (sizebuf_t *sb, int max_edicts, int max_sounds, msg_sound_t *out, int *bad_field);
+/* Validates svc_cpacket framing and advances sb->readcount past payload. Returns false only on malformed length/overrun. */
+qboolean MSG_ReadCompressedPacketFrame (sizebuf_t *sb, qboolean kpx_proto, const byte **payload_out, int *len_out);
 
 void MSG_ReadData (sizebuf_t *sb, void *buffer, int size);
 
@@ -683,6 +702,8 @@ typedef struct
 	byte		*kpx_frag_recv_buf;
 	unsigned	kpx_frag_recv_seq;
 	int			kpx_frag_recv_len;
+	int			kpx_frag_recv_count;
+	int			kpx_frag_start_ms;
 	qboolean	kpx_frag_recv_reliable;
 } netchan_t;
 
@@ -1039,6 +1060,10 @@ void	Sys_SendKeyEvents (void);
 _Noreturn void	Sys_Error (char *error, ...) KP_PRINTF (1, 2);
 void	Sys_CrashReport (const char *why, void *exception_pointers);	// (sys_crash.c): log ring (+ minidump) to crash/
 void	Sys_InstallCrashHandler (void);		// (sys_crash.c): the unhandled-exception filter
+#ifdef _WIN32
+void	Sys_SetCrashUnlockHook (void (*fn)(void));
+void	Sys_CrashUnlockDisplay (void);
+#endif
 void	Sys_Quit (void);
 char	*Sys_GetClipboardData( void );
 qboolean	Sys_FileExists (const char *path);	// path names a file or a directory

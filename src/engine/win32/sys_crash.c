@@ -38,6 +38,97 @@ See the GNU General Public License for more details.
 typedef BOOL (WINAPI *minidumpwrite_t) (HANDLE, DWORD, HANDLE, MINIDUMP_TYPE, PMINIDUMP_EXCEPTION_INFORMATION,
 	PMINIDUMP_USER_STREAM_INFORMATION, PMINIDUMP_CALLBACK_INFORMATION);
 
+#define KPX_CRASH_MAX_FILES	20
+
+typedef void (*sys_crash_unlock_fn) (void);
+static sys_crash_unlock_fn	s_crash_unlock_hook = NULL;
+static volatile LONG		s_crash_unlock_once = 0;
+
+void Sys_SetCrashUnlockHook (void (*fn)(void))
+{
+	s_crash_unlock_hook = fn;
+}
+
+void Sys_CrashUnlockDisplay (void)
+{
+	if (InterlockedExchange (&s_crash_unlock_once, 1) != 0)
+		return;
+	__try
+	{
+		ClipCursor (NULL);
+		ShowCursor (TRUE);
+		ChangeDisplaySettingsA (NULL, 0);
+		if (s_crash_unlock_hook)
+			s_crash_unlock_hook ();
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER)
+	{
+		/* Fault inside a broken GPU driver must never abort crash reporting. */
+	}
+}
+
+typedef struct
+{
+	char		name[MAX_PATH];
+	FILETIME	mtime;
+} crash_entry_t;
+
+static int Crash_CompareEntries (const void *a, const void *b)
+{
+	const crash_entry_t	*ea = (const crash_entry_t *)a;
+	const crash_entry_t	*eb = (const crash_entry_t *)b;
+	LONG				cmp = CompareFileTime (&ea->mtime, &eb->mtime);
+
+	if (cmp != 0)
+		return (cmp < 0) ? -1 : 1;
+	return _stricmp (ea->name, eb->name);
+}
+
+static void Crash_PruneDir (const char *dir, int keep_max)
+{
+	static crash_entry_t	entries[256];
+	WIN32_FIND_DATAA		fd;
+	HANDLE					h;
+	char					pat[MAX_PATH], full[MAX_PATH];
+	int						count = 0, i, to_del;
+
+	if (!dir || !dir[0])
+		return;
+	if (keep_max < 0)
+		keep_max = 0;
+
+	_snprintf (pat, sizeof(pat), "%s\\kingpin-*", dir);
+	pat[sizeof(pat) - 1] = 0;
+	h = FindFirstFileA (pat, &fd);
+	if (h == INVALID_HANDLE_VALUE)
+		return;
+	do
+	{
+		if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+			continue;
+		if (count < (int)(sizeof(entries) / sizeof(entries[0])))
+		{
+			strncpy (entries[count].name, fd.cFileName, sizeof(entries[count].name) - 1);
+			entries[count].name[sizeof(entries[count].name) - 1] = 0;
+			entries[count].mtime = fd.ftLastWriteTime;
+			count++;
+		}
+	} while (FindNextFileA (h, &fd));
+	FindClose (h);
+
+	if (count <= keep_max)
+		return;
+
+	qsort (entries, (size_t)count, sizeof(entries[0]), Crash_CompareEntries);
+	to_del = count - keep_max;
+	for (i = 0; i < to_del; i++)
+	{
+		_snprintf (full, sizeof(full), "%s\\%s", dir, entries[i].name);
+		full[sizeof(full) - 1] = 0;
+		DeleteFileA (full);
+	}
+}
+
 // "ref_gl.dll+0x1a2b3" for a code address, or "0x12345678" outside every module
 static void Crash_Where (DWORD_PTR addr, char *out, int size)
 {
@@ -120,6 +211,7 @@ void Sys_CrashReport (const char *why, void *exception_pointers)
 	_snprintf (dir, sizeof(dir), "%s\\kpx_crash", Sys_LogDir ());
 	dir[sizeof(dir) - 1] = 0;
 	CreateDirectoryA (dir, NULL);
+	Crash_PruneDir (dir, KPX_CRASH_MAX_FILES - (ep ? 2 : 1));
 	GetLocalTime (&lt);
 	_snprintf (base, sizeof(base), "%s\\kingpin-%04d%02d%02d-%02d%02d%02d", dir, lt.wYear, lt.wMonth, lt.wDay, lt.wHour, lt.wMinute, lt.wSecond);
 	base[sizeof(base) - 1] = 0;
@@ -206,11 +298,17 @@ static LONG WINAPI Sys_CrashFilter (EXCEPTION_POINTERS *ep)
 
 	if (atomic_exchange (&inside, 1))
 		return EXCEPTION_CONTINUE_SEARCH;		// a crash while reporting one
+	Sys_CrashUnlockDisplay ();
 	Sys_CrashReport ("exception", ep);
 	return EXCEPTION_CONTINUE_SEARCH;			// Windows goes on as it would have (error dialog, debugger)
 }
 
 void Sys_InstallCrashHandler (void)
 {
+	char	dir[MAX_PATH];
+
+	_snprintf (dir, sizeof(dir), "%s\\kpx_crash", Sys_LogDir ());
+	dir[sizeof(dir) - 1] = 0;
+	Crash_PruneDir (dir, KPX_CRASH_MAX_FILES);
 	SetUnhandledExceptionFilter (Sys_CrashFilter);
 }

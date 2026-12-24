@@ -213,6 +213,8 @@ void Netchan_FreeKPX (netchan_t *chan)
 	chan->kpx_max_msglen = 0;
 	chan->kpx_frag_recv_seq = 0;
 	chan->kpx_frag_recv_len = 0;
+	chan->kpx_frag_recv_count = 0;
+	chan->kpx_frag_start_ms = 0;
 	chan->kpx_frag_recv_reliable = false;
 	chan->message.data = chan->message_buf;
 	chan->message.maxsize = sizeof(chan->message_buf);
@@ -291,6 +293,8 @@ void Netchan_EnableKPX (netchan_t *chan, int max_msglen)
 	chan->kpx_max_msglen = max_msglen;
 	chan->kpx_frag_recv_seq = 0;
 	chan->kpx_frag_recv_len = (preserve_rcv > 0) ? preserve_rcv : 0;
+	chan->kpx_frag_recv_count = 0;
+	chan->kpx_frag_start_ms = 0;
 	chan->kpx_frag_recv_reliable = false;
 
 	chan->message.data = chan->kpx_message_buf;
@@ -564,22 +568,51 @@ qboolean Netchan_Process (netchan_t *chan, sizebuf_t *msg)
 	{
 		unsigned		frag_off;
 		unsigned short	frag_hdr;
+		unsigned		max_len;
 		int				frag_len;
 		qboolean		more;
 
 		if (!chan->kpx_frag_enabled || !chan->kpx_frag_recv_buf)
 			return false;
 
+		/* Step 6.6: expire stale partial reassembly (> 5000 ms) so packet loss across
+		 * a server reload/restart cannot wedge subsequent fragmented frames. */
+		if (chan->kpx_frag_recv_seq != 0 && curtime - chan->kpx_frag_start_ms > 5000)
+		{
+			chan->kpx_frag_recv_seq = 0;
+			chan->kpx_frag_recv_len = 0;
+			chan->kpx_frag_recv_count = 0;
+			chan->kpx_frag_start_ms = 0;
+		}
+
+		/* Step 6.6: bounds-check 6-byte fragment header (4B offset + 2B len|more) BEFORE reading. */
+		if (msg->readcount + 6 > msg->cursize)
+		{
+			if (showdrop->value)
+				Com_Printf ("%s:Truncated fragment header\n", NET_AdrToString (chan->remote_address));
+			chan->kpx_frag_recv_seq = 0;
+			chan->kpx_frag_recv_len = 0;
+			chan->kpx_frag_recv_count = 0;
+			chan->kpx_frag_start_ms = 0;
+			return false;
+		}
+
 		frag_off = (unsigned)MSG_ReadLong (msg);
 		frag_hdr = (unsigned short)MSG_ReadShort (msg);
 		frag_len = (int)(frag_hdr & 0x7FFFu);
 		more = (frag_hdr & 0x8000u) != 0;
+		max_len = (chan->kpx_max_msglen > 0) ? (unsigned)chan->kpx_max_msglen : 0u;
 
+		/* Step 6.6: overflow-proof offset/length validation. */
 		if (frag_len <= 0 || msg->readcount + frag_len > msg->cursize
-			|| frag_off + (unsigned)frag_len > (unsigned)chan->kpx_max_msglen)
+			|| frag_off > max_len || (unsigned)frag_len > max_len - frag_off)
 		{
 			if (showdrop->value)
 				Com_Printf ("%s:Bad fragment header\n", NET_AdrToString (chan->remote_address));
+			chan->kpx_frag_recv_seq = 0;
+			chan->kpx_frag_recv_len = 0;
+			chan->kpx_frag_recv_count = 0;
+			chan->kpx_frag_start_ms = 0;
 			return false;
 		}
 
@@ -587,6 +620,8 @@ qboolean Netchan_Process (netchan_t *chan, sizebuf_t *msg)
 		{
 			chan->kpx_frag_recv_seq = sequence;
 			chan->kpx_frag_recv_len = 0;
+			chan->kpx_frag_recv_count = 0;
+			chan->kpx_frag_start_ms = curtime;
 			chan->kpx_frag_recv_reliable = reliable_message ? true : false;
 		}
 
@@ -599,11 +634,26 @@ qboolean Netchan_Process (netchan_t *chan, sizebuf_t *msg)
 				Com_Printf ("%s:Out-of-order fragment (%u != %i)\n", NET_AdrToString (chan->remote_address), frag_off, chan->kpx_frag_recv_len);
 			chan->kpx_frag_recv_seq = 0;
 			chan->kpx_frag_recv_len = 0;
+			chan->kpx_frag_recv_count = 0;
+			chan->kpx_frag_start_ms = 0;
+			return false;
+		}
+
+		/* Step 6.6: reject reassembly exceeding 64 fragments. */
+		if (chan->kpx_frag_recv_count >= 64)
+		{
+			if (showdrop->value)
+				Com_Printf ("%s:Too many fragments (>64)\n", NET_AdrToString (chan->remote_address));
+			chan->kpx_frag_recv_seq = 0;
+			chan->kpx_frag_recv_len = 0;
+			chan->kpx_frag_recv_count = 0;
+			chan->kpx_frag_start_ms = 0;
 			return false;
 		}
 
 		memcpy (chan->kpx_frag_recv_buf + frag_off, msg->data + msg->readcount, (size_t)frag_len);
 		chan->kpx_frag_recv_len += frag_len;
+		chan->kpx_frag_recv_count++;
 
 		if (more)
 			return false;
@@ -631,7 +681,17 @@ qboolean Netchan_Process (netchan_t *chan, sizebuf_t *msg)
 		msg->cursize = chan->kpx_frag_recv_len;
 		msg->readcount = 0;
 		chan->kpx_frag_recv_seq = 0;
+		chan->kpx_frag_recv_count = 0;
+		chan->kpx_frag_start_ms = 0;
 		return true;
+	}
+
+	if (chan->kpx_frag_recv_seq != 0 && curtime - chan->kpx_frag_start_ms > 5000)
+	{
+		chan->kpx_frag_recv_seq = 0;
+		chan->kpx_frag_recv_len = 0;
+		chan->kpx_frag_recv_count = 0;
+		chan->kpx_frag_start_ms = 0;
 	}
 
 //

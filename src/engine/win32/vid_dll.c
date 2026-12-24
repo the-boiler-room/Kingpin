@@ -1033,6 +1033,7 @@ qboolean VID_LoadRefresh( char *name )
 		Cmd_AddCommand ("screenshot", SCR_ScreenShot_f);
 	}
 
+	Sys_SetCrashUnlockHook (WIN_EnableAltTab);
 	Sys_InstallCrashHandler ();		// again, in case the GL driver installed its own filter (sys_crash.c)
 #ifdef KP_OPTIONAL_RAGDOLL
 	rd_joy_attach_renderer (reflib_library);

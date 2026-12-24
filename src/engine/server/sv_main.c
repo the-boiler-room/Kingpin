@@ -1365,6 +1365,7 @@ void SV_Init (void)
 	sv_uptime = Cvar_Get ("sv_uptime", "0", 0);
 	sv_compress = Cvar_Get ("sv_compress", "1", 0);			// 1: compressed spawn data for clients that sent "cmp=1" (kpded2)
 	sv_snap_nearest = Cvar_Get ("sv_snap_nearest", "0", 0);	// 1: round the positions of clients that sent "snp" (as kpded2)
+	Cvar_Get ("sv_pmove_rules", "0", 0);					// Step 5a 1.2: pmove rules bitmask (0 = stock 1.21, 15 = kpded2, 31 = kpx 5a)
 	sv_kpx_force = Cvar_Get ("sv_kpx_force", "0", CVAR_SERVERINFO);	// 1: force KPX-only protocol even on standard IBSP maps
 	sv_require_kpx = Cvar_Get ("sv_require_kpx", "0", CVAR_SERVERINFO | CVAR_ARCHIVE);	// 1: require Full KPX clients without forcing Protocol 33
 	sv_kpx_advertise = Cvar_Get ("sv_kpx_advertise", "1", CVAR_ARCHIVE);	// 1: notify legacy clients about KPX once per connection

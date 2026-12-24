@@ -99,15 +99,15 @@ int XDL_FormatRequest (char *out, int outsize, const int *chunks, int n);
 /* the "\x7Fp" server commands */
 enum { XDL_P_NONE, XDL_P_DLR, XDL_P_CMP, XDL_P_ERROR, XDL_P_MODSTACK, XDL_P_RGT, XDL_P_FPS, XDL_P_UPD, XDL_P_SNP, XDL_P_OTHER,
 	// KPX sideband (engine-filtered for legacy clients): "opts k=v;..." synced server options, "optsend" end of the option burst,
-	// "itm" / "itmc" / "escale" / "bmwin" / "cradar" client visuals (cl_kpx_fx.c)
-	XDL_P_OPTS, XDL_P_OPTSEND, XDL_P_KPXFX };
+	// "itm" / "itmc" / "escale" / "bmwin" / "cradar" client visuals (cl_kpx_fx.c), "httpdl" native HTTP/HTTPS FastDL (cl_httpdl.c)
+	XDL_P_OPTS, XDL_P_OPTSEND, XDL_P_KPXFX, XDL_P_HTTPDL };
 
 typedef struct
 {
 	int		kind;
 	int		a, b;					// dlr: rate cap in KB/s, flags; fps: N; upd: N, x (0 when missing)
 	char	text[256];				// error: the message; other: the command word
-	const char	*args;				// opts / kpxfx: the rest of the line after the command word (points into the parsed string)
+	const char	*args;				// opts / kpxfx / httpdl: the rest of the line after the command word (points into the parsed string)
 } xdl_pcmd_t;
 
 /* recognises a "\x7Fp ..." command; XDL_P_NONE for any other stuffed text */

@@ -40,6 +40,7 @@
 #include "kpx_sha256.h"
 #include "kpx_banner_embed.h"
 #include "kp_launcher_maps.h"
+#include "../engine/linux/sys_crash.h"
 
 #ifndef PATH_MAX
 #define PATH_MAX 4096
@@ -1019,26 +1020,33 @@ static void LoadStartupProfile (void)
 
 static int ResolveTargetBinary (kp_target_t target, const char *fallback_exe, char *out_path, size_t out_sz)
 {
-    const char *names[3] = { fallback_exe, NULL, NULL };
+    const char *names[8] = { fallback_exe, NULL };
     int i;
 
     if (target == KP_TARGET_CLIENT || target == KP_TARGET_LISTEN)
     {
         names[0] = "kingpin_kpx.exe";
         names[1] = "kingpin.exe";
+        names[2] = NULL;
     }
     else if (target == KP_TARGET_KPDED2_KPX)
     {
-        names[0] = "kpded2_kpx";
-        names[1] = "kpded2.exe";
+        names[0] = "kpxded2";
+        names[1] = "kpxded2.exe";
+        names[2] = "kpded2_kpx";
+        names[3] = "kpded2_kpx.exe";
+        names[4] = "kpded2";
+        names[5] = "kpded2.exe";
+        names[6] = NULL;
     }
     else if (target == KP_TARGET_KPDED2_STOCK)
     {
         names[0] = "kpded2";
         names[1] = "kpded2.exe";
+        names[2] = NULL;
     }
 
-    for (i = 0; i < 2 && names[i]; i++)
+    for (i = 0; i < 8 && names[i]; i++)
     {
         if (ResolveCaseInsensitive(g_launcher_dir, names[i], out_path, out_sz) && FileExists(out_path))
             return 1;
@@ -1162,7 +1170,8 @@ static int LaunchGame (int dry_run, char *err_out, size_t err_sz)
     KP_ProfileBuildArgs(&g_prof, prof_rel, exe, sizeof(exe), args, sizeof(args));
     if (!ResolveTargetBinary(g_prof.target, exe, exe_path, sizeof(exe_path)))
     {
-        snprintf(err_out, err_sz, "Missing %s next to kpx_launcher or in %s", exe, g_game_root);
+        const char *missing = (g_prof.target == KP_TARGET_KPDED2_KPX) ? "kpxded2" : exe;
+        snprintf(err_out, err_sz, "Missing %s next to kpx_launcher or in %s", missing, g_game_root);
         return 0;
     }
 
@@ -1421,6 +1430,7 @@ static int ApplyLinuxUpdate (const kpx_linux_manifest_t *man, char *err, size_t 
     char *tar_argv[] = { "tar", "-xzf", archive, "-C", stage, NULL };
     const char *files[] = {
         "kingpin_kpx.exe", "ref_kpx.dll", "ragdoll.dll", "gamex86_kpx.dll",
+        "kpxded2", "kpxded2.exe", "kpded2_kpx", "kpded2_kpx.exe",
         "kpx_crash_stock_arms.pak", "kpx_crash_gman.pak",
         "README-KPX.txt", "README-KPX-Linux.txt", "kpx_launcher.png", "kpx_launcher.desktop",
         "kpx_launcher", NULL
@@ -1460,7 +1470,9 @@ static int ApplyLinuxUpdate (const kpx_linux_manifest_t *man, char *err, size_t 
         if (!FileExists(src)) continue;
         snprintf(dst, sizeof(dst), "%s/%s", g_launcher_dir, files[i]);
         snprintf(tmp_dst, sizeof(tmp_dst), "%s/.%s.new", g_launcher_dir, files[i]);
-        if (strcmp(files[i], "kpx_launcher") == 0)
+        if (strcmp(files[i], "kpx_launcher") == 0
+            || strcmp(files[i], "kpxded2") == 0
+            || strcmp(files[i], "kpded2_kpx") == 0)
             chmod(src, 0755);
         if (rename(src, tmp_dst) == 0 && rename(tmp_dst, dst) == 0)
             copied++;
@@ -3628,8 +3640,22 @@ int main (int argc, char **argv)
     const char *dump_ppm = NULL;
 
     GetLauncherDir();
+    {
+        char crash_dir[PATH_MAX];
+        if (access(g_launcher_dir, W_OK) == 0)
+            snprintf(crash_dir, sizeof(crash_dir), "%s/kpx_crash", g_launcher_dir);
+        else
+            CopyStr(crash_dir, "/tmp/kpx_crash", sizeof(crash_dir));
+        Sys_InstallLinuxCrashHandler(crash_dir, "kpx-launcher", NULL);
+        Sys_LinuxCrashLog("kpx_launcher startup");
+    }
     DiscoverRunners();
     DetectInitialGameRoot();
+    {
+        char log_line[256];
+        snprintf(log_line, sizeof(log_line), "game_root=%s", g_game_root);
+        Sys_LinuxCrashLog(log_line);
+    }
     LoadStartupProfile();
     ScanBasesAndPacks();
     ScanLauncherMaps();

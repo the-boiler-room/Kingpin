@@ -146,6 +146,34 @@ static int Filter (EXCEPTION_POINTERS *ep)
 	return EXCEPTION_EXECUTE_HANDLER;
 }
 
+static int	g_unlock_hook_calls = 0;
+static void FaultingUnlockHook (void)
+{
+	g_unlock_hook_calls++;
+	/* Intentionally fault inside unlock hook to verify inner __try/__except guard */
+	*null_target = 42;
+}
+
+static int CountAllCrashFiles (void)
+{
+	WIN32_FIND_DATAA	fd;
+	HANDLE				h;
+	char				pat[MAX_PATH];
+	int					n = 0;
+
+	sprintf (pat, "%s\\kingpin-*", crashdir);
+	h = FindFirstFileA (pat, &fd);
+	if (h == INVALID_HANDLE_VALUE)
+		return 0;
+	do
+	{
+		if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+			n++;
+	} while (FindNextFileA (h, &fd));
+	FindClose (h);
+	return n;
+}
+
 int main (int argc, char **argv)
 {
 	char	exe[MAX_PATH], log[MAX_PATH], dmp[MAX_PATH], cmd[MAX_PATH + 32], *text, *slash;
@@ -207,6 +235,67 @@ int main (int argc, char **argv)
 	text = ReadAll (log);
 	CHECK (!strncmp (text, "crash code=0xc0000005 kind=access_violation at=crash_test.exe+0x", 64), "child crash line: %.120s", text);
 	CHECK (strstr (text, "a debug line before the crash") != NULL, "child ring");
+
+	// ---- 3. Step 6.4: retention cap (at most 20 files in kpx_crash/) ----
+	{
+		int		i;
+		char	fname[MAX_PATH];
+		FILE	*fp;
+
+		EmptyCrashDir ();
+		CreateDirectoryA (crashdir, NULL);
+		for (i = 1; i <= 26; i++)
+		{
+			FILETIME	ft;
+			ULONGLONG	t64 = 134000000000000000ULL + (ULONGLONG)i * 10000000ULL;
+			HANDLE		fh;
+
+			_snprintf (fname, sizeof(fname), "%s\\kingpin-20260101-0000%02d.log", crashdir, i);
+			fp = fopen (fname, "wb");
+			if (fp)
+			{
+				fprintf (fp, "dummy crash %d\n", i);
+				fclose (fp);
+			}
+			ft.dwLowDateTime = (DWORD)(t64 & 0xFFFFFFFFu);
+			ft.dwHighDateTime = (DWORD)(t64 >> 32);
+			fh = CreateFileA (fname, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+			if (fh != INVALID_HANDLE_VALUE)
+			{
+				SetFileTime (fh, &ft, &ft, &ft);
+				CloseHandle (fh);
+			}
+		}
+		CHECK (CountAllCrashFiles () == 26, "seeded 26 crash files");
+		Sys_InstallCrashHandler ();
+		CHECK (CountAllCrashFiles () == 20, "Sys_InstallCrashHandler pruned kpx_crash/ down to 20 files (got %d)", CountAllCrashFiles ());
+		_snprintf (fname, sizeof(fname), "%s\\kingpin-20260101-000001.log", crashdir);
+		CHECK (GetFileAttributesA (fname) == INVALID_FILE_ATTRIBUTES, "oldest file 01 pruned");
+		_snprintf (fname, sizeof(fname), "%s\\kingpin-20260101-000006.log", crashdir);
+		CHECK (GetFileAttributesA (fname) == INVALID_FILE_ATTRIBUTES, "6th oldest file 06 pruned");
+		_snprintf (fname, sizeof(fname), "%s\\kingpin-20260101-000007.log", crashdir);
+		CHECK (GetFileAttributesA (fname) != INVALID_FILE_ATTRIBUTES, "file 07 kept");
+		_snprintf (fname, sizeof(fname), "%s\\kingpin-20260101-000026.log", crashdir);
+		CHECK (GetFileAttributesA (fname) != INVALID_FILE_ATTRIBUTES, "newest file 26 kept");
+
+		/* Triggering another report must still keep total files <= 20 */
+		__try
+		{
+			WriteThroughNull ();
+		}
+		__except (Filter (GetExceptionInformation ()))
+		{
+		}
+		CHECK (CountAllCrashFiles () <= 20, "new crash report keeps kpx_crash/ capped at <= 20 files (got %d)", CountAllCrashFiles ());
+	}
+
+	// ---- 4. Step 6.4: Sys_CrashUnlockDisplay re-entrancy & inner __try/__except fault guard ----
+	g_unlock_hook_calls = 0;
+	Sys_SetCrashUnlockHook (FaultingUnlockHook);
+	Sys_CrashUnlockDisplay ();
+	Sys_CrashUnlockDisplay ();
+	CHECK (g_unlock_hook_calls == 1, "Sys_CrashUnlockDisplay caught hook fault and ran exactly once (got %d)", g_unlock_hook_calls);
+	Sys_SetCrashUnlockHook (NULL);
 
 	EmptyCrashDir ();
 	RemoveDirectoryA (crashdir);

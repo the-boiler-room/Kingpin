@@ -302,6 +302,14 @@ static const kp_feature_t kp_feature_table[] = {
         KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
         "0", "1", PM_ALL_MOD, NULL, NULL
     },
+    {
+        "cl_interp_auto", "Adaptive Snapshot Interp Smoothing", "Network",
+        "Automatically tunes render interpolation delay between 1x and 2x snapshot intervals based on live arrival jitter and packet loss.",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
 
     /* Extended Limits (KPX) */
     {

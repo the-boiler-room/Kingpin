@@ -3356,6 +3356,66 @@ void SCR_DrawCrosshairName (void)
 
 //=======================================================
 
+static void SCR_DrawAutoReconnectBanner (void)
+{
+	static const float	col_fg[3] = { 1.00f, 0.90f, 0.35f };
+	static const float	col_shadow[3] = { 0.05f, 0.05f, 0.05f };
+	char				msg[256];
+	int					secs, step, text_w, vw, vh, x, y, box_x, box_y, box_w, box_h;
+	float				scale = 1.0f;
+
+	if (!CL_AutoReconnect_BannerVisible ())
+		return;
+
+	secs = (cls.autoreconnect_next_ms - cls.realtime + 999) / 1000;
+	if (secs < 0)
+		secs = 0;
+
+	if (cls.autoreconnect_attempt <= cls.autoreconnect_max)
+		Com_sprintf (msg, sizeof(msg),
+			"Server restarting - reconnecting in %ds (attempt %d/%d, press ESC to cancel)...",
+			secs, cls.autoreconnect_attempt, cls.autoreconnect_max);
+	else
+		Com_sprintf (msg, sizeof(msg),
+			"Server restarting - waiting for reply (attempt %d/%d, press ESC to cancel)...",
+			cls.autoreconnect_max, cls.autoreconnect_max);
+
+	step = (Cvar_VariableValue ("r_conchar_high") != 0.0f) ? 5 : 8;
+	text_w = CL_KPX_MeasureConText (msg, (int)strlen (msg), step, false, true);
+	if (re.Set2DScale)
+	{
+		scale = SCR_GuiScale () * 1.35f;
+		if (text_w > 0 && (float)(text_w + 32) * scale > (float)viddef.width * 0.92f)
+			scale = ((float)viddef.width * 0.92f) / (float)(text_w + 32);
+		if (scale < 1.0f)
+			scale = 1.0f;
+		re.Set2DScale (scale);
+	}
+	vw = (int)((float)viddef.width / scale);
+	vh = (int)((float)viddef.height / scale);
+	x = (vw - text_w) / 2;
+	y = (vh - 10) / 2;
+	box_w = text_w + 24;
+	box_h = 26;
+	box_x = x - 12;
+	box_y = y - 8;
+
+	if (re.DrawFillRGBAlpha)
+		re.DrawFillRGBAlpha (box_x, box_y, box_w, box_h, 10, 12, 16, 0.85f);
+	if (re.DrawCharColor)
+	{
+		CL_KPX_DrawConText (x + 1, y + 1, msg, (int)strlen (msg), step, 0, col_shadow, 0.85f, false, true);
+		CL_KPX_DrawConText (x, y, msg, (int)strlen (msg), step, 0, col_fg, 1.0f, false, true);
+	}
+	else
+	{
+		CL_KPX_DrawConText (x, y, msg, (int)strlen (msg), step, 0, NULL, 1.0f, false, true);
+	}
+
+	if (re.Set2DScale && scale > 1.0f)
+		re.Set2DScale (1.0f);
+}
+
 static void SCR_DrawGameOverlays (qboolean draw_crosshair)
 {
 	if (draw_crosshair && cls.state == ca_active && cl.refresh_prepped && !m_mainmenu_active)
@@ -3410,6 +3470,7 @@ static void SCR_DrawGameOverlays (qboolean draw_crosshair)
 		M_Draw ();
 		CL_Vote_DrawMenu ();
 		CL_KPXMenu_Draw ();
+		SCR_DrawAutoReconnectBanner ();
 
 		SCR_DrawLoading ();
 	}
@@ -3558,7 +3619,7 @@ void SCR_UpdateScreen (void)
 	// do nothing at all — except when actively downloading files so the console stays visible
 	if (cls.disable_screen)
 	{
-		if (CL_DownloadActive ())
+		if (CL_DownloadActive () || CL_AutoReconnect_BannerVisible ())
 		{
 			SCR_EndLoadingPlaque ();
 		}

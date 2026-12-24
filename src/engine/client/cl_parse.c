@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "cl_hudfx.h"
 #include "cl_vote.h"
 #include "cl_dlsched.h"
+#include "cl_httpdl.h"
 #include "cl_xdl.h"
 #include "cl_kpx_fx.h"
 #include "../qcommon/kp_svopts.h"
@@ -191,24 +192,43 @@ client; our own code.
 */
 cvar_t		*download_pps;		// packets per second the client sends while downloading
 cvar_t		*net_compress;		// community patch name: 0 = no "cmp=1" in the connect string (then kpded2 sends the 1999 forms)
+cvar_t		*cl_httpdl;			// KPX Step 5a: native HTTP/HTTPS FastDL ("\x7Fp httpdl") with automatic UDP fallback
 static xdl_t		dl_xdl;			// the kpded2 transfer of the current file
 static dls_ctl_t	dl_ctl;			// request pacing
 static int			dl_lastok;		// "\x7Fp dlr" flags bit 0: the server takes a request for the last chunk while others are outstanding
 static qboolean		dl_cpacket_seen;	// a compressed packet arrived in this connection (said once on the console)
+static qboolean		dl_cpacket_fallback_sent;	// Step 6.3: sent "\x7Fp cmp 0" once after an inflate error
 static qboolean		dl_prime_send;		// chunk 0 of a multi-chunk file just arrived: send chunk 1..N immediately
+
+void CL_ParseResetConnection (void)
+{
+	dl_cpacket_fallback_sent = false;
+}
 
 void CL_DownloadNewConnection (void)
 {
 	DLS_CtlInit (&dl_ctl, Sys_Milliseconds ());
 	dl_lastok = 0;
 	dl_cpacket_seen = false;
+	dl_cpacket_fallback_sent = false;
 	dl_prime_send = false;
 	XDL_Free (&dl_xdl);
+	CL_HttpDL_Reset ();
 	CL_ResetServerRate ();
 }
 
 void CL_DownloadProgressKB (int *have, int *total)
 {
+	if (CL_HttpDL_IsActive ())
+	{
+		unsigned long long	got = 0, tot = 0;
+		int					pct = 0;
+
+		CL_HttpDL_GetProgress (&got, &tot, &pct);
+		*have = (int)(got / 1024ULL);
+		*total = (int)((tot + 1023ULL) / 1024ULL);
+		return;
+	}
 	if (dl_xdl.active)
 	{
 		*total = (dl_xdl.file_size + 1023) / 1024;
@@ -497,6 +517,24 @@ qboolean	CL_CheckOrDownloadFile (char *filename)
 	else
 		strcat (cls.downloadtempname, ".tmp");
 
+	// KPX Step 5a: try native HTTP/HTTPS FastDL first when the server announced a valid base URL
+	if (cl_httpdl && cl_httpdl->value && CL_HttpDL_HasBaseUrl () && !CL_HttpDL_IsFailed (cls.downloadname))
+	{
+		char	temp_os[MAX_OSPATH];
+		char	herr[128];
+
+		CL_DownloadFileName (temp_os, sizeof(temp_os), cls.downloadtempname);
+		FS_CreatePath (temp_os);
+		if (CL_HttpDL_Start (cls.downloadname, temp_os, 0, NULL, herr, (int)sizeof(herr)))
+		{
+			cls.downloadpercent = 0;
+			cls.dl_start = -1;
+			Com_Printf ("HTTP FastDL: %s\n", cls.downloadname);
+			goto done;
+		}
+		Com_DPrintf ("HTTP FastDL start skipped for %s (%s), using UDP\n", cls.downloadname, herr);
+	}
+
 //ZOID
 	// check to see if we already have a tmp for this file, if so, try to resume
 	// open the file if not opened yet
@@ -711,7 +749,7 @@ int CL_FindFreeDownloadSlot (void)
 /* true while the client is connected and a download is running or asked for */
 qboolean CL_DownloadActive (void)
 {
-	return cls.state == ca_connected && (cls.download || cls.dl_got || dl_pending);
+	return cls.state == ca_connected && (cls.download || cls.dl_got || dl_pending || CL_HttpDL_IsActive ());
 }
 
 void CL_DownloadSetPending (qboolean on)
@@ -822,6 +860,51 @@ qboolean CL_DownloadPump (void)
 	CL_ReadPackets ();
 	if (!CL_DownloadActive ())
 		return false;
+	if (CL_HttpDL_IsActive ())
+	{
+		int				pct = 0;
+		char			herr[128];
+		httpdl_poll_t	hst = CL_HttpDL_Poll (&pct, herr, (int)sizeof(herr));
+
+		if (hst == HTTPDL_POLL_RUNNING)
+		{
+			cls.downloadpercent = pct;
+			if (cls.netchan.message.cursize || cls.netchan.incoming_reliable_sequence != cls.netchan.incoming_reliable_sent
+				|| now - cls.netchan.last_sent > 1000)
+				Netchan_Transmit (&cls.netchan, 0, NULL);
+			return true;
+		}
+		if (hst == HTTPDL_POLL_DONE)
+		{
+			char	oldn[MAX_OSPATH], newn[MAX_OSPATH];
+
+			Com_Printf ("HTTP FastDL: %s complete\n", cls.downloadname);
+			CL_DownloadFileName (oldn, sizeof(oldn), cls.downloadtempname);
+			CL_DownloadFileName (newn, sizeof(newn), cls.downloadname);
+			CL_DownloadInstall (oldn, newn);
+			cls.downloadpercent = 0;
+			cls.dl_start = -1;
+			cls.downloadname[0] = 0;
+			CL_RequestNextDownload ();
+			return CL_DownloadActive ();
+		}
+		if (hst == HTTPDL_POLL_FAILED)
+		{
+			char	retry_file[MAX_QPATH];
+
+			Com_sprintf (retry_file, sizeof(retry_file), "%s", cls.downloadname);
+			Com_Printf ("HTTP FastDL failed for %s (%s) - falling back to UDP\n", retry_file, herr);
+			if (retry_file[0])
+				CL_HttpDL_MarkFailed (retry_file);
+			cls.downloadpercent = 0;
+			cls.dl_start = -1;
+			cls.downloadname[0] = 0;
+			CL_DownloadSetPending (false);
+			if (retry_file[0] && CL_CheckOrDownloadFile (retry_file))
+				CL_RequestNextDownload ();
+			return CL_DownloadActive ();
+		}
+	}
 	// Transmit immediately on file transitions (queued download5/precache) or chunk-0 prime to avoid inter-file dead stalls
 	urgent = (cls.netchan.message.cursize && Netchan_CanReliable (&cls.netchan)) || dl_prime_send;
 	if (!urgent && !DLS_PacketDue (now, cls.netchan.last_sent, CL_DownloadPps ()))
@@ -1206,9 +1289,14 @@ void CL_ResetServerRate (void)
 	cls.sv_fps = 0;
 	cls.update_fps = 10;
 	cls.snapfix = false;
+	cls.kpded2_proto = false;
+	cls.pm_rules_explicit = false;
+	cls.pm_rules_remote = PM_RULES_STOCK_121;
 	cl_upd_asked = 0;
 	cls.frame_msec = 100;
 	SV_DemoSetFrameMsec (100);
+	CL_InterpAuto_Reset ();
+	CL_SyncPmoveRules ();
 }
 
 void CL_SetUpdateRate (int fps)
@@ -1298,6 +1386,8 @@ static qboolean CL_ParsePatchCmd (const char *s)
 		return false;
 	case XDL_P_DLR:
 		CL_MarkServerExtended ();
+		cls.kpded2_proto = true;
+		CL_SyncPmoveRules ();
 		if (p.a > 0)
 			dl_ctl.server_cap = p.a;
 		dl_lastok = p.b & 1;
@@ -1305,6 +1395,8 @@ static qboolean CL_ParsePatchCmd (const char *s)
 		break;
 	case XDL_P_CMP:
 		CL_MarkServerExtended ();
+		cls.kpded2_proto = true;
+		CL_SyncPmoveRules ();
 		if (net_compress && net_compress->value)
 		{
 			MSG_WriteByte (&cls.netchan.message, clc_stringcmd);
@@ -1326,6 +1418,8 @@ static qboolean CL_ParsePatchCmd (const char *s)
 		break;
 	case XDL_P_FPS:
 		CL_MarkServerExtended ();
+		cls.kpded2_proto = true;
+		CL_SyncPmoveRules ();
 		if (p.a < XDL_FPS_MIN || p.a > XDL_FPS_MAX || p.a % 10)
 		{
 			Com_DPrintf ("kpded2: server frame rate %i not used\n", p.a);
@@ -1343,16 +1437,88 @@ static qboolean CL_ParsePatchCmd (const char *s)
 	case XDL_P_SNP:
 		CL_MarkServerExtended ();
 		cls.snapfix = true;
+		CL_SyncPmoveRules ();
 		Com_DPrintf ("kpded2: positions rounded to the nearest eighth\n");
 		break;
 	case XDL_P_OPTS:			// KPX synced server options: per-connection overrides, never written to the user's cvars (kp_svopts.c)
 		CL_MarkServerExtended ();
 		KP_OptApplyLine (p.args ? p.args : "");
+		{
+			char	pmr_val[32];
+			if (KP_OptGetRemote ("sv_pmove_rules", pmr_val, sizeof(pmr_val)))
+			{
+				cls.pm_rules_explicit = true;
+				cls.pm_rules_remote = (unsigned int)strtoul (pmr_val, NULL, 0) & PMR_ALL_KNOWN_MASK;
+			}
+			CL_SyncPmoveRules ();
+		}
 		break;
 	case XDL_P_OPTSEND:
 		CL_MarkServerExtended ();
 		KP_OptMarkSynced ();
+		CL_SyncPmoveRules ();
 		Com_DPrintf ("kpx: server options synced\n");
+		break;
+	case XDL_P_HTTPDL:			// KPX Step 5a: native HTTP/HTTPS FastDL ("\x7Fp httpdl base|get"), parsed directly without Cbuf $cvar expansion
+		CL_MarkServerExtended ();
+		{
+			int					server_priv = (cls.netchan.remote_address.type == NA_LOOPBACK)
+				|| (cls.netchan.remote_address.type == NA_IP
+					&& CL_HttpDL_IsPrivateAddress (cls.netchan.remote_address.ip));
+			char				rel[HTTPDL_MAX_RELPATH_LEN];
+			char				sha[65];
+			unsigned long long	fsize = 0;
+			httpdl_cmd_t		hcmd = CL_HttpDL_HandlePatchArgs (p.args ? p.args : "", server_priv,
+				rel, (int)sizeof(rel), &fsize, sha, (int)sizeof(sha));
+
+			if (hcmd == HTTPDL_CMD_BASE)
+			{
+				Com_DPrintf ("httpdl: mirror base %s\n", CL_HttpDL_GetBaseUrl ());
+			}
+			else if (hcmd == HTTPDL_CMD_GET)
+			{
+				if (cl_httpdl && cl_httpdl->value && cls.state == ca_connected && cls.downloadname[0]
+					&& !Q_stricmp (cls.downloadname, rel)
+					&& !CL_HttpDL_IsActive () && !CL_HttpDL_IsFailed (rel))
+				{
+					char	temp_os[MAX_OSPATH];
+					char	herr[128];
+
+					if (cls.download)
+					{
+						fclose (cls.download);
+						cls.download = NULL;
+					}
+					XDL_Free (&dl_xdl);
+					CL_FreePushDownload ();
+					CL_DownloadFileName (temp_os, sizeof(temp_os), cls.downloadtempname);
+					FS_CreatePath (temp_os);
+					if (CL_HttpDL_Start (cls.downloadname, temp_os, fsize, sha[0] ? sha : NULL, herr, (int)sizeof(herr)))
+					{
+						cls.downloadpercent = 0;
+						cls.dl_start = -1;
+						CL_DownloadSetPending (true);
+						Com_Printf ("HTTP FastDL (server-directed): %s\n", cls.downloadname);
+					}
+					else
+					{
+						char	retry_file[MAX_QPATH];
+
+						Com_DPrintf ("HTTP FastDL directive skipped for %s (%s), falling back to UDP\n", rel, herr);
+						CL_HttpDL_MarkFailed (rel);
+						Com_sprintf (retry_file, sizeof(retry_file), "%s", cls.downloadname);
+						cls.downloadname[0] = 0;
+						CL_DownloadSetPending (false);
+						if (retry_file[0] && CL_CheckOrDownloadFile (retry_file))
+							CL_RequestNextDownload ();
+					}
+				}
+			}
+			else
+			{
+				Com_DPrintf ("httpdl: rejected directive\n");
+			}
+		}
 		break;
 	case XDL_P_KPXFX:			// KPX client visuals: item timers, Protocol 32 entity scale, Bagman winner, Crash radar (cl_kpx_fx.c)
 		CL_MarkServerExtended ();
@@ -2437,80 +2603,37 @@ CL_ParseStartSoundPacket
 */
 void CL_ParseStartSoundPacket(void)
 {
-    vec3_t  pos_v;
-	float	*pos;
-    int 	channel, ent;
-    int 	sound_num;
-    float 	volume;
-    float 	attenuation;  
-	int		flags;
-	float	ofs;
+	msg_sound_t	snd;
+	float		*pos;
+	int			bad_field = 0;
 
-	flags = MSG_ReadByte (&net_message);
-	if (flags & SND_INDEX16)
-		sound_num = (unsigned short)MSG_ReadShort (&net_message);
-	else
-		sound_num = MSG_ReadByte (&net_message);
-
-    if (flags & SND_VOLUME)
-		volume = MSG_ReadByte (&net_message) / 255.0;
-	else
-		volume = DEFAULT_SOUND_PACKET_VOLUME;
-	
-    if (flags & SND_ATTENUATION)
-		attenuation = MSG_ReadByte (&net_message) / 64.0;
-	else
-		attenuation = DEFAULT_SOUND_PACKET_ATTENUATION;	
-
-    if (flags & SND_OFFSET)
-		ofs = MSG_ReadByte (&net_message) / 1000.0;
-	else if (flags & SND_OFFSET_NEG)
+	if (!MSG_ReadStartSound (&net_message, CL_MAX_EDICTS (), CL_MAX_SOUNDS (), &snd, &bad_field))
 	{
-		ofs = MSG_ReadByte (&net_message) / 64.0;
-		ofs *= -1.0;
-	}
-	else
-		ofs = 0;
+		static int	last_warn_ms = -10000;
+		int			now_ms = Sys_Milliseconds ();
 
-	if (flags & SND_ENT)
-	{	// entity reletive
-		if (flags & SND_ENT32)
-			channel = MSG_ReadLong (&net_message);
-		else
-			channel = (unsigned short)MSG_ReadShort (&net_message);
-		ent = channel>>3;
-		if (ent < 0 || ent >= CL_MAX_EDICTS())
-			Com_Error (ERR_DROP,"CL_ParseStartSoundPacket: ent = %i", ent);
-
-		channel &= 7;
-	}
-	else
-	{
-		ent = 0;
-		channel = 0;
+		if (now_ms - last_warn_ms >= 5000 || now_ms < last_warn_ms)
+		{
+			last_warn_ms = now_ms;
+			if (bad_field == 1)
+				KPLOG (LA_NET, LL_WARN, "net.drop_sound", "reason=bad_ent ent=%d max=%d", snd.ent, CL_MAX_EDICTS ());
+			else
+				KPLOG (LA_NET, LL_WARN, "net.drop_sound", "reason=bad_sound sound=%d max=%d", snd.sound_num, CL_MAX_SOUNDS ());
+		}
+		return;
 	}
 
-	if (flags & SND_POS)
-	{	// positioned in space
-		MSG_ReadPos (&net_message, pos_v);
- 
-		pos = pos_v;
-	}
-	else	// use entity number
-		pos = NULL;
+	pos = snd.has_pos ? snd.pos : NULL;
 
-	if (sound_num < 0 || sound_num >= CL_MAX_SOUNDS())
-		Com_Error (ERR_DROP,"CL_ParseStartSoundPacket: sound = %i", sound_num);
-
-	if (!cl.sound_precache[sound_num])
+	if (!cl.sound_precache[snd.sound_num])
 		return;
 
-	CL_Hurt_RecordSound (ent, pos, pos != NULL, channel, cl.configstrings[CL_CS_SOUNDS() + sound_num]);
-	CL_Reload_ObserveSound (ent, cl.configstrings[CL_CS_SOUNDS() + sound_num]);
-	if (ent == cl.playernum + 1 && channel == CHAN_VOICE && !cl.attractloop
-		&& CL_JumpSfx_ConsumeServerEcho (cl.configstrings[CL_CS_SOUNDS() + sound_num]))
+	CL_Hurt_RecordSound (snd.ent, pos, pos != NULL, snd.channel, cl.configstrings[CL_CS_SOUNDS() + snd.sound_num]);
+	CL_Reload_ObserveSound (snd.ent, cl.configstrings[CL_CS_SOUNDS() + snd.sound_num]);
+	if (snd.ent == cl.playernum + 1 && snd.channel == CHAN_VOICE && !cl.attractloop
+		&& CL_JumpSfx_ConsumeServerEcho (cl.configstrings[CL_CS_SOUNDS() + snd.sound_num]))
 		return;
-	S_StartSound (pos, ent, channel, cl.sound_precache[sound_num], volume, attenuation, ofs);
+	S_StartSound (pos, snd.ent, snd.channel, cl.sound_precache[snd.sound_num], snd.volume, snd.attenuation, snd.ofs);
 }       
 
 
@@ -2546,18 +2669,28 @@ void CL_ParseRestore (void)
 static void CL_ParseCompressedPacket (void)
 {
 	static byte	buf[XDL_CPACKET_MAX];
-	int			len, n;
+	const byte	*payload = NULL;
+	int			len = 0, n;
 
-	len = (cls.serverProtocol == PROTOCOL_KPX) ? (int)(unsigned short)MSG_ReadShort (&net_message) : MSG_ReadShort (&net_message);
-	if (len < 0 || net_message.readcount + len > net_message.cursize)
-		Com_Error (ERR_DROP, "CL_ParseServerMessage: bad svc_cpacket length %d", len);
 	if (cl_parse_depth)
 		Com_Error (ERR_DROP, "CL_ParseServerMessage: svc_cpacket inside svc_cpacket");
-	n = Inf_Buffer (net_message.data + net_message.readcount, len, buf, sizeof(buf));
-	net_message.readcount += len;
+	if (!MSG_ReadCompressedPacketFrame (&net_message, cls.serverProtocol == PROTOCOL_KPX ? true : false, &payload, &len))
+		Com_Error (ERR_DROP, "CL_ParseServerMessage: bad svc_cpacket length %d", len);
+	n = Inf_Buffer (payload, len, buf, sizeof(buf));
 	if (n < 0)
-		Com_Error (ERR_DROP, "Packet decompression error (%d: %s). Set net_compress 0 and connect again to play without compression.",
-			n, Inf_ErrorString (n));
+	{
+		KPLOG (LA_NET, LL_WARN, "net.cpacket_inflate_fail", "err=%d reason=%s len=%d",
+			n, KPLog_Q (Inf_ErrorString (n)), len);
+		if (!dl_cpacket_fallback_sent && !cl.attractloop && cls.state >= ca_connected)
+		{
+			dl_cpacket_fallback_sent = true;
+			MSG_WriteByte (&cls.netchan.message, clc_stringcmd);
+			MSG_WriteString (&cls.netchan.message, "\x7fp cmp 0");
+			Com_Printf ("Packet decompression error (%s); requesting uncompressed packets for this session.\n",
+				Inf_ErrorString (n));
+		}
+		return;
+	}
 	if (!dl_cpacket_seen)
 	{
 		dl_cpacket_seen = true;
@@ -2654,13 +2787,21 @@ static void CL_ParseMessages (void)
 		case svc_reconnect:
 			Com_DPrintf ("Server disconnected, reconnecting\n");	// a map change; map.load tells how it went
 			cl_log_reconnect = 1;
+			CL_HttpDL_Cancel ();
 			if (cls.download) {
 				//ZOID, close download
 				fclose (cls.download);
 				cls.download = NULL;
 			}
-			cls.state = ca_connecting;
-			cls.connect_time = -99999;	// CL_CheckForResend() will fire immediately
+			if (cl_autoreconnect && cl_autoreconnect->value && !Com_ServerState () && !cl.attractloop && cls.servername[0])
+			{
+				CL_AutoReconnect_Start (cls.servername, true);
+			}
+			else
+			{
+				cls.state = ca_connecting;
+				cls.connect_time = -99999;	// CL_CheckForResend() will fire immediately
+			}
 			break;
 
 		case svc_print:

@@ -294,6 +294,7 @@ static const char *const s_extra_vote_sync_cvars[] = {
 	"cashlimit",
 	"fraglimit",
 	"sv_gravity",
+	"sv_pmove_rules",
 	"sv_reload_cancel",
 	"g_weapon_cancel",
 	"crash_easy_bomb",

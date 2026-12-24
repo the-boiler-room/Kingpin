@@ -1082,6 +1082,10 @@ void SV_ClientThink (client_t *cl, usercmd_t *cmd)
 		return;
 	}
 
+	{
+		cvar_t *cv_pmr = Cvar_FindVar ("sv_pmove_rules");
+		PM_SetRulesMask (cv_pmr && cv_pmr->string ? (uint32_t)strtoul (cv_pmr->string, NULL, 0) : PM_RULES_STOCK_121);
+	}
 	pm_snap_nearest = cl->snapfix;
 	ge->ClientThink (cl->edict, cmd);
 	pm_snap_nearest = false;

@@ -313,7 +313,7 @@ static int LoadLauncherGameRoot (char *out, int out_size)
 
 static int ResolveTargetExePath (kp_target_t target, const char *fallback_exe, char *out_path, int out_size)
 {
-    char launcher_dir[MAX_PATH], cand[4][MAX_PATH];
+    char launcher_dir[MAX_PATH], cand[6][MAX_PATH];
     const char *preferred = fallback_exe;
     int i, n = 0;
 
@@ -327,7 +327,9 @@ static int ResolveTargetExePath (kp_target_t target, const char *fallback_exe, c
     }
     else if (target == KP_TARGET_KPDED2_KPX)
     {
-        preferred = "kpded2_kpx.exe";
+        preferred = "kpxded2.exe";
+        _snprintf(cand[n++], MAX_PATH, "%s\\kpxded2.exe", launcher_dir);
+        _snprintf(cand[n++], MAX_PATH, "%s\\kpxded2.exe", g_game_root);
         _snprintf(cand[n++], MAX_PATH, "%s\\kpded2_kpx.exe", launcher_dir);
         _snprintf(cand[n++], MAX_PATH, "%s\\kpded2_kpx.exe", g_game_root);
         _snprintf(cand[n++], MAX_PATH, "%s\\kpded2.exe", launcher_dir);
@@ -2312,7 +2314,7 @@ static void StartUpdateInstall (int auto_triggered)
     if (auto_triggered)
     {
         static const char *const lock_files[] = {
-            "kingpin_kpx.exe", "kpded2_kpx.exe", "ref_kpx.dll", "ragdoll.dll", "gamex86_kpx.dll", NULL
+            "kingpin_kpx.exe", "kpxded2.exe", "kpded2_kpx.exe", "ref_kpx.dll", "ragdoll.dll", "gamex86_kpx.dll", NULL
         };
         int locked = (g_game_running > 0);
         int i;
