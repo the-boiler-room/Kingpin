@@ -64,7 +64,11 @@ char *svc_strings[256] =
 	"svc_configstring_pointer",
 	"svc_pushdownload",
 	"svc_cpacket",		// fast-downloads: kpded2 (cl_xdl.h); the community patch's names for 25 and 26
-	"svc_xdownload"
+	"svc_xdownload",
+	"svc_zsnap",		// Wave 2 C1a (27)
+	"svc_evred",		// Wave 2 C1b (28)
+	"svc_cradar",		// Wave 2 E-NEW-2 (29)
+	"svc_hitconfirm"	// Wave 2 B5 (30)
 };
 
 //=============================================================================
@@ -73,6 +77,11 @@ cvar_t	*download_main;		// N2 (community patch name): 1 = maps are downloaded to
 char	cl_server_rgt[MAX_QPATH];	// Joyeuse: server-advertised .rgt ragdoll tuning preset
 static int			cl_parse_depth;		// 1 while the content of an svc_cpacket is parsed
 static sizebuf_t	cl_parse_saved;		// net_message of the packet around it
+static qboolean		cl_in_evred;		// true while parsing an inner event inside svc_evred
+static sizebuf_t	cl_evred_saved;		// net_message around the current svc_evred inner event
+static qboolean		cl_evred_inited;	// Wave 2 C1b: 64-bit sliding-window event dedup state
+static unsigned short		cl_evred_high_id;
+static unsigned long long	cl_evred_seen_mask;
 
 /*
 As the community patch: players/ and models/actors/ are always downloaded to main; with download_main also maps/, textures/, env/
@@ -183,8 +192,18 @@ static char *CL_DownloadArg (const char *name)
 /*
 N2: the parts of the current server packet that carried download data, so a recorded demo leaves them out (CL_WriteDemoMessage)
 */
-int		cl_dlranges[16][2];
+int		cl_dlranges[CL_MAX_DLRANGES][2];
 int		cl_numdlranges;
+
+static void CL_DemoExcludeRange (int start_ofs)
+{
+	if (!cl_parse_depth && !cl_in_evred && cl_numdlranges < CL_MAX_DLRANGES
+		&& start_ofs >= 0 && net_message.readcount > start_ofs)
+	{
+		cl_dlranges[cl_numdlranges][0] = start_ofs;
+		cl_dlranges[cl_numdlranges++][1] = net_message.readcount;
+	}
+}
 
 /*
 fast-downloads: kpded2 transfers (svc_xdownload, protocol in cl_xdl.h) and the request pacing (cl_dlsched.h). From the community patch's
@@ -203,6 +222,9 @@ static qboolean		dl_prime_send;		// chunk 0 of a multi-chunk file just arrived: 
 void CL_ParseResetConnection (void)
 {
 	dl_cpacket_fallback_sent = false;
+	cl_evred_inited = false;
+	cl_evred_high_id = 0;
+	cl_evred_seen_mask = 0;
 }
 
 void CL_DownloadNewConnection (void)
@@ -1292,6 +1314,12 @@ void CL_ResetServerRate (void)
 	cls.kpded2_proto = false;
 	cls.pm_rules_explicit = false;
 	cls.pm_rules_remote = PM_RULES_STOCK_121;
+	cls.kpxnet_mask = 0;
+	cls.kpxnet_dict_id = 0;
+	cls.update_mask = UPDATE_MASK;
+	cls.clk_dil_ppm = 0;
+	cls.last_sent_ilrp = -1;
+	cls.last_ilrp_rt = 0;
 	cl_upd_asked = 0;
 	cls.frame_msec = 100;
 	SV_DemoSetFrameMsec (100);
@@ -1439,6 +1467,34 @@ static qboolean CL_ParsePatchCmd (const char *s)
 		cls.snapfix = true;
 		CL_SyncPmoveRules ();
 		Com_DPrintf ("kpded2: positions rounded to the nearest eighth\n");
+		break;
+	case XDL_P_KPXNET:			// Wave 2 WC-1: two-phase negotiated wire-extension offer ("\x7Fp kpxnet <hex> [dict_id]")
+		CL_MarkServerExtended ();
+		cls.kpded2_proto = true;
+		{
+			unsigned int agreed = ((unsigned int)p.a) & CL_KpxNetSupportedMask ();
+			cls.kpxnet_mask = agreed;
+			cls.kpxnet_dict_id = 0;
+			cls.update_mask = (agreed & KPXNET_RING64) ? (KPX_UPDATE_BACKUP_MAX - 1) : UPDATE_MASK;
+			CL_EnsureParseEntities ();
+			if (!cl.attractloop && cls.state >= ca_connected)
+			{
+				MSG_WriteByte (&cls.netchan.message, clc_stringcmd);
+				MSG_WriteString (&cls.netchan.message, va ("\x7fp kpxack %x 0", agreed));
+			}
+			CL_SyncKPXUserinfo ();
+			Com_DPrintf ("kpxnet: agreed mask 0x%x (offered 0x%x)\n", agreed, (unsigned int)p.a);
+		}
+		break;
+	case XDL_P_CLK:				// Wave 2 B4: server command-queue clock dilation ("\x7Fp clk <ppm>")
+		CL_MarkServerExtended ();
+		if (cls.kpxnet_mask & KPXNET_CLKDIL)
+		{
+			int ppm = p.a;
+			if (ppm < -2000) ppm = -2000;
+			else if (ppm > 2000) ppm = 2000;
+			cls.clk_dil_ppm = ppm;
+		}
 		break;
 	case XDL_P_OPTS:			// KPX synced server options: per-connection overrides, never written to the user's cvars (kp_svopts.c)
 		CL_MarkServerExtended ();
@@ -2656,9 +2712,14 @@ came (compressed), as the patch's demos do.
 */
 static void CL_ParseMessages (void);
 
-/* net_message back to the received packet when an error (Com_Error's longjmp) left the parse inside an svc_cpacket; CL_ReadPackets calls it */
+/* net_message back to the received packet when an error (Com_Error's longjmp) left the parse inside an svc_cpacket or svc_evred; CL_ReadPackets calls it */
 void CL_ParseRestore (void)
 {
+	if (cl_in_evred)
+	{
+		net_message = cl_evred_saved;
+		cl_in_evred = false;
+	}
 	if (cl_parse_depth)
 	{
 		net_message = cl_parse_saved;
@@ -2672,8 +2733,8 @@ static void CL_ParseCompressedPacket (void)
 	const byte	*payload = NULL;
 	int			len = 0, n;
 
-	if (cl_parse_depth)
-		Com_Error (ERR_DROP, "CL_ParseServerMessage: svc_cpacket inside svc_cpacket");
+	if (cl_parse_depth || cl_in_evred)
+		Com_Error (ERR_DROP, "CL_ParseServerMessage: svc_cpacket inside nested parse");
 	if (!MSG_ReadCompressedPacketFrame (&net_message, cls.serverProtocol == PROTOCOL_KPX ? true : false, &payload, &len))
 		Com_Error (ERR_DROP, "CL_ParseServerMessage: bad svc_cpacket length %d", len);
 	n = Inf_Buffer (payload, len, buf, sizeof(buf));
@@ -2705,6 +2766,154 @@ static void CL_ParseCompressedPacket (void)
 	cl_parse_depth = 1;
 	CL_ParseMessages ();
 	CL_ParseRestore ();
+}
+
+static void CL_ParseZsnap (void)
+{
+	int comp_len, raw_len, dict_id, zflags;
+
+	if (cl_in_evred)
+		Com_Error (ERR_DROP, "CL_ParseServerMessage: svc_zsnap inside svc_evred");
+
+	comp_len = (unsigned short)MSG_ReadShort (&net_message);
+	raw_len = (unsigned short)MSG_ReadShort (&net_message);
+	dict_id = MSG_ReadByte (&net_message);
+	zflags = MSG_ReadByte (&net_message);
+	(void)raw_len;
+	(void)dict_id;
+	(void)zflags;
+
+	if (comp_len < 0 || net_message.readcount + comp_len > net_message.cursize)
+		Com_Error (ERR_DROP, "CL_ParseServerMessage: bad svc_zsnap length %d", comp_len);
+	net_message.readcount += comp_len;
+
+	/* Defensive fallback: Zstd is not linked on this build; clear bit 3 and re-ack cleanly */
+	if (cls.kpxnet_mask & KPXNET_ZSNAP)
+	{
+		cls.kpxnet_mask &= ~KPXNET_ZSNAP;
+		if (!cl.attractloop && cls.state >= ca_connected)
+		{
+			MSG_WriteByte (&cls.netchan.message, clc_stringcmd);
+			MSG_WriteString (&cls.netchan.message, va ("\x7fp kpxack %x 0", cls.kpxnet_mask));
+		}
+	}
+}
+
+static void CL_ParseEvRed (void)
+{
+	int				count, k;
+	unsigned short	base_id;
+
+	if (cl_in_evred)
+		Com_Error (ERR_DROP, "CL_ParseServerMessage: nested svc_evred");
+
+	count = MSG_ReadByte (&net_message);
+	base_id = (unsigned short)MSG_ReadShort (&net_message);
+	if (count < 1 || count > 8)
+		Com_Error (ERR_DROP, "CL_ParseServerMessage: bad svc_evred count %d", count);
+
+	for (k = 0; k < count; k++)
+	{
+		int				delta = MSG_ReadByte (&net_message);
+		int				ev_len = MSG_ReadByte (&net_message);
+		byte			ev_buf[32];
+		unsigned short	ev_id;
+		qboolean		unseen = false;
+
+		if (delta < 0 || ev_len < 3 || ev_len > 32 || net_message.readcount + ev_len > net_message.cursize)
+			Com_Error (ERR_DROP, "CL_ParseServerMessage: bad svc_evred item len %d", ev_len);
+
+		MSG_ReadData (&net_message, ev_buf, ev_len);
+		ev_id = (unsigned short)(base_id + (unsigned short)delta);
+
+		if (!cl_evred_inited)
+		{
+			cl_evred_inited = true;
+			cl_evred_high_id = ev_id;
+			cl_evred_seen_mask = 1ULL;
+			unseen = true;
+		}
+		else
+		{
+			short diff = (short)(ev_id - cl_evred_high_id);
+			if (diff > 0)
+			{
+				if (diff >= 64)
+					cl_evred_seen_mask = 1ULL;
+				else
+					cl_evred_seen_mask = (cl_evred_seen_mask << diff) | 1ULL;
+				cl_evred_high_id = ev_id;
+				unseen = true;
+			}
+			else if (diff > -64)
+			{
+				unsigned long long bit = 1ULL << (-diff);
+				if (!(cl_evred_seen_mask & bit))
+				{
+					cl_evred_seen_mask |= bit;
+					unseen = true;
+				}
+			}
+		}
+
+		if (unseen)
+		{
+			byte op = ev_buf[0];
+			if (op == svc_sound || op == svc_muzzleflash || op == svc_muzzleflash2
+				|| op == svc_muzzleflash3 || op == svc_temp_entity || op == svc_hitconfirm)
+			{
+				cl_evred_saved = net_message;
+				memset (&net_message, 0, sizeof(net_message));
+				net_message.data = ev_buf;
+				net_message.maxsize = ev_len;
+				net_message.cursize = ev_len;
+				net_message.readcount = 0;
+				cl_in_evred = true;
+				CL_ParseMessages ();
+				net_message = cl_evred_saved;
+				cl_in_evred = false;
+			}
+		}
+	}
+}
+
+static void CL_ParseCradar (void)
+{
+	short				yaw_q4;
+	unsigned short		range_u;
+	int					rflags, blip_count, i;
+	cl_cradar_blip_t	blips[KPX_MAX_CRADAR_BLIPS];
+
+	yaw_q4 = (short)MSG_ReadShort (&net_message);
+	range_u = (unsigned short)MSG_ReadShort (&net_message);
+	rflags = MSG_ReadLong (&net_message);
+	blip_count = MSG_ReadByte (&net_message);
+
+	if (blip_count < 0 || blip_count > 48 || net_message.readcount + blip_count * 7 > net_message.cursize)
+		Com_Error (ERR_DROP, "CL_ParseServerMessage: bad svc_cradar count %d", blip_count);
+
+	for (i = 0; i < blip_count; i++)
+	{
+		blips[i].type = MSG_ReadByte (&net_message);
+		blips[i].dx = (float)(short)MSG_ReadShort (&net_message);
+		blips[i].dy = (float)(short)MSG_ReadShort (&net_message);
+		blips[i].dz = (float)(short)MSG_ReadShort (&net_message);
+	}
+
+	CL_KPX_SetBinaryCradar ((float)yaw_q4 / 16.0f, (float)range_u, rflags, blip_count, blips);
+}
+
+static void CL_ParseHitConfirm (void)
+{
+	int	hflags = MSG_ReadByte (&net_message);
+	int	dmg = (unsigned short)MSG_ReadShort (&net_message);
+	int	weapon_id = MSG_ReadByte (&net_message);
+	int	seq8 = MSG_ReadByte (&net_message);
+
+	if (hflags < 0 || weapon_id < 0 || seq8 < 0)
+		Com_Error (ERR_DROP, "CL_ParseServerMessage: truncated svc_hitconfirm");
+
+	CL_KPX_OnHitConfirm ((byte)hflags, dmg, (byte)weapon_id, (byte)seq8);
 }
 
 void CL_ParseServerMessage (void)
@@ -2906,11 +3115,31 @@ static void CL_ParseMessages (void)
 				CL_ParsePushDownload ();
 			else
 				CL_ParseXDownload ();
-			if (cl_numdlranges < 16 && !cl_parse_depth)		// the ranges are offsets in the outer packet
-			{
-				cl_dlranges[cl_numdlranges][0] = i;
-				cl_dlranges[cl_numdlranges++][1] = net_message.readcount;
-			}
+			CL_DemoExcludeRange (i);
+			break;
+
+		case svc_zsnap:
+			i = net_message.readcount - 1;
+			CL_ParseZsnap ();
+			CL_DemoExcludeRange (i);
+			break;
+
+		case svc_evred:
+			i = net_message.readcount - 1;
+			CL_ParseEvRed ();
+			CL_DemoExcludeRange (i);
+			break;
+
+		case svc_cradar:
+			i = net_message.readcount - 1;
+			CL_ParseCradar ();
+			CL_DemoExcludeRange (i);
+			break;
+
+		case svc_hitconfirm:
+			i = net_message.readcount - 1;
+			CL_ParseHitConfirm ();
+			CL_DemoExcludeRange (i);
 			break;
 
 		case svc_frame:

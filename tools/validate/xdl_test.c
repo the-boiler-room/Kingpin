@@ -413,6 +413,13 @@ static void TestCommands (void)
 	CHECK (XDL_ParsePatchCmd ("\x7fp upd 30 1\n", &p) == XDL_P_UPD && p.a == 30 && p.b == 1, "upd 30 1: %d %d", p.a, p.b);
 	CHECK (XDL_ParsePatchCmd ("\x7fp upd\n", &p) == XDL_P_UPD && p.a == 0 && p.b == 0, "upd without value: %d", p.a);
 	CHECK (XDL_ParsePatchCmd ("\x7fp snp\n", &p) == XDL_P_SNP, "snp");
+	CHECK (XDL_ParsePatchCmd ("\x7fp kpxnet f7 0\n", &p) == XDL_P_KPXNET && p.a == 0xf7 && p.b == 0, "kpxnet f7 0: %x %d", p.a, p.b);
+	CHECK (XDL_ParsePatchCmd ("\x7fp kpxnet ff 1\n", &p) == XDL_P_KPXNET && p.a == 0xff && p.b == 1, "kpxnet ff 1: %x %d", p.a, p.b);
+	CHECK (XDL_ParsePatchCmd ("\x7fp kpxnet 7f\n", &p) == XDL_P_KPXNET && p.a == 0x7f && p.b == 0, "kpxnet 7f no dict: %x %d", p.a, p.b);
+	CHECK (XDL_ParsePatchCmd ("\x7fp kpxnetx f7\n", &p) == XDL_P_OTHER, "kpxnetx is not kpxnet");
+	CHECK (XDL_ParsePatchCmd ("\x7fp clk -450\n", &p) == XDL_P_CLK && p.a == -450, "clk -450: %d", p.a);
+	CHECK (XDL_ParsePatchCmd ("\x7fp clk 1200\n", &p) == XDL_P_CLK && p.a == 1200, "clk 1200: %d", p.a);
+	CHECK (XDL_ParsePatchCmd ("\x7fp clkx 100\n", &p) == XDL_P_OTHER, "clkx is not clk");
 	CHECK (XDL_ParsePatchCmd ("\x7fp sndofs 12 4 3 1.0 3.0 420\n", &p) == XDL_P_KPXFX, "sndofs");
 	CHECK (XDL_ParsePatchCmd ("\x7fp ckick 1 420 2\n", &p) == XDL_P_KPXFX, "ckick");
 	CHECK (XDL_ParsePatchCmd ("\x7fp ckick 1 420 0 1\n", &p) == XDL_P_KPXFX, "ckick hold_air");

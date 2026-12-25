@@ -97,7 +97,29 @@ typedef struct
 extern char cl_weaponmodels[MAX_CLIENTWEAPONMODELS][MAX_QPATH];
 extern int num_cl_weaponmodels;
 
-#define	CMD_BACKUP		64	// allow a lot of command backups for very fast systems
+#define	CMD_BACKUP		256	// Wave 2 B2: 256-slot local cmd ring (3.07s @ 83 pps, 2.05s @ 125 pps)
+
+#define	CENT_HIST_SIZE	4
+
+typedef struct
+{
+	int				serverframe;
+	int				servertime;
+	unsigned short	reset_gen;
+	vec3_t			origin;
+	vec3_t			angles;
+	int				frame;
+	float			scale;
+} cent_hist_t;
+
+typedef struct
+{
+	cent_hist_t		slots[CENT_HIST_SIZE];
+	byte			head;
+	byte			count;
+	unsigned short	reset_gen;
+	int				last_serverframe;
+} cent_hist_ring_t;
 
 //
 // the client_state_t structure is wiped completely at every
@@ -132,7 +154,16 @@ typedef struct
 
 	frame_t		frame;				// received from server
 	int			surpressCount;		// number of messages rate supressed
-	frame_t		frames[UPDATE_BACKUP];
+	frame_t		frames[KPX_UPDATE_BACKUP_MAX];
+
+	// Wave 2 B2: monotonic per-command sequence & packet-to-cmd map (for multi-cmd clc_move_ext bundling)
+	unsigned int	cmd_seq;
+	unsigned int	first_cmd_seq;
+	unsigned int	cmds_sent_on_map;
+	unsigned int	pkt_newest_cmd_seq[CMD_BACKUP];
+	int				pkt_seq_tag[CMD_BACKUP];
+	unsigned int	last_acked_cmd_seq;
+	qboolean		has_acked_cmd_seq;
 
 	// the client maintains its own idea of view angles, which are
 	// sent to the server each frame.  It is cleared to 0 upon entering each level.
@@ -320,9 +351,22 @@ typedef struct
 	int			autoreconnect_max;
 	int			autoreconnect_next_ms;
 	int			autoreconnect_banner_ms;
+
+	// KPX Wave 2 negotiated wire extensions & clock dilation
+	unsigned int	kpxnet_mask;
+	int				kpxnet_dict_id;
+	int				update_mask;
+	int				clk_dil_ppm;
+	int				last_sent_ilrp;
+	int				last_ilrp_rt;
 } client_static_t;
 
 extern client_static_t	cls;
+
+static __inline int CL_UpdateMask (void)
+{
+	return (cls.update_mask == (KPX_UPDATE_BACKUP_MAX - 1)) ? (KPX_UPDATE_BACKUP_MAX - 1) : UPDATE_MASK;
+}
 
 #define CL_FRAME_SCALE	(1.0 / cls.frame_msec)
 
@@ -392,6 +436,11 @@ extern	cvar_t	*cl_captions, *cl_oldchat;
 extern	cvar_t	*cl_parental_lock, *cl_parental_override;
 extern	cvar_t	*cl_gunanyfov;			// cl_view.c
 extern	cvar_t	*cl_interp_auto;		// cl_main.c (Step 5a 1.3)
+extern	cvar_t	*cl_kpxnet;				// cl_main.c (Wave 2 wire negotiation)
+extern	cvar_t	*cl_interp_ring;		// cl_ents.c (Wave 2 B1 4-slot entity interp ring)
+extern	cvar_t	*cl_pred_movers;		// cl_pred.c (Wave 2 B6 P32 SOLID_BSP door/lift prediction)
+extern	cvar_t	*cl_hitconfirm_hud;		// cl_kpx_fx.c (Wave 2 B5 crosshair hit confirm flash)
+extern	cvar_t	*cl_hitconfirm_sound;	// cl_kpx_fx.c (Wave 2 B5 optional hit confirm tick sound)
 extern	cvar_t	*cl_autoreconnect;		// cl_main.c (Step 6.2)
 extern	cvar_t	*cl_autoreconnect_max;	// cl_main.c (Step 6.2)
 
@@ -406,8 +455,9 @@ typedef struct
 	float	minlight;			// don't add when contributing less
 } cdlight_t;
 
-extern	centity_t	*cl_entities;
-extern	int			cl_max_entities;
+extern	centity_t			*cl_entities;
+extern	cent_hist_ring_t	*cl_ent_hist;
+extern	int					cl_max_entities;
 
 // Kingpin client globals (CL_ClearState resets the first three)
 extern	int			cl_num_lightflares;	// lightflares[] fill count, from CS_LIGHTFLARES strings ("%i %i %f %f %f %f", in cl_lightflare_pool)
@@ -447,6 +497,12 @@ extern	entity_t	*cl_player_entity_ptr;	// entity_t built for the local player in
 void		CL_InterpAuto_Reset (void);
 void		CL_InterpAuto_ObserveFrame (int serverframe, int netchan_dropped);
 float		CL_InterpAuto_BiasMs (void);
+float		CL_InterpAuto_LossPct (void);
+unsigned int CL_KpxNetSupportedMask (void);
+void		CL_SyncKPXUserinfo (void);
+qboolean	CL_IsConnectedForSleep (void);
+float		CL_PhysSched_StepFrac (void);
+int			CL_CurrentRenderOffsetMs (void);
 void		CL_SyncPmoveRules (void);
 void		CL_AutoReconnect_Start (const char *server, qboolean immediate_probe);
 void		CL_AutoReconnect_Cancel (void);
@@ -785,7 +841,10 @@ void CL_InitInput (void);
 void CL_ScriptFrame (void);
 void CL_SendCmd (void);
 void CL_SendCmdFixed (int msec, qboolean is_substep, qboolean zero_input);
+void CL_SendCmdBundleFixed (int idle_pad_msec, int num_steps, int step_msec);
 void CL_SendMove (usercmd_t *cmd);
+unsigned int CL_AckedCmdSeq (int ack_pkt);
+void CL_RecordSubtickFire (void);
 void CL_Input_ResetPhysics (void);
 void CL_Input_ClearActivate (void);
 void CL_Input_OnPredictedJump (void);
@@ -836,7 +895,8 @@ void CL_ParseRestore (void);	// net_message back to the received packet after an
 void CL_DownloadClearMissing (void);	// the files the server said it does not have are forgotten (CL_Disconnect)
 void CL_GetSkinFolders (char *dir, char **parts);	// reads <dir>skinfolder.txt; parts[0..2] = body / head / legs folder names
 qboolean CL_ReadExtras (const char *dir, char names[512]);	// reads <dir>extras.txt
-extern	int		cl_dlranges[16][2], cl_numdlranges;	// the parts of the current server packet that carried download data (a recorded demo leaves them out)
+#define	CL_MAX_DLRANGES	32
+extern	int		cl_dlranges[CL_MAX_DLRANGES][2], cl_numdlranges;	// the parts of the current server packet excluded from recorded demos
 
 //
 // cl_scrn.c (Kingpin additions)

@@ -99,8 +99,9 @@ int XDL_FormatRequest (char *out, int outsize, const int *chunks, int n);
 /* the "\x7Fp" server commands */
 enum { XDL_P_NONE, XDL_P_DLR, XDL_P_CMP, XDL_P_ERROR, XDL_P_MODSTACK, XDL_P_RGT, XDL_P_FPS, XDL_P_UPD, XDL_P_SNP, XDL_P_OTHER,
 	// KPX sideband (engine-filtered for legacy clients): "opts k=v;..." synced server options, "optsend" end of the option burst,
-	// "itm" / "itmc" / "escale" / "bmwin" / "cradar" client visuals (cl_kpx_fx.c), "httpdl" native HTTP/HTTPS FastDL (cl_httpdl.c)
-	XDL_P_OPTS, XDL_P_OPTSEND, XDL_P_KPXFX, XDL_P_HTTPDL };
+	// "itm" / "itmc" / "escale" / "bmwin" / "cradar" client visuals (cl_kpx_fx.c), "httpdl" native HTTP/HTTPS FastDL (cl_httpdl.c),
+	// "kpxnet <hex_mask> [dict_id]" Wave 2 capability offer, "clk <ppm>" Wave 2 B4 gentle clock dilation
+	XDL_P_OPTS, XDL_P_OPTSEND, XDL_P_KPXFX, XDL_P_HTTPDL, XDL_P_KPXNET, XDL_P_CLK };
 
 typedef struct
 {

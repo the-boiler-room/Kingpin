@@ -110,11 +110,19 @@ kbutton_t	in_up, in_down;
 
 static cl_jump_latch_t	cl_jump_latch;
 
+static qboolean			cl_subtick_pending;
+static int				cl_subtick_render_frame;
+static short			cl_subtick_render_offset_ms;
+static unsigned short	cl_subtick_frac_q16;
+static float			cl_subtick_pitch;
+static float			cl_subtick_yaw;
+
 int			in_impulse;
 
 void CL_Input_ResetPhysics (void)
 {
 	CL_JumpLatch_Reset (&cl_jump_latch);
+	cl_subtick_pending = false;
 }
 
 void CL_Input_ClearActivate (void)
@@ -253,7 +261,49 @@ void IN_SpeedUp(void) {KeyUp(&in_speed);}
 void IN_StrafeDown(void) {KeyDown(&in_strafe);}
 void IN_StrafeUp(void) {KeyUp(&in_strafe);}
 
-void IN_AttackDown(void) {KeyDown(&in_attack); CL_NetStats_FirePressed (false);}	// net.shot (cl_netstats.c)
+void CL_RecordSubtickFire (void)
+{
+	float frac;
+	int ofs;
+
+	if (cls.state != ca_active || !cl.frame.valid)
+		return;
+	cl_subtick_pending = true;
+	cl_subtick_render_frame = cl.frame.serverframe;
+	ofs = CL_CurrentRenderOffsetMs ();
+	if (ofs < -30000) ofs = -30000;
+	else if (ofs > 30000) ofs = 30000;
+	cl_subtick_render_offset_ms = (short)ofs;
+	frac = CL_PhysSched_StepFrac ();
+	if (frac < 0.0f) frac = 0.0f;
+	else if (frac > 0.99998f) frac = 0.99998f;
+	cl_subtick_frac_q16 = (unsigned short)(frac * 65536.0f);
+	cl_subtick_pitch = cl.viewangles[PITCH];
+	cl_subtick_yaw = cl.viewangles[YAW];
+}
+
+unsigned int CL_AckedCmdSeq (int ack_pkt)
+{
+	int p;
+
+	for (p = ack_pkt; p >= ack_pkt - 16 && p > 0; p--)
+	{
+		int slot = p & (CMD_BACKUP - 1);
+		if (cl.pkt_seq_tag[slot] == p)
+		{
+			cl.last_acked_cmd_seq = cl.pkt_newest_cmd_seq[slot];
+			cl.has_acked_cmd_seq = true;
+			return cl.last_acked_cmd_seq;
+		}
+	}
+	if (cl.has_acked_cmd_seq)
+		return cl.last_acked_cmd_seq;
+	if (cl.cmds_sent_on_map > 0)
+		return cl.first_cmd_seq - 1u;
+	return (unsigned int)ack_pkt;
+}
+
+void IN_AttackDown(void) {KeyDown(&in_attack); CL_RecordSubtickFire (); CL_NetStats_FirePressed (false);}	// net.shot (cl_netstats.c)
 void IN_AttackUp(void) {KeyUp(&in_attack);}
 
 void IN_UseDown (void) {KeyDown(&in_use);}
@@ -1051,6 +1101,126 @@ void CL_InitInput (void)
 CL_SendCmd
 =================
 */
+static void CL_SendMoveExt (int new_count, unsigned int newest_cmd_seq)
+{
+	sizebuf_t	buf;
+	byte		data[512];
+	usercmd_t	nullcmd;
+	int			checksumIndex, start_ofs, lastframe;
+	int			want_total, total_count, k, bias_ms, pkt_slot;
+	byte		flags = 0x01; /* HAS_INTERP_BIAS */
+	qboolean	any_attack = false;
+	qboolean	send_subtick = false;
+	usercmd_t	*newest_cmd;
+
+	if (new_count < 1)
+		new_count = 1;
+	if (new_count > 5)
+		new_count = 5;
+
+	newest_cmd = &cl.cmds[newest_cmd_seq & (CMD_BACKUP - 1)];
+
+	if (userinfo_modified)
+	{
+		CL_FixUpGender ();
+		userinfo_modified = false;
+		MSG_WriteByte (&cls.netchan.message, clc_userinfo);
+		MSG_WriteString (&cls.netchan.message, CL_Userinfo ());
+	}
+
+	if (newest_cmd->buttons && cl.cinematictime > 0 && !cl.attractloop
+		&& cls.realtime - cl.cinematictime > 1000)
+	{
+		SCR_FinishCinematic ();
+	}
+
+	for (k = 0; k < new_count; k++)
+	{
+		unsigned int seq_k = newest_cmd_seq - (unsigned int)(new_count - 1 - k);
+		if (cl.cmds[seq_k & (CMD_BACKUP - 1)].buttons & BUTTON_ATTACK)
+			any_attack = true;
+	}
+
+	if ((cls.kpxnet_mask & KPXNET_SUBTICK) && any_attack)
+	{
+		if (!cl_subtick_pending)
+			CL_RecordSubtickFire ();
+		if (cl_subtick_pending)
+		{
+			send_subtick = true;
+			flags |= 0x02; /* HAS_SUBTICK_FIRE */
+			cl_subtick_pending = false;
+		}
+	}
+	else if (!any_attack)
+	{
+		cl_subtick_pending = false;
+	}
+
+	want_total = (CL_InterpAuto_LossPct () > 0.02f || (cl_maxfps && cl_maxfps->value > 100.0f) || new_count >= 3) ? 8 : 6;
+	if (want_total < new_count)
+		want_total = new_count;
+	if (want_total > 8)
+		want_total = 8;
+	total_count = want_total;
+	if ((unsigned int)total_count > cl.cmds_sent_on_map)
+		total_count = (int)cl.cmds_sent_on_map;
+	if (total_count < new_count)
+		total_count = new_count;
+
+	lastframe = (cl_nodelta->value || !cl.frame.valid || cls.demowaiting) ? -1 : cl.frame.serverframe;
+
+	bias_ms = (int)(CL_InterpAuto_BiasMs () + 0.5f);
+	if (bias_ms < 0)
+		bias_ms = 0;
+	else if (bias_ms > 75)
+		bias_ms = 75;
+
+	SZ_Init (&buf, data, sizeof(data));
+
+	MSG_WriteByte (&buf, clc_move_ext);
+	checksumIndex = buf.cursize;
+	MSG_WriteByte (&buf, 0);
+	start_ofs = buf.cursize;
+
+	MSG_WriteByte (&buf, flags);
+	MSG_WriteLong (&buf, lastframe);
+	MSG_WriteByte (&buf, (byte)((new_count & 0x0F) | ((total_count & 0x0F) << 4)));
+	MSG_WriteLong (&buf, (int)newest_cmd_seq);
+	MSG_WriteByte (&buf, (byte)bias_ms);
+
+	if (send_subtick)
+	{
+		MSG_WriteLong (&buf, cl_subtick_render_frame);
+		MSG_WriteShort (&buf, cl_subtick_render_offset_ms);
+		MSG_WriteShort (&buf, (short)cl_subtick_frac_q16);
+		MSG_WriteFloat (&buf, cl_subtick_pitch);
+		MSG_WriteFloat (&buf, cl_subtick_yaw);
+	}
+
+	memset (&nullcmd, 0, sizeof(nullcmd));
+	for (k = 0; k < total_count; k++)
+	{
+		unsigned int seq_k = newest_cmd_seq - (unsigned int)(total_count - 1 - k);
+		usercmd_t *cur = &cl.cmds[seq_k & (CMD_BACKUP - 1)];
+		usercmd_t *prev = (k == 0) ? &nullcmd : &cl.cmds[(seq_k - 1u) & (CMD_BACKUP - 1)];
+		MSG_WriteDeltaUsercmd (&buf, prev, cur);
+	}
+
+	buf.data[checksumIndex] = COM_BlockSequenceCRCByte (
+		buf.data + start_ofs, buf.cursize - start_ofs,
+		cls.netchan.outgoing_sequence, cls.challenge);
+
+	pkt_slot = cls.netchan.outgoing_sequence & (CMD_BACKUP - 1);
+	cl.pkt_newest_cmd_seq[pkt_slot] = newest_cmd_seq;
+	cl.pkt_seq_tag[pkt_slot] = cls.netchan.outgoing_sequence;
+	cl.cmd_time[pkt_slot] = cls.realtime;
+
+	Netchan_Transmit (&cls.netchan, buf.cursize, buf.data);
+	CL_NetStats_Sent (lastframe, newest_cmd->buttons);
+	cl_netstats_early = 0;
+}
+
 static void CL_SendCmdInternal (qboolean fixed, int fixed_msec, qboolean is_substep, qboolean zero_input)
 {
 	sizebuf_t	buf;
@@ -1059,6 +1229,27 @@ static void CL_SendCmdInternal (qboolean fixed, int fixed_msec, qboolean is_subs
 	usercmd_t	*cmd, *oldcmd;
 	usercmd_t	nullcmd;
 	int			checksumIndex;
+
+	if (cls.state == ca_active && (cls.kpxnet_mask & KPXNET_MCMD))
+	{
+		unsigned int seq;
+		if (cl.cmds_sent_on_map == 0)
+		{
+			cl.cmd_seq = (unsigned int)cls.netchan.outgoing_sequence;
+			cl.first_cmd_seq = cl.cmd_seq;
+		}
+		seq = cl.cmd_seq;
+		cmd = &cl.cmds[seq & (CMD_BACKUP - 1)];
+		if (fixed)
+			*cmd = CL_CreateCmdFixed (fixed_msec, is_substep, zero_input);
+		else
+			*cmd = CL_CreateCmd ();
+		cl.cmd = *cmd;
+		cl.cmd_seq = seq + 1u;
+		cl.cmds_sent_on_map++;
+		CL_SendMoveExt (1, seq);
+		return;
+	}
 
 	// build a command even if not connected
 
@@ -1089,6 +1280,13 @@ static void CL_SendCmdInternal (qboolean fixed, int fixed_msec, qboolean is_subs
 			Netchan_Transmit (&cls.netchan, 0, NULL);
 		return;
 	}
+
+	if (cl.cmds_sent_on_map == 0)
+		cl.first_cmd_seq = (unsigned int)cls.netchan.outgoing_sequence;
+	cl.pkt_newest_cmd_seq[i] = (unsigned int)cls.netchan.outgoing_sequence;
+	cl.pkt_seq_tag[i] = cls.netchan.outgoing_sequence;
+	cl.cmd_seq = (unsigned int)(cls.netchan.outgoing_sequence + 1);
+	cl.cmds_sent_on_map++;
 
 	// send a userinfo update if needed
 	if (userinfo_modified)
@@ -1160,6 +1358,63 @@ void CL_SendCmd (void)
 void CL_SendCmdFixed (int msec, qboolean is_substep, qboolean zero_input)
 {
 	CL_SendCmdInternal (true, msec, is_substep, zero_input);
+}
+
+void CL_SendCmdBundleFixed (int idle_pad_msec, int num_steps, int step_msec)
+{
+	int			s, total_new;
+	unsigned int start_seq, newest_seq;
+
+	if (idle_pad_msec <= 0 && num_steps <= 0)
+		return;
+
+	if (cls.state != ca_active || !(cls.kpxnet_mask & KPXNET_MCMD))
+	{
+		if (idle_pad_msec > 0)
+			CL_SendCmdFixed (idle_pad_msec, false, true);
+		for (s = 0; s < num_steps; s++)
+			CL_SendCmdFixed (step_msec, s > 0 ? true : false, false);
+		return;
+	}
+
+	if (num_steps > 5)
+		num_steps = 5;
+
+	/* clc_move_ext caps new_count to [1..5]; if idle_pad + 5 steps = 6, flush idle_pad first */
+	if (idle_pad_msec > 0 && num_steps >= 5)
+	{
+		CL_SendCmdFixed (idle_pad_msec, false, true);
+		idle_pad_msec = 0;
+	}
+
+	if (cl.cmds_sent_on_map == 0)
+	{
+		cl.cmd_seq = (unsigned int)cls.netchan.outgoing_sequence;
+		cl.first_cmd_seq = cl.cmd_seq;
+	}
+
+	start_seq = cl.cmd_seq;
+	total_new = 0;
+
+	if (idle_pad_msec > 0)
+	{
+		unsigned int seq = start_seq + (unsigned int)total_new;
+		cl.cmds[seq & (CMD_BACKUP - 1)] = CL_CreateCmdFixed (idle_pad_msec, false, true);
+		total_new++;
+	}
+	for (s = 0; s < num_steps; s++)
+	{
+		unsigned int seq = start_seq + (unsigned int)total_new;
+		cl.cmds[seq & (CMD_BACKUP - 1)] = CL_CreateCmdFixed (step_msec, s > 0 ? true : false, false);
+		total_new++;
+	}
+
+	newest_seq = start_seq + (unsigned int)total_new - 1u;
+	cl.cmd = cl.cmds[newest_seq & (CMD_BACKUP - 1)];
+	cl.cmd_seq = newest_seq + 1u;
+	cl.cmds_sent_on_map += (unsigned int)total_new;
+
+	CL_SendMoveExt (total_new, newest_seq);
 }
 
 

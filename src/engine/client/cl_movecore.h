@@ -44,9 +44,11 @@ void CL_MoveFromInput (const movein_t *in, usercmd_t *cmd);
  * on both stock and kpded2 "snp" servers, and stays below sv_maxpps 90 limits.
  */
 #define CL_PHYS_STEP_MSEC           12
-#define CL_PHYS_MAX_STEPS_PER_FRAME 4
+#define CL_PHYS_MAX_STEPS_PER_FRAME 5
 #define CL_PHYS_MAX_ACCUM_MS        200.0
 #define CL_JUMP_BUFFER_MS           28
+#define CL_INTERP_AUTO_MAX_BIAS_MS  75.0f
+#define CL_INTERP_AUTO_SLEW_MS_PER_SEC 40.0f
 
 typedef struct
 {
@@ -97,6 +99,7 @@ typedef struct
 void	CL_InterpAuto_ResetState (cl_interp_auto_t *st, float frame_msec);
 void	CL_InterpAuto_OnSnapshot (cl_interp_auto_t *st, int serverframe, double now_ms, float frame_msec, int netchan_dropped);
 void	CL_InterpAuto_StepDelay (cl_interp_auto_t *st, float frame_msec, int enabled);
+void	CL_InterpAuto_StepDelayDt (cl_interp_auto_t *st, float frame_msec, float dt_sec, int enabled);
 float	CL_InterpAuto_ExtraDelayMs (const cl_interp_auto_t *st, float frame_msec, int enabled);
 
 /* Step 5a 1.3: framerate-independent exponential decay for cl.prediction_error (~80 ms tau, 0.05u floor) */

@@ -199,17 +199,8 @@ static cl_armor_probe_t		cl_armor_probes[KPX_ARMOR_PROBE_CACHE];
 static int					cl_armor_probe_count = 0;
 #endif
 
-/* 7. Crash smooth high-FPS vector radar ("\x7Fp cradar ...") */
-#define KPX_MAX_CRADAR_BLIPS	64
+/* 7. Crash smooth high-FPS vector radar ("\x7Fp cradar ..." + Wave 2 binary svc_cradar) */
 #define KPX_CRADAR_TIMEOUT_MS	1500
-
-typedef struct
-{
-	int		type;	/* 0=teammate, 1=bomb carrier, 2=bomb, 3=VIP, 4=escape, 5=enemy, 6=bomb site, 7=team1(Crash), 8=team2(Mafia) */
-	float	dx;
-	float	dy;
-	float	dz;
-} cl_cradar_blip_t;
 
 typedef struct
 {
@@ -223,6 +214,23 @@ typedef struct
 } cl_cradar_state_t;
 
 static cl_cradar_state_t	cl_cradar;
+
+/* 7c. Wave 2 B5 instant hit confirmation cue (svc_hitconfirm) */
+#define KPX_HITCONF_DUR_MS	180
+
+typedef struct
+{
+	qboolean	active;
+	int			start_rt;
+	byte		flags;
+	int			damage;
+	byte		weapon_id;
+	byte		recent_seqs[16];
+	int			recent_pos;
+	int			recent_cnt;
+} cl_hitconfirm_t;
+
+static cl_hitconfirm_t		cl_hitconfirm;
 
 /* 7b. Crash pre-round movement-lock countdown ("\x7Fp chold <rem_ms> [total_ms]" + PMF_NO_PREDICTION fallback) */
 #define KPX_CRASH_GO_MS		480
@@ -613,6 +621,7 @@ void CL_KPX_FX_Clear (void)
 #endif
 
 	memset (&cl_cradar, 0, sizeof(cl_cradar));
+	memset (&cl_hitconfirm, 0, sizeof(cl_hitconfirm));
 	memset (&cl_crash_hold, 0, sizeof(cl_crash_hold));
 	cl_crash_roundover = false;
 	cl_crash_last_round = -1;
@@ -7187,4 +7196,115 @@ int CL_KPX_DrawScoreText (int x, int y, const char *s, const float *color,
 		cx += pitch;
 	}
 	return cx - x;
+}
+
+void CL_KPX_SetBinaryCradar (float yaw_deg, float range_u, int flags, int count, const cl_cradar_blip_t *blips)
+{
+	int i;
+
+	if (range_u <= 0.0f)
+	{
+		cl_cradar.valid = false;
+		cl_cradar.num_blips = 0;
+		return;
+	}
+	if (range_u < 100.0f)
+		range_u = 2200.0f;
+	if (count < 0)
+		count = 0;
+	if (count > KPX_MAX_CRADAR_BLIPS)
+		count = KPX_MAX_CRADAR_BLIPS;
+
+	cl_cradar.valid = true;
+	cl_cradar.last_rt = cls.realtime;
+	cl_cradar.server_yaw = yaw_deg;
+	cl_cradar.range_u = range_u;
+	cl_cradar.flags = flags;
+	cl_cradar.num_blips = count;
+	for (i = 0; i < count && blips; i++)
+		cl_cradar.blips[i] = blips[i];
+}
+
+void CL_KPX_OnHitConfirm (byte flags, int damage, byte weapon_id, byte seq8)
+{
+	int i;
+
+	for (i = 0; i < cl_hitconfirm.recent_cnt; i++)
+	{
+		if (cl_hitconfirm.recent_seqs[i] == seq8)
+			return;
+	}
+	cl_hitconfirm.recent_seqs[cl_hitconfirm.recent_pos] = seq8;
+	cl_hitconfirm.recent_pos = (cl_hitconfirm.recent_pos + 1) & 15;
+	if (cl_hitconfirm.recent_cnt < 16)
+		cl_hitconfirm.recent_cnt++;
+
+	cl_hitconfirm.active = true;
+	cl_hitconfirm.start_rt = cls.realtime;
+	cl_hitconfirm.flags = flags;
+	cl_hitconfirm.damage = damage;
+	cl_hitconfirm.weapon_id = weapon_id;
+
+	if (cl_hitconfirm_sound && cl_hitconfirm_sound->value)
+		S_StartLocalSound ("misc/menu1.wav");
+}
+
+void CL_KPX_DrawHitConfirm (void)
+{
+	int		age, cx, cy, gap, len, thick, s;
+	int		r = 245, g = 245, b = 245;
+	float	alpha, sc;
+
+	if (!cl_hitconfirm_hud || !cl_hitconfirm_hud->value || !cl_hitconfirm.active)
+		return;
+	if (!re.DrawFillRGBAlpha)
+		return;
+
+	age = cls.realtime - cl_hitconfirm.start_rt;
+	if (age < 0 || age > KPX_HITCONF_DUR_MS)
+	{
+		cl_hitconfirm.active = false;
+		return;
+	}
+
+	alpha = 1.0f - (float)age / (float)KPX_HITCONF_DUR_MS;
+	if (alpha < 0.0f) alpha = 0.0f;
+	else if (alpha > 1.0f) alpha = 1.0f;
+
+	if (cl_hitconfirm.flags & 0x04)			/* kill */
+	{
+		r = 255; g = 68; b = 52;
+	}
+	else if (cl_hitconfirm.flags & 0x01)	/* headshot */
+	{
+		r = 255; g = 212; b = 64;
+	}
+	else if (cl_hitconfirm.flags & 0x08)	/* teammate */
+	{
+		r = 120; g = 195; b = 255;
+	}
+	else if (cl_hitconfirm.flags & 0x02)	/* armor */
+	{
+		r = 255; g = 175; b = 90;
+	}
+
+	sc = (float)viddef.height / 720.0f;
+	if (sc < 1.0f) sc = 1.0f;
+	else if (sc > 2.5f) sc = 2.5f;
+
+	cx = viddef.width / 2;
+	cy = viddef.height / 2;
+	gap = (int)(5.0f * sc + 0.5f);
+	len = (int)(5.0f * sc + 0.5f);
+	thick = (int)(2.0f * sc + 0.5f);
+	if (thick < 2) thick = 2;
+
+	for (s = 0; s < len; s++)
+	{
+		int d = gap + s;
+		re.DrawFillRGBAlpha (cx - d - thick + 1, cy - d - thick + 1, thick, thick, r, g, b, alpha);
+		re.DrawFillRGBAlpha (cx + d,             cy - d - thick + 1, thick, thick, r, g, b, alpha);
+		re.DrawFillRGBAlpha (cx - d - thick + 1, cy + d,             thick, thick, r, g, b, alpha);
+		re.DrawFillRGBAlpha (cx + d,             cy + d,             thick, thick, r, g, b, alpha);
+	}
 }

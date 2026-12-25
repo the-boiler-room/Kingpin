@@ -372,6 +372,31 @@ int XDL_ParsePatchCmd (const char *s, xdl_pcmd_t *p)
 				p->args++;
 			return p->kind = XDL_P_HTTPDL;
 		}
+		if (n == 6 && !strncmp (w, "kpxnet", 6))
+		{
+			unsigned int	um = 0;
+			int				did = 0;
+			int				got;
+			strcpy (p->text, "kpxnet");
+			p->args = w + 6;
+			while (*p->args == ' ')
+				p->args++;
+			got = sscanf (p->args, "%x %d", &um, &did);
+			p->a = (got >= 1) ? (int)um : 0;
+			p->b = (got >= 2) ? did : 0;
+			return p->kind = XDL_P_KPXNET;
+		}
+		if (n == 3 && !strncmp (w, "clk", 3))
+		{
+			strcpy (p->text, "clk");
+			p->args = w + 3;
+			while (*p->args == ' ')
+				p->args++;
+			if (sscanf (p->args, "%d", &p->a) < 1)
+				p->a = 0;
+			p->b = 0;
+			return p->kind = XDL_P_CLK;
+		}
 		for (k = 0; fxwords[k]; k++)
 		{
 			if (n == (int)strlen (fxwords[k]) && !strncmp (w, fxwords[k], n))

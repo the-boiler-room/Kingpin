@@ -1302,7 +1302,9 @@ int WINAPI WinMain (HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLin
 			))
 		{
 			int bg_ms = bg_since_ms ? (Sys_Milliseconds () - bg_since_ms) : 0;
-			DWORD sleep_ms = (DWORD)(bg_ms > 5000 ? 50 : 1);
+			extern qboolean CL_IsConnectedForSleep (void);
+			DWORD max_bg_sleep = CL_IsConnectedForSleep () ? 15 : 50;
+			DWORD sleep_ms = (DWORD)(bg_ms > 5000 ? max_bg_sleep : 1);
 			if (dedicated && dedicated->value)
 				Sleep (sleep_ms);
 			else

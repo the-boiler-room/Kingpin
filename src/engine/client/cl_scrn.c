@@ -3419,7 +3419,10 @@ static void SCR_DrawAutoReconnectBanner (void)
 static void SCR_DrawGameOverlays (qboolean draw_crosshair)
 {
 	if (draw_crosshair && cls.state == ca_active && cl.refresh_prepped && !m_mainmenu_active)
+	{
 		SCR_DrawCrosshair ();
+		CL_KPX_DrawHitConfirm ();
+	}
 
 	if (!(scr_shot_flags & 2))
 	{

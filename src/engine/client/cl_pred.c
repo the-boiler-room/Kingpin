@@ -183,11 +183,12 @@ CL_CheckPredictionError
 */
 void CL_CheckPredictionError (void)
 {
-	int		frame;
-	int		delta[3];
-	int		i;
-	int		len;
-	frame_t	*oldframe;
+	int			frame;
+	int			delta[3];
+	int			i;
+	int			len;
+	unsigned int ack_cmd;
+	frame_t		*oldframe;
 
 	CL_UpdateKickAirlockFromFrame ();
 
@@ -195,8 +196,13 @@ void CL_CheckPredictionError (void)
 		return;
 
 	// calculate the last usercmd_t we sent that the server has processed
-	frame = cls.netchan.incoming_acknowledged;
-	frame &= (CMD_BACKUP-1);
+	ack_cmd = CL_AckedCmdSeq (cls.netchan.incoming_acknowledged);
+	if (!cl.has_acked_cmd_seq)
+	{
+		VectorClear (cl.prediction_error);
+		return;
+	}
+	frame = (int)(ack_cmd & (CMD_BACKUP - 1));
 
 	// compare what the server returned with what we had predicted it to be
 	VectorSubtract (cl.frame.kpx_pm_origin, cl.predicted_origins32[frame], delta);
@@ -222,23 +228,102 @@ void CL_CheckPredictionError (void)
 			cl.predicted_origins[frame][i] = (short)((v < -32768) ? -32768 : (v > 32767 ? 32767 : v));
 		}
 
-		// accumulate into exponential prediction-error smoother (decayed per render frame in CL_CalcViewValues)
+		// Wave 2 B6: accumulate into exponential prediction-error smoother, magnitude-clamped <= 24u
 		if (len)
 		{
-			float	total_err = 0.0f;
+			float	err_len;
 			for (i=0 ; i<3 ; i++)
-			{
 				cl.prediction_error[i] += delta[i]*0.125f;
-				total_err += fabsf (cl.prediction_error[i]);
+			err_len = VectorLength (cl.prediction_error);
+			if (err_len > 24.0f)
+			{
+				float scale = 24.0f / err_len;
+				VectorScale (cl.prediction_error, scale, cl.prediction_error);
 			}
-			if (total_err > 80.0f)
-				VectorClear (cl.prediction_error);
 		}
 	}
 
-	oldframe = &cl.frames[(cl.frame.serverframe - 1) & UPDATE_MASK];
+	oldframe = &cl.frames[(cl.frame.serverframe - 1) & CL_UpdateMask ()];
 	if (oldframe->serverframe == cl.frame.serverframe - 1 && (oldframe->playerstate.pmove.pm_flags & PMF_NO_PREDICTION))
 		VectorClear (cl.prediction_error);
+}
+
+/* Wave 2 B6: zero-wire P32 moving SOLID_BSP door/lift velocity cache for CL_PredictMovement */
+#define CL_MAX_PRED_MOVERS	64
+
+typedef struct
+{
+	int		entnum;
+	vec3_t	vel;
+} cl_pred_mover_t;
+
+static cl_pred_mover_t	cl_pred_movers_list[CL_MAX_PRED_MOVERS];
+static int				cl_pred_mover_count = 0;
+static float			cl_pred_mover_elapsed = 0.0f;
+static qboolean			cl_pred_mover_active = false;
+
+static qboolean CL_PredMoverVel (int entnum, vec3_t out_vel)
+{
+	int i;
+
+	if (!cl_pred_mover_active || cl_pred_mover_count <= 0)
+		return false;
+	for (i = 0; i < cl_pred_mover_count; i++)
+	{
+		if (cl_pred_movers_list[i].entnum == entnum)
+		{
+			VectorCopy (cl_pred_movers_list[i].vel, out_vel);
+			return true;
+		}
+	}
+	return false;
+}
+
+static void CL_CollectPredMovers (void)
+{
+	int i;
+
+	cl_pred_mover_count = 0;
+	cl_pred_mover_elapsed = 0.0f;
+	cl_pred_mover_active = false;
+
+	if (!cl_pred_movers || !cl_pred_movers->value || !cl_ent_hist || cl_max_entities <= 0)
+		return;
+
+	for (i = 0; i < cl.frame.num_entities && cl_pred_mover_count < CL_MAX_PRED_MOVERS; i++)
+	{
+		int num = (cl.frame.parse_entities + i) & cl_parse_entities_mask;
+		const entity_state_t *ent = &cl_parse_entities[num];
+		const cent_hist_ring_t *ring;
+		const cent_hist_t *cur, *prev;
+		float dt_s, spd;
+		vec3_t vel;
+
+		if (ent->solid != 31 || ent->number <= 0 || ent->number >= cl_max_entities)
+			continue;
+		ring = &cl_ent_hist[ent->number];
+		if (ring->count < 2)
+			continue;
+		cur = &ring->slots[ring->head];
+		prev = &ring->slots[(ring->head - 1) & (CENT_HIST_SIZE - 1)];
+		if (cur->serverframe != cl.frame.serverframe || cur->reset_gen != prev->reset_gen)
+			continue;
+		dt_s = (float)(cur->servertime - prev->servertime) * 0.001f;
+		if (dt_s < 0.010f || dt_s > 0.500f)
+			continue;
+		VectorSubtract (cur->origin, prev->origin, vel);
+		VectorScale (vel, 1.0f / dt_s, vel);
+		spd = VectorLength (vel);
+		if (spd <= 0.5f || spd > 1200.0f)
+			continue;
+
+		cl_pred_movers_list[cl_pred_mover_count].entnum = ent->number;
+		VectorCopy (vel, cl_pred_movers_list[cl_pred_mover_count].vel);
+		cl_pred_mover_count++;
+	}
+
+	if (cl_pred_mover_count > 0)
+		cl_pred_mover_active = true;
 }
 
 
@@ -337,9 +422,18 @@ void CL_ClipMoveToEntities ( vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end,
 		if (tr->allsolid)
 			return;
 
-		trace = CM_TransformedBoxTrace (start, end,
-			mins, maxs, headnode,  mask,
-			ent->origin, angles);
+		{
+			vec3_t clip_org, mvel;
+			VectorCopy (ent->origin, clip_org);
+			if (ent->solid == 31 && cl_pred_mover_active && cl_pred_mover_elapsed > 0.0f
+				&& CL_PredMoverVel (ent->number, mvel))
+			{
+				VectorMA (clip_org, cl_pred_mover_elapsed, mvel, clip_org);
+			}
+			trace = CM_TransformedBoxTrace (start, end,
+				mins, maxs, headnode, mask,
+				clip_org, angles);
+		}
 
 		if (trace.allsolid || trace.startsolid ||
 		trace.fraction < tr->fraction)
@@ -575,7 +669,16 @@ int		CL_PMpointcontents (vec3_t point)
 		if (!cmodel)
 			continue;
 
-		contents |= CM_TransformedPointContents (point, cmodel->headnode, ent->origin, ent->angles);
+		{
+			vec3_t clip_org, mvel;
+			VectorCopy (ent->origin, clip_org);
+			if (cl_pred_mover_active && cl_pred_mover_elapsed > 0.0f
+				&& CL_PredMoverVel (ent->number, mvel))
+			{
+				VectorMA (clip_org, cl_pred_mover_elapsed, mvel, clip_org);
+			}
+			contents |= CM_TransformedPointContents (point, cmodel->headnode, clip_org, ent->angles);
+		}
 	}
 
 	return contents;
@@ -648,11 +751,21 @@ void CL_PredictMovement (void)
 		return;
 	}
 
-	ack = cls.netchan.incoming_acknowledged;
-	current = cls.netchan.outgoing_sequence;
+	if (!cl.cmds_sent_on_map)
+	{
+		cl.predicted_origin[0] = cl.frame.kpx_pm_origin[0] * 0.125f;
+		cl.predicted_origin[1] = cl.frame.kpx_pm_origin[1] * 0.125f;
+		cl.predicted_origin[2] = cl.frame.kpx_pm_origin[2] * 0.125f;
+		for (i=0 ; i<3 ; i++)
+			cl.predicted_angles[i] = cl.viewangles[i] + SHORT2ANGLE(cl.frame.playerstate.pmove.delta_angles[i]);
+		return;
+	}
+
+	ack = (int)CL_AckedCmdSeq (cls.netchan.incoming_acknowledged);
+	current = (int)cl.cmd_seq;
 
 	// if we are too far out of date, just freeze
-	if (current - ack >= CMD_BACKUP)
+	if ((int)(current - ack) >= CMD_BACKUP || (int)(current - ack) < 0)
 	{
 		if (cl_showmiss->value)
 			Com_Printf ("exceeded CMD_BACKUP\n");
@@ -677,83 +790,157 @@ void CL_PredictMovement (void)
 	pred_airlock = cl.kpx_kick_airlock;
 	pred_airborne = cl.kpx_kick_airlock_airborne;
 
-	if (cl_jump_pred_seq > current || cl_jump_pred_seq < ack - CMD_BACKUP)
-		cl_jump_pred_seq = ack;
-
-	// run frames
-	while (++ack < current)
+	CL_CollectPredMovers ();
 	{
-		int			k;
-		qboolean	is_new_cmd = (ack > cl_jump_pred_seq) ? true : false;
-		pmtype_t	pre_type = pm.s.pm_type;
-		int			pre_jump_held = (pm.s.pm_flags & PMF_JUMP_HELD) ? 1 : 0;
+		float	mover_elapsed_s = 0.0f;
+		int		ground_mover_entnum = 0;
 
-		frame = ack & (CMD_BACKUP-1);
-		cmd = &cl.cmds[frame];
-
-		pm.cmd = *cmd;
-		CL_ApplyKickAirlockPreStep (&pm, &pred_airlock, &pred_airborne);
-		PmoveEx (&pm, cur_org, cur_vel);
-		CL_UpdateKickAirlockPostStep (&pm, &pred_airlock, &pred_airborne);
-		frame_ran = 1;
-
-		if (is_new_cmd)
+		if (cl_pred_mover_active && (pm.s.pm_flags & PMF_ON_GROUND))
 		{
-			cl_jump_pred_seq = ack;
-			if (pre_type == PM_NORMAL && !pre_jump_held
-				&& (pm.s.pm_flags & PMF_JUMP_HELD) && !pm.groundentity
-				&& pm.cmd.upmove >= 10 && pm.waterlevel == 0)
+			vec3_t	p_start, p_end, p_mins = { -16, -16, -24 }, p_maxs = { 16, 16, 48 };
+			trace_t	gtr;
+			p_start[0] = cur_org[0] * 0.125f;
+			p_start[1] = cur_org[1] * 0.125f;
+			p_start[2] = cur_org[2] * 0.125f;
+			VectorCopy (p_start, p_end);
+			p_end[2] -= 2.0f;
+			if (pm.s.pm_flags & PMF_DUCKED)
+				p_maxs[2] = 24.0f;
+			gtr = CL_PMTrace (p_start, p_mins, p_maxs, p_end);
+			if (gtr.ent && (uintptr_t)gtr.ent != 1)
 			{
-				CL_Input_OnPredictedJump ();
-				CL_JumpPredictPlayLocal ();
+				const entity_state_t *gent = (const entity_state_t *)gtr.ent;
+				if (gent->solid == 31)
+					ground_mover_entnum = gent->number;
 			}
 		}
 
-		// save for debug checking
-		VectorCopy (cur_org, cl.predicted_origins32[frame]);
-		for (k=0 ; k<3 ; k++)
-			cl.predicted_origins[frame][k] = (short)((cur_org[k] < -32768) ? -32768 : (cur_org[k] > 32767 ? 32767 : cur_org[k]));
+		if (cl_jump_pred_seq > current || cl_jump_pred_seq < ack - CMD_BACKUP)
+			cl_jump_pred_seq = ack;
 
-		if (pm.s.pm_type == PM_HOVERCAR_GROUND || pm.s.pm_type == PM_BIKE)
+		// run frames
+		while (++ack < current)
 		{
-			cl.kp_vehicle_vec[0] = pm_vehicle_vec[0];
-			cl.kp_vehicle_vec[1] = pm_vehicle_vec[1];
-			cl.kp_vehicle_vec[2] = pm_vehicle_vec[2];
+			int			k;
+			qboolean	is_new_cmd = (ack > cl_jump_pred_seq) ? true : false;
+			pmtype_t	pre_type = pm.s.pm_type;
+			int			pre_jump_held = (pm.s.pm_flags & PMF_JUMP_HELD) ? 1 : 0;
+
+			frame = ack & (CMD_BACKUP-1);
+			cmd = &cl.cmds[frame];
+
+			if (cl_pred_mover_active)
+			{
+				float next_elapsed = mover_elapsed_s + (float)cmd->msec * 0.001f;
+				float eff_dt;
+				vec3_t mvel;
+				if (next_elapsed > 0.35f)
+					next_elapsed = 0.35f;
+				eff_dt = next_elapsed - mover_elapsed_s;
+				if (ground_mover_entnum > 0 && eff_dt > 0.0f && CL_PredMoverVel (ground_mover_entnum, mvel))
+				{
+					for (k = 0; k < 3; k++)
+						cur_org[k] += (int)floorf (mvel[k] * eff_dt * 8.0f + (mvel[k] >= 0.0f ? 0.5f : -0.5f));
+				}
+				mover_elapsed_s = next_elapsed;
+				cl_pred_mover_elapsed = mover_elapsed_s;
+			}
+
+			pm.cmd = *cmd;
+			CL_ApplyKickAirlockPreStep (&pm, &pred_airlock, &pred_airborne);
+			PmoveEx (&pm, cur_org, cur_vel);
+			CL_UpdateKickAirlockPostStep (&pm, &pred_airlock, &pred_airborne);
+			frame_ran = 1;
+
+			if (cl_pred_mover_active)
+			{
+				ground_mover_entnum = 0;
+				if (pm.groundentity && (uintptr_t)pm.groundentity != 1)
+				{
+					const entity_state_t *gent = (const entity_state_t *)pm.groundentity;
+					if (gent->solid == 31)
+						ground_mover_entnum = gent->number;
+				}
+			}
+
+			if (is_new_cmd)
+			{
+				cl_jump_pred_seq = ack;
+				if (pre_type == PM_NORMAL && !pre_jump_held
+					&& (pm.s.pm_flags & PMF_JUMP_HELD) && !pm.groundentity
+					&& pm.cmd.upmove >= 10 && pm.waterlevel == 0)
+				{
+					CL_Input_OnPredictedJump ();
+					CL_JumpPredictPlayLocal ();
+				}
+			}
+
+			// save for debug checking
+			VectorCopy (cur_org, cl.predicted_origins32[frame]);
+			for (k=0 ; k<3 ; k++)
+				cl.predicted_origins[frame][k] = (short)((cur_org[k] < -32768) ? -32768 : (cur_org[k] > 32767 ? 32767 : cur_org[k]));
+
+			if (pm.s.pm_type == PM_HOVERCAR_GROUND || pm.s.pm_type == PM_BIKE)
+			{
+				cl.kp_vehicle_vec[0] = pm_vehicle_vec[0];
+				cl.kp_vehicle_vec[1] = pm_vehicle_vec[1];
+				cl.kp_vehicle_vec[2] = pm_vehicle_vec[2];
+			}
+		}
+
+		// the stair step of the last command sent. With cl_async several frames are drawn per command: the step is taken once
+		// per command (it restarted the smoothing on each of those frames), and not again if it was taken while the command
+		// was pending
+		cl_jump_pred_held = (pm.s.pm_flags & PMF_JUMP_HELD) ? 1 : 0;
+		if (!cl_async_on || (step_seq != current - 1 && pending_step_seq != current - 1))
+		{
+			int		prev_seq = (cl_async_on && step_seq > current - CMD_BACKUP && step_seq < current - 1) ? step_seq : (ack - 2);
+			int		oldframe = prev_seq & (CMD_BACKUP-1);
+
+			oldz = cl.predicted_origins32[oldframe][2];
+			CL_StepSmooth (cur_org[2] - oldz, &pm);
+		}
+		step_seq = current - 1;
+
+		// cl_async: the time since the last command, as the command that would be sent now. Without it the view only moved when
+		// a command went out (cl_maxfps, or about 20 a second while idle) however many frames were drawn. Vehicles keep the commands
+		// sent: their movement carries state from one Pmove to the next.
+		if (cl_pending_msec >= 1 && !CL_PmVehicle (pm.s.pm_type))
+		{
+			usercmd_t	pending;
+
+			CL_PendingCmd (&pending, cl_pending_msec);
+			if (cl_pred_mover_active)
+			{
+				float next_elapsed = mover_elapsed_s + (float)pending.msec * 0.001f;
+				float eff_dt;
+				vec3_t mvel;
+				int k;
+				if (next_elapsed > 0.35f)
+					next_elapsed = 0.35f;
+				eff_dt = next_elapsed - mover_elapsed_s;
+				if (ground_mover_entnum > 0 && eff_dt > 0.0f && CL_PredMoverVel (ground_mover_entnum, mvel))
+				{
+					for (k = 0; k < 3; k++)
+						cur_org[k] += (int)floorf (mvel[k] * eff_dt * 8.0f + (mvel[k] >= 0.0f ? 0.5f : -0.5f));
+				}
+				mover_elapsed_s = next_elapsed;
+				cl_pred_mover_elapsed = mover_elapsed_s;
+			}
+			oldz = cur_org[2];
+			pm.cmd = pending;
+			CL_ApplyKickAirlockPreStep (&pm, &pred_airlock, &pred_airborne);
+			PmoveEx (&pm, cur_org, cur_vel);
+			CL_UpdateKickAirlockPostStep (&pm, &pred_airlock, &pred_airborne);
+			frame_ran = 1;
+
+			if (pending_step_seq != current && CL_StepSmooth (cur_org[2] - oldz, &pm))
+				pending_step_seq = current;
 		}
 	}
-
-	// the stair step of the last command sent. With cl_async several frames are drawn per command: the step is taken once
-	// per command (it restarted the smoothing on each of those frames), and not again if it was taken while the command
-	// was pending
-	cl_jump_pred_held = (pm.s.pm_flags & PMF_JUMP_HELD) ? 1 : 0;
-	if (!cl_async_on || (step_seq != current - 1 && pending_step_seq != current - 1))
-	{
-		int		prev_seq = (cl_async_on && step_seq > current - CMD_BACKUP && step_seq < current - 1) ? step_seq : (ack - 2);
-		int		oldframe = prev_seq & (CMD_BACKUP-1);
-
-		oldz = cl.predicted_origins32[oldframe][2];
-		CL_StepSmooth (cur_org[2] - oldz, &pm);
-	}
-	step_seq = current - 1;
-
-	// cl_async: the time since the last command, as the command that would be sent now. Without it the view only moved when
-	// a command went out (cl_maxfps, or about 20 a second while idle) however many frames were drawn. Vehicles keep the commands
-	// sent: their movement carries state from one Pmove to the next.
-	if (cl_pending_msec >= 1 && !CL_PmVehicle (pm.s.pm_type))
-	{
-		usercmd_t	pending;
-
-		CL_PendingCmd (&pending, cl_pending_msec);
-		oldz = cur_org[2];
-		pm.cmd = pending;
-		CL_ApplyKickAirlockPreStep (&pm, &pred_airlock, &pred_airborne);
-		PmoveEx (&pm, cur_org, cur_vel);
-		CL_UpdateKickAirlockPostStep (&pm, &pred_airlock, &pred_airborne);
-		frame_ran = 1;
-
-		if (pending_step_seq != current && CL_StepSmooth (cur_org[2] - oldz, &pm))
-			pending_step_seq = current;
-	}
+	cl_pred_mover_active = false;
+	cl_pred_mover_elapsed = 0.0f;
+	cl_pred_mover_count = 0;
 	pm_snap_nearest = false;
 
 

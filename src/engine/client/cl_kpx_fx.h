@@ -44,6 +44,23 @@ void        CL_KPX_UpdateCashParticles (void);
 void        CL_KPX_SubmitWorldWheels (void);
 void        CL_KPX_SubmitRendererVisuals (void);
 
+/* Crash binary & ASCII smooth high-FPS vector radar (Wave 2 svc_cradar / "\x7Fp cradar"). */
+#define KPX_MAX_CRADAR_BLIPS	64
+
+typedef struct
+{
+	int		type;	/* 0=teammate, 1=bomb carrier, 2=bomb, 3=VIP, 4=escape, 5=enemy, 6=bomb site, 7=team1(Crash), 8=team2(Mafia) */
+	float	dx;
+	float	dy;
+	float	dz;
+} cl_cradar_blip_t;
+
+void        CL_KPX_SetBinaryCradar (float yaw_deg, float range_u, int flags, int count, const cl_cradar_blip_t *blips);
+
+/* Wave 2 B5: instant server-authoritative hit confirmation cue (svc_hitconfirm). */
+void        CL_KPX_OnHitConfirm (byte flags, int damage, byte weapon_id, byte seq8);
+void        CL_KPX_DrawHitConfirm (void);
+
 /* End-of-game Bagman winner + MVP titlesafe top-center banner. */
 void        CL_KPX_DrawBagmanBanner (void);
 int         CL_KPX_BagmanBannerBottomPx (void);

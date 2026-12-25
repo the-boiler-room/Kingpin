@@ -61,9 +61,118 @@ vec3_t	flame_junc_mins = {-16, -16, -16};
 vec3_t	flame_junc_maxs = {16, 16, 16};
 // cl.lerpfrac for what moves: with cl_async it runs a little past the two snapshots, up to CL_CLOCK_EXTRAP ms either way
 // (CL_AddEntities); otherwise it is cl.lerpfrac
-#define CL_CLOCK_EXTRAP	20.0f
+#define CL_CLOCK_EXTRAP	25.0f
 float	cl_lerp_move;
+static double	cl_render_time_ms = 0.0;	// Wave 2 B1: clamped wall-clock render time for 4-slot entity interp ring
 static int	cl_parsed_msec = 100;	// cls.frame_msec at the last frame parsed (CL_ParseFrame)
+
+/* Wave 2 B1: evaluate 4-slot entity interpolation ring at render_ms.
+ * Brackets [A, B] across matching reset_gen slots (never extrapolating backwards),
+ * and performs <= 25 ms exponentially damped, wall-clipped dead-reckoning past newest. */
+static qboolean CL_EvalEntityHistRing (int entnum, int solid, double render_ms, vec3_t out_org, vec3_t out_ang)
+{
+	const cent_hist_ring_t	*ring;
+	const cent_hist_t		*ordered[CENT_HIST_SIZE];
+	int						n = 0, i;
+	const cent_hist_t		*newest;
+	unsigned short			gen;
+
+	if (!cl_ent_hist || entnum < 0 || entnum >= cl_max_entities)
+		return false;
+	ring = &cl_ent_hist[entnum];
+	if (ring->count == 0)
+		return false;
+
+	newest = &ring->slots[ring->head];
+	gen = newest->reset_gen;
+
+	for (i = (int)ring->count - 1; i >= 0; i--)
+	{
+		int slot = ((int)ring->head - i) & (CENT_HIST_SIZE - 1);
+		const cent_hist_t *s = &ring->slots[slot];
+		if (s->reset_gen == gen)
+			ordered[n++] = s;
+	}
+	if (n <= 0)
+		return false;
+
+	if (n == 1 || render_ms <= (double)ordered[0]->servertime)
+	{
+		VectorCopy (ordered[0]->origin, out_org);
+		VectorCopy (ordered[0]->angles, out_ang);
+		return true;
+	}
+
+	if (render_ms <= (double)ordered[n - 1]->servertime)
+	{
+		for (i = 0; i < n - 1; i++)
+		{
+			const cent_hist_t *a = ordered[i];
+			const cent_hist_t *b = ordered[i + 1];
+			if (render_ms >= (double)a->servertime && render_ms <= (double)b->servertime)
+			{
+				double span = (double)(b->servertime - a->servertime);
+				float frac = (span > 0.0) ? (float)((render_ms - (double)a->servertime) / span) : 1.0f;
+				int k;
+				if (frac < 0.0f) frac = 0.0f;
+				else if (frac > 1.0f) frac = 1.0f;
+				for (k = 0; k < 3; k++)
+				{
+					out_org[k] = a->origin[k] + frac * (b->origin[k] - a->origin[k]);
+					out_ang[k] = LerpAngle (a->angles[k], b->angles[k], frac);
+				}
+				return true;
+			}
+		}
+		VectorCopy (ordered[n - 1]->origin, out_org);
+		VectorCopy (ordered[n - 1]->angles, out_ang);
+		return true;
+	}
+
+	{
+		const cent_hist_t *a = ordered[n - 2];
+		const cent_hist_t *b = ordered[n - 1];
+		float dt_snap = (float)(b->servertime - a->servertime) * 0.001f;
+		float dt_over = (float)(render_ms - (double)b->servertime);
+
+		VectorCopy (b->origin, out_org);
+		VectorCopy (b->angles, out_ang);
+
+		if (dt_snap >= 0.005f && dt_snap <= 0.500f && dt_over > 0.0f)
+		{
+			vec3_t	vel, target, start_org;
+			float	spd, eff_dt;
+
+			if (dt_over > CL_CLOCK_EXTRAP)
+				dt_over = CL_CLOCK_EXTRAP;
+			VectorCopy (b->origin, start_org);
+			VectorSubtract (b->origin, a->origin, vel);
+			VectorScale (vel, 1.0f / dt_snap, vel);
+			spd = VectorLength (vel);
+			if (spd > 1500.0f)
+			{
+				float s = 1500.0f / spd;
+				VectorScale (vel, s, vel);
+			}
+			eff_dt = 0.04f * (1.0f - expf (-(dt_over * 0.001f) / 0.04f));
+			VectorMA (start_org, eff_dt, vel, target);
+
+			if (solid != 31 && spd > 1.0f)
+			{
+				vec3_t	mins = { -4.0f, -4.0f, -4.0f };
+				vec3_t	maxs = {  4.0f,  4.0f,  4.0f };
+				trace_t	tr = CM_BoxTrace (start_org, target, mins, maxs, 0, MASK_SOLID);
+				if (!tr.startsolid && !tr.allsolid)
+					VectorCopy (tr.endpos, out_org);
+			}
+			else
+			{
+				VectorCopy (target, out_org);
+			}
+		}
+		return true;
+	}
+}
 
 /* High-sv_fps (>10 Hz) animation frame interpolator:
  * Kingpin / MonkeyMod advance model animations at 10 Hz (100 ms) even when sv_fps is 20/30/40+,
@@ -725,6 +834,7 @@ void CL_DeltaEntity (frame_t *frame, int newnum, entity_state_t *old, int bits)
 {
 	centity_t	*ent;
 	entity_state_t	*state;
+	qboolean	snap_discontinuity = false;
 
 	ent = &cl_entities[newnum];
 
@@ -738,6 +848,8 @@ void CL_DeltaEntity (frame_t *frame, int newnum, entity_state_t *old, int bits)
 	// not delta'd from the baseline: lerp from the current state, even across dropped frames
 	if (old != &ent->baseline)
 		ent->serverframe = cl.frame.serverframe - 1;
+	else
+		snap_discontinuity = true;
 
 	// some data changes will force no lerping
 	if (state->modelindex != ent->current.modelindex
@@ -750,6 +862,7 @@ void CL_DeltaEntity (frame_t *frame, int newnum, entity_state_t *old, int bits)
 		)
 	{
 		ent->serverframe = -99;
+		snap_discontinuity = true;
 	}
 
 	if (ent->serverframe != cl.frame.serverframe - 1)
@@ -764,6 +877,7 @@ void CL_DeltaEntity (frame_t *frame, int newnum, entity_state_t *old, int bits)
 		}
 		else
 		{
+			snap_discontinuity = true;
 			ent->trailcount = 1024;		// for diminishing rocket / grenade trails
 			// duplicate the current state so lerping doesn't hurt anything
 			ent->prev = *state;
@@ -792,6 +906,46 @@ void CL_DeltaEntity (frame_t *frame, int newnum, entity_state_t *old, int bits)
 
 	ent->serverframe = cl.frame.serverframe;
 	ent->current = *state;
+
+	/* Wave 2 B1: append into 4-slot entity interpolation history ring (parallel to centity_t) */
+	if (cl.frame.valid && cl_ent_hist && newnum >= 0 && newnum < cl_max_entities)
+	{
+		cent_hist_ring_t	*ring = &cl_ent_hist[newnum];
+		int					idx;
+
+		if (snap_discontinuity || ring->count == 0
+			|| cl.frame.serverframe < ring->last_serverframe
+			|| (cl.frame.serverframe - ring->last_serverframe) > 3)
+		{
+			ring->reset_gen++;
+			if (ring->reset_gen == 0)
+				ring->reset_gen = 1;
+		}
+
+		if (ring->count > 0 && ring->slots[ring->head].serverframe == cl.frame.serverframe)
+		{
+			idx = ring->head;
+		}
+		else
+		{
+			if (ring->count > 0)
+				ring->head = (byte)((ring->head + 1) & (CENT_HIST_SIZE - 1));
+			else
+				ring->head = 0;
+			if (ring->count < CENT_HIST_SIZE)
+				ring->count++;
+			idx = ring->head;
+		}
+
+		ring->slots[idx].serverframe = cl.frame.serverframe;
+		ring->slots[idx].servertime = cl.frame.servertime;
+		ring->slots[idx].reset_gen = ring->reset_gen;
+		VectorCopy (state->origin, ring->slots[idx].origin);
+		VectorCopy (state->angles, ring->slots[idx].angles);
+		ring->slots[idx].frame = state->frame;
+		ring->slots[idx].scale = state->scale;
+		ring->last_serverframe = cl.frame.serverframe;
+	}
 }
 
 /*
@@ -861,6 +1015,13 @@ void CL_ParsePacketEntities (frame_t *oldframe, frame_t *newframe)
 			if (oldnum != newnum)
 				Com_Printf ("U_REMOVE: oldnum != newnum\n");
 			CL_FlameFree (newnum);
+			if (cl_ent_hist && newnum >= 0 && newnum < cl_max_entities)
+			{
+				cl_ent_hist[newnum].count = 0;
+				cl_ent_hist[newnum].reset_gen++;
+				if (cl_ent_hist[newnum].reset_gen == 0)
+					cl_ent_hist[newnum].reset_gen = 1;
+			}
 
 			oldindex++;
 
@@ -1169,7 +1330,7 @@ void CL_ParseFrame (void)
 	}
 	else
 	{
-		old = &cl.frames[cl.frame.deltaframe & UPDATE_MASK];
+		old = &cl.frames[cl.frame.deltaframe & CL_UpdateMask ()];
 		if (!old->valid)
 		{	// should never happen
 			Com_Printf ("Delta from invalid frame (not supposed to happen!).\n");
@@ -1258,7 +1419,7 @@ void CL_ParseFrame (void)
 #endif
 
 	// save the frame off in the backup array for later delta comparisons
-	cl.frames[cl.frame.serverframe & UPDATE_MASK] = cl.frame;
+	cl.frames[cl.frame.serverframe & CL_UpdateMask ()] = cl.frame;
 
 	if (cl.frame.valid)
 	{
@@ -2092,7 +2253,7 @@ static frame_t *CL_OldFrame (qboolean *teleported)
 	frame_t			*oldframe;
 	qboolean		jumped;
 
-	oldframe = &cl.frames[(cl.frame.serverframe - 1) & UPDATE_MASK];
+	oldframe = &cl.frames[(cl.frame.serverframe - 1) & CL_UpdateMask ()];
 	if (oldframe->serverframe != cl.frame.serverframe-1 || !oldframe->valid)
 		oldframe = &cl.frame;		// previous frame was dropped or invalid
 
@@ -2979,7 +3140,7 @@ static void CL_GetLocalFlashlightPose (vec3_t out_org, vec3_t out_fwd)
 		return;
 	}
 
-	oldframe = &cl.frames[(cl.frame.serverframe - 1) & UPDATE_MASK];
+	oldframe = &cl.frames[(cl.frame.serverframe - 1) & CL_UpdateMask ()];
 	if (oldframe->serverframe != cl.frame.serverframe - 1 || !oldframe->valid)
 		oldframe = &cl.frame;
 	for (i = 0; i < 3; i++)
@@ -3436,7 +3597,7 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 	}
 	fl_was_paused = paused_now;
 
-	oldframe = &cl.frames[(cl.frame.serverframe - 1) & UPDATE_MASK];
+	oldframe = &cl.frames[(cl.frame.serverframe - 1) & CL_UpdateMask ()];
 	if (oldframe->serverframe != cl.frame.serverframe - 1 || !oldframe->valid)
 		oldframe = &cl.frame;
 	ops = &oldframe->playerstate;
@@ -4205,20 +4366,31 @@ void CL_AddPacketEntities (frame_t *frame)
 		}
 		ent.scale = CL_KPX_ResolveScale (s1->number, s1->scale);
 
-		if (renderfx & (RF_FRAMELERP|RF_BEAM))
-		{	// step origin discretely, because the frames
-			// do the animation properly
-			VectorCopy (cent->current.origin, ent.origin);
-			VectorCopy (cent->current.old_origin, ent.oldorigin);
-		}
-		else
-		{	// interpolate origin
-			for (i=0 ; i<3 ; i++)
-			{
-				ent.origin[i] = ent.oldorigin[i] = cent->prev.origin[i] + cl_lerp_move * 
-					(cent->current.origin[i] - cent->prev.origin[i]);
+		{
+			qboolean	ring_used = false;
+			vec3_t		ring_ang;
+
+			VectorClear (ring_ang);
+			if (renderfx & (RF_FRAMELERP|RF_BEAM))
+			{	// step origin discretely, because the frames
+				// do the animation properly
+				VectorCopy (cent->current.origin, ent.origin);
+				VectorCopy (cent->current.old_origin, ent.oldorigin);
 			}
-		}
+			else if (cl_interp_ring && cl_interp_ring->value
+				&& CL_EvalEntityHistRing (s1->number, s1->solid, cl_render_time_ms, ent.origin, ring_ang))
+			{
+				VectorCopy (ent.origin, ent.oldorigin);
+				ring_used = true;
+			}
+			else
+			{	// interpolate origin
+				for (i=0 ; i<3 ; i++)
+				{
+					ent.origin[i] = ent.oldorigin[i] = cent->prev.origin[i] + cl_lerp_move * 
+						(cent->current.origin[i] - cent->prev.origin[i]);
+				}
+			}
 
 		ent.model_lighting = s1->model_lighting;
 
@@ -4290,6 +4462,10 @@ void CL_AddPacketEntities (frame_t *frame)
 				V_AddLight (ent.origin, 100, 1, 1, 1);
 			}
 		}
+		else if (ring_used)
+		{
+			VectorCopy (ring_ang, ent.angles);
+		}
 		else
 		{	// interpolate angles
 			float	a1, a2;
@@ -4300,6 +4476,7 @@ void CL_AddPacketEntities (frame_t *frame)
 				a2 = cent->prev.angles[i];
 				ent.angles[i] = LerpAngle (a2, a1, cl_lerp_move);
 			}
+		}
 		}
 
 		if (s1->modelindex == 255)
@@ -6024,18 +6201,24 @@ void CL_AddEntities (void)
 
 	if (cl_clock_smooth)
 	{
-		// cl_async: the clock is not clamped to the last two snapshots (cl_main.c). Where it is outside them, by the
-		// jitter of the snapshots' arrival, the movement is carried on in a straight line for up to CL_CLOCK_EXTRAP ms
-		// (cl_lerp_move) instead of standing still; the blend between animation frames and whatever else must stay
-		// between the two snapshots keeps cl.lerpfrac. The frame trace says where the clock would have been clamped
+		// cl_async + Wave 2 B1: wall-clock [0, 75 ms] interp bias and 25 ms damped dead-reckoning regardless of tickrate.
 		int		fm = cls.frame_msec;
-		float	extrap = CL_CLOCK_EXTRAP * fm / 100.0f;		// the same share of a longer or shorter interval
+		float	extrap = (float)CL_CLOCK_EXTRAP;
 		float	interp_bias = CL_InterpAuto_BiasMs ();
 		float	low_limit = -(extrap + interp_bias);
 		float	ms = (cl.time - (cl.frame.servertime - fm)) + cl_time_frac;
 
-		if (low_limit < -(float)fm)
+		if (cl_interp_ring && cl_interp_ring->value)
+		{
+			float ring_floor = -(interp_bias > 75.0f ? interp_bias : 75.0f);
+			if (low_limit < ring_floor)
+				low_limit = ring_floor;
+		}
+		else if (low_limit < -(float)fm)
+		{
 			low_limit = -(float)fm;
+		}
+
 		if (ms > fm)
 		{
 			if (cl_showclamp->value)
@@ -6052,7 +6235,10 @@ void CL_AddEntities (void)
 			ms = fm + extrap;
 		else if (ms < low_limit)
 			ms = low_limit;
+		cl_render_time_ms = (double)(cl.frame.servertime - fm) + (double)ms;
 		cl_lerp_move = ms * CL_FRAME_SCALE;
+		if (cl_interp_ring && cl_interp_ring->value && cl_lerp_move < 0.0f)
+			cl_lerp_move = 0.0f;
 		cl.lerpfrac = cl_lerp_move > 1 ? 1 : cl_lerp_move < 0 ? 0 : cl_lerp_move;
 	}
 	else if (cl.time > cl.frame.servertime)
@@ -6063,6 +6249,7 @@ void CL_AddEntities (void)
 		cl.lerpfrac = 1.0;
 		cl_time_frac = 0;
 		cl_lag_clamp = 1;
+		cl_render_time_ms = (double)cl.frame.servertime;
 	}
 	else if (cl.time < cl.frame.servertime - cls.frame_msec)
 	{
@@ -6072,6 +6259,7 @@ void CL_AddEntities (void)
 		cl.lerpfrac = 0;
 		cl_time_frac = 0;
 		cl_lag_clamp = -1;
+		cl_render_time_ms = (double)(cl.frame.servertime - cls.frame_msec);
 	}
 	else if (cl_time_frac)
 	{	// the exact time of the frame (cl_main.c)
@@ -6080,9 +6268,13 @@ void CL_AddEntities (void)
 			cl.lerpfrac = 1;
 		else if (cl.lerpfrac < 0)
 			cl.lerpfrac = 0;
+		cl_render_time_ms = (double)cl.frame.servertime - (double)(1.0f - cl.lerpfrac) * (double)cls.frame_msec;
 	}
 	else
+	{
 		cl.lerpfrac = 1.0 - (cl.frame.servertime - cl.time) * CL_FRAME_SCALE;
+		cl_render_time_ms = (double)cl.frame.servertime - (double)(1.0f - cl.lerpfrac) * (double)cls.frame_msec;
+	}
 
 	if (cl_timedemo->value)
 		cl.lerpfrac = 1.0;

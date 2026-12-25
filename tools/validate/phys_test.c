@@ -215,6 +215,18 @@ static void test_scheduler_all_framerates (void)
 		CHECK (fabs ((double)(plan.idle_pad_msec + plan.num_steps * plan.step_msec) + CL_PhysSched_BankedMs (&s) - 50.0) < 1.0e-4,
 			   "idle wake-up preserves exact 50.0ms wall-time accounting");
 	}
+
+	/* Wave 2 E-NEW-1 (KPX-BG50-UNDERRUN-0429): 60 ms frame emits 5 x 12ms fixed steps with zero underrun */
+	{
+		cl_phys_sched_t	s;
+		cl_phys_plan_t	plan;
+
+		CL_PhysSched_Reset (&s);
+		CL_PhysSched_Advance (&s, 60.0, 90.0f, 60.0, 0, 0, &plan);
+		CHECK (plan.num_steps == 5 && plan.step_msec == 12,
+			   "60ms background frame emits 5 x 12ms fixed steps (steps=%d msec=%d)", plan.num_steps, plan.step_msec);
+		CHECK (fabs (CL_PhysSched_BankedMs (&s)) < 1.0e-4, "60ms background frame leaves 0.0ms banked drift");
+	}
 }
 
 static void test_jump_latch_edge_cases (void)
@@ -847,52 +859,62 @@ static void test_interp_auto_and_pred_decay (void)
 	int					i;
 	double				t = 1000.0;
 
-	/* Clean LAN at 20 Hz (50 ms): jitter < 2 ms, loss == 0 -> target 52.0 ms, slew <= 0.5 ms/frame */
-	CL_InterpAuto_ResetState (&st, 50.0f);
+	/* Wave 2 B1: Clean LAN at 40 Hz (25 ms): jitter < 2 ms, loss == 0 -> exact 0.0 ms extra bias (zero LAN penalty) */
+	CL_InterpAuto_ResetState (&st, 25.0f);
 	for (i = 1; i <= 20; i++)
 	{
-		CL_InterpAuto_OnSnapshot (&st, i, t, 50.0f, 0);
-		t += 50.0 + ((i & 1) ? 0.4 : -0.4);
+		CL_InterpAuto_OnSnapshot (&st, i, t, 25.0f, 0);
+		t += 25.0 + ((i & 1) ? 0.4 : -0.4);
 	}
-	CHECK (fabsf (st.target_delay_ms - 52.0f) < 0.01f, "clean LAN target delay == frame_msec + 2.0 (got %.2f)", st.target_delay_ms);
-	CL_InterpAuto_StepDelay (&st, 50.0f, 1);
-	CHECK (fabsf (st.current_delay_ms - 50.5f) < 0.001f, "interp slew rate-limited to <= 0.5 ms/frame (got %.2f)", st.current_delay_ms);
-	for (i = 0; i < 10; i++)
-		CL_InterpAuto_StepDelay (&st, 50.0f, 1);
-	CHECK (fabsf (CL_InterpAuto_ExtraDelayMs (&st, 50.0f, 1) - 2.0f) < 0.01f, "LAN converges smoothly to +2.0 ms bias");
-	CHECK (CL_InterpAuto_ExtraDelayMs (&st, 50.0f, 0) == 0.0f, "disabled cl_interp_auto yields 0.0 ms bias");
+	CHECK (fabsf (st.target_delay_ms - 25.0f) < 0.01f, "clean LAN target delay == frame_msec + 0.0 (got %.2f)", st.target_delay_ms);
+	CL_InterpAuto_StepDelayDt (&st, 25.0f, 0.016f, 1);
+	CHECK (fabsf (CL_InterpAuto_ExtraDelayMs (&st, 25.0f, 1)) < 0.01f, "clean LAN yields 0.0 ms extra bias");
+	CHECK (CL_InterpAuto_ExtraDelayMs (&st, 25.0f, 0) == 0.0f, "disabled cl_interp_auto yields 0.0 ms bias");
 
-	/* Jittery/lossy connection: target rises cleanly and clamps at 2.0 * frame_msec */
-	for (i = 21; i <= 60; i++)
+	/* Wave 2 B1: Jittery/lossy connection at 40 Hz (25 ms): wall-clock bias reaches up to +75 ms (target <= 100 ms) */
+	for (i = 21; i <= 70; i++)
 	{
-		t += 50.0 + ((i & 1) ? 18.0 : -18.0);
-		CL_InterpAuto_OnSnapshot (&st, i, t, 50.0f, (i % 5 == 0) ? 1 : 0);
+		t += 25.0 + ((i & 1) ? 22.0 : -22.0);
+		CL_InterpAuto_OnSnapshot (&st, i, t, 25.0f, (i % 4 == 0) ? 1 : 0);
 	}
-	CHECK (st.target_delay_ms > 70.0f && st.target_delay_ms <= 100.0f,
-		   "jittery/lossy target rises inside (70, 100] (got %.2f)", st.target_delay_ms);
+	CHECK (st.target_delay_ms > 55.0f && st.target_delay_ms <= 100.0f,
+		   "40Hz jittery/lossy target exceeds old 2*fm=50ms crush and caps at fm+75=100ms (got %.2f)", st.target_delay_ms);
 	{
-		float prev = st.current_delay_ms;
-		CL_InterpAuto_StepDelay (&st, 50.0f, 1);
-		CHECK (st.current_delay_ms - prev <= 0.501f && st.current_delay_ms > prev,
-			   "upward slew capped at 0.5 ms per frame (delta=%.3f)", st.current_delay_ms - prev);
+		cl_interp_auto_t s60 = st, s240 = st;
+		for (i = 0; i < 6; i++)
+			CL_InterpAuto_StepDelayDt (&s60, 25.0f, 1.0f / 60.0f, 1); /* 100 ms -> +4.0 ms at 40 ms/s */
+		for (i = 0; i < 24; i++)
+			CL_InterpAuto_StepDelayDt (&s240, 25.0f, 1.0f / 240.0f, 1); /* 100 ms -> +4.0 ms at 40 ms/s */
+		CHECK (fabsf ((s60.current_delay_ms - st.current_delay_ms) - 4.0f) < 0.02f,
+			   "40 ms/s slew moves +4.0 ms over 100 ms at 60Hz (got %.3f)", s60.current_delay_ms - st.current_delay_ms);
+		CHECK (fabsf (s60.current_delay_ms - s240.current_delay_ms) < 0.02f,
+			   "dt-based slew is framerate-independent across 60Hz vs 240Hz (%.3f vs %.3f)",
+			   s60.current_delay_ms, s240.current_delay_ms);
 	}
 
-	/* Exponential prediction error decay: framerate-independent across 60 vs 240 FPS + 0.05u floor */
+	/* Exponential prediction error decay: framerate-independent across 50 vs 200 FPS,
+	 * tau = 80 ms for <= 12u errors, accelerated tau = 40 ms for > 12u errors, 0.05u floor */
 	{
-		vec3_t	e60 = { 16.0f, -8.0f, 4.0f };
-		vec3_t	e240 = { 16.0f, -8.0f, 4.0f };
+		vec3_t	e50 = { 8.0f, -4.0f, 2.0f };	/* |e| = 9.165 <= 12.0 -> tau = 80 ms */
+		vec3_t	e200 = { 8.0f, -4.0f, 2.0f };
+		vec3_t	e_big = { 20.0f, 0.0f, 0.0f };	/* |e| = 20.0 > 12.0 -> accelerated tau = 40 ms */
 		vec3_t	e_small = { 0.06f, -0.06f, 0.0f };
-		float	expected_x = 16.0f * expf (-1.0f); /* after 1 tau = 80 ms */
+		float	expected_x = 8.0f * expf (-1.0f); /* after 1 tau = 80 ms */
+		float	expected_big = 20.0f * expf (-0.010f / 0.040f);
 
 		for (i = 0; i < 4; i++)
-			CL_DecayPredictionError (e60, 0.020f); /* 4 * 20 ms = 80 ms */
+			CL_DecayPredictionError (e50, 0.020f); /* 4 * 20 ms = 80 ms */
 		for (i = 0; i < 16; i++)
-			CL_DecayPredictionError (e240, 0.005f); /* 16 * 5 ms = 80 ms */
+			CL_DecayPredictionError (e200, 0.005f); /* 16 * 5 ms = 80 ms */
 
-		CHECK (fabsf (e60[0] - expected_x) < 0.01f && fabsf (e240[0] - expected_x) < 0.01f,
-			   "exponential decay matches 16*e^-1 at 80ms (60Hz=%.4f 240Hz=%.4f exp=%.4f)", e60[0], e240[0], expected_x);
-		CHECK (fabsf (e60[0] - e240[0]) < 1.0e-4f && fabsf (e60[1] - e240[1]) < 1.0e-4f,
+		CHECK (fabsf (e50[0] - expected_x) < 0.01f && fabsf (e200[0] - expected_x) < 0.01f,
+			   "exponential decay matches 8*e^-1 at 80ms (50Hz=%.4f 200Hz=%.4f exp=%.4f)", e50[0], e200[0], expected_x);
+		CHECK (fabsf (e50[0] - e200[0]) < 1.0e-4f && fabsf (e50[1] - e200[1]) < 1.0e-4f,
 			   "exponential decay is framerate-independent across 50Hz vs 200Hz");
+
+		CL_DecayPredictionError (e_big, 0.010f);
+		CHECK (fabsf (e_big[0] - expected_big) < 0.01f,
+			   "large error (>12u) decays at accelerated tau=40ms (got %.4f exp %.4f)", e_big[0], expected_big);
 
 		CL_DecayPredictionError (e_small, 0.020f);
 		CHECK (e_small[0] == 0.0f && e_small[1] == 0.0f, "values below 0.05u snap cleanly to 0.0");

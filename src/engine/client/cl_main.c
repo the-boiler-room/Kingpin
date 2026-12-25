@@ -150,8 +150,15 @@ client_static_t	cls;
 client_state_t	cl;
 unsigned		cl_model_clip_gen;
 
-centity_t		*cl_entities = NULL;
-int				cl_max_entities = 0;
+centity_t			*cl_entities = NULL;
+cent_hist_ring_t	*cl_ent_hist = NULL;
+int					cl_max_entities = 0;
+
+cvar_t	*cl_kpxnet;
+cvar_t	*cl_interp_ring;
+cvar_t	*cl_pred_movers;
+cvar_t	*cl_hitconfirm_hud;
+cvar_t	*cl_hitconfirm_sound;
 
 entity_state_t	*cl_parse_entities = NULL;
 int				cl_max_parse_entities = MAX_PARSE_ENTITIES;
@@ -159,9 +166,12 @@ int				cl_parse_entities_mask = MAX_PARSE_ENTITIES - 1;
 
 void CL_EnsureParseEntities (void)
 {
-	int min_want = MAX_PARSE_ENTITIES;
+	int min_want = 8192; /* Wave 2 B2: always >= 8192 so KPXNET_RING64 (64-slot ring) needs no mid-connect realloc */
 	int edicts_want = CL_MAX_EDICTS () * 2;
 	int want = 1;
+
+	if (min_want < MAX_PARSE_ENTITIES)
+		min_want = MAX_PARSE_ENTITIES;
 
 	if (kp_extlimits_world && kp_extlimits_world->value != 0 && min_want < 32768)
 		min_want = 32768;
@@ -205,6 +215,8 @@ void CL_FreeStatePools (void)
 
 	free (cl_entities);
 	cl_entities = NULL;
+	free (cl_ent_hist);
+	cl_ent_hist = NULL;
 	cl_max_entities = 0;
 
 	free (cl_lightflare_pool);
@@ -248,6 +260,7 @@ void CL_AllocStatePools (const kpx_caps_t *caps_in)
 	cl.clientinfo = (clientinfo_t *)calloc ((size_t)caps.max_clients, sizeof(clientinfo_t));
 
 	cl_entities = (centity_t *)calloc ((size_t)caps.max_edicts, sizeof(centity_t));
+	cl_ent_hist = (cent_hist_ring_t *)calloc ((size_t)caps.max_edicts, sizeof(cent_hist_ring_t));
 	cl_max_entities = (int)caps.max_edicts;
 
 	cl_lightflare_pool = (kp_lightflare_t *)calloc ((size_t)caps.max_lightflares, sizeof(kp_lightflare_t));
@@ -256,7 +269,7 @@ void CL_AllocStatePools (const kpx_caps_t *caps_in)
 	flame_juncs2 = (void **)calloc ((size_t)caps.max_edicts, sizeof(void *));
 
 	if (!cl.configstrings || !cl.model_draw || !cl.model_missing || !cl.model_clip || !cl.sound_precache
-		|| !cl.image_precache || !cl.clientinfo || !cl_entities
+		|| !cl.image_precache || !cl.clientinfo || !cl_entities || !cl_ent_hist
 		|| !cl_lightflare_pool || !cl_junior_pool || !flame_heads || !flame_juncs2)
 	{
 		Com_Error (ERR_FATAL, "CL_AllocStatePools: out of memory");
@@ -1157,7 +1170,7 @@ char *CL_Userinfo (void)
 		if (cl_zoom_sens_ui && cl_zoom_sens_ui->value)
 			CL_UserinfoAppendFit (info, "clzs", "1", max_len);
 		if (cl_crash_radar_ui && cl_crash_radar_ui->value)
-			CL_UserinfoAppendFit (info, "crdr", "1", max_len);
+			CL_UserinfoAppendFit (info, "crdr", (cls.kpxnet_mask & KPXNET_CRDR2) ? "2" : "1", max_len);
 		if (cl_crash_team_arms_ui && cl_crash_team_arms_ui->value
 			&& ((cls.state >= ca_active) ? FS_CrashTeamArmsActive () : FS_CrashTeamArmsPackAvailable ()))
 			CL_UserinfoAppendFit (info, "ctrm", "1", max_len);
@@ -1185,6 +1198,22 @@ We have gotten a challenge from the server, so try and
 connect.
 ======================
 */
+unsigned int CL_KpxNetSupportedMask (void)
+{
+	cvar_t	*cv_kpx_opts = Cvar_FindVar ("kp_client_kpx_opts");
+	if (cv_kpx_opts && cv_kpx_opts->value == 0.0f)
+		return 0;
+	if (cl_kpxnet && cl_kpxnet->value == 0.0f)
+		return 0;
+	/* Advertise all Wave 2 extensions supported by this client (omit KPXNET_ZSNAP 0x08 since zstd is not linked). */
+	return KPXNET_RING64 | KPXNET_MCMD | KPXNET_SUBTICK | KPXNET_EVRED | KPXNET_CRDR2 | KPXNET_HITCONF | KPXNET_CLKDIL;
+}
+
+qboolean CL_IsConnectedForSleep (void)
+{
+	return (cls.state == ca_connected || cls.state == ca_active) ? true : false;
+}
+
 void CL_SendConnectPacket (void)
 {
 	netadr_t	adr;
@@ -1207,22 +1236,30 @@ void CL_SendConnectPacket (void)
 	// words after the userinfo tell a kpded2 server what this client takes (cl_xdl.h): " fps" a server update rate other than 10,
 	// " snp" positions rounded to the nearest eighth, " cmp=1" (fast-downloads) svc_cpacket and svc_xdownload. From the community
 	// patch's client; the 1999 server reads only the first four arguments of connect.
-	// KPX protocol words ("modstack=1", "vote=1", "kpxopts=1") are omitted in Vanilla / Patched presets (kp_client_kpx_opts 0)
+	// KPX protocol words ("modstack=1", "vote=1", "kpxopts=1", "kpxnet=<hex>") are omitted in Vanilla / Patched presets (kp_client_kpx_opts 0)
 	// so Patched connects identically to Monkey Harris's Community Patch 1.21.
 	{
 		cvar_t		*cv_kpx_opts = Cvar_FindVar ("kp_client_kpx_opts");
 		cvar_t		*cv_vote_menu = Cvar_FindVar ("cl_vote_menu");
 		qboolean	allow_kpx = (!cv_kpx_opts || cv_kpx_opts->value != 0.0f) ? true : false;
 		qboolean	allow_vote = (allow_kpx && (!cv_vote_menu || cv_vote_menu->value != 0.0f)) ? true : false;
+		unsigned int kpxnet_mask = CL_KpxNetSupportedMask ();
+		char		kpxnet_tok[24];
 
-		Netchan_OutOfBandPrint (NS_CLIENT, adr, "connect %i %i %i \"%s\"%s%s%s%s%s%s%s\n",
+		if (kpxnet_mask != 0)
+			Com_sprintf (kpxnet_tok, sizeof(kpxnet_tok), " kpxnet=%x", kpxnet_mask);
+		else
+			kpxnet_tok[0] = 0;
+
+		Netchan_OutOfBandPrint (NS_CLIENT, adr, "connect %i %i %i \"%s\"%s%s%s%s%s%s%s%s\n",
 			PROTOCOL_VERSION, port, cls.challenge, CL_Userinfo(),
 			XDL_CONNECT_FPS, XDL_CONNECT_SNP,
 			net_compress && net_compress->value ? XDL_CONNECT_CAP : " cmp=0",
 			(allow_kpx && kp_extlimits_game && kp_extlimits_game->value) ? " kpx=1" : "",
 			allow_kpx ? " modstack=1" : "",
 			allow_vote ? " vote=1 vmapcat=1" : "",
-			allow_kpx ? " kpxopts=1" : "" );
+			allow_kpx ? " kpxopts=1" : "",
+			kpxnet_tok );
 	}
 }
 
@@ -1554,7 +1591,13 @@ void CL_ClearState (void)
 	CL_Input_ClearActivate ();	// KPX: never carry held +activate across map/disconnect transitions
 	CL_PhysSched_Clear ();	// KPX cl_fps_physics: reset fixed-timestep physics accumulator
 	CL_InterpAuto_Reset ();	// KPX Step 5a 1.3: reset adaptive snapshot interp EWMA/target
-	CL_ParseResetConnection ();	// KPX Step 6.3: reset per-connection inflate fallback flag
+	CL_ParseResetConnection ();	// KPX Step 6.3: reset per-connection inflate fallback flag & Wave 2 evred dedup
+	cls.kpxnet_mask = 0;		// KPX Wave 2 WC-1: reset per-map until server re-offers "\x7Fp kpxnet"
+	cls.kpxnet_dict_id = 0;
+	cls.update_mask = UPDATE_MASK;
+	cls.clk_dil_ppm = 0;
+	cls.last_sent_ilrp = -1;
+	cls.last_ilrp_rt = 0;
 	KP_OptReset ();			// remote server options: a KPX server sends them again after each serverdata (sv_user.c SV_New_f)
 	CL_SyncPmoveRules ();	// KPX Step 5a 1.2: keep pmove_rules synchronized with server/local state
 	cl_demo_look_angles[0] = 0.0f;
@@ -1572,6 +1615,8 @@ void CL_ClearState (void)
 	CL_AllocStatePools (NULL);
 	if (cl_entities && cl_max_entities > 0)
 		memset (cl_entities, 0, sizeof(centity_t) * (size_t)cl_max_entities);
+	if (cl_ent_hist && cl_max_entities > 0)
+		memset (cl_ent_hist, 0, sizeof(cent_hist_ring_t) * (size_t)cl_max_entities);
 	CL_AnimClear ();
 	CL_AnimLerpReset ();
 	CL_FlamesClear ();
@@ -3527,7 +3572,7 @@ void CL_PrintTime (void)
 CL_InitLocal
 =================
 */
-static void		CL_SyncKPXUserinfo (void);
+	/* CL_SyncKPXUserinfo declared in client.h */
 
 static int CL_EasyLaddersHook (void)
 {
@@ -3614,6 +3659,11 @@ void CL_InitLocal (void)
 	r_maxfps = Cvar_Get ("r_maxfps", "120", CVAR_ARCHIVE);		// frame rate limit with cl_async 1; 0 = none (vertical sync still applies). 120 as the community patch (retail.cfg: 0)
 	cl_fps_physics = Cvar_Get ("cl_fps_physics", "1", CVAR_ARCHIVE);	// KPX: framerate-independent 12 ms physics step & zero-drop jump inputs
 	cl_interp_auto = Cvar_Get ("cl_interp_auto", "1", CVAR_ARCHIVE);	// KPX Step 5a 1.3: adaptive snapshot interpolation smoothing
+	cl_kpxnet = Cvar_Get ("cl_kpxnet", "1", CVAR_ARCHIVE);				// KPX Wave 2: opt-in negotiated netcode extensions (kpxnet=<hex>)
+	cl_interp_ring = Cvar_Get ("cl_interp_ring", "1", CVAR_ARCHIVE);	// KPX Wave 2 B1: 4-slot entity interpolation ring with reset_gen
+	cl_pred_movers = Cvar_Get ("cl_pred_movers", "1", CVAR_ARCHIVE);	// KPX Wave 2 B6: zero-wire P32 SOLID_BSP moving door/lift prediction
+	cl_hitconfirm_hud = Cvar_Get ("cl_hitconfirm_hud", "1", CVAR_ARCHIVE);		// KPX Wave 2 B5: crosshair hit-confirm tick flash
+	cl_hitconfirm_sound = Cvar_Get ("cl_hitconfirm_sound", "0", CVAR_ARCHIVE);	// KPX Wave 2 B5: optional hit-confirm audio tick
 	cl_autoreconnect = Cvar_Get ("cl_autoreconnect", "1", CVAR_ARCHIVE);	// KPX Step 6.2: seamless reconnect retries on restart/timeout
 	cl_autoreconnect_max = Cvar_Get ("cl_autoreconnect_max", "3", CVAR_ARCHIVE);
 	Cvar_Get ("sv_pmove_rules", "0", 0);								// KPX Step 5a 1.2: pmove parity rules bitmask (0 = stock 1.21)
@@ -4329,7 +4379,7 @@ cl_pistol_no_autoswitch (a KPX client feature) reaches the game DLL as the useri
 userinfo value is not sent), so a KPX server honours it per player and a 1999 server ignores it.
 ==================
 */
-static void CL_SyncKPXUserinfo (void)
+void CL_SyncKPXUserinfo (void)
 {
 	const char	*want;
 	qboolean	allow_kpx = CL_KPXClientOptsAllowed ();
@@ -4354,7 +4404,8 @@ static void CL_SyncKPXUserinfo (void)
 	}
 	if (cl_crash_radar_ui && cl_crdr_userinfo)
 	{
-		want = (allow_kpx && cl_crash_radar_ui->value) ? "1" : "";
+		want = (allow_kpx && cl_crash_radar_ui->value)
+			? ((cls.kpxnet_mask & KPXNET_CRDR2) ? "2" : "1") : "";
 		if (strcmp (cl_crdr_userinfo->string, want))
 		{
 			Cvar_ForceSet ("crdr", (char *)want);
@@ -4865,6 +4916,37 @@ float CL_InterpAuto_BiasMs (void)
 		CL_InterpAutoActive () ? 1 : 0);
 }
 
+float CL_InterpAuto_LossPct (void)
+{
+	return cl_interp_state.snap_loss_pct;
+}
+
+float CL_PhysSched_StepFrac (void)
+{
+	int step = CL_PhysStepMsec (cl_maxfps ? cl_maxfps->value : 0.0f);
+	if (step <= 0)
+		step = CL_PHYS_STEP_MSEC;
+	if (cl_phys_sched.in_idle)
+		return 0.0f;
+	return (float)(cl_phys_sched.accum_ms / (double)step);
+}
+
+int CL_CurrentRenderOffsetMs (void)
+{
+	double render_ms;
+	int ofs;
+
+	if (!cl.frame.valid)
+		return -(cls.frame_msec > 0 ? cls.frame_msec : 100);
+	render_ms = (double)cl.time + (double)cl_time_frac;
+	ofs = (int)floor (render_ms - (double)cl.frame.servertime + 0.5);
+	if (ofs < -300)
+		ofs = -300;
+	else if (ofs > 50)
+		ofs = 50;
+	return ofs;
+}
+
 static qboolean CL_FpsPhysicsActive (void)
 {
 	return (cl_fps_physics && cl_fps_physics->value && KP_OptEnabled ("cl_fps_physics")
@@ -4893,12 +4975,26 @@ static void CL_ClockSync (void)
 		cl_clock_smooth = 0;
 		cl_clock_err = 0;
 		far_side = 0;
-		CL_InterpAuto_StepDelay (&cl_interp_state, (float)(cls.frame_msec > 0 ? cls.frame_msec : 100), 0);
+		CL_InterpAuto_StepDelayDt (&cl_interp_state, (float)(cls.frame_msec > 0 ? cls.frame_msec : 100), cls.frametime, 0);
 		return;
 	}
-	/* Step 5a 1.3: rate-limit adaptive render delay target slew to <= 0.5 ms per rendered frame */
-	CL_InterpAuto_StepDelay (&cl_interp_state, (float)(cls.frame_msec > 0 ? cls.frame_msec : 100),
-		CL_InterpAutoActive () ? 1 : 0);
+	/* Wave 2 B1: frame-rate independent slew (40 ms/s) over wall-clock [0, 75 ms] bias */
+	CL_InterpAuto_StepDelayDt (&cl_interp_state, (float)(cls.frame_msec > 0 ? cls.frame_msec : 100),
+		cls.frametime, CL_InterpAutoActive () ? 1 : 0);
+	/* Wave 2 B1 fallback: report interp_bias via "\x7Fp ilrp <ms>" on kpded2/kpxded2 servers when clc_move_ext is inactive */
+	if (cls.kpded2_proto && !(cls.kpxnet_mask & KPXNET_MCMD) && !cl.attractloop)
+	{
+		int bias_ms = (int)(CL_InterpAuto_BiasMs () + 0.5f);
+		if (bias_ms < 0) bias_ms = 0;
+		else if (bias_ms > 75) bias_ms = 75;
+		if (cls.last_sent_ilrp < 0 || (abs (bias_ms - cls.last_sent_ilrp) >= 2 && cls.realtime - cls.last_ilrp_rt >= 250))
+		{
+			cls.last_sent_ilrp = bias_ms;
+			cls.last_ilrp_rt = cls.realtime;
+			MSG_WriteByte (&cls.netchan.message, clc_stringcmd);
+			MSG_WriteString (&cls.netchan.message, va ("\x7fp ilrp %d", bias_ms));
+		}
+	}
 	if (!cl_clock_new)
 		return;
 
@@ -5131,12 +5227,22 @@ void CL_Frame (int msec)
 		CL_AsyncInput ();
 		fire_edge = CL_AsyncFirePressed ();
 
-		is_idle = (!fire_edge && CL_InputIdle () && !CL_Input_JumpLatchActive ()
-			&& (cl.frame.playerstate.pmove.pm_flags & PMF_ON_GROUND)
-			&& cl.frame.kpx_pm_velocity[0] == 0
-			&& cl.frame.kpx_pm_velocity[1] == 0
-			&& cl.frame.kpx_pm_velocity[2] == 0) ? true : false;
+		{
+			/* Wave 2 E-NEW-1: fix KPX-IDLE-GRAV-0429 (-9.5 u/s flat-ground gravity tick & dead/spec states) */
+			qboolean on_ground_still = ((cl.frame.playerstate.pmove.pm_flags & PMF_ON_GROUND)
+				&& cl.frame.kpx_pm_velocity[0] == 0
+				&& cl.frame.kpx_pm_velocity[1] == 0
+				&& cl.frame.kpx_pm_velocity[2] <= 0) ? true : false;
+			qboolean dead_or_spec = (cl.frame.playerstate.pmove.pm_type == PM_DEAD
+				|| cl.frame.playerstate.pmove.pm_type == PM_SPECTATOR) ? true : false;
+			is_idle = (!fire_edge && CL_InputIdle () && !CL_Input_JumpLatchActive ()
+				&& (on_ground_still || dead_or_spec)) ? true : false;
+		}
 		ack = (is_idle && cl.frame.valid && cl.frame.serverframe != sent_frame) ? true : false;
+
+		/* Wave 2 B4: gentle server-driven clock dilation (+-2000 ppm) while keeping exact 12 ms physics steps */
+		if ((cls.kpxnet_mask & KPXNET_CLKDIL) && cls.clk_dil_ppm != 0 && !is_idle)
+			dt_ms *= (1.0 + (double)cls.clk_dil_ppm * 1e-6);
 
 		CL_PhysSched_Advance (&cl_phys_sched, dt_ms, cl_maxfps->value, idle_ms,
 			is_idle ? 1 : 0, ack ? 1 : 0, &plan);
@@ -5149,19 +5255,34 @@ void CL_Frame (int msec)
 			CL_FixCvarCheats ();
 			CL_SyncKPXUserinfo ();
 
-			if (plan.idle_pad_msec > 0)
+			if (cls.kpxnet_mask & KPXNET_MCMD)
 			{
-				CL_SendCmdFixed (plan.idle_pad_msec, false, true);
+				CL_SendCmdBundleFixed (plan.idle_pad_msec, plan.num_steps, plan.step_msec);
 				sent_frame = cl.frame.serverframe;
-				sent_msec += cl.cmd.msec;
-				sent_cnt++;
+				if (plan.idle_pad_msec > 0)
+				{
+					sent_msec += plan.idle_pad_msec;
+					sent_cnt++;
+				}
+				sent_msec += plan.num_steps * plan.step_msec;
+				sent_cnt += plan.num_steps;
 			}
-			for (s = 0; s < plan.num_steps; s++)
+			else
 			{
-				CL_SendCmdFixed (plan.step_msec, s > 0 ? true : false, false);
-				sent_frame = cl.frame.serverframe;
-				sent_msec += cl.cmd.msec;
-				sent_cnt++;
+				if (plan.idle_pad_msec > 0)
+				{
+					CL_SendCmdFixed (plan.idle_pad_msec, false, true);
+					sent_frame = cl.frame.serverframe;
+					sent_msec += cl.cmd.msec;
+					sent_cnt++;
+				}
+				for (s = 0; s < plan.num_steps; s++)
+				{
+					CL_SendCmdFixed (plan.step_msec, s > 0 ? true : false, false);
+					sent_frame = cl.frame.serverframe;
+					sent_msec += cl.cmd.msec;
+					sent_cnt++;
+				}
 			}
 			CL_CheckForResend ();
 		}

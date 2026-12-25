@@ -336,7 +336,7 @@ void CL_InterpAuto_OnSnapshot (cl_interp_auto_t *st, int serverframe, double now
 
 	if (st->snap_jitter_ms < 2.0f && st->snap_loss_pct == 0.0f)
 	{
-		extra = 2.0f;
+		extra = 0.0f;
 	}
 	else
 	{
@@ -345,20 +345,20 @@ void CL_InterpAuto_OnSnapshot (cl_interp_auto_t *st, int serverframe, double now
 	}
 	if (extra < 0.0f)
 		extra = 0.0f;
-	if (extra > frame_msec)
-		extra = frame_msec;
+	if (extra > CL_INTERP_AUTO_MAX_BIAS_MS)
+		extra = CL_INTERP_AUTO_MAX_BIAS_MS;
 	st->target_delay_ms = frame_msec + extra;
 }
 
-void CL_InterpAuto_StepDelay (cl_interp_auto_t *st, float frame_msec, int enabled)
+void CL_InterpAuto_StepDelayDt (cl_interp_auto_t *st, float frame_msec, float dt_sec, int enabled)
 {
-	float	diff, max_delay;
+	float	diff, max_delay, max_step;
 
 	if (!st)
 		return;
 	if (frame_msec < 10.0f)
 		frame_msec = 100.0f;
-	max_delay = 2.0f * frame_msec;
+	max_delay = frame_msec + CL_INTERP_AUTO_MAX_BIAS_MS;
 
 	if (!enabled)
 	{
@@ -376,12 +376,23 @@ void CL_InterpAuto_StepDelay (cl_interp_auto_t *st, float frame_msec, int enable
 	else if (st->current_delay_ms > max_delay)
 		st->current_delay_ms = max_delay;
 
+	if (!(dt_sec == dt_sec) || dt_sec < 0.0f)
+		dt_sec = 0.0f;
+	else if (dt_sec > 0.25f)
+		dt_sec = 0.25f;
+	max_step = dt_sec * CL_INTERP_AUTO_SLEW_MS_PER_SEC;
+
 	diff = st->target_delay_ms - st->current_delay_ms;
-	if (diff > 0.5f)
-		diff = 0.5f;
-	else if (diff < -0.5f)
-		diff = -0.5f;
+	if (diff > max_step)
+		diff = max_step;
+	else if (diff < -max_step)
+		diff = -max_step;
 	st->current_delay_ms += diff;
+}
+
+void CL_InterpAuto_StepDelay (cl_interp_auto_t *st, float frame_msec, int enabled)
+{
+	CL_InterpAuto_StepDelayDt (st, frame_msec, 0.0125f, enabled);
 }
 
 float CL_InterpAuto_ExtraDelayMs (const cl_interp_auto_t *st, float frame_msec, int enabled)
@@ -395,21 +406,23 @@ float CL_InterpAuto_ExtraDelayMs (const cl_interp_auto_t *st, float frame_msec, 
 	extra = st->current_delay_ms - frame_msec;
 	if (extra < 0.0f)
 		extra = 0.0f;
-	else if (extra > frame_msec)
-		extra = frame_msec;
+	else if (extra > CL_INTERP_AUTO_MAX_BIAS_MS)
+		extra = CL_INTERP_AUTO_MAX_BIAS_MS;
 	return extra;
 }
 
 void CL_DecayPredictionError (vec3_t err, float frametime)
 {
 	int		i;
-	float	scale;
+	float	len, tau, scale;
 
 	if (!err || frametime <= 0.0f)
 		return;
 	if (frametime > 0.25f)
 		frametime = 0.25f;
-	scale = expf (-frametime / 0.080f);
+	len = sqrtf (err[0] * err[0] + err[1] * err[1] + err[2] * err[2]);
+	tau = (len > 12.0f) ? 0.040f : 0.080f;
+	scale = expf (-frametime / tau);
 	for (i = 0; i < 3; i++)
 	{
 		err[i] *= scale;

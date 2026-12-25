@@ -227,6 +227,17 @@ PROTOCOL
 #define	UPDATE_BACKUP	16	// copies of entity_state_t to keep buffered
 							// must be power of two
 #define	UPDATE_MASK		(UPDATE_BACKUP-1)
+#define	KPX_UPDATE_BACKUP_MAX	64
+
+/* Wave 2 KPX <-> KPXDED2 negotiated wire capabilities (kpxnet=<hex_mask>) */
+#define	KPXNET_RING64		0x01u
+#define	KPXNET_MCMD			0x02u
+#define	KPXNET_SUBTICK		0x04u
+#define	KPXNET_ZSNAP		0x08u
+#define	KPXNET_EVRED		0x10u
+#define	KPXNET_CRDR2		0x20u
+#define	KPXNET_HITCONF		0x40u
+#define	KPXNET_CLKDIL		0x80u
 
 
 
@@ -270,7 +281,11 @@ enum svc_ops_e
 	svc_configstring_pointer = 23,	// Kingpin addition
 	svc_pushdownload = 24,			// Kingpin addition
 	svc_cpacket = 25,				// fast-downloads: kpded2 to "cmp=1" clients, compressed messages (client/cl_xdl.h; community patch name)
-	svc_xdownload = 26				// fast-downloads: kpded2 to "cmp=1" clients, chunked / compressed download (client/cl_xdl.h)
+	svc_xdownload = 26,				// fast-downloads: kpded2 to "cmp=1" clients, chunked / compressed download (client/cl_xdl.h)
+	svc_zsnap = 27,					// KPX Wave 2 (C1a): whole-SNAP Zstd compressed frame (only when KPXNET_ZSNAP negotiated)
+	svc_evred = 28,					// KPX Wave 2 (C1b): <=64B selective unreliable-event redundancy
+	svc_cradar = 29,				// KPX Wave 2 (E-NEW-2): compact binary Crash radar
+	svc_hitconfirm = 30				// KPX Wave 2 (B5): guaranteed 6B attacker hit confirmation
 };
 
 #define PRINT_LEVEL_MASK	3		// the print level in svc_print's byte; kpded2 game DLLs put a colour code above it
@@ -287,7 +302,10 @@ enum clc_ops_e
 	clc_nop, 		
 	clc_move,				// [[usercmd_t]
 	clc_userinfo,			// [[userinfo string]
-	clc_stringcmd			// [string] message
+	clc_stringcmd,			// [string] message
+	clc_setting,			// R1Q2 reserved (unused on Kingpin)
+	clc_multimoves,			// R1Q2 reserved (unused on Kingpin)
+	clc_move_ext			// KPX Wave 2 (7): bundled multi-cmd + interp_bias + optional sub-tick fire
 };
 
 //==============================================
