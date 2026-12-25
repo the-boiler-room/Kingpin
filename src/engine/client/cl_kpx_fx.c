@@ -1109,13 +1109,15 @@ float CL_KPX_ResolveScale (int entnum, float wire_scale)
 }
 
 /* ============================================================================
- * Lit Brown / Off-White Armor Impact Puff (TE_SPLASH + SPLASH_ARMOR)
+ * Silent Armor Ricochet Sparks (TE_SPLASH + SPLASH_ARMOR)
+ * Matches SPLASH_SPARKS_P visuals without cl_sfx_arc "BZZT" electrical noise.
  * ============================================================================ */
 
 void CL_KPX_ArmorImpact (vec3_t org, vec3_t dir, int count)
 {
-	vec3_t	nrm, right, up, p, vel;
-	int		i, puffs;
+	vec3_t		vel;
+	cspark_t	*sp;
+	int			i;
 
 	CL_KPX_EnsureCvars ();
 
@@ -1129,58 +1131,22 @@ void CL_KPX_ArmorImpact (vec3_t org, vec3_t dir, int count)
 		return;
 	}
 
-	if (!re.SFXSpritesNew)
-		return;
+	if (count < 1)
+		count = 1;
+	else if (count > 32)
+		count = 32;
 
-	VectorCopy (dir, nrm);
-	if (VectorNormalize (nrm) < 0.01f)
-		VectorSet (nrm, 0.0f, 0.0f, 1.0f);
-
-	PerpendicularVector (right, nrm);
-	CrossProduct (nrm, right, up);
-
-	puffs = 3 + (count / 6);
-	if (puffs < 4)
-		puffs = 4;
-	if (puffs > 9)
-		puffs = 9;
-
-	for (i = 0; i < puffs; i++)
+	for (i = count; i > 0; i--)
 	{
-		float	fwd_off = 2.0f + frand () * 3.5f;
-		float	r_off = crand () * 3.5f;
-		float	u_off = crand () * 3.5f;
-		float	fwd_spd = 24.0f + frand () * 56.0f;
-		float	r_spd = crand () * 34.0f;
-		float	u_spd = crand () * 28.0f + 10.0f;
-		float	life = 0.28f + frand () * 0.24f;
-		float	alpha0 = 0.72f + frand () * 0.18f;
-		float	w0 = 5.0f + frand () * 4.0f;
-		float	w1 = w0 * (2.2f + frand () * 0.8f);
-		int		flags = (i & 1) ? SFX_FLAG_GRAVITY : 0;
-
-		VectorMA (org, fwd_off, nrm, p);
-		VectorMA (p, r_off, right, p);
-		VectorMA (p, u_off, up, p);
-
-		VectorScale (nrm, fwd_spd, vel);
-		VectorMA (vel, r_spd, right, vel);
-		VectorMA (vel, u_spd, up, vel);
-
-		re.SFXSpritesNew (
-			KP_SPR_ARMOR_PUFF,
-			flags,
-			p,
-			vel,
-			0,
-			life,
-			alpha0,
-			0.0f,
-			0.05f,
-			w0,
-			w1,
-			w0,
-			w1);
+		vel[0] = (float)((Q_rand () & 255) - 128);
+		vel[1] = (float)((Q_rand () & 255) - 128);
+		vel[2] = dir[2];
+		sp = CL_SpawnSpark (org, vel, (float)(frand () * 0.6400000000000001), 0.1f);
+		if (sp)
+			sp->light = 32;
+		vel[0] = (float)((Q_rand () & 255) - 128);
+		vel[1] = (float)((Q_rand () & 255) - 128);
+		CL_SpawnSpark (org, vel, 0.2f, 0.05f);
 	}
 }
 

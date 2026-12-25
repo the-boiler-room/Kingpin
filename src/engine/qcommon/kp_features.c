@@ -551,8 +551,8 @@ static const kp_feature_t kp_feature_table[] = {
 
     /* General KPX Visuals, Audio & Controls */
     {
-        "cl_armor_puff", "Lit Armor Hit Puff", "Graphics",
-        "Shows a dynamic/world-lit brown and white impact puff when shots hit a player's armor.",
+        "cl_armor_puff", "Armor Hit Sparks", "Graphics",
+        "Shows silent dynamic-lit ricochet sparks when shots hit a player's armor.",
         "Joyeuse",
         KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
         "0", "1", PM_EXTFULL, NULL, NULL,

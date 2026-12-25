@@ -2214,13 +2214,23 @@ typedef struct
 } vote_setting_def_t;
 
 static const vote_setting_def_t s_vote_settings[] = {
-	/* Match limits & physics */
-	{ "map_timelimit",         "Map Time Limit",           "Map minutes (0 = Unlimited)",                     NULL,                                           VSET_NUMERIC, "30",  "min", 1,   180,    1, 0, { NULL }, { NULL }, VMODE_CRASH },
-	{ "timelimit",             "Round Time Limit",         "Round minutes (0 = Unlimited)",                   NULL,                                           VSET_NUMERIC, "4",   "min", 1,   30,     1, 0, { NULL }, { NULL }, VMODE_CRASH },
-	{ "timelimit",             "Time Limit",               "Minutes (0 = Unlimited)",                         NULL,                                           VSET_NUMERIC, "20",  "min", 1,   180,    1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
-	{ "cashlimit",             "Bagman Cash Limit",        "Dollars (0 = Unlimited)",                         NULL,                                           VSET_NUMERIC, "0",   "$",   100, 100000, 1, 0, { NULL }, { NULL }, VMODE_BM },
-	{ "fraglimit",             "Frag Limit",               "Frags (0 = Unlimited)",                           NULL,                                           VSET_NUMERIC, "0",   "",    1,   500,    1, 0, { NULL }, { NULL }, VMODE_DM | VMODE_TDM },
-	{ "sv_gravity",            "Gravity",                  "Gravity (50..2000, default 800)",                 NULL,                                           VSET_NUMERIC, "800", "",    50,  2000,   0, 0, { NULL }, { NULL }, VMODE_ALL },
+	/* Match limits, game mode & physics (deathmatch intentionally omitted; synced with kpxded2 sv_vote.c) */
+	{ "map_timelimit",         "Map Time Limit",           "Map minutes (0 = Unlimited)",                     NULL,                                           VSET_NUMERIC, "30",  "min", 1,   180,     1, 0, { NULL }, { NULL }, VMODE_CRASH },
+	{ "timelimit",             "Round Time Limit",         "Round minutes (0 = Unlimited)",                   NULL,                                           VSET_NUMERIC, "4",   "min", 1,   30,      1, 0, { NULL }, { NULL }, VMODE_CRASH },
+	{ "timelimit",             "Time Limit",               "Minutes (0 = Unlimited)",                         NULL,                                           VSET_NUMERIC, "20",  "min", 1,   180,     1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
+	{ "fraglimit",             "Frag Limit",               "Frags (0 = Unlimited)",                           NULL,                                           VSET_NUMERIC, "0",   "",    1,   500,     1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
+	{ "cashlimit",             "Cash Limit",               "Dollars (0 = Unlimited)",                         NULL,                                           VSET_NUMERIC, "0",   "$",   100, 100000,  1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
+	{ "teamplay",              "Game Mode",                "Deathmatch (0) / Bagman (1) / Team DM (4)",       NULL,                                           VSET_CHOICES, "0",   "",    0,   4,       1, 3, { "Deathmatch (0)", "Bagman (1)", "Team DM (4)", NULL }, { "0", "1", "4", NULL }, VMODE_NONCRASH },
+	{ "dmflags",               "DM Flags",                 "Deathmatch flags bitmask (0..1048575, def 788)",  NULL,                                           VSET_NUMERIC, "788", "",    0,   1048575, 0, 0, { NULL }, { NULL }, VMODE_NONCRASH },
+	{ "sv_gravity",            "Gravity",                  "Gravity (50..2000, default 800)",                 NULL,                                           VSET_NUMERIC, "800", "",    50,  2000,    0, 0, { NULL }, { NULL }, VMODE_ALL },
+	{ "sv_maxvelocity",        "Max Velocity",             "Max entity velocity (200..10000, default 2000)",  NULL,                                           VSET_NUMERIC, "2000","",    200, 10000,   0, 0, { NULL }, { NULL }, VMODE_ALL },
+	{ "sv_airaccelerate",      "Air Accelerate",           "Air control acceleration (0..100, default 0)",    NULL,                                           VSET_NUMERIC, "0",   "",    0,   100,     0, 0, { NULL }, { NULL }, VMODE_ALL },
+	{ "idle_client",           "Idle Kick Timer",          "Seconds before kicking idle players (0 = Off)",   NULL,                                           VSET_NUMERIC, "120", "s",   30,  3600,    1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
+	{ "no_spec",               "Disable Spectators",       "Disallow spectating on this server",              "Allow players to spectate",                    VSET_TOGGLE,  "0",   "",    0,   1,       1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
+	{ "weapon_spawn_delay",    "Weapon Spawn Delay",       "Seconds before weapons spawn (0..120, 0 = Off)",  NULL,                                           VSET_NUMERIC, "0",   "s",   0,   120,     1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
+	{ "g_cashspawndelay",      "Cash Spawn Delay",         "Seconds before cash spawns (0..120, 0 = Off)",    NULL,                                           VSET_NUMERIC, "5",   "s",   0,   120,     1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
+	{ "g_select_empty",        "Select Empty Weapon",      "Allow selecting weapons with no ammo",            "Skip empty weapons when switching",            VSET_TOGGLE,  "0",   "",    0,   1,       1, 0, { NULL }, { NULL }, VMODE_ALL },
+	{ "sv_fast_respawn",       "Fast Respawn",             "Faster respawn cycle between deaths",             "Standard respawn timing",                      VSET_TOGGLE,  "0",   "",    0,   1,       1, 0, { NULL }, { NULL }, VMODE_NONCRASH },
 	/* Core team & movement options */
 	{ "sv_auto_balance",       "Auto-Balance Teams",       "Off / Per Map (default) / Per Round",             NULL,                                           VSET_CHOICES, "1",   "",    0,   2,      1, 3, { "Off", "Per Map", "Per Round", NULL }, { "0", "1", "2", NULL }, VMODE_TEAM },
 	{ "sv_reload_cancel",      "Reload Cancel",            "Allow switching weapons to cancel reloads",       "Require reloads to finish before switching",   VSET_TOGGLE,  "1",   "",    0,   1,      1, 0, { NULL }, { NULL }, VMODE_ALL },
@@ -2319,7 +2329,7 @@ static int CL_Vote_CurrentSettingModeBit (void)
 			tp = atoi (iv);
 	}
 	if (tp == 4)
-		return VMODE_CRASH;
+		return VMODE_TDM;
 	if (tp == 1)
 		return VMODE_BM;
 	sb = cl.configstrings[CS_STATUSBAR];
@@ -2354,6 +2364,17 @@ static int CL_Vote_GetSettingChoiceIdx (const vote_setting_def_t *s)
 	return v;
 }
 
+static qboolean CL_Vote_SettingZeroIsOff (const vote_setting_def_t *s)
+{
+	if (!s || !s->allow_zero)
+		return false;
+	if (s->unit && s->unit[0] == 's')
+		return true;
+	if (Q_stricmp (s->cvar, "bonus") == 0)
+		return true;
+	return false;
+}
+
 static void CL_Vote_FormatNumericCurrent (const vote_setting_def_t *s, char *out, int out_sz)
 {
 	char raw[32];
@@ -2362,7 +2383,7 @@ static void CL_Vote_FormatNumericCurrent (const vote_setting_def_t *s, char *out
 	CL_Vote_GetLiveCvarStr (s->cvar, s->fallback, raw, sizeof(raw));
 	val = atoi (raw);
 	if (s->allow_zero && val <= 0)
-		Com_sprintf (out, out_sz, "Now: Unlim");
+		Com_sprintf (out, out_sz, CL_Vote_SettingZeroIsOff (s) ? "Now: Off" : "Now: Unlim");
 	else if (s->unit && s->unit[0] == '$')
 		Com_sprintf (out, out_sz, "Now: $%d", val);
 	else if (s->unit && s->unit[0])
@@ -2471,8 +2492,9 @@ static qboolean CL_Vote_SubmitNumEdit (void)
 		if (!KP_Vote_ValidateNumericInput (cl_vote.num_buf, s->min_val, s->max_val, s->allow_zero, &parsed))
 		{
 			CL_Vote_PlayPawnSfx (VOM_SFX_BUZZ);
-			if (s->allow_zero)
-				Com_sprintf (cl_vote.num_err, sizeof(cl_vote.num_err), "Enter 0 (Unlimited) or %d..%d", s->min_val, s->max_val);
+			if (s->allow_zero && s->min_val > 0)
+				Com_sprintf (cl_vote.num_err, sizeof(cl_vote.num_err), "Enter 0 (%s) or %d..%d",
+					CL_Vote_SettingZeroIsOff (s) ? "Off" : "Unlimited", s->min_val, s->max_val);
 			else
 				Com_sprintf (cl_vote.num_err, sizeof(cl_vote.num_err), "Enter a number between %d and %d", s->min_val, s->max_val);
 			return false;
@@ -8534,7 +8556,7 @@ void CL_Vote_DrawMenu (void)
 						if (editing)
 							Com_sprintf (disp, sizeof(disp), "%s%s", cl_vote.num_buf, blink ? "_" : "");
 						else
-							VoteCopyStr (disp, (selected && s->allow_zero) ? "0=Unlim" : "Type #", sizeof(disp));
+							VoteCopyStr (disp, (selected && s->allow_zero) ? (CL_Vote_SettingZeroIsOff (s) ? "0=Off" : "0=Unlim") : "Type #", sizeof(disp));
 						VomFontDraw (VOM_FONT_UI, (float)(in_x + 5), (float)in_y + (float)in_h * 0.5f, disp, 12.6f,
 							editing ? col_ivory : col_dim, ca, false, (float)(in_w - 8));
 
