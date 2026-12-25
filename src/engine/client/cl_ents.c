@@ -5532,7 +5532,7 @@ void CL_AddViewWeapon (player_state_t *ps, player_state_t *ops)
 						else
 						{
 							const char *sp = strchr (sval, ' ');
-							qboolean is_mafia = (sp && strncmp (sp + 1, "031", 3) == 0) ? true : false;
+							qboolean is_mafia = (sp && (strncmp (sp + 1, "031", 3) == 0 || Q_strncasecmp (sp + 1, "cmf", 3) == 0)) ? true : false;
 							if (!Q_strncasecmp (sval, "female_chick", 12))
 								btype = 1;
 							else if (!Q_strncasecmp (sval, "male_runt", 9))

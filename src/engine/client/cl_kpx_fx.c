@@ -6088,6 +6088,12 @@ int CL_KPX_TeamFromSkinString (const char *skin_cs)
 	if (body[0] == '0' && body[1] == '3' && (body[2] == '0' || body[2] == '1' || body[2] == '2' || body[2] == '5'))
 		return 2;
 
+	/* Crash non-colliding team skins: Crash Squad (Team 1) = csq; Crenshaw Mafia (Team 2) = cmf */
+	if (Q_strncasecmp (legs, "csq", 3) == 0 || Q_strncasecmp (body, "csq", 3) == 0)
+		return 1;
+	if (Q_strncasecmp (legs, "cmf", 3) == 0 || Q_strncasecmp (body, "cmf", 3) == 0)
+		return 2;
+
 	/* Xmas Bagman (Xmas 1.63): Santas (Team 1) use snt/fxm/slh; Elves (Team 2) use elf/elt */
 	if (Q_strncasecmp (legs, "snt", 3) == 0 || Q_strncasecmp (legs, "fxm", 3) == 0 || Q_strncasecmp (legs, "slh", 3) == 0)
 		return 1;
