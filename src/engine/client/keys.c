@@ -1461,4 +1461,5 @@ void Key_ClearStates (void)
 		keydown[i] = 0;
 		key_repeats[i] = 0;
 	}
+	CL_Input_ClearActivate ();
 }

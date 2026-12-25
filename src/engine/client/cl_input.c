@@ -117,6 +117,11 @@ void CL_Input_ResetPhysics (void)
 	CL_JumpLatch_Reset (&cl_jump_latch);
 }
 
+void CL_Input_ClearActivate (void)
+{
+	memset (&in_activate, 0, sizeof(in_activate));
+}
+
 void CL_Input_OnPredictedJump (void)
 {
 	CL_JumpLatch_OnJumpTaken (&cl_jump_latch);
@@ -256,7 +261,15 @@ void IN_UseUp (void) {KeyUp(&in_use);}
 
 void IN_ActivateDown (void)
 {
-	KeyDown (&in_activate);
+	/*
+	 * Only track held BUTTON_ACTIVATE state when invoked from a real key bind
+	 * ("+activate <keynum> <time>") that will receive a matching "-activate <keynum>"
+	 * on key-up. Combined binds like `bind r "reload; +activate"`, aliases, and
+	 * console taps pass no keynum; calling KeyDown() would latch down[0] = -1
+	 * permanently and keep BUTTON_ACTIVATE stuck ON for the rest of the session.
+	 */
+	if (Cmd_Argv(1)[0] != '\0')
+		KeyDown (&in_activate);
 	if (cls.state == ca_active)
 	{
 		MSG_WriteByte (&cls.netchan.message, clc_stringcmd);

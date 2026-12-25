@@ -1551,6 +1551,7 @@ void CL_ClearState (void)
 	CL_KPX_FX_Clear ();		// item timers, Protocol 32 entity scales, dollar bills, Bagman banner: per map and connection
 	CL_JumpPredictReset ();	// KPX s_jump_timing: reset predicted jump audio & server-echo dedup queue
 	CL_Input_ResetPhysics ();	// KPX cl_fps_physics: reset jump input latch across map/disconnect transitions
+	CL_Input_ClearActivate ();	// KPX: never carry held +activate across map/disconnect transitions
 	CL_PhysSched_Clear ();	// KPX cl_fps_physics: reset fixed-timestep physics accumulator
 	CL_InterpAuto_Reset ();	// KPX Step 5a 1.3: reset adaptive snapshot interp EWMA/target
 	CL_ParseResetConnection ();	// KPX Step 6.3: reset per-connection inflate fallback flag

@@ -787,6 +787,7 @@ void CL_SendCmd (void);
 void CL_SendCmdFixed (int msec, qboolean is_substep, qboolean zero_input);
 void CL_SendMove (usercmd_t *cmd);
 void CL_Input_ResetPhysics (void);
+void CL_Input_ClearActivate (void);
 void CL_Input_OnPredictedJump (void);
 qboolean CL_Input_JumpLatchActive (void);
 
