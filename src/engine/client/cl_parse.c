@@ -194,6 +194,8 @@ N2: the parts of the current server packet that carried download data, so a reco
 */
 int		cl_dlranges[CL_MAX_DLRANGES][2];
 int		cl_numdlranges;
+byte	cl_demo_evred_tail[CL_DEMO_EVRED_MAX];
+int		cl_demo_evred_len;
 
 static void CL_DemoExcludeRange (int start_ofs)
 {
@@ -1472,7 +1474,9 @@ static qboolean CL_ParsePatchCmd (const char *s)
 		CL_MarkServerExtended ();
 		cls.kpded2_proto = true;
 		{
-			unsigned int agreed = ((unsigned int)p.a) & CL_KpxNetSupportedMask ();
+			/* During demo playback (cl.attractloop), always allow KPXNET_RING64 so 64-slot delta frames decode even with cl_kpxnet 0. */
+			unsigned int allow_mask = cl.attractloop ? KPXNET_RING64 : CL_KpxNetSupportedMask ();
+			unsigned int agreed = ((unsigned int)p.a) & allow_mask;
 			cls.kpxnet_mask = agreed;
 			cls.kpxnet_dict_id = 0;
 			cls.update_mask = (agreed & KPXNET_RING64) ? (KPX_UPDATE_BACKUP_MAX - 1) : UPDATE_MASK;
@@ -1481,8 +1485,8 @@ static qboolean CL_ParsePatchCmd (const char *s)
 			{
 				MSG_WriteByte (&cls.netchan.message, clc_stringcmd);
 				MSG_WriteString (&cls.netchan.message, va ("\x7fp kpxack %x 0", agreed));
+				CL_SyncKPXUserinfo ();
 			}
-			CL_SyncKPXUserinfo ();
 			Com_DPrintf ("kpxnet: agreed mask 0x%x (offered 0x%x)\n", agreed, (unsigned int)p.a);
 		}
 		break;
@@ -2862,6 +2866,14 @@ static void CL_ParseEvRed (void)
 			if (op == svc_sound || op == svc_muzzleflash || op == svc_muzzleflash2
 				|| op == svc_muzzleflash3 || op == svc_temp_entity || op == svc_hitconfirm)
 			{
+				/* Wave 2 KPX-3: preserve deduplicated unseen standard P32 events in recorded .dm2 demos
+				 * (outer svc_evred is stripped via CL_DemoExcludeRange, and svc_hitconfirm is excluded to keep .dm2 pure P32). */
+				if (op != svc_hitconfirm && !cl_parse_depth && cls.demorecording && !cls.demowaiting
+					&& cl_demo_evred_len + ev_len <= CL_DEMO_EVRED_MAX)
+				{
+					memcpy (cl_demo_evred_tail + cl_demo_evred_len, ev_buf, (size_t)ev_len);
+					cl_demo_evred_len += ev_len;
+				}
 				cl_evred_saved = net_message;
 				memset (&net_message, 0, sizeof(net_message));
 				net_message.data = ev_buf;
@@ -2929,6 +2941,7 @@ void CL_ParseServerMessage (void)
 
 
 	cl_numdlranges = 0;
+	cl_demo_evred_len = 0;
 
 	CL_ParseMessages ();
 

@@ -897,6 +897,9 @@ void CL_GetSkinFolders (char *dir, char **parts);	// reads <dir>skinfolder.txt; 
 qboolean CL_ReadExtras (const char *dir, char names[512]);	// reads <dir>extras.txt
 #define	CL_MAX_DLRANGES	32
 extern	int		cl_dlranges[CL_MAX_DLRANGES][2], cl_numdlranges;	// the parts of the current server packet excluded from recorded demos
+#define	CL_DEMO_EVRED_MAX	512
+extern	byte	cl_demo_evred_tail[CL_DEMO_EVRED_MAX];				// Wave 2 KPX-3: unseen P32 inner events extracted from svc_evred for .dm2 playback
+extern	int		cl_demo_evred_len;
 
 //
 // cl_scrn.c (Kingpin additions)

@@ -1358,6 +1358,8 @@ void CL_ParseFrame (void)
 		cl_clock_err = 0;
 		cl_clock_new = 0;
 		CL_AnimLerpReset ();
+		if (cl_ent_hist && cl_max_entities > 0)
+			memset (cl_ent_hist, 0, sizeof(cent_hist_ring_t) * (size_t)cl_max_entities);
 	}
 	else if (cl_clock_smooth && cls.state == ca_active)
 	{	// cl_async: the clock is not set to the snapshot, the distance is measured and taken out slowly (cl_main.c). The

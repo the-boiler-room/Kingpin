@@ -295,12 +295,14 @@ void CL_WriteDemoMessage (void)
 	int		len, swlen, i, pos;
 	int		hdr = (cls.netchan.kpx_frag_recv_buf && net_message.data == cls.netchan.kpx_frag_recv_buf) ? 0 : 8;
 
-	if (cl_numdlranges)
+	if (cl_numdlranges || cl_demo_evred_len)
 	{
-		// (the community patch's "downloads excluded from demos"): the packet without its svc_download / svc_pushdownload messages
+		// (the community patch's "downloads excluded from demos" + Wave 2 KPX-3): strip svc_download / svc_zsnap /
+		// svc_evred / svc_cradar / svc_hitconfirm and append deduplicated unseen P32 inner events extracted from svc_evred.
 		len = net_message.cursize - hdr;
 		for (i = 0; i < cl_numdlranges; i++)
 			len -= cl_dlranges[i][1] - cl_dlranges[i][0];
+		len += cl_demo_evred_len;
 		if (len <= 0)
 			return;
 		swlen = LittleLong(len);
@@ -308,10 +310,14 @@ void CL_WriteDemoMessage (void)
 		pos = hdr;
 		for (i = 0; i < cl_numdlranges; i++)
 		{
-			fwrite (net_message.data + pos, cl_dlranges[i][0] - pos, 1, cls.demofile);
+			if (cl_dlranges[i][0] > pos)
+				fwrite (net_message.data + pos, cl_dlranges[i][0] - pos, 1, cls.demofile);
 			pos = cl_dlranges[i][1];
 		}
-		fwrite (net_message.data + pos, net_message.cursize - pos, 1, cls.demofile);
+		if (net_message.cursize > pos)
+			fwrite (net_message.data + pos, net_message.cursize - pos, 1, cls.demofile);
+		if (cl_demo_evred_len > 0)
+			fwrite (cl_demo_evred_tail, cl_demo_evred_len, 1, cls.demofile);
 		return;
 	}
 
@@ -541,6 +547,14 @@ static void CL_RecordStart (const char *demoname, qboolean is_auto)
 		}
 		MSG_WriteByte (&buf, svc_stufftext);
 		MSG_WriteString (&buf, va ("\x7fp upd %i 1\n", cls.update_fps));
+	}
+
+	// Wave 2 KPX-2: advertise KPXNET_RING64 in the demo header so playdemo/timedemo enables the
+	// 64-slot frame ring before replaying frames delta-compressed 16..63 frames back.
+	if (cls.kpxnet_mask & KPXNET_RING64)
+	{
+		MSG_WriteByte (&buf, svc_stufftext);
+		MSG_WriteString (&buf, "\x7fp kpxnet 1 0\n");
 	}
 
 	// configstrings

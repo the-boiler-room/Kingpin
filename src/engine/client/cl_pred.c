@@ -248,13 +248,14 @@ void CL_CheckPredictionError (void)
 		VectorClear (cl.prediction_error);
 }
 
-/* Wave 2 B6: zero-wire P32 moving SOLID_BSP door/lift velocity cache for CL_PredictMovement */
+/* Wave 2 B6: zero-wire P32 moving & rotating SOLID_BSP door/lift velocity cache for CL_PredictMovement */
 #define CL_MAX_PRED_MOVERS	64
 
 typedef struct
 {
 	int		entnum;
 	vec3_t	vel;
+	vec3_t	avel;
 } cl_pred_mover_t;
 
 static cl_pred_mover_t	cl_pred_movers_list[CL_MAX_PRED_MOVERS];
@@ -262,7 +263,17 @@ static int				cl_pred_mover_count = 0;
 static float			cl_pred_mover_elapsed = 0.0f;
 static qboolean			cl_pred_mover_active = false;
 
-static qboolean CL_PredMoverVel (int entnum, vec3_t out_vel)
+static float CL_AngleDeltaDeg (float from, float to)
+{
+	float d = fmodf (to - from, 360.0f);
+	if (d > 180.0f)
+		d -= 360.0f;
+	else if (d < -180.0f)
+		d += 360.0f;
+	return d;
+}
+
+static qboolean CL_PredMoverVel (int entnum, vec3_t out_vel, vec3_t out_avel)
 {
 	int i;
 
@@ -272,7 +283,10 @@ static qboolean CL_PredMoverVel (int entnum, vec3_t out_vel)
 	{
 		if (cl_pred_movers_list[i].entnum == entnum)
 		{
-			VectorCopy (cl_pred_movers_list[i].vel, out_vel);
+			if (out_vel)
+				VectorCopy (cl_pred_movers_list[i].vel, out_vel);
+			if (out_avel)
+				VectorCopy (cl_pred_movers_list[i].avel, out_avel);
 			return true;
 		}
 	}
@@ -296,8 +310,10 @@ static void CL_CollectPredMovers (void)
 		const entity_state_t *ent = &cl_parse_entities[num];
 		const cent_hist_ring_t *ring;
 		const cent_hist_t *cur, *prev;
-		float dt_s, spd;
-		vec3_t vel;
+		float dt_s, lin_spd, ang_spd;
+		vec3_t vel, avel;
+		qboolean has_lin, has_ang;
+		int k;
 
 		if (ent->solid != 31 || ent->number <= 0 || ent->number >= cl_max_entities)
 			continue;
@@ -311,14 +327,27 @@ static void CL_CollectPredMovers (void)
 		dt_s = (float)(cur->servertime - prev->servertime) * 0.001f;
 		if (dt_s < 0.010f || dt_s > 0.500f)
 			continue;
+
 		VectorSubtract (cur->origin, prev->origin, vel);
 		VectorScale (vel, 1.0f / dt_s, vel);
-		spd = VectorLength (vel);
-		if (spd <= 0.5f || spd > 1200.0f)
+		lin_spd = VectorLength (vel);
+		has_lin = (lin_spd > 0.5f && lin_spd <= 1200.0f) ? true : false;
+		if (!has_lin)
+			VectorClear (vel);
+
+		for (k = 0; k < 3; k++)
+			avel[k] = CL_AngleDeltaDeg (prev->angles[k], cur->angles[k]) / dt_s;
+		ang_spd = VectorLength (avel);
+		has_ang = (ang_spd > 1.0f && ang_spd <= 360.0f) ? true : false;
+		if (!has_ang)
+			VectorClear (avel);
+
+		if (!has_lin && !has_ang)
 			continue;
 
 		cl_pred_movers_list[cl_pred_mover_count].entnum = ent->number;
 		VectorCopy (vel, cl_pred_movers_list[cl_pred_mover_count].vel);
+		VectorCopy (avel, cl_pred_movers_list[cl_pred_mover_count].avel);
 		cl_pred_mover_count++;
 	}
 
@@ -423,16 +452,18 @@ void CL_ClipMoveToEntities ( vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end,
 			return;
 
 		{
-			vec3_t clip_org, mvel;
+			vec3_t clip_org, clip_ang, mvel, mavel;
 			VectorCopy (ent->origin, clip_org);
+			VectorCopy (angles, clip_ang);
 			if (ent->solid == 31 && cl_pred_mover_active && cl_pred_mover_elapsed > 0.0f
-				&& CL_PredMoverVel (ent->number, mvel))
+				&& CL_PredMoverVel (ent->number, mvel, mavel))
 			{
 				VectorMA (clip_org, cl_pred_mover_elapsed, mvel, clip_org);
+				VectorMA (clip_ang, cl_pred_mover_elapsed, mavel, clip_ang);
 			}
 			trace = CM_TransformedBoxTrace (start, end,
 				mins, maxs, headnode, mask,
-				clip_org, angles);
+				clip_org, clip_ang);
 		}
 
 		if (trace.allsolid || trace.startsolid ||
@@ -670,14 +701,16 @@ int		CL_PMpointcontents (vec3_t point)
 			continue;
 
 		{
-			vec3_t clip_org, mvel;
+			vec3_t clip_org, clip_ang, mvel, mavel;
 			VectorCopy (ent->origin, clip_org);
+			VectorCopy (ent->angles, clip_ang);
 			if (cl_pred_mover_active && cl_pred_mover_elapsed > 0.0f
-				&& CL_PredMoverVel (ent->number, mvel))
+				&& CL_PredMoverVel (ent->number, mvel, mavel))
 			{
 				VectorMA (clip_org, cl_pred_mover_elapsed, mvel, clip_org);
+				VectorMA (clip_ang, cl_pred_mover_elapsed, mavel, clip_ang);
 			}
-			contents |= CM_TransformedPointContents (point, cmodel->headnode, clip_org, ent->angles);
+			contents |= CM_TransformedPointContents (point, cmodel->headnode, clip_org, clip_ang);
 		}
 	}
 
@@ -837,7 +870,7 @@ void CL_PredictMovement (void)
 				if (next_elapsed > 0.35f)
 					next_elapsed = 0.35f;
 				eff_dt = next_elapsed - mover_elapsed_s;
-				if (ground_mover_entnum > 0 && eff_dt > 0.0f && CL_PredMoverVel (ground_mover_entnum, mvel))
+				if (ground_mover_entnum > 0 && eff_dt > 0.0f && CL_PredMoverVel (ground_mover_entnum, mvel, NULL))
 				{
 					for (k = 0; k < 3; k++)
 						cur_org[k] += (int)floorf (mvel[k] * eff_dt * 8.0f + (mvel[k] >= 0.0f ? 0.5f : -0.5f));
@@ -919,7 +952,7 @@ void CL_PredictMovement (void)
 				if (next_elapsed > 0.35f)
 					next_elapsed = 0.35f;
 				eff_dt = next_elapsed - mover_elapsed_s;
-				if (ground_mover_entnum > 0 && eff_dt > 0.0f && CL_PredMoverVel (ground_mover_entnum, mvel))
+				if (ground_mover_entnum > 0 && eff_dt > 0.0f && CL_PredMoverVel (ground_mover_entnum, mvel, NULL))
 				{
 					for (k = 0; k < 3; k++)
 						cur_org[k] += (int)floorf (mvel[k] * eff_dt * 8.0f + (mvel[k] >= 0.0f ? 0.5f : -0.5f));
