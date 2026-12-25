@@ -445,9 +445,6 @@ static qboolean SV_EntityStringHasKPXFlag (const char *ents)
 
 static qboolean SV_MapRequiresKPX (server_state_t serverstate, const char **out_reason)
 {
-	vec3_t	mins, maxs;
-	int		i;
-
 	if (out_reason)
 		*out_reason = NULL;
 
@@ -481,15 +478,14 @@ static qboolean SV_MapRequiresKPX (server_state_t serverstate, const char **out_
 		return true;
 	}
 
-	CM_WorldBounds (mins, maxs);
-	for (i = 0; i < 3; i++)
-	{
-		if (mins[i] < -4095.0f || maxs[i] > 4095.0f)
-		{
-			if (out_reason) *out_reason = "world bounds exceed +-4095";
-			return true;
-		}
-	}
+	/*
+	 * Do NOT auto-promote on CM_WorldBounds() exceeding +-4095: CMod_LoadSubmodels
+	 * pads bounds by +-1.0f and 160+ retail/community IBSP v38 maps (including 12
+	 * live Crash maps such as bom_dukeburger_b56) have +-4096 skyboxes or sentinel
+	 * dmodel[0] bounds while playing cleanly on Protocol 32. Genuine extended-world
+	 * maps promote via CM_IsQBSP(), worldspawn kpx_only, inline/area limits, or
+	 * runtime precache/edict overflow.
+	 */
 
 	if (CM_NumInlineModels () >= MAX_MODELS - 2)
 	{
