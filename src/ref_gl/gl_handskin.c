@@ -459,7 +459,6 @@ image_t *R_BuildHandSkin (struct model_s *body_model, struct image_s *body_skin,
 	}
 	if (!ent->img.texnum)
 	{
-		free (dst);
 		return NULL;
 	}
 
@@ -490,7 +489,26 @@ image_t *R_BuildHandSkin (struct model_s *body_model, struct image_s *body_skin,
 	return &ent->img;
 }
 
-void R_ShutdownHandSkins (void)
+void R_PruneUnusedHandSkins (void)
+{
+	int i;
+
+	for (i = 0; i < HS_CACHE; i++)
+	{
+		if (!hs_cache[i].used)
+			continue;
+		if (hs_cache[i].img.registration_sequence == registration_sequence)
+			continue;
+		if (hs_cache[i].img.texnum)
+		{
+			GLuint tid = (GLuint)hs_cache[i].img.texnum;
+			qglDeleteTextures (1, &tid);
+		}
+		memset (&hs_cache[i], 0, sizeof(hs_cache[i]));
+	}
+}
+
+void R_FlushHandSkinCache (void)
 {
 	int i;
 
@@ -504,5 +522,10 @@ void R_ShutdownHandSkins (void)
 	}
 	memset (hs_cache, 0, sizeof(hs_cache));
 	hs_next_slot = 0;
+}
+
+void R_ShutdownHandSkins (void)
+{
+	R_FlushHandSkinCache ();
 	hs_detail_ready = 0;
 }

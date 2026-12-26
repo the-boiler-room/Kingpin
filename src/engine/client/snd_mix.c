@@ -179,7 +179,7 @@ static qboolean S_EchoChannel (const channel_t *ch)
 {
 	const sfxcache_t	*sc = ch->sfx ? ch->sfx->cache : NULL;
 
-	return s_reverb_test->value && s_khz->value == 22 && ch->entnum == cl.playernum+1 && sc && !sc->stereo && sc->width == 2;
+	return s_reverb_test->value && s_khz->value == 22 && cl.playernum >= 0 && ch->entnum == cl.playernum+1 && sc && !sc->stereo && sc->width == 2;
 }
 
 void S_PaintChannels(int endtime)
@@ -548,7 +548,7 @@ void S_PaintChannelFromStereo16 (channel_t *ch, sfxcache_t *sc, int count, int o
 	rightvol = ch->rightvol*snd_vol;
 	sfx = (short *)sc->data + ch->pos * 2;
 	samp = &paintbuffer[offset];
-	if (ch->entnum == cl.playernum+1 || (!ch->autosound && ch->dist_mult == 0))
+	if ((cl.playernum >= 0 && ch->entnum == cl.playernum+1) || (!ch->autosound && ch->dist_mult == 0))
 	{
 		for (i=0 ; i<count ; i++, samp++, sfx += 2)
 		{

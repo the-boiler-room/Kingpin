@@ -40,13 +40,17 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 //=============================================================================
 
+#ifndef KPX_MAX_AREABITS
+#define KPX_MAX_AREABITS		64		/* up to 512 areas (Protocol 33); Protocol 32 clamps to MAX_MAP_AREAS/8 (32) */
+#endif
+
 typedef struct
 {
 	qboolean		valid;			// cleared if delta parsing was invalid
 	int				serverframe;
 	int				servertime;		// server time the message is valid for (in msec)
 	int				deltaframe;
-	byte			areabits[MAX_MAP_AREAS/8];		// portalarea visibility bits
+	byte			areabits[KPX_MAX_AREABITS];		// portalarea visibility bits
 	player_state_t	playerstate;
 	int				num_entities;
 	int				parse_entities;	// non-masked index into cl_parse_entities array
@@ -813,6 +817,9 @@ void SCR_DrawLayoutModel (int x, int y, struct model_s *model, int width, int he
 int CL_FindFreeDownloadSlot (void);	// cl_parse.c
 /* the download loop (cl_parse.c), see cl_dlsched.h */
 qboolean CL_DownloadPump (void);
+qboolean CL_UdpDownloadActive (void);
+qboolean CL_KPXClientOptsAllowed (void);
+qboolean IN_IsAppActive (void);
 void CL_DownloadSetPending (qboolean on);
 void CL_DownloadClearRefreshed (void);
 /* fast-downloads (cl_parse.c, protocol in cl_xdl.h): a new connection; the download's progress in KB for the console bar */
@@ -900,6 +907,8 @@ extern	int		cl_dlranges[CL_MAX_DLRANGES][2], cl_numdlranges;	// the parts of the
 #define	CL_DEMO_EVRED_MAX	512
 extern	byte	cl_demo_evred_tail[CL_DEMO_EVRED_MAX];				// Wave 2 KPX-3: unseen P32 inner events extracted from svc_evred for .dm2 playback
 extern	int		cl_demo_evred_len;
+extern	byte	cl_demo_cpacket_tail[];								// E-02: sanitized uncompressed inner bytes from svc_cpacket when recording .dm2
+extern	int		cl_demo_cpacket_len;
 
 //
 // cl_scrn.c (Kingpin additions)

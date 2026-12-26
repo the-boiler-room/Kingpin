@@ -283,6 +283,7 @@ LONG WINAPI MainWndProc (
     WPARAM  wParam,
     LPARAM  lParam)
 {
+	static qboolean	s_in_ref_activate;
 	LONG			lRet = 0;
 
 	// the messages by kind, for the frame trace and the perf window
@@ -378,6 +379,7 @@ LONG WINAPI MainWndProc (
 	case WM_ACTIVATE:
 		{
 			int		fActive, fMinimized;
+			qboolean active_now;
 			DWORD	now = GetTickCount();
 
 			// KJB: Watch this for problems in fullscreen modes with Alt-tabbing.
@@ -385,27 +387,76 @@ LONG WINAPI MainWndProc (
 			fMinimized = (BOOL) HIWORD(wParam);
 
 			AppActivate( fActive != WA_INACTIVE, fMinimized);
+			active_now = ( fActive != WA_INACTIVE && !fMinimized && !IsIconic( hWnd ) );
 
-			if ( reflib_active )
-				re.AppActivate( !( fActive == WA_INACTIVE ) );
+			if ( reflib_active && !s_in_ref_activate )
+			{
+				s_in_ref_activate = true;
+				re.AppActivate( active_now );
+				s_in_ref_activate = false;
+			}
 
 			WIN_FocusEvent( fActive, (HWND)lParam, now );	// after: the event shows the state the change led to
 		}
         return DefWindowProc (hWnd, uMsg, wParam, lParam);
 
 	case WM_SIZE:
-		if ( wParam == SIZE_MINIMIZED )
 		{
-			Minimized = true;
-			ActiveApp = false;
+			qboolean was_minimized = Minimized;
+
+			if ( wParam == SIZE_MINIMIZED )
+			{
+				if ( !Minimized || ActiveApp )
+					AppActivate( FALSE, TRUE );
+				else
+				{
+					Minimized = true;
+					ActiveApp = false;
+				}
+			}
+			else
+			{
+				Minimized = false;
+				if ( was_minimized && GetForegroundWindow() == hWnd && !ActiveApp )
+				{
+					AppActivate( TRUE, FALSE );
+					if ( reflib_active && !s_in_ref_activate )
+					{
+						s_in_ref_activate = true;
+						re.AppActivate( true );
+						s_in_ref_activate = false;
+					}
+				}
+			}
+			// the renderer follows the window's client size itself (GLimp_CheckResize); the mouse clip needs to follow too
+			if ( wParam != SIZE_MINIMIZED && !vid_fullscreen->value && ActiveApp )
+				IN_Activate (true);
 		}
-		else
+        return DefWindowProc (hWnd, uMsg, wParam, lParam);
+
+	case WM_DISPLAYCHANGE:
 		{
-			Minimized = false;
+			int new_w = LOWORD( lParam );
+			int new_h = HIWORD( lParam );
+
+			SCR_DirtyScreen ();
+			cl.force_refdef = true;
+			if ( reflib_active && !Minimized && !IsIconic( hWnd ) )
+			{
+				if ( vid_fullscreen && vid_fullscreen->value && vid_nativefs && vid_nativefs->value
+					&& new_w >= 640 && new_h >= 480
+					&& ( new_w != viddef.width || new_h != viddef.height ) )
+				{
+					vid_ref->modified = true;
+				}
+				else if ( ActiveApp && !s_in_ref_activate )
+				{
+					s_in_ref_activate = true;
+					re.AppActivate( true );
+					s_in_ref_activate = false;
+				}
+			}
 		}
-		// the renderer follows the window's client size itself (GLimp_CheckResize); the mouse clip needs to follow too
-		if ( wParam != SIZE_MINIMIZED && !vid_fullscreen->value && ActiveApp )
-			IN_Activate (true);
         return DefWindowProc (hWnd, uMsg, wParam, lParam);
 
 	case WM_MOVE:
@@ -414,25 +465,28 @@ LONG WINAPI MainWndProc (
 			RECT r;
 			int		style;
 
-			if (!vid_fullscreen->value && !IsIconic(hWnd))
+			if (!vid_fullscreen->value && !Minimized && !IsIconic(hWnd))
 			{
 				xPos = (short) LOWORD(lParam);    // horizontal position 
 				yPos = (short) HIWORD(lParam);    // vertical position 
 
-				r.left   = 0;
-				r.top    = 0;
-				r.right  = 1;
-				r.bottom = 1;
+				if (xPos > -30000 && yPos > -30000)
+				{
+					r.left   = 0;
+					r.top    = 0;
+					r.right  = 1;
+					r.bottom = 1;
 
-				style = GetWindowLong( hWnd, GWL_STYLE );
-				AdjustWindowRect( &r, style, FALSE );
+					style = GetWindowLong( hWnd, GWL_STYLE );
+					AdjustWindowRect( &r, style, FALSE );
 
-				Cvar_SetValue( "vid_xpos", xPos + r.left);
-				Cvar_SetValue( "vid_ypos", yPos + r.top);
-				vid_xpos->modified = false;
-				vid_ypos->modified = false;
-				if (ActiveApp)
-					IN_Activate (true);
+					Cvar_SetValue( "vid_xpos", xPos + r.left);
+					Cvar_SetValue( "vid_ypos", yPos + r.top);
+					vid_xpos->modified = false;
+					vid_ypos->modified = false;
+					if (ActiveApp)
+						IN_Activate (true);
+				}
 			}
 		}
         return DefWindowProc (hWnd, uMsg, wParam, lParam);

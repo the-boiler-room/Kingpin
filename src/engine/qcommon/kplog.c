@@ -1180,10 +1180,15 @@ const char *KPLog_ShimDlls (void)
 
 void KPLog_Module (const char *what, void *module)
 {
-	char	path[MAX_PATH];
+	char	path[MAX_LOGPATH];
+	DWORD	n;
 
-	if (GetModuleFileNameA ((HMODULE)module, path, sizeof(path)))
+	n = GetModuleFileNameA ((HMODULE)module, path, (DWORD)sizeof(path));
+	if (n > 0 && n < sizeof(path))
+	{
+		path[n] = 0;
 		ModuleEvent (what, path, module ? (uintptr_t)module : (uintptr_t)GetModuleHandle (NULL));
+	}
 }
 
 int KPLog_OsVersion (OSVERSIONINFOW *v)
@@ -1203,7 +1208,7 @@ static void SystemFacts (void)
 	SYSTEM_INFO			si;
 	int					regs[4];
 	char				brand[49];
-	char				cmdline[1000];
+	char				cmdline[2048];
 	SYSTEMTIME			lt;
 
 	GetLocalTime (&lt);
@@ -1233,12 +1238,14 @@ static void SystemFacts (void)
 	// Windows' compatibility fixes, which it applies by executable name (and files beside it): the original game's entry
 	// blocks Alt+Tab and changes raw input and OpenGL, so a log should say whether they are in this process
 	{
-		char	exe[MAX_PATH], layer[256], *base;
+		char	exe[MAX_LOGPATH], layer[256], *base;
 		DWORD	n;
 
 		exe[0] = 0;
-		GetModuleFileNameA (NULL, exe, sizeof(exe));
-		exe[sizeof(exe) - 1] = 0;
+		n = GetModuleFileNameA (NULL, exe, (DWORD)sizeof(exe));
+		if (n >= sizeof(exe))
+			n = sizeof(exe) - 1;
+		exe[n] = 0;
 		base = strrchr (exe, '\\');
 		base = base ? base + 1 : exe;
 		n = GetEnvironmentVariableA ("__COMPAT_LAYER", layer, sizeof(layer));
@@ -1336,7 +1343,7 @@ static void SystemFacts (void)
 	time_t			now;
 	unsigned		ver[3] = { 0, 0, 0 };
 	long			threads, pages, pagesize;
-	char			brand[49], cmdline[1000], exe[PATH_MAX], *name;
+	char			brand[49], cmdline[2048], exe[PATH_MAX], *name;
 	uintptr_t		base;
 
 	now = time (NULL);

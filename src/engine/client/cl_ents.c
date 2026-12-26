@@ -848,7 +848,7 @@ void CL_DeltaEntity (frame_t *frame, int newnum, entity_state_t *old, int bits)
 	// not delta'd from the baseline: lerp from the current state, even across dropped frames
 	if (old != &ent->baseline)
 		ent->serverframe = cl.frame.serverframe - 1;
-	else
+	else if (cl.attractloop != 2 || ent->serverframe != cl.frame.serverframe - 1)
 		snap_discontinuity = true;
 
 	// some data changes will force no lerping
@@ -881,7 +881,9 @@ void CL_DeltaEntity (frame_t *frame, int newnum, entity_state_t *old, int bits)
 			ent->trailcount = 1024;		// for diminishing rocket / grenade trails
 			// duplicate the current state so lerping doesn't hurt anything
 			ent->prev = *state;
-			if (state->event == EV_OTHER_TELEPORT)
+			if (state->event == EV_OTHER_TELEPORT
+				|| (cl.attractloop == 2 && VectorCompare (state->old_origin, vec3_origin)
+					&& !VectorCompare (state->origin, vec3_origin)))
 			{
 				VectorCopy (state->origin, ent->prev.origin);
 				VectorCopy (state->origin, ent->lerp_origin);
@@ -1291,6 +1293,138 @@ void CL_FireEntityEvents (frame_t *frame)
 
 /*
 ================
+CL_BuildServerDemoPlayerState
+
+CC-01: Synthesizes a valid spectator/chase-cam player_state_t for Quake II / KPX
+attractloop == 2 server demos (svauto_*.dm2) which omit svc_playerinfo.
+================
+*/
+static void CL_BuildServerDemoPlayerState (frame_t *frame)
+{
+	static int		svdemo_servercount = -1;
+	static int		svdemo_cam_ent = 0;
+	static vec3_t	svdemo_last_org;
+	static vec3_t	svdemo_last_ang;
+	static qboolean	svdemo_have_pos = false;
+	const entity_state_t *chosen = NULL;
+	const entity_state_t *first_alive_player = NULL;
+	const entity_state_t *first_player = NULL;
+	const entity_state_t *first_any = NULL;
+	int				max_cl = CL_MAX_CLIENTS ();
+	int				pnum, i;
+	int				prev_cam_ent = svdemo_cam_ent;
+	qboolean		cam_switched = false;
+	vec3_t			cam_org, cam_ang;
+	player_state_t	*ps = &frame->playerstate;
+
+	if (svdemo_servercount != cl.servercount)
+	{
+		svdemo_servercount = cl.servercount;
+		svdemo_cam_ent = 0;
+		prev_cam_ent = 0;
+		VectorClear (svdemo_last_org);
+		VectorClear (svdemo_last_ang);
+		svdemo_have_pos = false;
+	}
+
+	for (pnum = 0; pnum < frame->num_entities; pnum++)
+	{
+		const entity_state_t *s1 = &cl_parse_entities[(frame->parse_entities + pnum) & cl_parse_entities_mask];
+		qboolean is_player = (s1->number >= 1 && s1->number <= max_cl
+			&& (s1->modelindex == 255 || s1->num_parts > 0)) ? true : false;
+		qboolean alive_player = (is_player && s1->solid != 0 && !(s1->effects & EF_GIB)) ? true : false;
+
+		if (is_player && s1->number == svdemo_cam_ent && alive_player)
+		{
+			chosen = s1;
+			break;
+		}
+		if (alive_player && !first_alive_player)
+			first_alive_player = s1;
+		if (is_player && !first_player)
+			first_player = s1;
+		if (!first_any && !VectorCompare (s1->origin, vec3_origin))
+			first_any = s1;
+	}
+
+	if (!chosen)
+		chosen = first_alive_player ? first_alive_player : (first_player ? first_player : first_any);
+
+	if (chosen)
+	{
+		qboolean is_player = (chosen->number >= 1 && chosen->number <= max_cl) ? true : false;
+		if (is_player)
+		{
+			vec3_t	base, target, fwd;
+			vec3_t	mins = { -6.0f, -6.0f, -6.0f }, maxs = { 6.0f, 6.0f, 6.0f };
+			vec3_t	view_ang;
+
+			svdemo_cam_ent = chosen->number;
+			if (prev_cam_ent != 0 && prev_cam_ent != svdemo_cam_ent)
+				cam_switched = true;
+			view_ang[0] = 12.0f;
+			view_ang[1] = chosen->angles[1];
+			view_ang[2] = 0.0f;
+			AngleVectors (view_ang, fwd, NULL, NULL);
+
+			VectorCopy (chosen->origin, base);
+			base[2] += 28.0f;
+			VectorMA (base, -88.0f, fwd, target);
+			target[2] += 24.0f;
+
+			if (cl.refresh_prepped && CM_NumClusters () > 0)
+			{
+				trace_t tr = CM_BoxTrace (base, target, mins, maxs, 0, MASK_SOLID);
+				VectorCopy (tr.endpos, cam_org);
+			}
+			else
+			{
+				VectorCopy (target, cam_org);
+			}
+			VectorCopy (view_ang, cam_ang);
+		}
+		else
+		{
+			VectorCopy (chosen->origin, cam_org);
+			cam_org[2] += 48.0f;
+			VectorCopy (chosen->angles, cam_ang);
+		}
+		VectorCopy (cam_org, svdemo_last_org);
+		VectorCopy (cam_ang, svdemo_last_ang);
+		svdemo_have_pos = true;
+	}
+	else if (svdemo_have_pos)
+	{
+		VectorCopy (svdemo_last_org, cam_org);
+		VectorCopy (svdemo_last_ang, cam_ang);
+	}
+	else
+	{
+		VectorSet (cam_org, 0.0f, 0.0f, 64.0f);
+		VectorClear (cam_ang);
+	}
+
+	ps->pmove.pm_type = PM_SPECTATOR;
+	ps->pmove.pm_flags = PMF_NO_PREDICTION;
+	ps->fov = 90.0f;
+	if (cam_switched)
+		ps->rdflags |= RDF_NOLERP;
+	VectorClear (ps->viewoffset);
+	VectorCopy (cam_ang, ps->viewangles);
+	ps->stats[STAT_HEALTH] = 100;
+
+	for (i = 0; i < 3; i++)
+	{
+		int q = (int)(cam_org[i] * 8.0f);
+		frame->kpx_pm_origin[i] = q;
+		ps->pmove.origin[i] = (short)(q < -32768 ? -32768 : (q > 32767 ? 32767 : q));
+		frame->kpx_pm_velocity[i] = 0;
+		ps->pmove.velocity[i] = 0;
+	}
+}
+
+/*
+================
 CL_ParseFrame
 ================
 */
@@ -1307,45 +1441,60 @@ void CL_ParseFrame (void)
 #endif
 
 	cl.frame.serverframe = MSG_ReadLong (&net_message);
-	cl.frame.deltaframe = MSG_ReadLong (&net_message);
-	cl.frame.servertime = cl.frame.serverframe * cls.frame_msec;	// a kpded2 server counts this client's frames at its update rate
-
-	// BIG HACK to let old demos continue to work
-	if (cls.serverProtocol != 26)
-		cl.surpressCount = MSG_ReadByte (&net_message);
-
-	if (cl_shownet->value == 3)
-		Com_Printf ("   frame:%i  delta:%i\n", cl.frame.serverframe,
-		cl.frame.deltaframe);
-
-	// If the frame is delta compressed from data that we
-	// no longer have available, we must suck up the rest of
-	// the frame, but not use it, then ask for a non-compressed
-	// message 
-	if (cl.frame.deltaframe <= 0)
+	if (cl.attractloop == 2)
 	{
-		cl.frame.valid = true;		// uncompressed frame
+		/* CC-01: Quake II / KPX serverrecord demo frame (svauto_*.dm2):
+		 * wire format is svc_frame + serverframe(4B) + svc_packetentities + entities + 0x0000
+		 * with no deltaframe, surpressCount, areabits, or svc_playerinfo. */
+		cl.frame.deltaframe = -1;
+		cl.frame.servertime = cl.frame.serverframe * cls.frame_msec;
+		cl.surpressCount = 0;
+		cl.frame.valid = true;
 		old = NULL;
-		cls.demowaiting = false;	// we can start recording now
+		cls.demowaiting = false;
 	}
 	else
 	{
-		old = &cl.frames[cl.frame.deltaframe & CL_UpdateMask ()];
-		if (!old->valid)
-		{	// should never happen
-			Com_Printf ("Delta from invalid frame (not supposed to happen!).\n");
-		}
-		if (old->serverframe != cl.frame.deltaframe)
-		{	// The frame that the server did the delta from
-			// is too old, so we can't reconstruct it properly.
-			Com_Printf ("Delta frame too old.\n");
-		}
-		else if (cl.parse_entities - old->parse_entities > cl_max_parse_entities-128)
+		cl.frame.deltaframe = MSG_ReadLong (&net_message);
+		cl.frame.servertime = cl.frame.serverframe * cls.frame_msec;	// a kpded2 server counts this client's frames at its update rate
+
+		// BIG HACK to let old demos continue to work
+		if (cls.serverProtocol != 26)
+			cl.surpressCount = MSG_ReadByte (&net_message);
+
+		if (cl_shownet->value == 3)
+			Com_Printf ("   frame:%i  delta:%i\n", cl.frame.serverframe,
+			cl.frame.deltaframe);
+
+		// If the frame is delta compressed from data that we
+		// no longer have available, we must suck up the rest of
+		// the frame, but not use it, then ask for a non-compressed
+		// message 
+		if (cl.frame.deltaframe <= 0)
 		{
-			Com_Printf ("Delta parse_entities too old.\n");
+			cl.frame.valid = true;		// uncompressed frame
+			old = NULL;
+			cls.demowaiting = false;	// we can start recording now
 		}
 		else
-			cl.frame.valid = true;	// valid delta parse
+		{
+			old = &cl.frames[cl.frame.deltaframe & CL_UpdateMask ()];
+			if (!old->valid)
+			{	// should never happen
+				Com_Printf ("Delta from invalid frame (not supposed to happen!).\n");
+			}
+			if (old->serverframe != cl.frame.deltaframe)
+			{	// The frame that the server did the delta from
+				// is too old, so we can't reconstruct it properly.
+				Com_Printf ("Delta frame too old.\n");
+			}
+			else if (cl.parse_entities - old->parse_entities > cl_max_parse_entities-128)
+			{
+				Com_Printf ("Delta parse_entities too old.\n");
+			}
+			else
+				cl.frame.valid = true;	// valid delta parse
+		}
 	}
 
 	// clamp time 
@@ -1386,34 +1535,56 @@ void CL_ParseFrame (void)
 		cl_time_frac = 0;
 	}
 
-	// read areabits
-	len = MSG_ReadByte (&net_message);
-	MSG_ReadData (&net_message, &cl.frame.areabits, len);
-
-	// read playerinfo
-	cmd = MSG_ReadByte (&net_message);
-	if (cmd != svc_playerinfo)
-		Com_Error (ERR_DROP, "CL_ParseFrame: not playerinfo");
-	SHOWNET(svc_strings[cmd]);
-	CL_ParsePlayerstate (old, &cl.frame);
-	if (cl.frame.valid)
+	if (cl.attractloop == 2)
 	{
-		const player_state_t *ps = &cl.frame.playerstate;
-		int vw_reset = (!cl_vwep_anim_lerp.valid
-			|| ps->gunindex != cl_vwep_anim_gunindex
-			|| ps->gunframe == 0
-			|| (ps->rdflags & RDF_NOLERP) != 0) ? 1 : 0;
-		cl_vwep_anim_gunindex = ps->gunindex;
-		CL_AnimLerp_Update (&cl_vwep_anim_lerp, ps->gunframe, vw_reset,
-			cl.frame.serverframe, cl.frame.servertime, cls.frame_msec);
-	}
+		/* All areas visible for server-demo spectator camera */
+		memset (cl.frame.areabits, 0xFF, sizeof(cl.frame.areabits));
 
-	// read packet entities
-	cmd = MSG_ReadByte (&net_message);
-	if (cmd != svc_packetentities)
-		Com_Error (ERR_DROP, "CL_ParseFrame: not packetentities");
-	SHOWNET(svc_strings[cmd]);
-	CL_ParsePacketEntities (old, &cl.frame);
+		cmd = MSG_ReadByte (&net_message);
+		if (cmd != svc_packetentities)
+			Com_Error (ERR_DROP, "CL_ParseFrame: server demo not packetentities");
+		SHOWNET(svc_strings[cmd]);
+		CL_ParsePacketEntities (NULL, &cl.frame);
+		CL_BuildServerDemoPlayerState (&cl.frame);
+	}
+	else
+	{
+		// read areabits (E-01: strict bounds check BEFORE MSG_ReadData to block remote buffer overflow)
+		len = MSG_ReadByte (&net_message);
+		{
+			int max_len = (cls.serverProtocol == PROTOCOL_KPX) ? (int)sizeof(cl.frame.areabits) : (MAX_MAP_AREAS / 8);
+			if (max_len > (int)sizeof(cl.frame.areabits))
+				max_len = (int)sizeof(cl.frame.areabits);
+			if (len < 0 || len > max_len || net_message.readcount + len > net_message.cursize)
+				Com_Error (ERR_DROP, "CL_ParseFrame: bad areabits length %i (max %i)", len, max_len);
+			MSG_ReadData (&net_message, &cl.frame.areabits, len);
+		}
+
+		// read playerinfo
+		cmd = MSG_ReadByte (&net_message);
+		if (cmd != svc_playerinfo)
+			Com_Error (ERR_DROP, "CL_ParseFrame: not playerinfo");
+		SHOWNET(svc_strings[cmd]);
+		CL_ParsePlayerstate (old, &cl.frame);
+		if (cl.frame.valid)
+		{
+			const player_state_t *ps = &cl.frame.playerstate;
+			int vw_reset = (!cl_vwep_anim_lerp.valid
+				|| ps->gunindex != cl_vwep_anim_gunindex
+				|| ps->gunframe == 0
+				|| (ps->rdflags & RDF_NOLERP) != 0) ? 1 : 0;
+			cl_vwep_anim_gunindex = ps->gunindex;
+			CL_AnimLerp_Update (&cl_vwep_anim_lerp, ps->gunframe, vw_reset,
+				cl.frame.serverframe, cl.frame.servertime, cls.frame_msec);
+		}
+
+		// read packet entities
+		cmd = MSG_ReadByte (&net_message);
+		if (cmd != svc_packetentities)
+			Com_Error (ERR_DROP, "CL_ParseFrame: not packetentities");
+		SHOWNET(svc_strings[cmd]);
+		CL_ParsePacketEntities (old, &cl.frame);
+	}
 
 #if 0
 	if (cmd == svc_packetentities2)
@@ -4379,7 +4550,7 @@ void CL_AddPacketEntities (frame_t *frame)
 				VectorCopy (cent->current.origin, ent.origin);
 				VectorCopy (cent->current.old_origin, ent.oldorigin);
 			}
-			else if (cl_interp_ring && cl_interp_ring->value
+			else if (cl_interp_ring && cl_interp_ring->value && CL_KPXClientOptsAllowed ()
 				&& CL_EvalEntityHistRing (s1->number, s1->solid, cl_render_time_ms, ent.origin, ring_ang))
 			{
 				VectorCopy (ent.origin, ent.oldorigin);
@@ -6210,7 +6381,7 @@ void CL_AddEntities (void)
 		float	low_limit = -(extrap + interp_bias);
 		float	ms = (cl.time - (cl.frame.servertime - fm)) + cl_time_frac;
 
-		if (cl_interp_ring && cl_interp_ring->value)
+		if (cl_interp_ring && cl_interp_ring->value && CL_KPXClientOptsAllowed ())
 		{
 			float ring_floor = -(interp_bias > 75.0f ? interp_bias : 75.0f);
 			if (low_limit < ring_floor)
@@ -6239,7 +6410,7 @@ void CL_AddEntities (void)
 			ms = low_limit;
 		cl_render_time_ms = (double)(cl.frame.servertime - fm) + (double)ms;
 		cl_lerp_move = ms * CL_FRAME_SCALE;
-		if (cl_interp_ring && cl_interp_ring->value && cl_lerp_move < 0.0f)
+		if (cl_interp_ring && cl_interp_ring->value && CL_KPXClientOptsAllowed () && cl_lerp_move < 0.0f)
 			cl_lerp_move = 0.0f;
 		cl.lerpfrac = cl_lerp_move > 1 ? 1 : cl_lerp_move < 0 ? 0 : cl_lerp_move;
 	}

@@ -406,6 +406,21 @@ void SPR_Init (void)
 	FX_ResolveEffects ();
 }
 
+// GL_FreeImages: drop all live sprites and cached sprite image pointers into gltextures[]
+void SPR_ClearImages (void)
+{
+	int	type;
+
+	for (type = 0; type < MAX_SPR_TYPES; type++)
+	{
+		while (spr_lists[type])
+			SPR_Free (spr_lists[type]);
+		spr_images[type] = NULL;
+	}
+	view_flash.image = NULL;
+	view_flash.active = 0;
+}
+
 // R_Shutdown: every sprite and the pool's blocks go
 void SPR_Shutdown (void)
 {

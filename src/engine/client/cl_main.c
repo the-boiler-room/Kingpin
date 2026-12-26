@@ -295,14 +295,15 @@ void CL_WriteDemoMessage (void)
 	int		len, swlen, i, pos;
 	int		hdr = (cls.netchan.kpx_frag_recv_buf && net_message.data == cls.netchan.kpx_frag_recv_buf) ? 0 : 8;
 
-	if (cl_numdlranges || cl_demo_evred_len)
+	if (cl_numdlranges || cl_demo_cpacket_len || cl_demo_evred_len)
 	{
-		// (the community patch's "downloads excluded from demos" + Wave 2 KPX-3): strip svc_download / svc_zsnap /
-		// svc_evred / svc_cradar / svc_hitconfirm and append deduplicated unseen P32 inner events extracted from svc_evred.
+		// (the community patch's "downloads excluded from demos" + Wave 2 KPX-3 + E-02): strip svc_download / svc_zsnap /
+		// svc_evred / svc_cradar / svc_hitconfirm (and dirty svc_cpacket wrappers) and emit sanitized inner bytes +
+		// deduplicated unseen P32 inner events extracted from svc_evred.
 		len = net_message.cursize - hdr;
 		for (i = 0; i < cl_numdlranges; i++)
 			len -= cl_dlranges[i][1] - cl_dlranges[i][0];
-		len += cl_demo_evred_len;
+		len += cl_demo_cpacket_len + cl_demo_evred_len;
 		if (len <= 0)
 			return;
 		swlen = LittleLong(len);
@@ -316,6 +317,8 @@ void CL_WriteDemoMessage (void)
 		}
 		if (net_message.cursize > pos)
 			fwrite (net_message.data + pos, net_message.cursize - pos, 1, cls.demofile);
+		if (cl_demo_cpacket_len > 0)
+			fwrite (cl_demo_cpacket_tail, cl_demo_cpacket_len, 1, cls.demofile);
 		if (cl_demo_evred_len > 0)
 			fwrite (cl_demo_evred_tail, cl_demo_evred_len, 1, cls.demofile);
 		return;
@@ -363,6 +366,7 @@ static cvar_t	*cl_autorecord = NULL;
 
 static void CL_PruneAutoDemos (const char *dir, const char *prefix, int max_keep)
 {
+#ifdef _WIN32
 	char pattern[MAX_OSPATH];
 	WIN32_FIND_DATAA fd;
 	HANDLE h;
@@ -418,6 +422,9 @@ static void CL_PruneAutoDemos (const char *dir, const char *prefix, int max_keep
 		}
 	}
 	free (list);
+#else
+	(void)dir; (void)prefix; (void)max_keep;
+#endif
 }
 
 void CL_Stop_f (void)
@@ -587,7 +594,7 @@ static void CL_RecordStart (const char *demoname, qboolean is_auto)
 		if (!ent->number)
 			continue;
 
-		if (buf.cursize + 64 > buf.maxsize)
+		if (buf.cursize + 256 > buf.maxsize)
 		{	// write it out
 			len = LittleLong (buf.cursize);
 			fwrite (&len, 4, 1, cls.demofile);
@@ -1107,7 +1114,7 @@ static cvar_t	*cl_crdr_userinfo;
 static cvar_t	*cl_crash_team_arms_ui;		// KPX Crash team/model 1st-person arms toggle, sent as userinfo key "ctrm"
 static cvar_t	*cl_ctrm_userinfo;
 
-static qboolean CL_KPXClientOptsAllowed (void)
+qboolean CL_KPXClientOptsAllowed (void)
 {
 	cvar_t *cv = Cvar_FindVar ("kp_client_kpx_opts");
 	return (!cv || cv->value != 0.0f) ? true : false;
@@ -1828,7 +1835,8 @@ void CL_Reconnect_f (void)
 		Com_DPrintf ("reconnecting...\n");
 		cls.state = ca_connected;
 		cls.serverProtocol = PROTOCOL_VERSION;
-		if (kp_extlimits_game && kp_extlimits_game->value)
+		if ((kp_extlimits_game && kp_extlimits_game->value)
+			|| (cls.netchan.remote_address.type == NA_LOOPBACK && SV_DemoPlaying ()))
 			Netchan_EnableKPX (&cls.netchan, KPX_MAX_MSGLEN);
 		MSG_WriteChar (&cls.netchan.message, clc_stringcmd);
 		MSG_WriteString (&cls.netchan.message, "new");
@@ -2553,7 +2561,8 @@ void CL_ConnectionlessPacket (void)
 		Netchan_FreeKPX (&cls.netchan);
 		Netchan_Setup (NS_CLIENT, &cls.netchan, net_from, cls.quakePort);
 		cls.serverProtocol = PROTOCOL_VERSION;
-		if (kp_extlimits_game && kp_extlimits_game->value)
+		if ((kp_extlimits_game && kp_extlimits_game->value)
+			|| (net_from.type == NA_LOOPBACK && SV_DemoPlaying ()))
 			Netchan_EnableKPX (&cls.netchan, KPX_MAX_MSGLEN);
 		MSG_WriteChar (&cls.netchan.message, clc_stringcmd);
 		MSG_WriteString (&cls.netchan.message, "new");
@@ -2745,7 +2754,8 @@ void CL_ReadPackets (void)
 		if (++cl.timeoutcount > 5)	// timeoutcount saves debugger
 		{
 			qboolean	was_live_remote = (cls.state == ca_active && !Com_ServerState ()
-				&& !cl.attractloop && cl_autoreconnect && cl_autoreconnect->value && cls.servername[0]) ? true : false;
+				&& !cl.attractloop && cl_autoreconnect && cl_autoreconnect->value
+				&& CL_KPXClientOptsAllowed () && cls.servername[0]) ? true : false;
 			char		saved_server[MAX_OSPATH];
 
 			Com_Printf ("\nServer connection timed out.\n");
@@ -2800,6 +2810,7 @@ new parameters and flush all sounds
 */
 void CL_Snd_Restart_f (void)
 {
+	CL_JumpPredictReset ();
 	S_Shutdown ();
 	S_Init ();
 	CL_RegisterSounds ();
@@ -3658,14 +3669,14 @@ void CL_InitLocal (void)
 	max_download_rate = Cvar_Get ("max_download_rate", "0", CVAR_ARCHIVE);		// bytes per second for downloads, 0 = unlimited (patch readme: "Faster downloading")
 	download_rate = Cvar_Get ("download_rate", "0", CVAR_ARCHIVE);			// community patch KB/s download cap, 0 = unlimited
 	download_pps = Cvar_Get ("download_pps", "100", CVAR_ARCHIVE);		// fast-downloads: packets per second the client sends while downloading (kpded2's sv_maxpps kicks above its limit)
-	net_compress = Cvar_Get ("net_compress", "1", 0);		// fast-downloads (community patch name and default): 0 = do not announce "cmp=1" to kpded2 servers
+	net_compress = Cvar_Get ("net_compress", "1", CVAR_ARCHIVE);		// fast-downloads (community patch name and default): 0 = do not announce "cmp=1" to kpded2 servers
 	cl_httpdl = Cvar_Get ("cl_httpdl", "1", CVAR_ARCHIVE);		// KPX Step 5a: native HTTP/HTTPS FastDL ("\x7Fp httpdl") with automatic UDP fallback
 	cl_updaterate = Cvar_Get ("cl_updaterate", "0", CVAR_ARCHIVE);		// kpded2: snapshots a second to ask a server above 10 for; 0 = its rate
 	Cvar_Get ("nocurse", "0", CVAR_ARCHIVE);	// kpded2 reads it (with the parental lock): 1 = no cursing sounds from mods that have them
 	CL_ResetServerRate ();
 	cl_redownload_cvar = Cvar_Get ("cl_redownload", "1", CVAR_ARCHIVE);	// 1: automatically issue redownload after map/PAK mismatch kick
 	cl_master = Cvar_Get ("cl_master", "master.kingpin.info", CVAR_ARCHIVE);		// the master server for the Join Server list ("host[:port]", default port 28900); empty = none
-	cl_async = Cvar_Get ("cl_async", "1", 0);		// 0 = one command per frame, as the original game
+	cl_async = Cvar_Get ("cl_async", "1", CVAR_ARCHIVE);		// 0 = one command per frame, as the original game
 	// 1: with cl_async the view and the other players move in every frame drawn (a clock finer than a millisecond, the
 	// movement predicted between commands, a clock that follows the snapshots without jumps). 0: the view moves only
 	// when a command is sent, as before; for comparison and troubleshooting. Not saved, so a 0 cannot be left behind
@@ -3755,7 +3766,7 @@ void CL_InitLocal (void)
 	Cvar_Get ("win_f12quit", "0", CVAR_ARCHIVE);
 	Cvar_Get ("r_brightteam", "0", CVAR_ARCHIVE);
 	Cvar_Get ("cl_reload_anim", "1", CVAR_ARCHIVE);
-	Cvar_Get ("kp_client_kpx_opts", "1", 0);
+	Cvar_Get ("kp_client_kpx_opts", "1", CVAR_ARCHIVE);
 	Cvar_Get ("cl_flashlight_model", "1", CVAR_ARCHIVE);
 	Cvar_Get ("cl_flashlight_smooth", "1", CVAR_ARCHIVE);
 	Cvar_Get ("cl_mp_hands", "1", CVAR_ARCHIVE);
@@ -4203,6 +4214,8 @@ void CL_WriteConfiguration (void)
 		Key_WriteBindings (f);
 	if (cl_cvar_snap_active)
 		CL_WriteStartupCvars (f);
+	if (fflush (f) != 0)
+		ok = 0;
 	if (ferror (f))
 		ok = 0;
 	if (fclose (f) != 0)
@@ -4233,6 +4246,7 @@ void CL_WriteConfiguration (void)
 
 #ifdef _WIN32
 	{
+		int moved = 0, attempt;
 		FILE *cur = fopen (path, "rb");
 		if (cur)
 		{
@@ -4243,7 +4257,16 @@ void CL_WriteConfiguration (void)
 			if (cur_sz > 64)
 				CopyFileA (path, bak, FALSE);
 		}
-		if (!MoveFileExA (tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+		for (attempt = 0; attempt < 5; attempt++)
+		{
+			if (MoveFileExA (tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+			{
+				moved = 1;
+				break;
+			}
+			Sleep (15);
+		}
+		if (!moved)
 		{
 			remove (tmp);
 			Com_Printf ("Couldn't write kpx_config.cfg (previous file retained).\n");
@@ -4254,15 +4277,39 @@ void CL_WriteConfiguration (void)
 		}
 	}
 #else
-	remove (path);
-	if (rename (tmp, path) != 0)
 	{
-		remove (tmp);
-		Com_Printf ("Couldn't write kpx_config.cfg (previous file retained).\n");
-	}
-	else
-	{
-		cl_config_dirty = false;
+		/* F-11: Save valid backup then atomically rename tmp -> path (never remove(path) first). */
+		FILE *cur = fopen (path, "rb");
+		if (cur)
+		{
+			long cur_sz = -1;
+			if (fseek (cur, 0, SEEK_END) == 0)
+				cur_sz = ftell (cur);
+			if (cur_sz > 64)
+			{
+				FILE *bf = fopen (bak, "wb");
+				if (bf)
+				{
+					char cbuf[4096];
+					size_t nr;
+					rewind (cur);
+					while ((nr = fread (cbuf, 1, sizeof(cbuf), cur)) > 0)
+						fwrite (cbuf, 1, nr, bf);
+					fflush (bf);
+					fclose (bf);
+				}
+			}
+			fclose (cur);
+		}
+		if (rename (tmp, path) != 0)
+		{
+			remove (tmp);
+			Com_Printf ("Couldn't write kpx_config.cfg (previous file retained).\n");
+		}
+		else
+		{
+			cl_config_dirty = false;
+		}
 	}
 #endif
 }
@@ -5420,8 +5467,27 @@ void CL_Frame (int msec)
 
 	LAG_T (t_net);
 
-	// allow rendering DLL change
+	// E-13: If cl_kpxnet or kp_client_kpx_opts was turned off mid-match (e.g. preset downgrade),
+	// renegotiate Wave 2 extensions cleanly with the server so hitconfirm/evred/subtick stop immediately.
+	if (cls.state == ca_active && !cl.attractloop && cls.kpxnet_mask != 0)
+	{
+		unsigned int allowed = CL_KpxNetSupportedMask ();
+		if ((cls.kpxnet_mask & ~allowed) != 0)
+		{
+			unsigned int next_mask = cls.kpxnet_mask & allowed;
+			cls.kpxnet_mask = next_mask;
+			if (!(next_mask & KPXNET_CLKDIL))
+				cls.clk_dil_ppm = 0;
+			MSG_WriteByte (&cls.netchan.message, clc_stringcmd);
+			MSG_WriteString (&cls.netchan.message, va ("\x7fp kpxack %x 0", next_mask));
+			CL_SyncKPXUserinfo ();
+			Com_DPrintf ("kpxnet: renegotiated mask -> 0x%x\n", next_mask);
+		}
+	}
+
+	// allow rendering DLL change and VR session lifecycle updates
 	VID_CheckChanges ();
+	CL_VR_Frame ();
 	if (!cl.refresh_prepped && cls.state == ca_active)
 		CL_PrepRefresh ();
 

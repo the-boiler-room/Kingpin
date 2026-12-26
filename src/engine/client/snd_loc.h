@@ -204,6 +204,7 @@ typedef struct
 wavinfo_t GetWavinfo (snd_load_t *ld, char *name, byte *wav, int wavlength);
 
 void S_InitScaletable (void);
+void S_MemInit (void);
 
 int S_DeviceSpeed (void);		// the device rate s_khz asks for
 

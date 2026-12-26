@@ -637,6 +637,8 @@ static void Draw_BeginFade (float opacity)
 static void Draw_EndFade (void)
 {
 	qglDisable (GL_BLEND);
+	qglBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	GL_TexEnv (GL_REPLACE);
 	qglColor4f (1, 1, 1, 1);
 }
 
@@ -762,10 +764,6 @@ void Draw_ScoreChar (int x, int y, int ch, const float *color, float scale, floa
 	qglVertex2f (x, y+quadSize);
 	qglEnd ();
 
-	if (opacity != 1.0f)
-		Draw_EndFade ();
-
-	GL_TexEnv (GL_REPLACE);
 	Draw_EndFade ();
 }
 
@@ -939,8 +937,7 @@ void Draw_QuadRGBA (const float *xy, const float *rgba)
 	qglEnd ();
 
 	qglShadeModel (GL_FLAT);
-	qglDisable (GL_BLEND);
-	qglColor4f (1, 1, 1, 1);
+	Draw_EndFade ();
 	qglEnable (GL_TEXTURE_2D);
 }
 
@@ -976,7 +973,7 @@ void Draw_ImageQuad (struct image_s *img, const float *xy, const float *uv, cons
 
 void Draw_FadeScreen (void)
 {
-	qglEnable (GL_BLEND);
+	Draw_BeginBlend ();
 	qglDisable (GL_TEXTURE_2D);
 	qglColor4f (0, 0, 0, 0.8f);
 	Draw_SolidQuad (0, 0, vid.width, vid.height);

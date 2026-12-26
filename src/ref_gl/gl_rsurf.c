@@ -2510,8 +2510,7 @@ static void LM_UploadBlock( qboolean dynamic )
 					   GL_LIGHTMAP_FORMAT, 
 					   GL_LIGHTMAP_TYPE, 
 					   gl_lms.lightmap_buffer );
-		if ( ++gl_lms.current_lightmap_texture == STOCK_MAX_LIGHTMAPS && !(kp_extlimits_world && kp_extlimits_world->value != 0) )
-			ri.Sys_Error( ERR_DROP, "LM_UploadBlock() - MAX_LIGHTMAPS exceeded\n" );
+		++gl_lms.current_lightmap_texture;
 		LM_EnsurePageCapacity (gl_lms.current_lightmap_texture + 1);
 	}
 }
@@ -2658,6 +2657,11 @@ void GL_CreateSurfaceLightmap (msurface_t *surf)
 	if ( !LM_AllocBlock( smax, tmax, &surf->light_s, &surf->light_t ) )
 	{
 		LM_UploadBlock( false );
+		if ( gl_lms.current_lightmap_texture >= STOCK_MAX_LIGHTMAPS && !(kp_extlimits_world && kp_extlimits_world->value != 0) )
+		{
+			ri.Sys_Error( ERR_DROP, "LM_UploadBlock() - MAX_LIGHTMAPS exceeded\n" );
+			return;
+		}
 		LM_InitBlock();
 		if ( !LM_AllocBlock( smax, tmax, &surf->light_s, &surf->light_t ) )
 		{
@@ -2735,6 +2739,7 @@ void GL_BeginBuildingLightmaps (model_t *model)
 	env_spec_image = NULL;
 	env_refl_image = NULL;
 	env_model_image = NULL;
+	fire_overlay_image = NULL;
 
 	GL_EnableMultitexture (true);
 	GL_SelectTexture (GL_TEXTURE1_SGIS);

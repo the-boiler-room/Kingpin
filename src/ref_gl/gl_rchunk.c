@@ -423,6 +423,9 @@ void RC_FreeModel (model_t *m)
 		RC_Free ();
 }
 
+static byte		*rc_fatvis;
+static int		rc_fatvis_cap;
+
 void RC_Shutdown (void)
 {
 	RC_Free ();
@@ -468,6 +471,10 @@ void RC_Shutdown (void)
 	rc_dl_alpha = NULL;
 	rc_num_dl_opaque = rc_cap_dl_opaque = 0;
 	rc_num_dl_alpha = rc_cap_dl_alpha = 0;
+
+	free (rc_fatvis);
+	rc_fatvis = NULL;
+	rc_fatvis_cap = 0;
 }
 
 static void RC_ApplyArrayTexParams (const rc_tex_array_t *arr)
@@ -656,10 +663,11 @@ static void RC_PackDiffuseArrays (model_t *m, qboolean want_array, int *surf_tex
 {
 	rc_tex_entry_t	*entries = NULL;
 	int				num_entries = 0, cap_entries = 0;
-	int				img_map[MAX_GLTEXTURES];
+	int				map_cap = max_gltextures > 0 ? max_gltextures : MAX_GLTEXTURES;
+	int				*img_map = (int *)R_Malloc ((size_t)map_cap * sizeof(int), "RC_ImgMap");
 	int				i;
 
-	for (i = 0; i < MAX_GLTEXTURES; i++)
+	for (i = 0; i < map_cap; i++)
 		img_map[i] = -1;
 
 	for (i = 0; i < m->numsurfaces; i++)
@@ -675,7 +683,7 @@ static void RC_PackDiffuseArrays (model_t *m, qboolean want_array, int *surf_tex
 		if (!img)
 			continue;
 		slot = (int)(img - gltextures);
-		if (slot < 0 || slot >= MAX_GLTEXTURES)
+		if (slot < 0 || slot >= map_cap)
 			continue;
 		if (img_map[slot] < 0)
 		{
@@ -835,6 +843,7 @@ static void RC_PackDiffuseArrays (model_t *m, qboolean want_array, int *surf_tex
 		free (scratch);
 	}
 
+	free (img_map);
 	*out_tex_count = num_entries;
 	*out_entries = entries;
 }
@@ -1678,6 +1687,7 @@ static void RC_DrawPass (int pass)
 	qglDisableClientState (GL_VERTEX_ARRAY);
 	GLV_BindBuffer (GLC_ARRAY_BUFFER, 0);
 	GLV_BindBuffer (GLC_ELEMENT_ARRAY_BUFFER, 0);
+	GLV_Invalidate ();
 }
 
 static void RC_QueueChunkExtras (const rc_chunk_t *ch, qboolean check_dlights)
@@ -1734,8 +1744,6 @@ static void RC_QueueChunkExtras (const rc_chunk_t *ch, qboolean check_dlights)
 
 qboolean RC_DrawWorld (void)
 {
-	static byte	*fatvis;
-	static int	fatvis_cap;
 	qboolean	want_texarray = (!r_worldtexarray || r_worldtexarray->value != 0);
 	qboolean	check_dlights;
 	const byte	*pvs = NULL;
@@ -1779,17 +1787,17 @@ qboolean RC_DrawWorld (void)
 			const byte *pvs2;
 
 			if (need < 4) need = 4;
-			if (need > fatvis_cap)
+			if (need > rc_fatvis_cap)
 			{
-				fatvis = (byte *)R_Realloc (fatvis, (size_t)need, "RC_FatPVS");
-				fatvis_cap = need;
+				rc_fatvis = (byte *)R_Realloc (rc_fatvis, (size_t)need, "RC_FatPVS");
+				rc_fatvis_cap = need;
 			}
-			memset (fatvis, 0, (size_t)need);
-			memcpy (fatvis, pvs, (size_t)bytes);
+			memset (rc_fatvis, 0, (size_t)need);
+			memcpy (rc_fatvis, pvs, (size_t)bytes);
 			pvs2 = Mod_ClusterPVS (r_viewcluster2, r_worldmodel);
 			for (i = 0; i < numlongs; i++)
-				((int *)fatvis)[i] |= ((const int *)pvs2)[i];
-			pvs = fatvis;
+				((int *)rc_fatvis)[i] |= ((const int *)pvs2)[i];
+			pvs = rc_fatvis;
 		}
 	}
 
@@ -2081,6 +2089,7 @@ void RC_FlushTrans (void)
 	qglDisableClientState (GL_VERTEX_ARRAY);
 	GLV_BindBuffer (GLC_ARRAY_BUFFER, 0);
 	GLV_BindBuffer (GLC_ELEMENT_ARRAY_BUFFER, 0);
+	GLV_Invalidate ();
 
 	qglDepthMask (1);
 	GL_TexEnv (GL_MODULATE);
@@ -2304,6 +2313,7 @@ qboolean RC_DrawShadowDepth (void)
 	qglDisableClientState (GL_VERTEX_ARRAY);
 	GLV_BindBuffer (GLC_ARRAY_BUFFER, 0);
 	GLV_BindBuffer (GLC_ELEMENT_ARRAY_BUFFER, 0);
+	GLV_Invalidate ();
 	rc_num_vis_chunks = saved_vis;
 	return true;
 }

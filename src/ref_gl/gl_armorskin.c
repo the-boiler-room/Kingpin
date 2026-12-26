@@ -545,6 +545,12 @@ struct image_s *R_BuildArmorWearSkin (struct image_s *base_skin, int packed_key)
 		ovr = AS_FindWearOverride (base_skin->name, wear_state);
 	if (ovr && team == 0)
 	{
+		if (ent->img.texnum)
+		{
+			GLuint tid = (GLuint)ent->img.texnum;
+			qglDeleteTextures (1, &tid);
+			memset (&ent->img, 0, sizeof(ent->img));
+		}
 		ent->used = 1;
 		ent->src_texnum = base_skin->texnum;
 		ent->src_regseq = base_skin->registration_sequence;
@@ -604,7 +610,31 @@ struct image_s *R_BuildArmorWearSkin (struct image_s *base_skin, int packed_key)
 	return &ent->img;
 }
 
-void R_ShutdownArmorSkins (void)
+void R_PruneUnusedArmorSkins (void)
+{
+	int i;
+
+	for (i = 0; i < AS_CACHE; i++)
+	{
+		int seq;
+
+		if (!as_cache[i].used)
+			continue;
+		seq = as_cache[i].override_img
+			? as_cache[i].override_img->registration_sequence
+			: as_cache[i].img.registration_sequence;
+		if (seq == registration_sequence)
+			continue;
+		if (as_cache[i].img.texnum)
+		{
+			GLuint tid = (GLuint)as_cache[i].img.texnum;
+			qglDeleteTextures (1, &tid);
+		}
+		memset (&as_cache[i], 0, sizeof(as_cache[i]));
+	}
+}
+
+void R_FlushArmorSkinCache (void)
 {
 	int i;
 
@@ -618,4 +648,9 @@ void R_ShutdownArmorSkins (void)
 	}
 	memset (as_cache, 0, sizeof(as_cache));
 	as_next_slot = 0;
+}
+
+void R_ShutdownArmorSkins (void)
+{
+	R_FlushArmorSkinCache ();
 }

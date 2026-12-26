@@ -17,6 +17,7 @@ of the License, or (at your option) any later version.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #ifndef _WIN32
 #define _snprintf snprintf
@@ -470,6 +471,18 @@ void KP_Menu_ApplyFeatureToProfile (kp_profile_t *prof, const char *cvar, const 
         prof->has_custom[idx] = 0;
         prof->custom_val[idx][0] = 0;
 
+        /* When enabling r_bloom, also enable r_post auto-bypass so bloom actually renders. */
+        if (on && kpm_stricmp(f->cvar, "r_bloom") == 0)
+        {
+            int post_idx = KP_FeatureFind("r_post");
+            if (post_idx >= 0)
+            {
+                prof->enabled[post_idx] = 1;
+                prof->has_custom[post_idx] = 0;
+                prof->custom_val[post_idx][0] = 0;
+            }
+        }
+
         /* When enabling a dependent feature, enable its prerequisite chain so KP_ProfileNormalize preserves it. */
         if (on)
         {
@@ -519,11 +532,46 @@ void KP_Menu_ApplyPresetToProfile (kp_profile_t *prof, kp_preset_t preset)
     KP_ProfileNormalize(prof);
 }
 
+static long long kpm_file_mtime (const char *path)
+{
+    if (!path || !path[0])
+        return 0;
+#ifdef _WIN32
+    {
+        struct __stat64 st;
+        if (_stat64(path, &st) == 0 && st.st_size > 0)
+            return (long long)st.st_mtime;
+    }
+#else
+    {
+        struct stat st;
+        if (stat(path, &st) == 0 && st.st_size > 0)
+            return (long long)st.st_mtime;
+    }
+#endif
+    return 0;
+}
+
 static void kpm_load_or_init_profile (kp_profile_t *prof, const char *primary_path, const char *fallback_path)
 {
-    if (primary_path && primary_path[0] && KP_ProfileLoad(prof, primary_path))
+    const char *first = primary_path;
+    const char *second = fallback_path;
+
+    if (primary_path && primary_path[0] && fallback_path && fallback_path[0]
+        && !kpm_paths_same(primary_path, fallback_path))
+    {
+        long long mt_pri = kpm_file_mtime(primary_path);
+        long long mt_fb = kpm_file_mtime(fallback_path);
+        if (mt_fb > mt_pri)
+        {
+            first = fallback_path;
+            second = primary_path;
+        }
+    }
+
+    if (first && first[0] && KP_ProfileLoad(prof, first))
         return;
-    if (fallback_path && fallback_path[0] && KP_ProfileLoad(prof, fallback_path))
+    if (second && second[0] && KP_ProfileLoad(prof, second))
         return;
     KP_ProfileInitPreset(prof, KP_PRESET_EXT_FULL, KP_TARGET_CLIENT);
 }

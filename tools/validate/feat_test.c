@@ -456,10 +456,10 @@ static void test_roundtrip_and_cli (void)
         CHECK(head[0] == '{', "json starts with brace");
     }
 
-    /* Verify KP_ProfileSave emits schema=4 tag */
+    /* Verify KP_ProfileSave emits schema=5 tag */
     {
         FILE *sf = fopen(tmp_path, "r");
-        char buf[8192];
+        char buf[16384];
         size_t n = 0;
         CHECK(sf != NULL, "reopen saved profile for schema check");
         if (sf)
@@ -467,7 +467,82 @@ static void test_roundtrip_and_cli (void)
             n = fread(buf, 1, sizeof(buf) - 1, sf);
             buf[n] = 0;
             fclose(sf);
-            CHECK(strstr(buf, "// kp_meta schema=4") != NULL, "KP_ProfileSave writes schema=4 tag");
+            CHECK(strstr(buf, "// kp_meta schema=5") != NULL, "KP_ProfileSave writes schema=5 tag");
+        }
+    }
+
+    /* Verify long kp_packdirs (>260 chars across 12 packs) does NOT truncate in KP_ProfileBuildArgs */
+    {
+        kp_profile_t lp;
+        char lex[64], largs[2048];
+        int pi;
+
+        KP_ProfileInitPreset(&lp, KP_PRESET_EXT_FULL, KP_TARGET_CLIENT);
+        lp.num_packs = 12;
+        for (pi = 0; pi < 12; pi++)
+        {
+            sprintf(lp.pack_dirs[pi], "packs/deep_asset_pack_number_%02d", pi + 1);
+            lp.pack_enabled[pi] = 1;
+        }
+        CHECK(KP_ProfileBuildArgs(&lp, "profiles/active.cfg", lex, sizeof(lex), largs, sizeof(largs)) == 1,
+              "build args with 12 long packdirs succeeds");
+        CHECK(strstr(largs, "packs/deep_asset_pack_number_01") != NULL &&
+              strstr(largs, "packs/deep_asset_pack_number_12") != NULL,
+              "all 12 long packdirs preserved in KP_ProfileBuildArgs without 256-byte truncation");
+    }
+
+    /* Verify atomic KP_ProfileSave .bak creation & automatic recovery on 0-byte/truncated active.cfg */
+    {
+        const char *bak_test_path = "build-opt\\feattest\\test_atomic_bak.cfg";
+        const char *bak_file_path = "build-opt\\feattest\\test_atomic_bak.cfg.bak";
+        const char *empty_only_path = "build-opt\\feattest\\test_empty_no_bak.cfg";
+        kp_profile_t p_van, p_pat, p_rec;
+        FILE *zf;
+
+        remove(bak_test_path);
+        remove(bak_file_path);
+        remove(empty_only_path);
+
+        KP_ProfileInitPreset(&p_van, KP_PRESET_VANILLA, KP_TARGET_CLIENT);
+        KP_ProfileInitPreset(&p_pat, KP_PRESET_MODERN_ONLINE, KP_TARGET_CLIENT);
+        CHECK(KP_ProfileSave(&p_van, bak_test_path) == 1, "initial atomic save (Vanilla)");
+        CHECK(KP_ProfileSave(&p_pat, bak_test_path) == 1, "second atomic save (Patched -> backs up Vanilla to .bak)");
+        CHECK(KP_ProfileSave(&p_pat, bak_test_path) == 1, "third atomic save (backs up Patched to .bak)");
+
+        /* Corrupt active.cfg to 0 bytes -> KP_ProfileLoad MUST recover Patched from .bak */
+        zf = fopen(bak_test_path, "wb");
+        CHECK(zf != NULL, "truncate active.cfg to 0 bytes");
+        if (zf) fclose(zf);
+
+        CHECK(KP_ProfileLoad(&p_rec, bak_test_path) == 1, "KP_ProfileLoad recovers 0-byte active.cfg from .bak");
+        CHECK(KP_ProfileLastLoadRecoveredFromBak() == 1, "KP_ProfileLastLoadRecoveredFromBak reports recovery");
+        CHECK(p_rec.preset == KP_PRESET_MODERN_ONLINE && KP_ProfileMatchesPreset(&p_rec, KP_PRESET_MODERN_ONLINE),
+              "0-byte active.cfg recovered exact Patched preset instead of silently resetting to Full KPX");
+
+        /* 0-byte file with NO .bak MUST fail cleanly (return 0) */
+        zf = fopen(empty_only_path, "wb");
+        if (zf) fclose(zf);
+        CHECK(KP_ProfileLoad(&p_rec, empty_only_path) == 0, "0-byte profile without .bak fails cleanly");
+        remove(bak_test_path);
+        remove(bak_file_path);
+        remove(empty_only_path);
+    }
+
+    /* Verify schema=4 -> schema=5 migration keeps Full KPX intact despite vr_laser moving to default OFF */
+    {
+        const char *s4_path = "build-opt\\feattest\\test_schema4_vrlaser.cfg";
+        kp_profile_t s4;
+        int i_vrl = KP_FeatureFind("vr_laser");
+        FILE *f4 = fopen(s4_path, "w");
+        CHECK(f4 != NULL && i_vrl >= 0, "write schema=4 Full KPX cfg with legacy vr_laser=1");
+        if (f4)
+        {
+            fprintf(f4, "// kp_meta schema=4\n// kp_meta target=0\n// kp_meta preset=2\nset vr_laser \"1\"\n");
+            fclose(f4);
+            CHECK(KP_ProfileLoad(&s4, s4_path) == 1, "load schema=4 Full KPX cfg");
+            CHECK(s4.preset == KP_PRESET_EXT_FULL && s4.enabled[i_vrl] == 0,
+                  "schema=4 Full KPX migrates legacy dead vr_laser=1 to 0 without flipping to Custom");
+            remove(s4_path);
         }
     }
 
@@ -672,17 +747,17 @@ static void test_v0422_features_and_numerics (void)
         { "cl_hmg_muzzle",           KP_SYNC_CLIENT     },
         { "cl_hmg_sfx",              KP_SYNC_CLIENT     },
         { "s_ext_audio",             KP_SYNC_CLIENT     },
-        { "g_props_model",           KP_SYNC_CLIENT     },
-        { "g_entity_scale",          KP_SYNC_CLIENT     },
+        { "g_props_model",           KP_SYNC_SERVER_OPT },
+        { "g_entity_scale",          KP_SYNC_SERVER_OPT },
         { "sv_allow_dm_entities",    KP_SYNC_SERVER_OPT },
-        { "g_unrestricted_keys",     KP_SYNC_CLIENT     },
-        { "g_rat_no_damage",         KP_SYNC_CLIENT     },
+        { "g_unrestricted_keys",     KP_SYNC_SERVER_OPT },
+        { "g_rat_no_damage",         KP_SYNC_SERVER_OPT },
         { "sv_dm_cutscenes",         KP_SYNC_SERVER_OPT },
-        { "sv_dm_spawn_fix",         KP_SYNC_CLIENT     },
+        { "sv_dm_spawn_fix",         KP_SYNC_SERVER_OPT },
         { "cl_taunt_anim_fix",       KP_SYNC_CLIENT     },
         { "sv_fall_impact",          KP_SYNC_SERVER_OPT },
         { "bm_cash_transfer",        KP_SYNC_SERVER_OPT },
-        { "bm_cash_models",          KP_SYNC_CLIENT     },
+        { "bm_cash_models",          KP_SYNC_SERVER_OPT },
         { "bm_team_grenades",        KP_SYNC_SERVER_OPT },
         { "cl_bag_view",             KP_SYNC_CLIENT     },
         { "bm_cash_particles",       KP_SYNC_SERVER_OPT },
@@ -695,9 +770,9 @@ static void test_v0422_features_and_numerics (void)
         { "cl_crash_radar",          KP_SYNC_CLIENT     },
         { "crash_fast_equip",        KP_SYNC_SERVER_OPT },
         { "crash_nade_sync",         KP_SYNC_SERVER_OPT },
-        { "crash_extra_models",      KP_SYNC_CLIENT     },
+        { "crash_extra_models",      KP_SYNC_SERVER_OPT },
         { "crash_fix_corpses",       KP_SYNC_SERVER_OPT },
-        { "crash_easy_bomb",         KP_SYNC_CLIENT     },
+        { "crash_easy_bomb",         KP_SYNC_SERVER_OPT },
         { "cl_crash_bomb_lower",     KP_SYNC_CLIENT     },
         { "crash_bomb_retract",      KP_SYNC_SERVER_OPT },
         { "crash_weap_order",        KP_SYNC_SERVER_OPT },
@@ -894,6 +969,8 @@ static int mock_local_cvar (const char *cvar, char *out, int out_size)
         { "crash_team_outline","1"    },
         { "crash_kick",        "1"    },
         { "crash_sniper_hs",   "1"    },
+        { "crash_easy_bomb",   "1"    },
+        { "g_entity_scale",    "1"    },
         { "cl_crash_radar",    "1"    },
         { "cl_bot_icon",       "1"    },
         { "cl_chat_glow",      "1"    }
@@ -911,7 +988,9 @@ static int mock_local_cvar (const char *cvar, char *out, int out_size)
     if (g_mock_user_opt_out_timers
         && (_stricmp(cvar, "sv_item_timers") == 0
             || _stricmp(cvar, "bm_team_grenades") == 0
-            || _stricmp(cvar, "sv_auto_balance") == 0))
+            || _stricmp(cvar, "sv_auto_balance") == 0
+            || _stricmp(cvar, "g_entity_scale") == 0
+            || _stricmp(cvar, "crash_easy_bomb") == 0))
     {
         if (out && out_size > 0)
         {
@@ -942,8 +1021,13 @@ static void test_patched_preset_purity (void)
     static const char *const patched_allowlist[] = {
         /* Client: MH Community Patch */
         "r_hires",
+        "gl_shadowstyle",
+        "r_directional_lighting",
         "cl_adjustfov",
         "ogg_enable",
+        "s_reverb",
+        "s_models",
+        "s_async",
         "cl_async",
         "net_compress",
         "sys_precisetiming",
@@ -980,7 +1064,8 @@ static void test_patched_preset_purity (void)
         if (van.enabled[i])
         {
             van_on++;
-            CHECK(_stricmp(f->cvar, "gl_pow2") == 0, "Vanilla preset must ONLY enable gl_pow2");
+            CHECK(_stricmp(f->cvar, "gl_pow2") == 0 || _stricmp(f->cvar, "m_interpolate") == 0,
+                  "Vanilla preset must ONLY enable gl_pow2 and m_interpolate");
         }
         if (pat.enabled[i])
         {
@@ -1000,12 +1085,86 @@ static void test_patched_preset_purity (void)
             CHECK(f->sync != KP_SYNC_SERVER_OPT, "Patched preset must NEVER enable a KPX server_opt feature");
         }
     }
-    CHECK(van_on == 1, "Vanilla preset has exactly 1 enabled feature (gl_pow2)");
+    CHECK(van_on == 2, "Vanilla preset has exactly 2 enabled features (gl_pow2, m_interpolate)");
     CHECK(pat_on == allow_n, "Patched preset matches exact stock + MH/MonkeyMod allowlist count");
 
-    /* Explicit audit: EVERY KPX Crash and client/server enhancement MUST be OFF in Patched preset */
+    /* Verify exact Vanilla/Patched/Full-KPX values for newly gated renderer/audio/input/Wave 2 cvars */
+    {
+        char vbuf[32];
+        int i_aniso = KP_FeatureFind("gl_anisotropy");
+        int i_sh = KP_FeatureFind("gl_shadows");
+        int i_shs = KP_FeatureFind("gl_shadowstyle");
+        int i_dir = KP_FeatureFind("r_directional_lighting");
+        int i_post = KP_FeatureFind("r_post");
+        int i_rev = KP_FeatureFind("s_reverb");
+        int i_mi = KP_FeatureFind("m_interpolate");
+        int i_vrl = KP_FeatureFind("vr_laser");
+        int i_hcs = KP_FeatureFind("cl_hitconfirm_sound");
+
+        CHECK(i_aniso >= 0 && i_sh >= 0 && i_shs >= 0 && i_dir >= 0 && i_post >= 0 && i_rev >= 0 && i_mi >= 0 && i_vrl >= 0 && i_hcs >= 0,
+              "all preset-purity renderer/audio/input/VR cvars registered");
+        if (i_aniso >= 0)
+        {
+            KP_ProfileGetValue(&van, i_aniso, vbuf, sizeof(vbuf)); CHECK(strcmp(vbuf, "1") == 0, "Vanilla gl_anisotropy=1");
+            KP_ProfileGetValue(&pat, i_aniso, vbuf, sizeof(vbuf)); CHECK(strcmp(vbuf, "1") == 0, "Patched gl_anisotropy=1");
+            KP_ProfileGetValue(&full, i_aniso, vbuf, sizeof(vbuf)); CHECK(strcmp(vbuf, "16") == 0, "Full KPX gl_anisotropy=16");
+        }
+        if (i_sh >= 0)
+        {
+            KP_ProfileGetValue(&van, i_sh, vbuf, sizeof(vbuf)); CHECK(strcmp(vbuf, "0") == 0, "Vanilla gl_shadows=0");
+            KP_ProfileGetValue(&pat, i_sh, vbuf, sizeof(vbuf)); CHECK(strcmp(vbuf, "0") == 0, "Patched gl_shadows=0");
+            KP_ProfileGetValue(&full, i_sh, vbuf, sizeof(vbuf)); CHECK(strcmp(vbuf, "2") == 0, "Full KPX gl_shadows=2");
+        }
+        if (i_dir >= 0)
+        {
+            KP_ProfileGetValue(&van, i_dir, vbuf, sizeof(vbuf)); CHECK(strcmp(vbuf, "1") == 0, "Vanilla r_directional_lighting=1");
+            KP_ProfileGetValue(&pat, i_dir, vbuf, sizeof(vbuf)); CHECK(strcmp(vbuf, "2") == 0, "Patched r_directional_lighting=2");
+            KP_ProfileGetValue(&full, i_dir, vbuf, sizeof(vbuf)); CHECK(strcmp(vbuf, "2") == 0, "Full KPX r_directional_lighting=2");
+        }
+        if (i_rev >= 0)
+        {
+            KP_ProfileGetValue(&van, i_rev, vbuf, sizeof(vbuf)); CHECK(strcmp(vbuf, "1") == 0, "Vanilla s_reverb=1");
+            KP_ProfileGetValue(&pat, i_rev, vbuf, sizeof(vbuf)); CHECK(strcmp(vbuf, "2") == 0, "Patched s_reverb=2");
+            KP_ProfileGetValue(&full, i_rev, vbuf, sizeof(vbuf)); CHECK(strcmp(vbuf, "2") == 0, "Full KPX s_reverb=2");
+        }
+        if (i_mi >= 0)
+            CHECK(van.enabled[i_mi] == 1 && pat.enabled[i_mi] == 0 && full.enabled[i_mi] == 0,
+                  "m_interpolate is 1 in Vanilla and 0 in Patched/Full KPX");
+        if (i_post >= 0)
+            CHECK(van.enabled[i_post] == 0 && pat.enabled[i_post] == 0 && full.enabled[i_post] == 1,
+                  "r_post is 0 in Vanilla/Patched and 1 in Full KPX");
+        if (i_vrl >= 0)
+            CHECK(van.enabled[i_vrl] == 0 && pat.enabled[i_vrl] == 0 && full.enabled[i_vrl] == 0,
+                  "vr_laser defaults OFF (0) in all presets");
+        if (i_hcs >= 0)
+            CHECK(van.enabled[i_hcs] == 0 && pat.enabled[i_hcs] == 0 && full.enabled[i_hcs] == 0,
+                  "cl_hitconfirm_sound defaults OFF (0) in all presets");
+    }
+
+    /* Explicit audit: EVERY KPX Crash, Wave 2, and client/server enhancement MUST be OFF in Patched & Vanilla */
     {
         static const char *const patched_must_be_off[] = {
+            "kp_client_kpx_opts",
+            "cl_kpxnet",
+            "cl_interp_ring",
+            "cl_pred_movers",
+            "cl_hitconfirm_hud",
+            "cl_hitconfirm_sound",
+            "cl_autoreconnect",
+            "cl_httpdl",
+            "r_post",
+            "r_dewobble",
+            "r_alphalightmaps",
+            "r_picblend",
+            "r_lightkeephue",
+            "r_glowpulse",
+            "r_gunflashlight",
+            "r_flashlight_volumetric",
+            "r_hires_font",
+            "r_worldfast",
+            "r_worldtexarray",
+            "cl_ragdoll_nogib",
+            "sv_kpx_vr_cmds",
             "cl_crash_radar",
             "cl_crash_scope",
             "cl_crash_bomb_lower",
@@ -1052,13 +1211,15 @@ static void test_patched_preset_purity (void)
         }
     }
 
-    /* Verify KP_ProfileSave emits kp_client_kpx_opts "0" for Vanilla/Patched and "1" for Full KPX/Custom */
+    /* Verify KP_ProfileSave preserves kp_client_kpx_opts across Custom transitions (no F-06 Custom cliff!) */
     {
         const char *p_van  = "build-opt\\feattest\\purity_van.cfg";
         const char *p_pat  = "build-opt\\feattest\\purity_pat.cfg";
         const char *p_full = "build-opt\\feattest\\purity_full.cfg";
-        const char *p_cust = "build-opt\\feattest\\purity_cust.cfg";
-        char buf[16384];
+        const char *p_cust_pat  = "build-opt\\feattest\\purity_cust_pat.cfg";
+        const char *p_cust_full = "build-opt\\feattest\\purity_cust_full.cfg";
+        kp_profile_t cust_full;
+        char buf[32768];
         FILE *fp;
         size_t n;
 
@@ -1067,20 +1228,36 @@ static void test_patched_preset_purity (void)
         KP_ProfileNormalize(&cust);
         CHECK(cust.preset == KP_PRESET_CUSTOM, "Patched + r_bloom becomes Custom");
 
+        cust_full = full;
+        cust_full.enabled[KP_FeatureFind("r_bloom")] = 0;
+        KP_ProfileNormalize(&cust_full);
+        CHECK(cust_full.preset == KP_PRESET_CUSTOM, "Full KPX - r_bloom becomes Custom");
+
         CHECK(KP_ProfileSave(&van, p_van) == 1, "save vanilla cfg");
         CHECK(KP_ProfileSave(&pat, p_pat) == 1, "save patched cfg");
         CHECK(KP_ProfileSave(&full, p_full) == 1, "save full kpx cfg");
-        CHECK(KP_ProfileSave(&cust, p_cust) == 1, "save custom cfg");
+        CHECK(KP_ProfileSave(&cust, p_cust_pat) == 1, "save patched-derived custom cfg");
+        CHECK(KP_ProfileSave(&cust_full, p_cust_full) == 1, "save full-derived custom cfg");
 
         fp = fopen(p_van, "r");
         CHECK(fp != NULL, "read vanilla cfg");
-        if (fp) { n = fread(buf, 1, sizeof(buf) - 1, fp); buf[n] = 0; fclose(fp); CHECK(strstr(buf, "set kp_client_kpx_opts \"0\"") != NULL, "Vanilla emits kp_client_kpx_opts 0"); }
+        if (fp) {
+            n = fread(buf, 1, sizeof(buf) - 1, fp); buf[n] = 0; fclose(fp);
+            CHECK(strstr(buf, "set kp_client_kpx_opts \"0\"") != NULL, "Vanilla emits kp_client_kpx_opts 0");
+            CHECK(strstr(buf, "set gl_anisotropy \"1\"") != NULL, "Vanilla emits gl_anisotropy 1");
+            CHECK(strstr(buf, "set m_interpolate \"1\"") != NULL, "Vanilla emits m_interpolate 1");
+            CHECK(strstr(buf, "set cl_kpxnet \"0\"") != NULL, "Vanilla emits cl_kpxnet 0");
+            CHECK(strstr(buf, "set r_worldfast \"0\"") != NULL, "Vanilla emits r_worldfast 0");
+        }
 
         fp = fopen(p_pat, "r");
         CHECK(fp != NULL, "read patched cfg");
         if (fp) {
             n = fread(buf, 1, sizeof(buf) - 1, fp); buf[n] = 0; fclose(fp);
             CHECK(strstr(buf, "set kp_client_kpx_opts \"0\"") != NULL, "Patched emits kp_client_kpx_opts 0");
+            CHECK(strstr(buf, "set gl_anisotropy \"1\"") != NULL, "Patched emits gl_anisotropy 1");
+            CHECK(strstr(buf, "set m_interpolate \"0\"") != NULL, "Patched emits m_interpolate 0");
+            CHECK(strstr(buf, "set cl_kpxnet \"0\"") != NULL, "Patched emits cl_kpxnet 0");
             CHECK(strstr(buf, "set cl_crash_radar \"0\"") != NULL, "Patched emits cl_crash_radar 0");
             CHECK(strstr(buf, "set cl_crash_scope \"0\"") != NULL, "Patched emits cl_crash_scope 0");
             CHECK(strstr(buf, "cl_crash_hypov8_weapons") == NULL, "Patched does not emit omitted cl_crash_hypov8_weapons");
@@ -1103,6 +1280,9 @@ static void test_patched_preset_purity (void)
         if (fp) {
             n = fread(buf, 1, sizeof(buf) - 1, fp); buf[n] = 0; fclose(fp);
             CHECK(strstr(buf, "set kp_client_kpx_opts \"1\"") != NULL, "Full KPX emits kp_client_kpx_opts 1");
+            CHECK(strstr(buf, "set r_post \"1\"") != NULL, "Full KPX emits r_post 1");
+            CHECK(strstr(buf, "set gl_anisotropy \"16\"") != NULL, "Full KPX emits gl_anisotropy 16");
+            CHECK(strstr(buf, "set vr_laser \"0\"") != NULL, "Full KPX emits vr_laser 0");
             CHECK(strstr(buf, "cl_crash_hypov8_weapons") == NULL, "Full KPX does not emit omitted cl_crash_hypov8_weapons");
             CHECK(strstr(buf, "set cl_crash_gman_vip \"0\"") != NULL, "Full KPX defaults cl_crash_gman_vip 0");
             CHECK(strstr(buf, "set crash_team_outline \"0\"") != NULL, "Full KPX defaults crash_team_outline 0");
@@ -1119,9 +1299,13 @@ static void test_patched_preset_purity (void)
             CHECK(strstr(buf, "set s_doppler \"1\"") != NULL, "Full KPX enables s_doppler 1");
         }
 
-        fp = fopen(p_cust, "r");
-        CHECK(fp != NULL, "read custom cfg");
-        if (fp) { n = fread(buf, 1, sizeof(buf) - 1, fp); buf[n] = 0; fclose(fp); CHECK(strstr(buf, "set kp_client_kpx_opts \"1\"") != NULL, "Custom emits kp_client_kpx_opts 1"); }
+        fp = fopen(p_cust_pat, "r");
+        CHECK(fp != NULL, "read patched-derived custom cfg");
+        if (fp) { n = fread(buf, 1, sizeof(buf) - 1, fp); buf[n] = 0; fclose(fp); CHECK(strstr(buf, "set kp_client_kpx_opts \"0\"") != NULL, "Custom derived from Patched preserves kp_client_kpx_opts 0 (no cliff)"); }
+
+        fp = fopen(p_cust_full, "r");
+        CHECK(fp != NULL, "read full-derived custom cfg");
+        if (fp) { n = fread(buf, 1, sizeof(buf) - 1, fp); buf[n] = 0; fclose(fp); CHECK(strstr(buf, "set kp_client_kpx_opts \"1\"") != NULL, "Custom derived from Full KPX preserves kp_client_kpx_opts 1 (no cliff)"); }
     }
 }
 
@@ -1185,7 +1369,7 @@ static void test_svopts_resolution (void)
     CHECK(fabs((double)(KP_OptGetFloat("sv_respawn_time", 1.0f) - 0.5f)) < 0.001, "live opts update updates numeric");
 
     /* 4b. Patched / Vanilla (kp_client_kpx_opts=0) MUST NEVER enable ANY remote KPX server opt */
-    KP_OptApplyLine("sv_item_timers=1;bm_team_grenades=1;bm_cash_particles=1;crash_team_outline=1;sv_team_outline=1;crash_kick=1;sv_auto_balance=2;sv_respawn_time=3.0;\n");
+    KP_OptApplyLine("sv_item_timers=1;bm_team_grenades=1;bm_cash_particles=1;crash_team_outline=1;sv_team_outline=1;crash_kick=1;sv_auto_balance=2;sv_respawn_time=3.0;g_entity_scale=1;crash_easy_bomb=1;\n");
     KP_OptMarkSynced();
     g_mock_kpx_opts = 0;
     g_mock_user_opt_out_timers = 0;
@@ -1195,6 +1379,8 @@ static void test_svopts_resolution (void)
     CHECK(KP_OptEnabled("crash_team_outline") == 0, "Patched blocks remote crash_team_outline=1");
     CHECK(KP_OptEnabled("sv_team_outline") == 0, "Patched blocks remote OFF-by-default sv_team_outline=1");
     CHECK(KP_OptEnabled("crash_kick") == 0, "Patched blocks remote crash_kick=1");
+    CHECK(KP_OptEnabled("g_entity_scale") == 0, "Patched blocks remote g_entity_scale=1");
+    CHECK(KP_OptEnabled("crash_easy_bomb") == 0, "Patched blocks remote crash_easy_bomb=1");
     CHECK(KP_OptGetFloat("sv_auto_balance", 0.0f) == 0.0f, "Patched blocks remote sv_auto_balance=2");
     CHECK(fabs((double)(KP_OptGetFloat("sv_respawn_time", 1.0f) - 1.0f)) < 0.001, "Patched blocks remote numeric sv_respawn_time");
 
@@ -1203,12 +1389,16 @@ static void test_svopts_resolution (void)
     g_mock_user_opt_out_timers = 1;
     CHECK(KP_OptEnabled("sv_item_timers") == 0, "User opt-out keeps sv_item_timers OFF even when server has it ON");
     CHECK(KP_OptEnabled("bm_team_grenades") == 0, "User opt-out keeps bm_team_grenades OFF even when server has it ON");
+    CHECK(KP_OptEnabled("g_entity_scale") == 0, "User opt-out keeps g_entity_scale OFF even when server has it ON (F-08)");
+    CHECK(KP_OptEnabled("crash_easy_bomb") == 0, "User opt-out keeps crash_easy_bomb OFF even when server has it ON (F-08)");
     CHECK(KP_OptGetFloat("sv_auto_balance", 0.0f) == 0.0f, "User opt-out keeps sv_auto_balance OFF even when server has it ON");
     CHECK(KP_OptEnabled("bm_cash_particles") == 1, "Un-opted-out bm_cash_particles still obeys server ON");
     CHECK(KP_OptEnabled("crash_team_outline") == 1, "Un-opted-out crash_team_outline still obeys server ON");
     CHECK(KP_OptEnabled("sv_team_outline") == 1, "Full KPX still defers to server ON for OFF-by-default sv_team_outline");
     g_mock_user_opt_out_timers = 0;
     CHECK(KP_OptEnabled("sv_item_timers") == 1, "With local ON, sv_item_timers defers to server ON");
+    CHECK(KP_OptEnabled("g_entity_scale") == 1, "With local ON, g_entity_scale defers to server ON");
+    CHECK(KP_OptEnabled("crash_easy_bomb") == 1, "With local ON, crash_easy_bomb defers to server ON");
     CHECK(KP_OptGetFloat("sv_auto_balance", 0.0f) == 2.0f, "With local ON, sv_auto_balance defers to server mode=2");
 
     KP_OptReset();

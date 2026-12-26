@@ -1277,6 +1277,7 @@ void R_PolyBlend (void)
 		qglDisable (GL_ALPHA_TEST);
 		qglEnable (GL_BLEND);
 		qglBlendFunc (GL_SRC_ALPHA, GL_ONE);
+		GL_TexEnv (GL_MODULATE);
 		qglDisable (GL_DEPTH_TEST);
 		GL_Bind (fire_overlay_image->texnum);
 
@@ -1303,6 +1304,7 @@ void R_PolyBlend (void)
 
 		qglDisable (GL_BLEND);
 		qglBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+		GL_TexEnv (GL_REPLACE);
 		qglEnable (GL_TEXTURE_2D);
 
 		qglColor4f (1, 1, 1, 1);
@@ -1311,6 +1313,7 @@ void R_PolyBlend (void)
 
 	qglDisable (GL_ALPHA_TEST);
 	qglEnable (GL_BLEND);
+	qglBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 	qglDisable (GL_DEPTH_TEST);
 	qglDisable (GL_TEXTURE_2D);
 
@@ -1986,11 +1989,61 @@ void	R_SetGL2D (void)
 	qglOrtho  (0, vid.width, vid.height, 0, -99999, 99999);
 	qglMatrixMode(GL_MODELVIEW);
     qglLoadIdentity ();
+
+	if (glcaps.entry_points)
+		GLV_Reset ();
+	GL_EnableMultitexture (false);
+	if (qglSelectTextureSGIS)
+	{
+		int u, max_u = glcaps.max_texture_units > 0 ? glcaps.max_texture_units : 2;
+		if (max_u > 4)
+			max_u = 4;
+		for (u = 1; u < max_u; u++)
+		{
+			qglSelectTextureSGIS (GL_TEXTURE0_SGIS + u);
+			qglDisable (GL_TEXTURE_2D);
+			qglBindTexture (GL_TEXTURE_2D, 0);
+		}
+		qglSelectTextureSGIS (GL_TEXTURE0_SGIS);
+	}
+	gl_state.currenttmu = 0;
+	qglEnable (GL_TEXTURE_2D);
+	qglDisable (GL_TEXTURE_GEN_S);
+	qglDisable (GL_TEXTURE_GEN_T);
+	qglDisable (GL_FOG);
+	qglDisable (GL_LIGHTING);
+	qglDisable (GL_SCISSOR_TEST);
 	qglDisable (GL_DEPTH_TEST);
 	qglDisable (GL_CULL_FACE);
 	qglDisable (GL_BLEND);
 	qglDisable (GL_ALPHA_TEST);
+	qglColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+	qglBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	qglShadeModel (GL_FLAT);
+	GL_ResetTexEnv ();
+	GL_TexEnv (GL_MODULATE);
 	qglColor4f (1,1,1,1);
+	gl_state.currenttextures[0] = gl_state.currenttextures[1] = -1;
+}
+
+void R_OnContextRestore (void)
+{
+	gl_state.currenttextures[0] = gl_state.currenttextures[1] = -1;
+	gl_state.currenttmu = 0;
+	GL_ResetTexEnv ();
+	if (glcaps.entry_points)
+	{
+		GLV_Invalidate ();
+		GLV_Reset ();
+	}
+	if (qglSelectTextureSGIS)
+		qglSelectTextureSGIS (GL_TEXTURE0_SGIS);
+	scrap_dirty = true;
+	if (gl_swapinterval)
+	{
+		gl_swapinterval->modified = true;
+		GL_UpdateSwapInterval ();
+	}
 }
 
 
@@ -2153,9 +2206,9 @@ static const struct
 	{ &gl_specular,					"gl_specular",				"1",		0 },
 	{ &gl_test_specular,			"gl_test_specular",			"0",		0 },
 	{ &r_sfx_pause,					"r_sfx_pause",				"0",		0 },
-	{ &r_gltf,						"r_gltf",					"1",		0 },				// replacement .glb models, when a model is loaded
+	{ &r_gltf,						"r_gltf",					"1",		CVAR_ARCHIVE },				// replacement .glb models, when a model is loaded
 	{ &r_dewobble,					"r_dewobble",				"1",		CVAR_ARCHIVE },	// MD2 / MDX positions smoothed in time, when a model is loaded (gl_rmhd.c)
-	{ &r_md3,						"r_md3",					"1",		0 },				// replacement .md3 models, when a model is loaded
+	{ &r_md3,						"r_md3",					"1",		CVAR_ARCHIVE },				// replacement .md3 models, when a model is loaded
 	{ &r_pbr,						"r_pbr",					"1",		CVAR_ARCHIVE },
 	{ &r_worldshader,				"r_worldshader",			"0",		CVAR_ARCHIVE },	// 1: world lighting per pixel in a shader	// PBR materials, when a model is loaded
 	{ &r_worldfast,					"r_worldfast",				"1",		CVAR_ARCHIVE },	// 1: chunked static world renderer (gl_rchunk.c)
@@ -2203,6 +2256,8 @@ void R_Register (void)
 	ri.Cvar_Get ("screenshot_name", "0", CVAR_ARCHIVE);
 	ri.Cvar_Get ("screenshot_format", "", CVAR_ARCHIVE);
 	ri.Cvar_Get ("r_overlay", "1", CVAR_ARCHIVE);
+	ri.Cvar_Get ("r_overlay_relief", "1", CVAR_ARCHIVE);
+	ri.Cvar_Get ("r_overlay_detail", "1", CVAR_ARCHIVE);
 	rm_ext_limits = ( kp_extlimits_world && kp_extlimits_world->value != 0 ) ? 1 : 0;
 
 	ri.Cmd_AddCommand( "burn_pickcolor", R_BurnPickColor_f );
@@ -2259,11 +2314,17 @@ void R_WindowResized (int w, int h)
 	vid.height = h;
 	ri.Vid_NewWindow (w, h);
 
-	if (!GL_VR_IsActive ())
 	{
-		Com_sprintf (buf, sizeof(buf), "%dx%d", w, h);
-		ri.Cvar_Set ("vid_size", buf);
-		vid_size->modified = false;
+		cvar_t *cv_vr = ri.Cvar_Get ("vr_enable", "0", CVAR_ARCHIVE);
+		cvar_t *cv_vr_fb = ri.Cvar_Get ("_vr_fallback", "0", 0);
+		qboolean vr_mirror_want = (cv_vr && cv_vr->value != 0.0f && !(cv_vr_fb && cv_vr_fb->value != 0.0f));
+
+		if (!GL_VR_IsActive () && !vr_mirror_want)
+		{
+			Com_sprintf (buf, sizeof(buf), "%dx%d", w, h);
+			ri.Cvar_Set ("vid_size", buf);
+			vid_size->modified = false;
+		}
 	}
 }
 
@@ -2277,12 +2338,19 @@ qboolean R_SetMode (void)
 	rserr_t err;
 	qboolean fullscreen;
 	cvar_t *cv_vr = ri.Cvar_Get ("vr_enable", "0", CVAR_ARCHIVE);
+	cvar_t *cv_vr_fb = ri.Cvar_Get ("_vr_fallback", "0", 0);
+	qboolean vr_mirror_want = (cv_vr && cv_vr->value != 0.0f && !(cv_vr_fb && cv_vr_fb->value != 0.0f));
+	qboolean vr_mode_changed = false;
+
+	ri.Cvar_Get ("_vr_mode_applied", "0", 0);
+	ri.Cvar_Set ("_vr_mode_applied", "0");
 
 	fullscreen = vid_fullscreen->value;
-	if (fullscreen && cv_vr && cv_vr->value != 0.0f)
+	if (fullscreen && vr_mirror_want)
 	{
 		ri.Con_Printf (PRINT_ALL, "VR: forcing windowed desktop mirror (preserving vid_fullscreen for flat-screen)\n");
 		fullscreen = false;
+		vr_mode_changed = true;
 	}
 
 	vid_fullscreen->modified = false;
@@ -2293,6 +2361,8 @@ qboolean R_SetMode (void)
 
 	if ( ( err = R_SetDisplayMode( &vid.width, &vid.height, gl_mode->value, fullscreen ) ) == rserr_ok )
 	{
+		if (vr_mode_changed)
+			ri.Cvar_Set ("_vr_mode_applied", "1");
 		gl_state.prev_mode = gl_mode->value;
 	}
 	else
@@ -2498,6 +2568,7 @@ void R_Shutdown (void)
 
 	ri.Cmd_RemoveCommand ("modellist");
 	ri.Cmd_RemoveCommand ("screenshot");
+	ri.Cmd_RemoveCommand ("gl_screenshot");
 	ri.Cmd_RemoveCommand ("imagelist");
 	ri.Cmd_RemoveCommand ("gl_strings");
 	ri.Cmd_RemoveCommand ("burn_pickcolor");
@@ -2580,26 +2651,8 @@ void R_BeginFrame (float camera_separation)
 	/*
 	** go into 2D mode
 	*/
-	r_2dscale = 1;
-	qglViewport (0,0, vid.width, vid.height);
-	qglMatrixMode(GL_PROJECTION);
-	qglLoadIdentity ();
-	qglOrtho  (0, vid.width, vid.height, 0, -99999, 99999);
-	qglMatrixMode(GL_MODELVIEW);
-	qglLoadIdentity ();
-	qglDisable (GL_DEPTH_TEST);
-	qglDisable (GL_CULL_FACE);
-	qglDisable (GL_BLEND);
-	qglBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-	qglDisable (GL_ALPHA_TEST);
-	qglColor4f (1,1,1,1);
 	r_alpha_surfaces = NULL;
-	GL_EnableMultitexture (false);
-
-	// fixed-function drawing on texture unit 0, whatever a map load left bound
-	if ( glcaps.entry_points )
-		GLV_Reset ();
-	GL_SelectTexture( GL_TEXTURE0_SGIS );
+	R_SetGL2D ();
 	// no texture bound on unit 0 at the start of a frame: its first picture is always bound
 	qglBindTexture (GL_TEXTURE_2D, 0);
 	gl_state.currenttextures[0] = 0;
@@ -2809,6 +2862,7 @@ void R_EndFrame (void)
 		qglVertex2f (60, 60);
 		qglVertex2f (10, 60);
 		qglEnd ();
+		qglColor4f (1, 1, 1, 1);
 		qglEnable (GL_TEXTURE_2D);
 	}
 

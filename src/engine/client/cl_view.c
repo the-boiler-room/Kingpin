@@ -1624,7 +1624,7 @@ static qboolean V_BuildScene (float stereo_separation)
 	if (Com_ServerState () && Cvar_VariableValue ("maxclients") <= 1)
 	{
 		static cvar_t *bench_cam, *bench_fly, *bench_quit;
-		static byte bench_areabits[MAX_MAP_AREAS / 8];
+		static byte bench_areabits[KPX_MAX_AREABITS];
 		static int fly_step, quit_frames, quit_sent;
 		float x0, y0, z0, p0, ya0, r0, x1, y1, z1, p1, ya1;
 		int nframes = 0;

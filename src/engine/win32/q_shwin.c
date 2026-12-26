@@ -168,21 +168,49 @@ const char *Sys_HomeDir (void)
 	return "";
 }
 
-// the folder of kingpin.exe
+// the folder of kingpin.exe (or kp_writedir once anchored by FS_InitFilesystem via Sys_SetLogDir)
+static char	sys_logdir[MAX_OSPATH];
+
+void Sys_SetLogDir (const char *dir)
+{
+	size_t	i, len;
+
+	if (!dir || !dir[0])
+		return;
+	len = strlen (dir);
+	if (len >= sizeof(sys_logdir))
+		len = sizeof(sys_logdir) - 1;
+	for (i = 0; i < len; i++)
+		sys_logdir[i] = (dir[i] == '/') ? '\\' : dir[i];
+	sys_logdir[len] = 0;
+	while (len > 1 && sys_logdir[len - 1] == '\\')
+	{
+		if (len == 3 && sys_logdir[1] == ':')
+			break;
+		sys_logdir[--len] = 0;
+	}
+}
+
 const char *Sys_LogDir (void)
 {
-	static char	dir[MAX_PATH];
 	char		*slash;
 
-	if (!dir[0])
+	if (!sys_logdir[0])
 	{
-		slash = GetModuleFileNameA (NULL, dir, sizeof(dir)) ? strrchr (dir, '\\') : NULL;
-		if (slash)
-			*slash = 0;
+		DWORD n = GetModuleFileNameA (NULL, sys_logdir, (DWORD)sizeof(sys_logdir));
+		if (n > 0 && n < sizeof(sys_logdir))
+		{
+			sys_logdir[n] = 0;
+			slash = strrchr (sys_logdir, '\\');
+			if (slash)
+				*slash = 0;
+		}
 		else
-			strcpy (dir, ".");
+		{
+			strcpy (sys_logdir, ".");
+		}
 	}
-	return dir;
+	return sys_logdir;
 }
 
 qboolean Sys_FileExists (const char *path)

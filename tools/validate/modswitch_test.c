@@ -52,8 +52,10 @@ static int g_fails = 0;
 static int	g_server_state = 0;
 static char	g_last_forwarded[512];
 static char	g_last_echo[512];
-static int	g_config_write_count = 0;
-static char	g_last_config_gamedir[MAX_OSPATH];
+static int g_config_write_count = 0;
+static char g_last_config_gamedir[MAX_OSPATH];
+static char g_stub_logdir[MAX_OSPATH];
+static int g_set_logdir_calls = 0;
 
 int Com_ServerState (void) { return g_server_state; }
 int COM_Argc (void) { return 0; }
@@ -152,6 +154,18 @@ qboolean Sys_FileExists (const char *path)
 }
 qboolean Sys_CasePath (char *path, int keep) { (void)path; (void)keep; return false; }
 const char *Sys_HomeDir (void) { return ""; }
+const char *Sys_LogDir (void) { return g_stub_logdir[0] ? g_stub_logdir : "."; }
+void Sys_SetLogDir (const char *dir)
+{
+	g_set_logdir_calls++;
+	if (!dir)
+	{
+		g_stub_logdir[0] = 0;
+		return;
+	}
+	strncpy (g_stub_logdir, dir, sizeof(g_stub_logdir) - 1);
+	g_stub_logdir[sizeof(g_stub_logdir) - 1] = 0;
+}
 FILE *Sys_FOpenShared (const char *path, const char *mode) { return fopen (path, mode); }
 char *Sys_FindFirst (char *path, unsigned musthave, unsigned canthave)
 {
@@ -253,7 +267,7 @@ static int write_text (const char *path, const char *text)
 
 static void remove_tree_best_effort (const char *root)
 {
-	char cmd[512];
+	char cmd[MAX_OSPATH + 64];
 #ifdef _WIN32
 	char winpath[MAX_OSPATH];
 	int i;
@@ -557,6 +571,95 @@ int main (void)
 	Cvar_Set ("game", "MAIN");
 	CHECK (strcmp (Cvar_VariableString ("game"), "") == 0,
 		"case-insensitive 'MAIN' normalizes to empty game cvar (got '%s')", Cvar_VariableString ("game"));
+
+	/* ------------------------------------------------------------------
+	 * 8. MAX_OSPATH=512, MAX_TOKEN_CHARS=128, deep >150-char kp_writedir,
+	 *    Sys_SetLogDir anchoring, and CC-06 CWD switch to basedir
+	 * ------------------------------------------------------------------ */
+	CHECK (MAX_OSPATH == 512, "MAX_OSPATH raised to 512 (got %d)", MAX_OSPATH);
+	CHECK (MAX_TOKEN_CHARS == 128, "MAX_TOKEN_CHARS pinned at 128 for CC-02 ABI safety (got %d)", MAX_TOKEN_CHARS);
+	{
+		char saved_cwd[MAX_OSPATH];
+		char cur_cwd[MAX_OSPATH];
+		char deep_base[MAX_OSPATH];
+		char deep_write[MAX_OSPATH];
+		char pbuf[MAX_OSPATH + 64];
+		char *fbuf = NULL;
+		int flen;
+		int have_cwd = 0;
+
+#ifdef _WIN32
+		if (_getcwd (saved_cwd, sizeof(saved_cwd)))
+			have_cwd = 1;
+#else
+		if (getcwd (saved_cwd, sizeof(saved_cwd)))
+			have_cwd = 1;
+#endif
+		/* Build >150-char nested basedir and kp_writedir paths (115-char suffix guarantees >128 even from short cwd) */
+		snprintf (deep_base, sizeof(deep_base),
+			"%s/deep_steam_library_folder_01/steamapps_common_folder_02/kingpin_retail_install_dir_03/classic_mod_sub_level_04_end", root);
+		snprintf (deep_write, sizeof(deep_write),
+			"%s/deep_local_appdata_folder_01/user_profile_writedir_02/kpx_separate_write_folder_03/user_config_sub_level_04_end", root);
+		CHECK (strlen (deep_base) > 128 && strlen (deep_write) > 128,
+			"test deep paths exceed legacy MAX_OSPATH=128 (%u, %u)",
+			(unsigned)strlen (deep_base), (unsigned)strlen (deep_write));
+
+		snprintf (pbuf, sizeof(pbuf), "%s/main/base_only.txt", deep_base);
+		FS_CreatePath (pbuf);
+		CHECK (write_text (pbuf, "FROM_BASEDIR"), "wrote deep basedir loose file");
+
+		snprintf (pbuf, sizeof(pbuf), "%s/crash/crash.cfg", deep_base);
+		FS_CreatePath (pbuf);
+		CHECK (write_text (pbuf, "// classic crash cfg\n"), "wrote deep basedir crash/crash.cfg");
+
+		snprintf (pbuf, sizeof(pbuf), "%s/main/write_override.txt", deep_write);
+		FS_CreatePath (pbuf);
+		CHECK (write_text (pbuf, "FROM_WRITEDIR"), "wrote deep kp_writedir loose file");
+
+		g_stub_logdir[0] = 0;
+		g_set_logdir_calls = 0;
+		Cvar_ForceSet ("basedir", deep_base);
+		Cvar_ForceSet ("kp_writedir", deep_write);
+		Cvar_Set ("kp_packdirs", "");
+		FS_InitFilesystem ();
+
+		CHECK (g_set_logdir_calls > 0 && strstr (g_stub_logdir, "kpx_separate_write_folder_03") != NULL,
+			"Sys_SetLogDir anchored to deep kp_writedir (got '%s')", g_stub_logdir);
+		CHECK (strstr (FS_Gamedir (), "kpx_separate_write_folder_03") != NULL,
+			"FS_Gamedir writes strictly to kp_writedir (got '%s')", FS_Gamedir ());
+		CHECK (strstr (FS_ReadGamedir (), "kingpin_retail_install_dir_03") != NULL,
+			"FS_ReadGamedir preserves basedir (got '%s')", FS_ReadGamedir ());
+
+		flen = FS_LoadFile ("write_override.txt", (void **)&fbuf);
+		CHECK (flen == 13 && fbuf && memcmp (fbuf, "FROM_WRITEDIR", 13) == 0,
+			"deep kp_writedir file readable");
+		if (fbuf) { FS_FreeFile (fbuf); fbuf = NULL; }
+
+		flen = FS_LoadFile ("base_only.txt", (void **)&fbuf);
+		CHECK (flen == 12 && fbuf && memcmp (fbuf, "FROM_BASEDIR", 12) == 0,
+			"deep basedir fallback file readable");
+		if (fbuf) { FS_FreeFile (fbuf); fbuf = NULL; }
+
+		/* CC-06: verify process CWD switched to basedir so CWD-relative fopen("crash/crash.cfg") succeeds */
+		{
+			FILE *cf = fopen ("crash/crash.cfg", "rb");
+			CHECK (cf != NULL, "CC-06: CWD-relative fopen('crash/crash.cfg') succeeds from basedir");
+			if (cf) fclose (cf);
+		}
+#ifdef _WIN32
+		if (_getcwd (cur_cwd, sizeof(cur_cwd)))
+			CHECK (strstr (cur_cwd, "kingpin_retail_install_dir_03") != NULL,
+				"process CWD points to deep basedir (got '%s')", cur_cwd);
+		if (have_cwd)
+			_chdir (saved_cwd);
+#else
+		if (getcwd (cur_cwd, sizeof(cur_cwd)))
+			CHECK (strstr (cur_cwd, "kingpin_retail_install_dir_03") != NULL,
+				"process CWD points to deep basedir (got '%s')", cur_cwd);
+		if (have_cwd && chdir (saved_cwd) != 0)
+			{}
+#endif
+	}
 	remove_tree_best_effort (root);
 
 	printf ("modswitch_test: %d/%d checks passed\n", g_checks - g_fails, g_checks);

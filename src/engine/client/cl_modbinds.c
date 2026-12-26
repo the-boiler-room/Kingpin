@@ -73,7 +73,7 @@ static char *mb_dupstr (const char *s)
 
 static void mb_mkdirs_for_file (const char *path)
 {
-	char	tmp[512];
+	char	tmp[600];
 	char	*p;
 	size_t	len;
 
@@ -317,7 +317,7 @@ int KP_ModBinds_Load (kp_modbinds_t *mb, const char *mod_name,
 	const char *write_basedir, const char *read_basedir,
 	kp_str_to_key_fn str_to_key)
 {
-	char		try_path[512];
+	char		try_path[600];
 	const char	*wbase;
 	size_t		i;
 
@@ -482,8 +482,8 @@ int KP_ModBinds_BlocksServerBind (const kp_modbinds_t *mb, int keynum, const cha
 
 int KP_ModBinds_Save (kp_modbinds_t *mb, kp_key_to_str_fn key_to_str)
 {
-	char	tmp[544];
-	char	bak[544];
+	char	tmp[600];
+	char	bak[600];
 	FILE	*f;
 	int		i;
 	int		ok = 1;
@@ -537,6 +537,8 @@ int KP_ModBinds_Save (kp_modbinds_t *mb, kp_key_to_str_fn key_to_str)
 			fprintf (f, "unbind \"%s\"\n", kname);
 	}
 
+	if (fflush (f) != 0)
+		ok = 0;
 	if (ferror (f))
 		ok = 0;
 	if (fclose (f) != 0)
@@ -553,21 +555,74 @@ int KP_ModBinds_Save (kp_modbinds_t *mb, kp_key_to_str_fn key_to_str)
 		FILE *cur = fopen (mb->file_path, "rb");
 		if (cur)
 		{
+			long cur_sz = -1;
+			if (fseek (cur, 0, SEEK_END) == 0)
+				cur_sz = ftell (cur);
 			fclose (cur);
-			CopyFileA (mb->file_path, bak, FALSE);
+			if (cur_sz > 0)
+				CopyFileA (mb->file_path, bak, FALSE);
 		}
-		if (!MoveFileExA (tmp, mb->file_path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+		{
+			int attempt, moved = 0;
+			for (attempt = 0; attempt < 5; attempt++)
+			{
+				if (MoveFileExA (tmp, mb->file_path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+				{
+					moved = 1;
+					break;
+				}
+				{
+					DWORD err = GetLastError ();
+					if (err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED && err != ERROR_LOCK_VIOLATION)
+						break;
+				}
+				Sleep (20);
+			}
+			if (!moved)
+			{
+				remove (tmp);
+				return 0;
+			}
+		}
+	}
+#else
+	{
+		FILE *cur = fopen (mb->file_path, "rb");
+		if (cur)
+		{
+			long cur_sz = -1;
+			if (fseek (cur, 0, SEEK_END) == 0)
+				cur_sz = ftell (cur);
+			if (cur_sz > 0 && fseek (cur, 0, SEEK_SET) == 0)
+			{
+				char bak_tmp[620];
+				FILE *bf;
+				snprintf (bak_tmp, sizeof(bak_tmp), "%s.tmp-%ld", bak, (long)getpid ());
+				bf = fopen (bak_tmp, "wb");
+				if (bf)
+				{
+					char cbuf[4096];
+					size_t nr;
+					int cok = 1;
+					while ((nr = fread (cbuf, 1, sizeof(cbuf), cur)) > 0)
+					{
+						if (fwrite (cbuf, 1, nr, bf) != nr) { cok = 0; break; }
+					}
+					if (ferror (cur) || fflush (bf) != 0 || ferror (bf) || fclose (bf) != 0)
+						cok = 0;
+					if (cok)
+						rename (bak_tmp, bak);
+					else
+						remove (bak_tmp);
+				}
+			}
+			fclose (cur);
+		}
+		if (rename (tmp, mb->file_path) != 0)
 		{
 			remove (tmp);
 			return 0;
 		}
-	}
-#else
-	remove (mb->file_path);
-	if (rename (tmp, mb->file_path) != 0)
-	{
-		remove (tmp);
-		return 0;
 	}
 #endif
 

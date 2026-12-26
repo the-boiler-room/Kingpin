@@ -3173,9 +3173,9 @@ void OVL_BuildSurfaces (model_t *mod, int count)
 		r_overlay_diag = ri.Cvar_Get ("r_overlay_diag", "0", 0);
 	if (!r_overlay_relief)
 	{
-		r_overlay_relief = ri.Cvar_Get ("r_overlay_relief", "1", 0);
+		r_overlay_relief = ri.Cvar_Get ("r_overlay_relief", "1", CVAR_ARCHIVE);
 		r_overlay_reliefmax = ri.Cvar_Get ("r_overlay_reliefmax", "2048", 0);
-		r_overlay_detail = ri.Cvar_Get ("r_overlay_detail", "1", 0);
+		r_overlay_detail = ri.Cvar_Get ("r_overlay_detail", "1", CVAR_ARCHIVE);
 	}
 
 	// hosts
@@ -4373,6 +4373,11 @@ int OVL_Fog (float *color, float *density)
 	return ovl.fogmode;
 }
 
+int OVL_HasEmissive (void)
+{
+	return (ovl.active && ovl.model == r_worldmodel && ovl.eq && ovl.neq > 0) ? 1 : 0;
+}
+
 /*
 OVL_DrawEmissive (gl_post.c): this frame's visible surfaces of emissive materials, each polygon drawn with glBegin; color is called
 with the material's glow (its display colour x the emission's magnitude) before its surfaces. Returns the number drawn. The caller has the view's
@@ -5269,6 +5274,7 @@ void OVL_DrawRelief (void)
 	GLP_Use (NULL);
 	GLV_BindBuffer (GLC_ARRAY_BUFFER, 0);
 	GLV_BindBuffer (GLC_ELEMENT_ARRAY_BUFFER, 0);
+	GLV_Invalidate ();
 	qglBlendFunc (bsrc, bdst);
 	if (!blend)
 		qglDisable (GL_BLEND);

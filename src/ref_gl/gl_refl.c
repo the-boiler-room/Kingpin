@@ -10,6 +10,7 @@ or (at your option) any later version. See LICENSE.
 
 #include <assert.h>
 #include "gl_local.h"
+#include "gl_core.h"
 #include "gl_prof.h"
 #include "gl_fx.h"
 
@@ -66,6 +67,8 @@ void REFL_DrawWindows (void)
 
 	PROF_COUNT (PROFC_REFL_SURFS, refl_count);
 
+	if (glcaps.entry_points)
+		GLP_Use (NULL);
 	GL_Bind (refl_window_image->texnum);
 	qglEnable (GL_BLEND);
 	qglBlendFunc (GL_SRC_ALPHA, GL_ONE);
@@ -124,6 +127,8 @@ void REFL_DrawWindows (void)
 	qglDisable (GL_POLYGON_OFFSET_FILL);
 	qglDepthMask (GL_TRUE);
 	qglDisable (GL_BLEND);
+	qglBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	GL_TexEnv (GL_REPLACE);
 	qglColor4f (1, 1, 1, 1);
 }
 

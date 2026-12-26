@@ -8,7 +8,7 @@
 
 #define KP_MAX_FEATURES     256
 #define KP_MAX_PACKS        256
-#define KP_PROFILE_STR      260
+#define KP_PROFILE_STR      512
 
 typedef enum {
     KP_FEAT_BOOL  = 0,
@@ -118,6 +118,7 @@ void                KP_ProfileFormatPackDirs (const kp_profile_t *prof, char *ou
 
 int                 KP_ProfileSave (const kp_profile_t *prof, const char *path);
 int                 KP_ProfileLoad (kp_profile_t *prof, const char *path);
+int                 KP_ProfileLastLoadRecoveredFromBak (void);
 int                 KP_ProfileBuildArgs (const kp_profile_t *prof, const char *profile_rel,
                                          char *out_exe, int exe_size,
                                          char *out_args, int args_size);

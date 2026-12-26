@@ -151,6 +151,13 @@ static struct {
     int                last_health;
     int                last_health_valid;
     float              vignette_cur;
+
+    /* Saved flat-screen display cvars for clean fallback if OpenXR init fails or VR exits */
+    int                saved_flat_valid;
+    float              saved_vid_fullscreen;
+    float              saved_gl_multisample;
+    char               saved_vid_size[64];
+    int                fallback_active;
 } cl_vr;
 
 static float CL_VR_WrapAngle180(float a)
@@ -218,14 +225,43 @@ void CL_VR_SetServerVRAPI(int enabled)
 
 void CL_VR_OnMapClear(void)
 {
+    CL_VR_ReleaseGameplayHolds();
     cl_vr.server_vr_api = 0;
     cl_vr.ctrl_sneak_toggle = 0;
     cl_vr.ctrl_crouch_toggle = 0;
     cl_vr.off_b_press_ms = 0;
     cl_vr.off_b_held_esc = 0;
+    cl_vr.off_tp_cooldown_ms = 0;
+    cl_vr.in_cutscene = 0;
+    cl_vr.cut_recenter.valid = 0;
+    cl_vr.want_cut_recenter = 0;
+    VectorClear(cl_vr.cut_last_org);
+    cl_vr.cut_last_yaw = 0.0f;
+    cl_vr.cut_last_pitch = 0.0f;
+    cl_vr.was_gameplay_1p = 0;
+    cl_vr.body_yaw_initialized = 0;
+    cl_vr.aim_pitch = 0.0f;
+    cl_vr.snap_accum = 0.0f;
+    cl_vr.world_poses_valid = 0;
+    cl_vr.dom_pose_valid = 0;
+    cl_vr.off_pose_valid = 0;
+    cl_vr.laser_valid = 0;
+    cl_vr.laser_hit = 0;
+    cl_vr.last_health = 0;
+    cl_vr.last_health_valid = 0;
+    cl_vr.vignette_cur = 0.0f;
+    cl_vr.menu_locked_valid = 0;
     memset(&cl_vr.dom_swipe, 0, sizeof(cl_vr.dom_swipe));
     memset(&cl_vr.off_swipe, 0, sizeof(cl_vr.off_swipe));
     memset(&cl_vr.dom_swing, 0, sizeof(cl_vr.dom_swing));
+    if (cl_vr.active && cl_vr.api) {
+        if (cl_vr.api->SetCrosshair)
+            cl_vr.api->SetCrosshair(NULL);
+        if (cl_vr.api->SetLaser)
+            cl_vr.api->SetLaser(NULL);
+        if (cl_vr.api->SetVignette)
+            cl_vr.api->SetVignette(0.0f);
+    }
 }
 
 static int CL_VR_HasServerVRAPI(void)
@@ -380,22 +416,82 @@ static void CL_VR_Stop(void)
     cl_vr.vignette_cur = 0.0f;
 }
 
+static void CL_VR_SaveFlatScreenCvars(void)
+{
+    cvar_t *cv_fs = Cvar_FindVar("vid_fullscreen");
+    cvar_t *cv_sz = Cvar_FindVar("vid_size");
+    cvar_t *cv_ms = Cvar_FindVar("gl_multisample");
+
+    cl_vr.saved_vid_fullscreen = cv_fs ? cv_fs->value : 0.0f;
+    Com_sprintf(cl_vr.saved_vid_size, sizeof(cl_vr.saved_vid_size), "%s",
+                (cv_sz && cv_sz->string) ? cv_sz->string : "");
+    cl_vr.saved_gl_multisample = cv_ms ? cv_ms->value : 0.0f;
+    cl_vr.saved_flat_valid = 1;
+}
+
+static void CL_VR_RestoreFlatScreenMode(void)
+{
+    int need_restart = (Cvar_VariableValue("_vr_mode_applied") != 0.0f) ? 1 : 0;
+
+    if (cl_vr.saved_flat_valid) {
+        cvar_t *cv_fs = Cvar_FindVar("vid_fullscreen");
+        cvar_t *cv_sz = Cvar_FindVar("vid_size");
+        cvar_t *cv_ms = Cvar_FindVar("gl_multisample");
+
+        if (cv_fs && cv_fs->value != cl_vr.saved_vid_fullscreen) {
+            Cvar_SetValue("vid_fullscreen", cl_vr.saved_vid_fullscreen);
+            cv_fs->modified = false;
+            need_restart = 1;
+        }
+        if (cv_sz && strcmp(cv_sz->string, cl_vr.saved_vid_size) != 0) {
+            Cvar_Set("vid_size", cl_vr.saved_vid_size);
+            cv_sz->modified = false;
+            need_restart = 1;
+        }
+        if (cv_ms && cv_ms->value != cl_vr.saved_gl_multisample) {
+            Cvar_SetValue("gl_multisample", cl_vr.saved_gl_multisample);
+            cv_ms->modified = false;
+            need_restart = 1;
+        }
+    }
+
+    if (need_restart) {
+        cvar_t *cv_ref = Cvar_FindVar("vid_ref");
+        if (cv_ref) {
+            Com_Printf("VR: restoring flat-screen video mode (fullscreen/resolution/MSAA).\n");
+            cv_ref->modified = true;
+        }
+    }
+}
+
 static int CL_VR_Start(void)
 {
     const kp_vr_ref_t *api = CL_VR_GetRefAPI();
+
+    if (!cl_vr.saved_flat_valid || Cvar_VariableValue("_vr_mode_applied") == 0.0f)
+        CL_VR_SaveFlatScreenCvars();
+
     if (!api || !api->Init) {
         Com_Printf("VR: active renderer does not expose OpenXR VR support (use ref_kpx.dll).\n");
         cl_vr.init_failed = 1;
+        cl_vr.fallback_active = 1;
+        Cvar_Set("_vr_fallback", "1");
+        CL_VR_RestoreFlatScreenMode();
         return 0;
     }
 
     if (!api->Init()) {
         cl_vr.init_failed = 1;
         cl_vr.active = 0;
+        cl_vr.fallback_active = 1;
+        Cvar_Set("_vr_fallback", "1");
         Com_Printf("VR: falling back to flat-screen mode (run 'vr_restart' after starting SteamVR).\n");
+        CL_VR_RestoreFlatScreenMode();
         return 0;
     }
 
+    cl_vr.fallback_active = 0;
+    Cvar_Set("_vr_fallback", "0");
     cl_vr.active = 1;
     cl_vr.init_failed = 0;
     cl_vr.has_frame = 0;
@@ -474,6 +570,8 @@ static void CL_VR_Restart_f(void)
 {
     CL_VR_Stop();
     cl_vr.init_failed = 0;
+    cl_vr.fallback_active = 0;
+    Cvar_Set("_vr_fallback", "0");
     if (vr_enable && vr_enable->value == 0.0f)
         Cvar_SetValue("vr_enable", 1.0f);
     CL_VR_Start();
@@ -558,6 +656,10 @@ void CL_VR_Init(void)
     vr_gun_pitch       = Cvar_Get("vr_gun_pitch", "0.0", CVAR_ARCHIVE);
     vr_melee_speed     = Cvar_Get("vr_melee_speed", "1.8", CVAR_ARCHIVE);
 
+    Cvar_Get("_vr_fallback", "0", 0);
+    Cvar_Get("_vr_mode_applied", "0", 0);
+    CL_VR_SaveFlatScreenCvars();
+
     Cmd_AddCommand("vr_recenter", CL_VR_Recenter_f);
     Cmd_AddCommand("vr_restart", CL_VR_Restart_f);
     Cmd_AddCommand("vr_status", CL_VR_Status_f);
@@ -576,7 +678,8 @@ void CL_VR_OnRendererReload(void)
     cl_vr.api = NULL;
     cl_vr.active = 0;
     cl_vr.has_frame = 0;
-    cl_vr.init_failed = 0;
+    if (!cl_vr.fallback_active)
+        cl_vr.init_failed = 0;
     cl_vr.hmd_angles_valid = 0;
     cl_vr.menu_locked_valid = 0;
     cl_vr.in_cutscene = 0;
@@ -599,19 +702,30 @@ static void CL_VR_CheckEnableCvar(void)
     if (vr_enable->modified) {
         vr_enable->modified = false;
         cl_vr.init_failed = 0;
+        cl_vr.fallback_active = 0;
+        Cvar_Set("_vr_fallback", "0");
     }
 
     if (want && !cl_vr.active && !cl_vr.init_failed) {
         CL_VR_Start();
-    } else if (!want && cl_vr.active) {
+    } else if (!want && (cl_vr.active || cl_vr.fallback_active || Cvar_VariableValue("_vr_mode_applied") != 0.0f)) {
+        int was_active = cl_vr.active;
         CL_VR_Stop();
-        Com_Printf("VR: disabled.\n");
+        cl_vr.fallback_active = 0;
+        Cvar_Set("_vr_fallback", "0");
+        CL_VR_RestoreFlatScreenMode();
+        if (was_active)
+            Com_Printf("VR: disabled.\n");
     }
+}
+
+void CL_VR_Frame(void)
+{
+    CL_VR_CheckEnableCvar();
 }
 
 int CL_VR_IsActive(void)
 {
-    CL_VR_CheckEnableCvar();
     return cl_vr.active && cl_vr.api && cl_vr.api->IsActive && cl_vr.api->IsActive();
 }
 
@@ -763,9 +877,27 @@ void CL_VR_UpdateControllerVisuals(void)
     if (!cl_vr.active || !cl_vr.api || !cl_vr.api->SetLaser)
         return;
 
-    /* Gameplay hand guides (red right-hand laser & yellow left-hand triangle) are removed
-     * so weapons and flashlight render cleanly on the tracked hands without visual clutter. */
     memset(&lv, 0, sizeof(lv));
+    if (vr_laser && vr_laser->value != 0.0f
+        && CL_VR_ControllersActive()
+        && cl_vr.world_poses_valid
+        && cl_vr.dom_pose_valid
+        && cl_vr.laser_valid
+        && cl_vr.last_allow_lean
+        && !cl_vr.in_cutscene
+        && cls.state == ca_active
+        && !cl.attractloop
+        && cl.frame.playerstate.pmove.pm_type < PM_DEAD)
+    {
+        lv.enabled = 1;
+        VectorCopy(cl_vr.laser_start, lv.start);
+        VectorCopy(cl_vr.laser_end, lv.end);
+        lv.hit_valid = cl_vr.laser_hit ? 1 : 0;
+        lv.rgba[0] = 1.0f;
+        lv.rgba[1] = 0.12f;
+        lv.rgba[2] = 0.10f;
+        lv.rgba[3] = 0.85f;
+    }
     cl_vr.api->SetLaser(&lv);
 }
 
@@ -1460,6 +1592,8 @@ int CL_VR_BeginFrame(kp_vr_frame_t *out_frame)
             CL_VR_Stop();
             Cvar_SetValue("vr_enable", 0.0f);
             if (vr_enable) vr_enable->modified = false;
+            Cvar_Set("_vr_fallback", "0");
+            CL_VR_RestoreFlatScreenMode();
         }
         return 0;
     }
@@ -1469,6 +1603,8 @@ int CL_VR_BeginFrame(kp_vr_frame_t *out_frame)
         CL_VR_Stop();
         Cvar_SetValue("vr_enable", 0.0f);
         if (vr_enable) vr_enable->modified = false;
+        Cvar_Set("_vr_fallback", "0");
+        CL_VR_RestoreFlatScreenMode();
         return 0;
     }
 

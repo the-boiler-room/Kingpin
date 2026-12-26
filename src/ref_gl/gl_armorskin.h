@@ -27,6 +27,8 @@ of the License, or (at your option) any later version.
 #define KPX_AS_HEAVY(k)		(((k) >> 12) & 0x01)
 
 struct image_s	*R_BuildArmorWearSkin (struct image_s *base_skin, int wear_state);
+void			R_PruneUnusedArmorSkins (void);
+void			R_FlushArmorSkinCache (void);
 void			R_ShutdownArmorSkins (void);
 
 #endif	/* GL_ARMORSKIN_H */

@@ -562,9 +562,17 @@ void SV_WriteFrameToClient (client_t *client, sizebuf_t *msg)
 	MSG_WriteByte (msg, client->surpressCount);	// rate dropped packets
 	client->surpressCount = 0;
 
-	// send over the areabits
-	MSG_WriteByte (msg, frame->areabytes);
-	SZ_Write (msg, frame->areabits, frame->areabytes);
+	// send over the areabits (clamp to 32 bytes for Protocol 32, up to sizeof(areabits)=64 for Protocol 33)
+	{
+		int max_ab = (client->protocol == PROTOCOL_KPX) ? (int)sizeof(frame->areabits) : (MAX_MAP_AREAS / 8);
+		int send_ab = frame->areabytes;
+		if (send_ab < 0)
+			send_ab = 0;
+		if (send_ab > max_ab)
+			send_ab = max_ab;
+		MSG_WriteByte (msg, send_ab);
+		SZ_Write (msg, frame->areabits, send_ab);
+	}
 
 	// delta encode the playerstate
 	{
@@ -953,14 +961,23 @@ void SV_RecordDemoMessage (void)
 	edict_t		*ent;
 	entity_state_t	nostate;
 	sizebuf_t	buf;
-	byte		buf_data[32768];
+	static byte	buf_data[KPX_MAX_MSGLEN];
 	int			len;
+	int			prev_proto;
+	int			proto;
+	qboolean	truncated = false;
+	static int	last_warn_frame = -1000;
 
 	if (!svs.demofile)
 		return;
 
 	memset (&nostate, 0, sizeof(nostate));
 	SZ_Init (&buf, buf_data, sizeof(buf_data));
+	buf.allowoverflow = true;
+
+	proto = sv.kpx_active ? PROTOCOL_KPX : PROTOCOL_VERSION;
+	prev_proto = MSG_GetWriteProtocol ();
+	MSG_SetWriteProtocol (proto);
 
 	// write a frame message that doesn't contain a player_state_t
 	MSG_WriteByte (&buf, svc_frame);
@@ -970,14 +987,25 @@ void SV_RecordDemoMessage (void)
 
 	e = 1;
 	ent = EDICT_NUM(e);
-	while (e < ge->num_edicts) 
+	while (e < ge->num_edicts)
 	{
 		// ignore ents without visible models unless they have an effect
 		if (ent->inuse &&
-			ent->s.number && 
-			(ent->client || ent->s.num_parts || ent->s.modelindex || ent->s.effects || ent->s.sound || ent->s.event) && 
+			ent->s.number &&
+			(ent->client || ent->s.num_parts || ent->s.modelindex || ent->s.effects || ent->s.sound || ent->s.event) &&
 			!(ent->svflags & SVF_NOCLIENT))
-			MSG_WriteDeltaEntity (&nostate, &ent->s, &buf, false, true, 0, 100);
+		{
+			int saved_cur = buf.cursize;
+			MSG_WriteDeltaEntity (&nostate, &ent->s, &buf, false, true, 0, 121);
+			/* Reserve at least 2 bytes for the end-of-packetentities short 0 */
+			if (buf.overflowed || buf.cursize + 2 > buf.maxsize)
+			{
+				buf.cursize = saved_cur;
+				buf.overflowed = false;
+				truncated = true;
+				break;
+			}
+		}
 
 		e++;
 		ent = EDICT_NUM(e);
@@ -985,9 +1013,26 @@ void SV_RecordDemoMessage (void)
 
 	MSG_WriteShort (&buf, 0);		// end of packetentities
 
-	// now add the accumulated multicast information
-	SZ_Write (&buf, svs.demo_multicast.data, svs.demo_multicast.cursize);
+	// now add the accumulated multicast information if it fits cleanly
+	if (!svs.demo_multicast.overflowed && svs.demo_multicast.cursize > 0)
+	{
+		if (buf.cursize + svs.demo_multicast.cursize <= buf.maxsize)
+			SZ_Write (&buf, svs.demo_multicast.data, svs.demo_multicast.cursize);
+		else
+			truncated = true;
+	}
 	SZ_Clear (&svs.demo_multicast);
+	MSG_SetWriteProtocol (prev_proto);
+
+	if (truncated && (sv.framenum - last_warn_frame >= 100 || sv.framenum < last_warn_frame))
+	{
+		last_warn_frame = sv.framenum;
+		Com_Printf ("SV_RecordDemoMessage: frame %i exceeded %i bytes; trailing entities/multicast trimmed.\n",
+			sv.framenum, (int)sizeof(buf_data));
+	}
+
+	if (buf.overflowed || buf.cursize <= 0 || buf.cursize > (int)sizeof(buf_data))
+		return;
 
 	// now write the entire message to the file, prefixed by the length
 	len = LittleLong (buf.cursize);

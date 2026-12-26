@@ -18,6 +18,8 @@
 #define WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY 4
 #endif
 
+#define KPX_UPD_PATH_MAX 512
+
 static void set_err (char *err, int err_size, const char *fmt, ...)
 {
     va_list ap;
@@ -43,7 +45,7 @@ static int dir_exists (const char *path)
 
 static void ensure_dir_tree (const char *path)
 {
-    char tmp[MAX_PATH];
+    char tmp[KPX_UPD_PATH_MAX];
     char *p;
     lstrcpynA(tmp, path, sizeof(tmp));
     for (p = tmp; *p; p++)
@@ -64,7 +66,7 @@ static void ensure_dir_tree (const char *path)
 
 static void delete_tree (const char *dir)
 {
-    char pattern[MAX_PATH], sub[MAX_PATH];
+    char pattern[KPX_UPD_PATH_MAX], sub[KPX_UPD_PATH_MAX];
     WIN32_FIND_DATAA fd;
     HANDLE h;
 
@@ -146,28 +148,237 @@ int KPX_ShouldAutoUpdate (int channel, int auto_update_enabled, const kpx_manife
     return (KPX_CompareSemVer(KPX_VERSION_STR, m->version) < 0) ? 1 : 0;
 }
 
+static int url_has_encoded_traversal (const char *s)
+{
+    const char *p;
+    for (p = s; *p; p++)
+    {
+        if (p[0] == '%' && p[1] && p[2])
+        {
+            char h1 = (char)tolower((unsigned char)p[1]);
+            char h2 = (char)tolower((unsigned char)p[2]);
+            /* Reject %2f ('/'), %5c ('\\'), %00 (NUL) */
+            if ((h1 == '2' && h2 == 'f') || (h1 == '5' && h2 == 'c') || (h1 == '0' && h2 == '0'))
+                return 1;
+            /* Reject %2e%2e or %2e. or .%2e */
+            if (h1 == '2' && h2 == 'e')
+            {
+                if (p[3] == '.' || (p[3] == '%' && tolower((unsigned char)p[4]) == '2' && tolower((unsigned char)p[5]) == 'e'))
+                    return 1;
+                if (p > s && p[-1] == '.')
+                    return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+int KPX_IsValidUpdateUrl (const char *url, char *err, int err_size)
+{
+    const char *p, *host_start, *host_end, *path_start;
+    int is_https = 0, is_http = 0;
+    size_t len;
+
+    if (!url || !url[0])
+    {
+        set_err(err, err_size, "Update URL is empty.");
+        return 0;
+    }
+    len = strlen(url);
+    if (len >= 512)
+    {
+        set_err(err, err_size, "Update URL exceeds maximum length.");
+        return 0;
+    }
+
+    if (_strnicmp(url, "https://", 8) == 0)
+    {
+        is_https = 1;
+        host_start = url + 8;
+    }
+    else if (_strnicmp(url, "http://", 7) == 0)
+    {
+        is_http = 1;
+        host_start = url + 7;
+    }
+    else
+    {
+        set_err(err, err_size, "Update URL must use https://.");
+        return 0;
+    }
+
+    for (p = url; *p; p++)
+    {
+        unsigned char c = (unsigned char)*p;
+        if (c <= 0x20 || c >= 0x7f)
+        {
+            set_err(err, err_size, "Update URL contains invalid whitespace or control characters.");
+            return 0;
+        }
+        if (strchr(";|&`$()<>'\"\\*!{}", (char)c) != NULL)
+        {
+            set_err(err, err_size, "Update URL contains disallowed characters.");
+            return 0;
+        }
+    }
+
+    host_end = host_start;
+    while (*host_end && *host_end != '/' && *host_end != '?' && *host_end != '#')
+        host_end++;
+    if (host_end == host_start)
+    {
+        set_err(err, err_size, "Update URL is missing a host.");
+        return 0;
+    }
+    if (*host_start == '-' || *host_start == '.')
+    {
+        set_err(err, err_size, "Update URL has an invalid host.");
+        return 0;
+    }
+    for (p = host_start; p < host_end; p++)
+    {
+        unsigned char c = (unsigned char)*p;
+        if (c == '@')
+        {
+            set_err(err, err_size, "Update URL must not contain userinfo.");
+            return 0;
+        }
+        if (!(isalnum(c) || c == '.' || c == '-' || c == ':'))
+        {
+            set_err(err, err_size, "Update URL host contains invalid characters.");
+            return 0;
+        }
+    }
+
+    if (is_http)
+    {
+        /* Plain http:// is strictly limited to IPv4 loopback (127.0.0.1[:port]) for offline test suites. */
+        size_t hlen = (size_t)(host_end - host_start);
+        int ok_loopback = 0;
+        if (hlen == 9 && strncmp(host_start, "127.0.0.1", 9) == 0)
+        {
+            ok_loopback = 1;
+        }
+        else if (hlen > 10 && strncmp(host_start, "127.0.0.1:", 10) == 0)
+        {
+            const char *dp = host_start + 10;
+            int digits = 0;
+            ok_loopback = 1;
+            while (dp < host_end)
+            {
+                if (!isdigit((unsigned char)*dp))
+                {
+                    ok_loopback = 0;
+                    break;
+                }
+                digits++;
+                dp++;
+            }
+            if (digits == 0 || digits > 5)
+                ok_loopback = 0;
+        }
+        if (!ok_loopback)
+        {
+            set_err(err, err_size, "Update URL must use https:// (insecure http:// is not allowed).");
+            return 0;
+        }
+    }
+    (void)is_https;
+
+    path_start = host_end;
+    if (*path_start == '/')
+    {
+        const char *seg = path_start + 1;
+        if (url_has_encoded_traversal(path_start))
+        {
+            set_err(err, err_size, "Update URL contains encoded path traversal.");
+            return 0;
+        }
+        while (*seg && *seg != '?' && *seg != '#')
+        {
+            const char *seg_end = seg;
+            size_t slen;
+            while (*seg_end && *seg_end != '/' && *seg_end != '?' && *seg_end != '#')
+                seg_end++;
+            slen = (size_t)(seg_end - seg);
+            if (slen == 2 && seg[0] == '.' && seg[1] == '.')
+            {
+                set_err(err, err_size, "Update URL contains path traversal ('..').");
+                return 0;
+            }
+            seg = (*seg_end == '/') ? (seg_end + 1) : seg_end;
+        }
+    }
+
+    return 1;
+}
+
 static const char *find_json_key (const char *json, const char *key)
 {
-    char pat[96];
     const char *p = json;
     size_t klen = strlen(key);
+    int depth = 0;
 
-    if (klen + 3 >= sizeof(pat))
+    if (!json || !key || !key[0])
         return NULL;
-    _snprintf(pat, sizeof(pat), "\"%s\"", key);
-    while ((p = strstr(p, pat)) != NULL)
+
+    while (*p)
     {
-        const char *q = p + strlen(pat);
-        while (*q && isspace((unsigned char)*q))
-            q++;
-        if (*q == ':')
+        if (*p == '{')
         {
-            q++;
-            while (*q && isspace((unsigned char)*q))
-                q++;
-            return q;
+            depth++;
+            p++;
+            continue;
         }
-        p += strlen(pat);
+        if (*p == '}')
+        {
+            if (depth > 0) depth--;
+            p++;
+            continue;
+        }
+        if (*p == '[')
+        {
+            depth++;
+            p++;
+            continue;
+        }
+        if (*p == ']')
+        {
+            if (depth > 0) depth--;
+            p++;
+            continue;
+        }
+        if (*p == '"')
+        {
+            const char *s_start = p + 1;
+            const char *s_end;
+            p++;
+            while (*p && *p != '"')
+            {
+                if (*p == '\\' && p[1])
+                    p += 2;
+                else
+                    p++;
+            }
+            s_end = p;
+            if (*p == '"')
+                p++;
+            if (depth == 1 && (size_t)(s_end - s_start) == klen && memcmp(s_start, key, klen) == 0)
+            {
+                const char *q = p;
+                while (*q && isspace((unsigned char)*q))
+                    q++;
+                if (*q == ':')
+                {
+                    q++;
+                    while (*q && isspace((unsigned char)*q))
+                        q++;
+                    return q;
+                }
+            }
+            continue;
+        }
+        p++;
     }
     return NULL;
 }
@@ -240,10 +451,10 @@ int KPX_ParseManifestJSON (const char *json, kpx_manifest_t *out, char *err, int
 
     v = find_json_key(json, "package_url");
     if (!parse_json_string(v, out->package_url, sizeof(out->package_url)) ||
-        (_strnicmp(out->package_url, "https://", 8) != 0 &&
-         _strnicmp(out->package_url, "http://", 7) != 0))
+        !KPX_IsValidUpdateUrl(out->package_url, err, err_size))
     {
-        set_err(err, err_size, "Manifest missing valid 'package_url'.");
+        if (!err || !err[0])
+            set_err(err, err_size, "Manifest missing valid 'package_url'.");
         return 0;
     }
 
@@ -306,6 +517,9 @@ static int http_fetch_internal (const char *url, char *out_buf, int buf_size, in
         *out_not_modified = 0;
     if (out_etag && etag_size > 0)
         out_etag[0] = 0;
+
+    if (!KPX_IsValidUpdateUrl(url, err, err_size))
+        return 0;
 
     if (!MultiByteToWideChar(CP_UTF8, 0, url, -1, wurl, (int)(sizeof(wurl) / sizeof(wurl[0]))))
     {
@@ -924,7 +1138,7 @@ static int extract_zip_archive (const char *zip_path, const char *stage_dir, cha
     {
         unsigned short flags, method, name_len, extra_len, comment_len, lh_nlen, lh_elen;
         unsigned int crc_exp, comp_size, uncomp_size, lh_off, data_off, crc_got;
-        char rel[MAX_PATH], dst_path[MAX_PATH], *slash;
+        char rel[KPX_UPD_PATH_MAX], dst_path[KPX_UPD_PATH_MAX], *slash;
         int is_dir = 0, used = 0, inf_rc;
         FILE *out_f;
         zip_sink_ctx_t sctx;
@@ -961,9 +1175,9 @@ static int extract_zip_archive (const char *zip_path, const char *stage_dir, cha
         }
         off += 46u + name_len + extra_len + comment_len;
 
-        if ((int)(strlen(stage_dir) + 1 + strlen(rel)) >= MAX_PATH)
+        if ((int)(strlen(stage_dir) + 1 + strlen(rel)) >= KPX_UPD_PATH_MAX)
         {
-            set_err(err, err_size, "Archive path exceeds MAX_PATH.");
+            set_err(err, err_size, "Archive path exceeds path limit.");
             goto done;
         }
         _snprintf(dst_path, sizeof(dst_path), "%s\\%s", stage_dir, rel);
@@ -1077,14 +1291,110 @@ done:
     return ok;
 }
 
-static int is_allowed_update_dir (const char *rel)
+static int normalize_safe_update_relpath (const char *rel, char *norm, int norm_size)
 {
-    if (!rel || !rel[0])
+    int i;
+    const char *p, *seg;
+
+    if (!rel || !rel[0] || !norm || norm_size <= 1)
         return 0;
-    return (_stricmp(rel, "mmod") == 0 || _stricmp(rel, "crash") == 0);
+
+    for (i = 0; rel[i]; i++)
+    {
+        unsigned char c = (unsigned char)rel[i];
+        if (i + 1 >= norm_size)
+            return 0;
+        if (c < 0x20 || c >= 0x7f || c == ':')
+            return 0;
+        if (strchr("*?\"<>|;&`$'", (char)c) != NULL)
+            return 0;
+        norm[i] = (c == '\\') ? '/' : (char)c;
+    }
+    norm[i] = 0;
+
+    if (norm[0] == '/' || norm[i - 1] == '/')
+        return 0;
+
+    p = norm;
+    while (*p)
+    {
+        size_t slen;
+        seg = p;
+        while (*p && *p != '/')
+            p++;
+        slen = (size_t)(p - seg);
+        if (slen == 0)
+            return 0;
+        if ((slen == 1 && seg[0] == '.') || (slen == 2 && seg[0] == '.' && seg[1] == '.'))
+            return 0;
+        if (*p == '/')
+            p++;
+    }
+    return 1;
 }
 
-static int is_allowed_update_relpath (const char *rel)
+static int is_safe_subdir_token (const char *s, size_t len)
+{
+    size_t i;
+    if (!s || len == 0 || len >= 64)
+        return 0;
+    if (s[0] == '.')
+        return 0;
+    for (i = 0; i < len; i++)
+    {
+        unsigned char c = (unsigned char)s[i];
+        if (!(isalnum(c) || c == '_' || c == '-' || c == '.'))
+            return 0;
+        if (c == '.' && i + 1 < len && s[i + 1] == '.')
+            return 0;
+    }
+    return 1;
+}
+
+static int is_allowed_kpx_pak_name (const char *name)
+{
+    size_t len, i;
+    if (!name || strchr(name, '/') != NULL || strchr(name, '\\') != NULL)
+        return 0;
+    len = strlen(name);
+    /* Must match kpx_<1+ safe chars>.pak */
+    if (len <= 8)
+        return 0;
+    if (_strnicmp(name, "kpx_", 4) != 0)
+        return 0;
+    if (_stricmp(name + len - 4, ".pak") != 0)
+        return 0;
+    for (i = 4; i < len - 4; i++)
+    {
+        unsigned char c = (unsigned char)name[i];
+        if (!(isalnum(c) || c == '_' || c == '-' || c == '.'))
+            return 0;
+        if (c == '.' && i + 1 < len - 4 && name[i + 1] == '.')
+            return 0;
+    }
+    return 1;
+}
+
+int KPX_IsAllowedUpdateDir (const char *rel)
+{
+    char norm[KPX_UPD_PATH_MAX];
+    if (!normalize_safe_update_relpath(rel, norm, sizeof(norm)))
+        return 0;
+    if (_stricmp(norm, "main") == 0 ||
+        _stricmp(norm, "mmod") == 0 ||
+        _stricmp(norm, "crash") == 0 ||
+        _stricmp(norm, "packs") == 0)
+        return 1;
+    if (_strnicmp(norm, "packs/", 6) == 0)
+    {
+        const char *sub = norm + 6;
+        if (strchr(sub, '/') == NULL && is_safe_subdir_token(sub, strlen(sub)))
+            return 1;
+    }
+    return 0;
+}
+
+int KPX_IsAllowedUpdateRelPath (const char *rel)
 {
     static const char *const kpx_allowlist[] = {
         "kingpin_kpx.exe",
@@ -1099,24 +1409,39 @@ static int is_allowed_update_relpath (const char *rel)
         "kpx_crash_gman.pak",
         "kingpin_kpx.pdb",
         "ref_kpx.pdb",
+        "main/gamex86_kpx.dll",
         "mmod/gamex86_kpx.dll",
         "crash/gamex86_kpx.dll",
         NULL
     };
-    char norm[MAX_PATH];
+    char norm[KPX_UPD_PATH_MAX];
+    const char *last_slash;
     int i;
 
-    if (!rel || !rel[0])
+    if (!normalize_safe_update_relpath(rel, norm, sizeof(norm)))
         return 0;
-    for (i = 0; rel[i] && i + 1 < (int)sizeof(norm); i++)
-        norm[i] = (rel[i] == '\\') ? '/' : rel[i];
-    if (rel[i])
-        return 0;
-    norm[i] = 0;
 
     for (i = 0; kpx_allowlist[i]; i++)
     {
         if (_stricmp(norm, kpx_allowlist[i]) == 0)
+            return 1;
+    }
+
+    /* Allow kpx_*.pak at install root or inside allowed subdirectories (main/, mmod/, crash/, packs/, packs/<subpack>/). */
+    last_slash = strrchr(norm, '/');
+    if (!last_slash)
+    {
+        return is_allowed_kpx_pak_name(norm);
+    }
+    else
+    {
+        char dir_part[KPX_UPD_PATH_MAX];
+        size_t dlen = (size_t)(last_slash - norm);
+        if (dlen == 0 || dlen >= sizeof(dir_part))
+            return 0;
+        memcpy(dir_part, norm, dlen);
+        dir_part[dlen] = 0;
+        if (KPX_IsAllowedUpdateDir(dir_part) && is_allowed_kpx_pak_name(last_slash + 1))
             return 1;
     }
     return 0;
@@ -1131,13 +1456,16 @@ static int probe_update_targets_unlocked (const char *install_dir, char *err, in
         "ref_kpx.dll",
         "ragdoll.dll",
         "gamex86_kpx.dll",
+        "main\\gamex86_kpx.dll",
+        "mmod\\gamex86_kpx.dll",
+        "crash\\gamex86_kpx.dll",
         NULL
     };
     int i;
 
     for (i = 0; targets[i]; i++)
     {
-        char path[MAX_PATH];
+        char path[KPX_UPD_PATH_MAX];
         DWORD lock_err = ERROR_SUCCESS;
 
         _snprintf(path, sizeof(path), "%s\\%s", install_dir, targets[i]);
@@ -1158,10 +1486,10 @@ static int probe_update_targets_unlocked (const char *install_dir, char *err, in
 
 typedef struct
 {
-    char src_path[MAX_PATH];
-    char dst_path[MAX_PATH];
-    char bak_path[MAX_PATH];
-    char rel_path[MAX_PATH];
+    char src_path[KPX_UPD_PATH_MAX];
+    char dst_path[KPX_UPD_PATH_MAX];
+    char bak_path[KPX_UPD_PATH_MAX];
+    char rel_path[KPX_UPD_PATH_MAX];
     int  existed;
     int  backed_up;
     int  installed;
@@ -1197,7 +1525,7 @@ static int collect_stage_items (const char *src_dir, const char *dst_dir, const 
                                 stage_item_t *items, int *count,
                                 char *err, int err_size)
 {
-    char pattern[MAX_PATH], src_item[MAX_PATH], dst_item[MAX_PATH], rel_item[MAX_PATH];
+    char pattern[KPX_UPD_PATH_MAX], src_item[KPX_UPD_PATH_MAX], dst_item[KPX_UPD_PATH_MAX], rel_item[KPX_UPD_PATH_MAX];
     WIN32_FIND_DATAA fd;
     HANDLE h;
 
@@ -1225,10 +1553,10 @@ static int collect_stage_items (const char *src_dir, const char *dst_dir, const 
             lstrcpynA(rel_item, fd.cFileName, sizeof(rel_item));
         rel_item[sizeof(rel_item) - 1] = 0;
 
-        if ((int)(strlen(src_dir) + 1 + strlen(fd.cFileName)) >= MAX_PATH ||
-            (int)(strlen(dst_dir) + 1 + strlen(fd.cFileName) + 8) >= MAX_PATH)
+        if ((int)(strlen(src_dir) + 1 + strlen(fd.cFileName)) >= KPX_UPD_PATH_MAX ||
+            (int)(strlen(dst_dir) + 1 + strlen(fd.cFileName) + 10) >= KPX_UPD_PATH_MAX)
         {
-            set_err(err, err_size, "Update path exceeds MAX_PATH for %s.", rel_item);
+            set_err(err, err_size, "Update path exceeds path limit for %s.", rel_item);
             FindClose(h);
             return 0;
         }
@@ -1239,7 +1567,7 @@ static int collect_stage_items (const char *src_dir, const char *dst_dir, const 
 
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
         {
-            if (!is_allowed_update_dir(rel_item))
+            if (!KPX_IsAllowedUpdateDir(rel_item))
             {
                 set_err(err, err_size, "Update archive contains disallowed directory: %s.", rel_item);
                 FindClose(h);
@@ -1253,7 +1581,7 @@ static int collect_stage_items (const char *src_dir, const char *dst_dir, const 
             continue;
         }
 
-        if (!is_allowed_update_relpath(rel_item))
+        if (!KPX_IsAllowedUpdateRelPath(rel_item))
         {
             set_err(err, err_size, "Update archive contains disallowed file: %s.", rel_item);
             FindClose(h);
@@ -1344,7 +1672,7 @@ static int stage_tree_to_install (const char *src_dir, const char *dst_dir, cons
     ensure_dir_tree(dst_dir);
     for (i = 0; i < count; i++)
     {
-        char tmp_item[MAX_PATH];
+        char tmp_item[KPX_UPD_PATH_MAX];
         char *slash;
         DWORD attr;
         DWORD move_err = ERROR_SUCCESS;
@@ -1448,56 +1776,29 @@ rollback:
     return 0;
 }
 
-int KPX_ApplyUpdateZip (const kpx_manifest_t *m, const char *install_dir, const char *current_launcher_exe,
-                        kpx_progress_fn cb, void *ctx, char *err, int err_size)
+static int apply_staged_zip_internal (const char *zip_path, const char *expected_sha256,
+                                      const char *stage_dir, const char *install_dir,
+                                      const char *current_launcher_exe,
+                                      kpx_progress_fn cb, void *ctx, char *err, int err_size)
 {
-    char tmp_base[MAX_PATH], work_dir[MAX_PATH], zip_path[MAX_PATH], stage_dir[MAX_PATH];
-    char payload_root[MAX_PATH], probe_exe[MAX_PATH], probe_dll[MAX_PATH];
+    char payload_root[KPX_UPD_PATH_MAX], probe_exe[KPX_UPD_PATH_MAX], probe_dll[KPX_UPD_PATH_MAX];
     char sha_got[65];
     const char *launcher_base = NULL;
-    int ok = 0;
-
-    if (!m || !install_dir || !install_dir[0])
-    {
-        set_err(err, err_size, "Invalid update target directory.");
-        return 0;
-    }
-
-    if (!probe_update_targets_unlocked(install_dir, err, err_size))
-        return 0;
-
-    if (!GetTempPathA(sizeof(tmp_base), tmp_base))
-    {
-        set_err(err, err_size, "Could not locate temporary folder.");
-        return 0;
-    }
-    _snprintf(work_dir, sizeof(work_dir), "%skpx_update_%lu_%lu",
-              tmp_base, (unsigned long)GetCurrentProcessId(), (unsigned long)GetTickCount());
-    work_dir[sizeof(work_dir) - 1] = 0;
-    ensure_dir_tree(work_dir);
-
-    _snprintf(zip_path, sizeof(zip_path), "%s\\update.zip", work_dir);
-    zip_path[sizeof(zip_path) - 1] = 0;
-    _snprintf(stage_dir, sizeof(stage_dir), "%s\\stage", work_dir);
-    stage_dir[sizeof(stage_dir) - 1] = 0;
-
-    if (!KPX_HttpDownloadToFile(m->package_url, zip_path, cb, ctx, err, err_size))
-        goto cleanup;
 
     if (cb)
         cb(1, 1, "Verifying SHA-256", ctx);
     if (!KPX_Sha256FileHex(zip_path, sha_got, err, err_size))
-        goto cleanup;
-    if (_stricmp(sha_got, m->package_sha256) != 0)
+        return 0;
+    if (!expected_sha256 || strlen(expected_sha256) != 64 || _stricmp(sha_got, expected_sha256) != 0)
     {
         set_err(err, err_size, "Download verification failed (SHA-256 mismatch).");
-        goto cleanup;
+        return 0;
     }
 
     if (cb)
         cb(1, 1, "Extracting update", ctx);
     if (!extract_zip_archive(zip_path, stage_dir, err, err_size))
-        goto cleanup;
+        return 0;
 
     lstrcpynA(payload_root, stage_dir, sizeof(payload_root));
     _snprintf(probe_exe, sizeof(probe_exe), "%s\\kingpin_kpx.exe", payload_root);
@@ -1507,7 +1808,7 @@ int KPX_ApplyUpdateZip (const kpx_manifest_t *m, const char *install_dir, const 
     if (!file_exists(probe_exe) || !file_exists(probe_dll))
     {
         set_err(err, err_size, "Update archive is missing kingpin_kpx.exe or ref_kpx.dll.");
-        goto cleanup;
+        return 0;
     }
 
     if (current_launcher_exe && current_launcher_exe[0])
@@ -1519,11 +1820,11 @@ int KPX_ApplyUpdateZip (const kpx_manifest_t *m, const char *install_dir, const 
     if (cb)
         cb(1, 1, "Installing files", ctx);
     if (!stage_tree_to_install(payload_root, install_dir, launcher_base, err, err_size))
-        goto cleanup;
+        return 0;
 
     if (current_launcher_exe && current_launcher_exe[0])
     {
-        char staged_launcher[MAX_PATH], old_exe[MAX_PATH];
+        char staged_launcher[KPX_UPD_PATH_MAX], old_exe[KPX_UPD_PATH_MAX];
         char staged_sha[65], cur_sha[65], sha_err[128];
         int already_current = 0;
 
@@ -1589,19 +1890,93 @@ int KPX_ApplyUpdateZip (const kpx_manifest_t *m, const char *install_dir, const 
                 if (!moved)
                 {
                     set_err(err, err_size, "Could not rename running launcher for update (%lu).", move_err);
-                    goto cleanup;
+                    return 0;
                 }
                 if (!CopyFileA(staged_launcher, current_launcher_exe, FALSE))
                 {
                     MoveFileExA(old_exe, current_launcher_exe, MOVEFILE_REPLACE_EXISTING);
                     set_err(err, err_size, "Could not install updated launcher (%lu).", GetLastError());
-                    goto cleanup;
+                    return 0;
                 }
             }
         }
     }
 
-    ok = 1;
+    return 1;
+}
+
+int KPX_ApplyUpdateZipFile (const char *zip_path, const char *expected_sha256,
+                            const char *install_dir, const char *current_launcher_exe,
+                            kpx_progress_fn cb, void *ctx, char *err, int err_size)
+{
+    char tmp_base[KPX_UPD_PATH_MAX], work_dir[KPX_UPD_PATH_MAX], stage_dir[KPX_UPD_PATH_MAX];
+    int ok = 0;
+
+    if (!zip_path || !zip_path[0] || !install_dir || !install_dir[0])
+    {
+        set_err(err, err_size, "Invalid update arguments.");
+        return 0;
+    }
+    if (!probe_update_targets_unlocked(install_dir, err, err_size))
+        return 0;
+    if (!GetTempPathA(sizeof(tmp_base), tmp_base))
+    {
+        set_err(err, err_size, "Could not locate temporary folder.");
+        return 0;
+    }
+    _snprintf(work_dir, sizeof(work_dir), "%skpx_update_%lu_%lu",
+              tmp_base, (unsigned long)GetCurrentProcessId(), (unsigned long)GetTickCount());
+    work_dir[sizeof(work_dir) - 1] = 0;
+    ensure_dir_tree(work_dir);
+
+    _snprintf(stage_dir, sizeof(stage_dir), "%s\\stage", work_dir);
+    stage_dir[sizeof(stage_dir) - 1] = 0;
+
+    ok = apply_staged_zip_internal(zip_path, expected_sha256, stage_dir, install_dir,
+                                   current_launcher_exe, cb, ctx, err, err_size);
+
+    if (dir_exists(work_dir))
+        delete_tree(work_dir);
+    return ok;
+}
+
+int KPX_ApplyUpdateZip (const kpx_manifest_t *m, const char *install_dir, const char *current_launcher_exe,
+                        kpx_progress_fn cb, void *ctx, char *err, int err_size)
+{
+    char tmp_base[KPX_UPD_PATH_MAX], work_dir[KPX_UPD_PATH_MAX], zip_path[KPX_UPD_PATH_MAX], stage_dir[KPX_UPD_PATH_MAX];
+    int ok = 0;
+
+    if (!m || !install_dir || !install_dir[0])
+    {
+        set_err(err, err_size, "Invalid update target directory.");
+        return 0;
+    }
+    if (!KPX_IsValidUpdateUrl(m->package_url, err, err_size))
+        return 0;
+
+    if (!probe_update_targets_unlocked(install_dir, err, err_size))
+        return 0;
+
+    if (!GetTempPathA(sizeof(tmp_base), tmp_base))
+    {
+        set_err(err, err_size, "Could not locate temporary folder.");
+        return 0;
+    }
+    _snprintf(work_dir, sizeof(work_dir), "%skpx_update_%lu_%lu",
+              tmp_base, (unsigned long)GetCurrentProcessId(), (unsigned long)GetTickCount());
+    work_dir[sizeof(work_dir) - 1] = 0;
+    ensure_dir_tree(work_dir);
+
+    _snprintf(zip_path, sizeof(zip_path), "%s\\update.zip", work_dir);
+    zip_path[sizeof(zip_path) - 1] = 0;
+    _snprintf(stage_dir, sizeof(stage_dir), "%s\\stage", work_dir);
+    stage_dir[sizeof(stage_dir) - 1] = 0;
+
+    if (!KPX_HttpDownloadToFile(m->package_url, zip_path, cb, ctx, err, err_size))
+        goto cleanup;
+
+    ok = apply_staged_zip_internal(zip_path, m->package_sha256, stage_dir, install_dir,
+                                   current_launcher_exe, cb, ctx, err, err_size);
 
 cleanup:
     if (dir_exists(work_dir))
@@ -1611,7 +1986,7 @@ cleanup:
 
 void KPX_CleanupOldLauncher (const char *current_launcher_exe)
 {
-    char dir[MAX_PATH], pattern[MAX_PATH], item[MAX_PATH];
+    char dir[KPX_UPD_PATH_MAX], pattern[KPX_UPD_PATH_MAX], item[KPX_UPD_PATH_MAX];
     const char *slash, *base;
     size_t base_len;
     int pass;

@@ -2074,9 +2074,18 @@ void SV_SendClientMessages (void)
 		{
 			if (sv.state == ss_demo)
 			{
-				if (sv_demo_is_kpx || msglen > MAX_MSGLEN)
+				if (sv_demo_is_kpx)
 				{
 					if (!c->kpx_capable)
+						Com_Error (ERR_DROP, "Protocol %i demo requires Full KPX (set kp_extlimits_game 1 or choose Full KPX in the KPX launcher)", PROTOCOL_KPX);
+					if (!c->netchan.kpx_frag_enabled || c->netchan.kpx_max_msglen < KPX_MAX_MSGLEN)
+						Netchan_EnableKPX (&c->netchan, KPX_MAX_MSGLEN);
+				}
+				else if (msglen > MAX_MSGLEN)
+				{
+					/* Oversized Protocol-32 loopback demo packets (e.g. svauto_*.dm2 server demos)
+					 * use local loopback fragmentation so they play in Vanilla/Patched/Full KPX. */
+					if (!c->kpx_capable && c->netchan.remote_address.type != NA_LOOPBACK)
 						Com_Error (ERR_DROP, "Protocol %i demo requires Full KPX (set kp_extlimits_game 1 or choose Full KPX in the KPX launcher)", PROTOCOL_KPX);
 					if (!c->netchan.kpx_frag_enabled || c->netchan.kpx_max_msglen < KPX_MAX_MSGLEN)
 						Netchan_EnableKPX (&c->netchan, KPX_MAX_MSGLEN);

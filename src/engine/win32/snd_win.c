@@ -125,9 +125,13 @@ static qboolean DS_CreateBuffers( void )
 	Com_DPrintf("...setting EXCLUSIVE coop level: " );
 	if ( DS_OK != pDS->lpVtbl->SetCooperativeLevel( pDS, cl_hwnd, DSSCL_EXCLUSIVE ) )
 	{
-		Com_Printf ("failed\n");
-		FreeSound ();
-		return false;
+		Com_DPrintf ("failed, trying PRIORITY: ");
+		if ( DS_OK != pDS->lpVtbl->SetCooperativeLevel( pDS, cl_hwnd, DSSCL_PRIORITY ) )
+		{
+			Com_Printf ("failed\n");
+			FreeSound ();
+			return false;
+		}
 	}
 	Com_DPrintf("ok\n" );
 

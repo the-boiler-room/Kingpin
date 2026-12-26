@@ -1295,6 +1295,7 @@ void GL_VR_Shutdown(void)
     g_vr.session_state = XR_SESSION_STATE_UNKNOWN;
     g_vr.system_id = XR_NULL_SYSTEM_ID;
     g_vr.xrGetInstanceProcAddr = NULL;
+    vr_gl_loaded = 0;
 
     /* Restore desktop swap interval when exiting VR */
     if (was_active && gl_swapinterval) {

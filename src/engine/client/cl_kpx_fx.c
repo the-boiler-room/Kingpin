@@ -7195,6 +7195,9 @@ void CL_KPX_OnHitConfirm (byte flags, int damage, byte weapon_id, byte seq8)
 {
 	int i;
 
+	if (!CL_KPXClientOptsAllowed () || !(cls.kpxnet_mask & KPXNET_HITCONF))
+		return;
+
 	for (i = 0; i < cl_hitconfirm.recent_cnt; i++)
 	{
 		if (cl_hitconfirm.recent_seqs[i] == seq8)
@@ -7221,7 +7224,7 @@ void CL_KPX_DrawHitConfirm (void)
 	int		r = 245, g = 245, b = 245;
 	float	alpha, sc;
 
-	if (!cl_hitconfirm_hud || !cl_hitconfirm_hud->value || !cl_hitconfirm.active)
+	if (!cl_hitconfirm_hud || !cl_hitconfirm_hud->value || !CL_KPXClientOptsAllowed () || !cl_hitconfirm.active)
 		return;
 	if (!re.DrawFillRGBAlpha)
 		return;

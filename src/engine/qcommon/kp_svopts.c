@@ -227,6 +227,29 @@ int KP_OptGetRemote (const char *cvar, char *out, int out_size)
     return 0;
 }
 
+static int kp_opt_user_opted_out (const kp_feature_t *f, const char *cvar, float stock_default, float rem_val, float *out_off_val)
+{
+    char loc_buf[64];
+
+    if (!f || (f->preset_on_mask & (1u << KP_PRESET_EXT_FULL)) == 0u)
+        return 0;
+    if (!kp_opt_read_local_cvar(cvar, loc_buf, sizeof(loc_buf)))
+        return 0;
+    {
+        float loc_val = (float)atof(loc_buf);
+        float off_val = (f->val_off && f->val_off[0]) ? (float)atof(f->val_off) : stock_default;
+        int has_distinct_off = (f->kind != KP_FEAT_FLOAT)
+            || (f->val_default && f->val_default[0] && kp_opt_stricmp(f->val_off ? f->val_off : "0", f->val_default) != 0);
+        if (has_distinct_off && loc_val == off_val && rem_val != off_val)
+        {
+            if (out_off_val)
+                *out_off_val = off_val;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 float KP_OptGetFloat (const char *cvar, float stock_default)
 {
     char buf[64], loc_buf[64];
@@ -256,18 +279,11 @@ float KP_OptGetFloat (const char *cvar, float stock_default)
         if (g_remote_kpx && KP_OptGetRemote(cvar, buf, sizeof(buf)))
         {
             float rem_val = (float)atof(buf);
+            float off_val = stock_default;
             /* Defer to server, BUT if the user explicitly turned a Full-KPX feature OFF
              * locally, never force it back ON when the server has it ON. */
-            if ((f->preset_on_mask & (1u << KP_PRESET_EXT_FULL)) != 0u
-                && kp_opt_read_local_cvar(cvar, loc_buf, sizeof(loc_buf)))
-            {
-                float loc_val = (float)atof(loc_buf);
-                float off_val = (f->val_off && f->val_off[0]) ? (float)atof(f->val_off) : stock_default;
-                int has_distinct_off = (f->kind != KP_FEAT_FLOAT)
-                    || (f->val_default && f->val_default[0] && kp_opt_stricmp(f->val_off ? f->val_off : "0", f->val_default) != 0);
-                if (has_distinct_off && loc_val == off_val && rem_val != off_val)
-                    return off_val;
-            }
+            if (kp_opt_user_opted_out(f, cvar, stock_default, rem_val, &off_val))
+                return off_val;
             return rem_val;
         }
         return stock_default;
@@ -275,9 +291,14 @@ float KP_OptGetFloat (const char *cvar, float stock_default)
 
     if (g_remote_kpx && KP_OptGetRemote(cvar, buf, sizeof(buf)))
     {
+        float rem_val;
+        float off_val = stock_default;
         if (kp_opt_read_local_cvar("kp_client_kpx_opts", loc_buf, sizeof(loc_buf)) && atof(loc_buf) == 0.0)
             return stock_default;
-        return (float)atof(buf);
+        rem_val = (float)atof(buf);
+        if (kp_opt_user_opted_out(f, cvar, stock_default, rem_val, &off_val))
+            return off_val;
+        return rem_val;
     }
 
     /* Client-only feature: always obey local setting even on vanilla servers */

@@ -443,6 +443,7 @@ msurface_t **OVL_AlphaSorted (int *n);		// the group back to front (handed over 
 int OVL_DrawAlpha (msurface_t *s);			// a water surface of the overlay in the translucent pass (lit); 0 = not one
 int OVL_Fog (float *color, float *density);	// the overlay's fog: 0 the map's own, 1 color / density, 2 off
 int OVL_Bloom (float *v);			// the overlay's asset.extras.kingpin.bloom over v (strength, threshold, radius); 0 none
+int OVL_HasEmissive (void);			// non-zero when this frame has visible emissive overlay surfaces
 int OVL_DrawEmissive (void (*color) (const float *rgb));	// this frame's visible emissive overlay surfaces (the bloom's source)
 // the post-frame pipeline (gl_post.c)
 #include "gl_clarity.h"
@@ -524,12 +525,19 @@ void	WHL_Draw (void);			// R_RenderView, after the particles
 // KPX model queries (gl_rmdraw.c) and armor wear skins (gl_armorskin.c)
 int		RM_ModelPartBBox (struct model_s *model, int frame, float *out_mins3, float *out_maxs3);
 struct image_s	*R_BuildArmorWearSkin (struct image_s *base_skin, int wear_state);
+void	R_PruneUnusedArmorSkins (void);
+void	R_FlushArmorSkinCache (void);
 void	R_ShutdownArmorSkins (void);
+void	R_PruneUnusedHandSkins (void);
+void	R_FlushHandSkinCache (void);
+void	R_ShutdownHandSkins (void);
 struct image_s	*R_BuildPainSkinOverlay (struct image_s *base_skin, int level);
 struct image_s	*R_PainSkinBaseImage (struct image_s *img);
 void	R_PruneUnusedPainSkins (void);
 void	R_FlushPainSkinCache (void);
 void	R_ShutdownPainSkins (void);
+void	SPR_ClearImages (void);
+void	R_OnContextRestore (void);
 // KPX map entity "_color" tinting (gl_model.c + kp_entcolor.c)
 void	R_EntColor_Clear (void);
 int		R_EntColor_ForBrush (const struct model_s *model, float out_rgb[3]);

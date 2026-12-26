@@ -24,8 +24,29 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "cl_votecore.h"
 #ifdef _WIN32
 #include <stdlib.h>
+#include <direct.h>
 __declspec(dllimport) unsigned long __stdcall GetModuleFileNameA (void *hModule, char *lpFilename, unsigned long nSize);
+__declspec(dllimport) unsigned long __stdcall GetEnvironmentVariableA (const char *lpName, char *lpBuffer, unsigned long nSize);
+__declspec(dllimport) int __stdcall SetCurrentDirectoryA (const char *lpPathName);
+__declspec(dllimport) unsigned long __stdcall GetCurrentProcessId (void);
+__declspec(dllimport) void __stdcall Sleep (unsigned long dwMilliseconds);
+#else
+#include <stdlib.h>
+#include <unistd.h>
+#include <time.h>
 #endif
+
+static void FS_SleepMs (unsigned int ms)
+{
+#ifdef _WIN32
+	Sleep (ms);
+#else
+	struct timespec ts;
+	ts.tv_sec = (time_t)(ms / 1000u);
+	ts.tv_nsec = (long)((ms % 1000u) * 1000000u);
+	nanosleep (&ts, NULL);
+#endif
+}
 
 /* data defined in this file */
 
@@ -116,13 +137,14 @@ where the game is started) is looked up whole, any other absolute path not at al
 */
 qboolean FS_CasePath (char *path)
 {
-	const char	*roots[3];
+	const char	*roots[4];
 	int			i, len, keep = -1;
 
 	roots[0] = fs_basedir ? fs_basedir->string : "";
 	roots[1] = fs_cddir ? fs_cddir->string : "";
 	roots[2] = Sys_HomeDir ();
-	for (i = 0; i < 3; i++)
+	roots[3] = fs_writedir_norm;
+	for (i = 0; i < 4; i++)
 	{
 		len = (int)strlen (roots[i]);
 		if (len > keep && len && !Q_strncasecmp (path, (char *)roots[i], len) && path[len] == '/')
@@ -306,7 +328,8 @@ pak file cannot be opened again (msg is its name), -3: the file is there but can
 static int FS_OpenFileMinRank (char *filename, FILE **file, int *frompak, char *msg, int msgsize, qboolean config, int min_rank)
 {
 	searchpath_t	*search;
-	char			netpath[MAX_OSPATH];
+	char			netpath[MAX_OSPATH + MAX_QPATH + 16];
+	char			reopen_fail_pak[MAX_OSPATH];
 	pack_t			*pak;
 	int				i, len;
 	filelink_t		*link;
@@ -318,6 +341,7 @@ static int FS_OpenFileMinRank (char *filename, FILE **file, int *frompak, char *
 	*file = NULL;
 	*frompak = 0;
 	msg[0] = 0;
+	reopen_fail_pak[0] = 0;
 
 	// check for links first (rank 0)
 	if (min_rank <= 0)
@@ -378,14 +402,25 @@ static int FS_OpenFileMinRank (char *filename, FILE **file, int *frompak, char *
 			for (i=0 ; i<pak->numfiles ; i++)
 				if (!Q_strcasecmp (pak->files[i].name, filename) && (config || !pak->files[i].config))
 				{	// found it!
-					*frompak = pak->files[i].config ? 2 : 1;
-				// open a new file on the pakfile
-					*file = fopen (pak->filename, "rb");
+					int attempt;
+
+					*file = NULL;
+					// open a new shared handle on the pakfile with brief retry for transient AV/Defender locks
+					for (attempt = 0; attempt < 5; attempt++)
+					{
+						*file = Sys_FOpenShared (pak->filename, "rb");
+						if (*file)
+							break;
+						if (attempt < 4)
+							FS_SleepMs (20);
+					}
 					if (!*file)
 					{
-						snprintf (msg, msgsize, "%s", pak->filename);
-						return -2;
+						if (!reopen_fail_pak[0])
+							snprintf (reopen_fail_pak, sizeof(reopen_fail_pak), "%s", pak->filename);
+						break;	// skip locked/unavailable pak and keep searching lower-priority paths
 					}
+					*frompak = pak->files[i].config ? 2 : 1;
 					snprintf (msg, msgsize, "PackFile: %s : %s\n", pak->filename, filename);
 					fseek (*file, pak->files[i].filepos, SEEK_SET);
 					return pak->files[i].filelen;
@@ -412,6 +447,12 @@ static int FS_OpenFileMinRank (char *filename, FILE **file, int *frompak, char *
 		
 	}
 
+	if (reopen_fail_pak[0])
+	{
+		snprintf (msg, msgsize, "%s", reopen_fail_pak);
+		return -2;
+	}
+
 	snprintf (msg, msgsize, "FindFile: can't find %s\n", filename);
 	return -1;
 }
@@ -432,7 +473,11 @@ int FS_FOpenFile (char *filename, FILE **file, int warn)
 
 	len = FS_OpenFile (filename, file, &file_from_pak, msg, sizeof(msg), false);
 	if (len == -2)
-		Com_Error (ERR_FATAL, "Couldn't reopen %s", msg);
+	{
+		Com_Printf ("WARNING: Couldn't reopen %s (file locked or unavailable); skipping \"%s\"\n", msg, filename);
+		*file = NULL;
+		return -1;
+	}
 	if (len == -3)
 	{
 		Com_Printf ("%s", msg);
@@ -472,23 +517,28 @@ void FS_Read (void *buffer, int len, FILE *f)
 		read = fread (buf, 1, block, f);
 		if (read == 0)
 		{
-			// we might have been trying to read from a CD
-			if (!tries)
+			// we might have been trying to read from a CD or hit a transient AV/file lock
+			if (tries == 0)
 			{
 				tries = 1;
 				CDAudio_Stop();
 			}
+			else if (tries < 3)
+			{
+				tries++;
+				FS_SleepMs (20);
+			}
 			else
 			{
 				if (fs_lastfile_set)
-					Com_Error (ERR_FATAL, "FS_Read: 0 bytes read ('%s', remaining: %i)", fs_last_file, remaining);
+					Com_Error (ERR_DROP, "FS_Read: 0 bytes read ('%s', remaining: %i)", fs_last_file, remaining);
 				else
-					Com_Error (ERR_FATAL, "FS_Read: 0 bytes read");
+					Com_Error (ERR_DROP, "FS_Read: 0 bytes read");
 			}
 		}
 
 		if (read == -1)
-			Com_Error (ERR_FATAL, "FS_Read: -1 bytes read");
+			Com_Error (ERR_DROP, "FS_Read: -1 bytes read");
 
 		// do some progress bar thing here...
 
@@ -570,7 +620,10 @@ int FS_LoadExecFile (char *path, void **buffer, qboolean *fromserver)
 	if (len == -1)
 		len = FS_OpenFile (path, &h, &pak, msg, sizeof(msg), true);
 	if (len == -2)
-		Com_Error (ERR_FATAL, "Couldn't reopen %s", msg);
+	{
+		Com_Printf ("WARNING: Couldn't reopen %s (file locked or unavailable); skipping \"%s\"\n", msg, path);
+		return -1;
+	}
 	if (len == -3)
 		Com_Printf ("%s", msg);
 	if (len < 0)
@@ -796,7 +849,7 @@ then loads and adds pak1.pak pak2.pak ...
 ================
 FS_CheckPathLength
 
-Every game directory path is kept in a MAX_OSPATH (128) buffer (fs_gamedir, searchpath_t.filename, the pak file names pakN.pak under it). A longer
+Every game directory path is kept in a MAX_OSPATH buffer (fs_gamedir, searchpath_t.filename, the pak file names pakN.pak under it). A longer
 basedir / cddir used to overflow those buffers by strcpy (heap corruption, a crash at start-up, typically of a dedicated server started from a deep
 folder). Fail early, with the name of the setting, instead.
 ================
@@ -1087,7 +1140,7 @@ game directory share one rank, although the .paks are searched first. -1 when th
 int FS_FileGamedir (char *filename)
 {
 	searchpath_t	*search;
-	char			netpath[MAX_OSPATH];
+	char			netpath[MAX_OSPATH + MAX_QPATH + 16];
 	pack_t			*pak;
 	filelink_t		*link;
 	FILE			*f;
@@ -1400,7 +1453,7 @@ Sets the gamedir and path to a different directory, after writing the configurat
 CL_GamedirChange.
 ================
 */
-static char		fs_server_modstack[512];
+static char		fs_server_modstack[1024];
 static qboolean	fs_server_modstack_active = false;
 static qboolean	fs_remote_mod_active = false;
 static qboolean	fs_crash_arms_mounted = false;
@@ -1839,7 +1892,7 @@ static void FS_MountPackList (const char *pack_str, qboolean asset_packs_only)
 {
 	char		saved_gamedir[MAX_OSPATH];
 	char		saved_read_gamedir[MAX_OSPATH];
-	char		list[512];
+	char		list[1024];
 	char		mounted[32][64];
 	int			nmounted = 0;
 	char		*p, *semi;
@@ -1954,6 +2007,8 @@ static void FS_RebuildGameSearchPaths (const char *dir)
 		{
 			Com_sprintf (fs_gamedir, sizeof(fs_gamedir), "%s", fs_read_gamedir);
 		}
+		if (!fs_writedir_norm[0] && Sys_HomeDir ()[0])
+			Com_sprintf (fs_gamedir, sizeof(fs_gamedir), "%s", FS_BaseGamedir ());
 		if (fs_server_modstack_active)
 			FS_MountPackList (fs_server_modstack, false);
 		else
@@ -2016,8 +2071,8 @@ restores the user's local kp_packdirs stack.
 */
 void FS_SetServerModStack (const char *stack_list)
 {
-	char		clean[512];
-	char		list[512];
+	char		clean[1024];
+	char		list[1024];
 	char		*p, *semi;
 	const char	*curgame;
 
@@ -2254,10 +2309,15 @@ char **FS_ListSubdirs (const char *relpath, int *numdirs)
 		}
 		else
 		{
-			char findname[MAX_OSPATH];
+			char findname[MAX_OSPATH + MAX_QPATH + 16];
 			char *s;
 
+#ifdef _WIN32
 			Com_sprintf (findname, sizeof (findname), "%s/%s/*.*", search->filename, relpath);
+#else
+			Com_sprintf (findname, sizeof (findname), "%s/%s/*", search->filename, relpath);
+#endif
+			FS_CasePath (findname);
 			s = Sys_FindFirst (findname, SFF_SUBDIR, 0);
 			while (s)
 			{
@@ -2353,10 +2413,11 @@ char **FS_ListFilesAll (const char *reldir, const char *prefix, const char *ext,
 		}
 		else
 		{
-			char findname[MAX_OSPATH];
+			char findname[MAX_OSPATH + MAX_QPATH + 16];
 			char *s;
 
 			Com_sprintf (findname, sizeof (findname), "%s/%s/%s*%s", search->filename, reldir, prefix ? prefix : "", ext ? ext : "");
+			FS_CasePath (findname);
 			s = Sys_FindFirst (findname, 0, SFF_SUBDIR | SFF_HIDDEN | SFF_SYSTEM);
 			while (s)
 			{
@@ -2529,6 +2590,141 @@ void patch_snapshot_f (void);
 void patch_create_f (void);
 
 
+static qboolean FS_DirWritableProbe (const char *dir)
+{
+	char	main_dir[MAX_OSPATH + 16];
+	char	probe[MAX_OSPATH + 64];
+	FILE	*f;
+	unsigned long pid;
+
+	if (!dir || !dir[0])
+		return false;
+
+#ifdef _WIN32
+	pid = GetCurrentProcessId ();
+#else
+	pid = (unsigned long)getpid ();
+#endif
+
+	Com_sprintf (main_dir, sizeof(main_dir), "%s/%s", dir, BASEDIRNAME);
+	if (FS_FileExists (main_dir))
+		Com_sprintf (probe, sizeof(probe), "%s/.kpx_write_probe_%lu.tmp", main_dir, pid);
+	else
+		Com_sprintf (probe, sizeof(probe), "%s/.kpx_write_probe_%lu.tmp", dir, pid);
+
+	f = FS_fopen (probe, "wb");
+	if (!f)
+		return false;
+	fclose (f);
+	FS_remove (probe);
+	return true;
+}
+
+static qboolean FS_ResolveAbsPath (const char *in, char *out, int out_size)
+{
+	char	norm[MAX_OSPATH];
+
+	if (!in || !in[0] || !out || out_size <= 0)
+		return false;
+	FS_NormalizePath (in, norm, sizeof(norm));
+	if (!norm[0])
+		return false;
+
+#ifdef _WIN32
+	{
+		char	full[MAX_OSPATH];
+		if (_fullpath (full, norm, sizeof(full)))
+		{
+			FS_NormalizePath (full, out, out_size);
+			return out[0] != 0 ? true : false;
+		}
+	}
+#else
+	if (norm[0] == '/')
+	{
+		Com_sprintf (out, out_size, "%s", norm);
+		return true;
+	}
+	{
+		char	cwd[MAX_OSPATH];
+		if (getcwd (cwd, sizeof(cwd)))
+		{
+			char joined[MAX_OSPATH * 2];
+			snprintf (joined, sizeof(joined), "%s/%s", cwd, norm);
+			if (strlen (joined) < (size_t)out_size)
+			{
+				FS_NormalizePath (joined, out, out_size);
+				return out[0] != 0 ? true : false;
+			}
+		}
+	}
+#endif
+	Com_sprintf (out, out_size, "%s", norm);
+	return true;
+}
+
+static qboolean FS_ResolveAutoWritedir (char *out, int out_size)
+{
+	char	base[MAX_OSPATH];
+	char	cand[MAX_OSPATH];
+
+	if (!out || out_size <= 0)
+		return false;
+	out[0] = 0;
+	base[0] = 0;
+
+#ifdef _WIN32
+	{
+		unsigned long n = GetEnvironmentVariableA ("LOCALAPPDATA", base, (unsigned long)sizeof(base));
+		if (n > 0 && n < sizeof(base))
+		{
+			base[n] = 0;
+			snprintf (cand, sizeof(cand), "%s/KPX", base);
+		}
+		else
+		{
+			n = GetEnvironmentVariableA ("USERPROFILE", base, (unsigned long)sizeof(base));
+			if (n > 0 && n < sizeof(base))
+			{
+				base[n] = 0;
+				snprintf (cand, sizeof(cand), "%s/AppData/Local/KPX", base);
+			}
+			else
+				return false;
+		}
+	}
+#else
+	{
+		const char *xdg = getenv ("XDG_DATA_HOME");
+		const char *home = getenv ("HOME");
+		if (xdg && xdg[0])
+			snprintf (cand, sizeof(cand), "%s/kpx", xdg);
+		else if (home && home[0])
+			snprintf (cand, sizeof(cand), "%s/.local/share/kpx", home);
+		else
+			return false;
+	}
+#endif
+
+	FS_NormalizePath (cand, out, out_size);
+	return out[0] != 0 ? true : false;
+}
+
+static qboolean FS_IsRelativePath (const char *p)
+{
+	if (!p || !p[0])
+		return true;
+#ifdef _WIN32
+	if (((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':')
+		return false;
+	if ((p[0] == '\\' && p[1] == '\\') || (p[0] == '/' && p[1] == '/'))
+		return false;
+	return true;
+#else
+	return (p[0] != '/') ? true : false;
+#endif
+}
+
 /*
 ================
 FS_InitFilesystem
@@ -2564,8 +2760,72 @@ void FS_InitFilesystem (void)
 		FS_NormalizePath (fs_writedir->string, norm, sizeof(norm));
 		if (norm[0] && !FS_PathsEqual (norm, fs_basedir->string))
 		{
+			char	abs_wd[MAX_OSPATH];
+			if (FS_ResolveAbsPath (norm, abs_wd, sizeof(abs_wd)) && !FS_PathTooLong (abs_wd, 5))
+				Com_sprintf (norm, sizeof(norm), "%s", abs_wd);
 			FS_CheckPathLength ("kp_writedir", norm, 5);
 			Com_sprintf (fs_writedir_norm, sizeof(fs_writedir_norm), "%s", norm);
+		}
+	}
+	else if (!FS_DirWritableProbe (fs_basedir->string))
+	{
+		char	fallback[MAX_OSPATH];
+		if (FS_ResolveAutoWritedir (fallback, sizeof(fallback))
+			&& !FS_PathsEqual (fallback, fs_basedir->string)
+			&& !FS_PathTooLong (fallback, 5))
+		{
+			char	mkpath[MAX_OSPATH + 16];
+			Com_sprintf (fs_writedir_norm, sizeof(fs_writedir_norm), "%s", fallback);
+			Com_sprintf (mkpath, sizeof(mkpath), "%s/%s/", fs_writedir_norm, BASEDIRNAME);
+			FS_CreatePath (mkpath);
+			Cvar_ForceSet ("kp_writedir", fs_writedir_norm);
+			fs_basedir_dl_probed = true;
+			fs_basedir_dl_writable = false;
+			Com_sprintf (fs_basedir_dl_probed_path, sizeof(fs_basedir_dl_probed_path), "%s", fs_basedir->string);
+			Com_Printf ("KPX: basedir \"%s\" is not writable; using \"%s\" for kp_writedir.\n",
+				fs_basedir->string, fs_writedir_norm);
+		}
+	}
+
+	// Anchor Sys_LogDir to kp_writedir (or writable basedir if exe_dir is read-only)
+	// before KPLog_InitCvars / Sys_CrashReport open files or CWD changes.
+	if (fs_writedir_norm[0])
+	{
+		char	mkpath[MAX_OSPATH + 16];
+		Com_sprintf (mkpath, sizeof(mkpath), "%s/", fs_writedir_norm);
+		FS_CreatePath (mkpath);
+		Sys_SetLogDir (fs_writedir_norm);
+
+		// Classic 1999 mod DLLs (e.g. crash/gamex86.dll) open read-only configs via
+		// CWD-relative fopen("crash/crash.cfg", "r"). Once Sys_LogDir and kp_writedir
+		// are anchored to absolute paths, point CWD at basedir so classic mod DLLs
+		// find read-only mod assets while KPX writes still go strictly to kp_writedir.
+		if (fs_basedir->string[0] && Sys_FileExists (fs_basedir->string))
+		{
+			if (FS_IsRelativePath (fs_basedir->string))
+			{
+				char	abs_bd[MAX_OSPATH];
+				if (FS_ResolveAbsPath (fs_basedir->string, abs_bd, sizeof(abs_bd)) && !FS_PathTooLong (abs_bd, 5))
+					Cvar_ForceSet ("basedir", abs_bd);
+			}
+#ifdef _WIN32
+			SetCurrentDirectoryA (fs_basedir->string);
+#else
+			if (chdir (fs_basedir->string) != 0)
+			{
+				/* non-fatal: keep existing CWD */
+			}
+#endif
+		}
+	}
+	else
+	{
+		const char *cur_logdir = Sys_LogDir ();
+		if (cur_logdir && cur_logdir[0]
+			&& !FS_PathsEqual (cur_logdir, fs_basedir->string)
+			&& !FS_DirWritableProbe (cur_logdir))
+		{
+			Sys_SetLogDir (fs_basedir->string);
 		}
 	}
 
@@ -2620,12 +2880,12 @@ CRT's directory functions, so other platforms have the commands without the work
    "name" time size checksum (the checksum stays unset when the file cannot be loaded) */
 void patch_snapshot_walk (FILE **f, char *dir)
 {
-	char		path7[256];
-	char		path29[256];
+	char		path7[MAX_OSPATH];
+	char		path29[MAX_OSPATH];
 	int			unusedn = 0;
 	char		**list8;
 	int			numfilesj;
-	char		namek[256];
+	char		namek[MAX_OSPATH];
 	int			checksum;
 	int			i;
 	int			len;
@@ -2681,7 +2941,7 @@ void patch_snapshot_walk (FILE **f, char *dir)
 
 void patch_snapshot_f (void)
 {
-	char	dir[256];
+	char	dir[MAX_OSPATH];
 
 	{
 	FILE	*f;
@@ -3107,7 +3367,7 @@ packfile_t directory for .pak entries).
 qboolean FS_StatBsp (const char *bspname, unsigned int *out_size, unsigned int *out_mtime)
 {
 	char			path[MAX_QPATH];
-	char			netpath[MAX_OSPATH];
+	char			netpath[MAX_OSPATH + MAX_QPATH + 16];
 	filelink_t		*link;
 	searchpath_t	*search;
 

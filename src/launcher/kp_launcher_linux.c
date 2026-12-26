@@ -86,6 +86,9 @@ static kpx_cairo_t g_cairo;
 
 static void InitCairo (void)
 {
+    const char *no_cairo = getenv("KPX_DISABLE_CAIRO");
+    if (no_cairo && no_cairo[0] && strcmp(no_cairo, "0") != 0)
+        return;
     if (g_cairo.lib)
         return;
     g_cairo.lib = dlopen("libcairo.so.2", RTLD_LAZY);
@@ -171,6 +174,207 @@ static int DirExists (const char *path)
 static int ExecExists (const char *path)
 {
     return (path && path[0] && access(path, X_OK) == 0 && FileExists(path));
+}
+
+static int IsDirWritableLinux (const char *dir)
+{
+    struct stat st;
+    char probe[PATH_MAX];
+    int fd;
+
+    if (!dir || !dir[0])
+        return 0;
+    if (stat(dir, &st) != 0 || !S_ISDIR(st.st_mode))
+        return 0;
+    /* Honor explicit read-only directory mode even when running under root/containers. */
+    if ((st.st_mode & (S_IWUSR | S_IWGRP | S_IWOTH)) == 0)
+        return 0;
+    if (access(dir, W_OK | X_OK) != 0)
+        return 0;
+    snprintf(probe, sizeof(probe), "%s/.kpx_wprobe_XXXXXX", dir);
+    fd = mkstemp(probe);
+    if (fd < 0)
+        return 0;
+    close(fd);
+    unlink(probe);
+    return 1;
+}
+
+static int GetXdgKpxDataDir (char *out, size_t out_sz)
+{
+    const char *xdg = getenv("XDG_DATA_HOME");
+    const char *home = getenv("HOME");
+
+    if (!out || out_sz == 0)
+        return 0;
+    out[0] = '\0';
+    if (xdg && xdg[0] == '/')
+    {
+        char base[PATH_MAX];
+        CopyStr(base, xdg, sizeof(base));
+        while (strlen(base) > 1 && base[strlen(base) - 1] == '/')
+            base[strlen(base) - 1] = '\0';
+        snprintf(out, out_sz, "%s/kpx", base);
+        return 1;
+    }
+    if (home && home[0])
+    {
+        char base[PATH_MAX];
+        CopyStr(base, home, sizeof(base));
+        while (strlen(base) > 1 && base[strlen(base) - 1] == '/')
+            base[strlen(base) - 1] = '\0';
+        snprintf(out, out_sz, "%s/.local/share/kpx", base);
+        return 1;
+    }
+    snprintf(out, out_sz, "/tmp/kpx-%lu", (unsigned long)getuid());
+    return 1;
+}
+
+static int CopyFilePosix (const char *src, const char *dst, mode_t mode)
+{
+    FILE *in = fopen(src, "rb");
+    FILE *out;
+    unsigned char buf[16384];
+    size_t nr;
+    int ok = 1;
+
+    if (!in)
+        return 0;
+    out = fopen(dst, "wb");
+    if (!out)
+    {
+        fclose(in);
+        return 0;
+    }
+    while ((nr = fread(buf, 1, sizeof(buf), in)) > 0)
+    {
+        if (fwrite(buf, 1, nr, out) != nr)
+        {
+            ok = 0;
+            break;
+        }
+    }
+    if (ferror(in) || fflush(out) != 0 || ferror(out))
+        ok = 0;
+    fclose(in);
+    if (fclose(out) != 0)
+        ok = 0;
+    if (!ok)
+    {
+        unlink(dst);
+        return 0;
+    }
+    if (mode != 0)
+        chmod(dst, mode);
+    return 1;
+}
+
+static int RecoverZeroByteFileFromBakPosix (const char *path)
+{
+    struct stat st, bst;
+    char bak[PATH_MAX];
+
+    if (!path || !path[0])
+        return 0;
+    if (stat(path, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0)
+        return 0;
+
+    snprintf(bak, sizeof(bak), "%s.bak", path);
+    if (stat(bak, &bst) != 0 || !S_ISREG(bst.st_mode) || bst.st_size <= 0)
+        return 0;
+
+    return CopyFilePosix(bak, path, (bst.st_mode & 0777) ? (bst.st_mode & 0777) : 0644);
+}
+
+static int AtomicCommitFilePosix (const char *tmp_path, const char *dst_path)
+{
+    struct stat tst, dst;
+    char bak[PATH_MAX];
+
+    if (!tmp_path || !dst_path)
+        return 0;
+    if (stat(tmp_path, &tst) != 0 || !S_ISREG(tst.st_mode) || tst.st_size <= 0)
+    {
+        unlink(tmp_path);
+        return 0;
+    }
+
+    snprintf(bak, sizeof(bak), "%s.bak", dst_path);
+    if (stat(dst_path, &dst) == 0 && S_ISREG(dst.st_mode) && dst.st_size > 0)
+        CopyFilePosix(dst_path, bak, (dst.st_mode & 0777) ? (dst.st_mode & 0777) : 0644);
+
+    if (rename(tmp_path, dst_path) != 0)
+    {
+        unlink(tmp_path);
+        return 0;
+    }
+    return 1;
+}
+
+static int SaveProfileAtomicPosix (const kp_profile_t *prof, const char *path)
+{
+    char tmp[PATH_MAX];
+
+    if (!prof || !path || !path[0])
+        return 0;
+    snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", path, (long)getpid());
+    unlink(tmp);
+    if (!KP_ProfileSave(prof, tmp))
+    {
+        unlink(tmp);
+        return 0;
+    }
+    return AtomicCommitFilePosix(tmp, path);
+}
+
+static int LoadProfileWithRecoveryPosix (kp_profile_t *prof, const char *path)
+{
+    struct stat st;
+    char bak[PATH_MAX];
+
+    if (!prof || !path || !path[0])
+        return 0;
+    RecoverZeroByteFileFromBakPosix(path);
+    if (stat(path, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0)
+    {
+        if (KP_ProfileLoad(prof, path))
+            return 1;
+    }
+    snprintf(bak, sizeof(bak), "%s.bak", path);
+    if (stat(bak, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0)
+        return KP_ProfileLoad(prof, bak);
+    return 0;
+}
+
+static void RemoveTreeRecursive (const char *path)
+{
+    struct stat st;
+    if (!path || !path[0])
+        return;
+    if (lstat(path, &st) != 0)
+        return;
+    if (S_ISDIR(st.st_mode))
+    {
+        DIR *d = opendir(path);
+        if (d)
+        {
+            struct dirent *de;
+            while ((de = readdir(d)) != NULL)
+            {
+                char child[PATH_MAX];
+                if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0)
+                    continue;
+                snprintf(child, sizeof(child), "%s/%s", path, de->d_name);
+                RemoveTreeRecursive(child);
+            }
+            closedir(d);
+        }
+        rmdir(path);
+    }
+    else
+    {
+        unlink(path);
+    }
 }
 
 static void EnsureDirTree (const char *path)
@@ -301,6 +505,7 @@ static char         g_custom_runner[256] = "wine";
 static char         g_launcher_dir[PATH_MAX];
 static char         g_self_exe[PATH_MAX];
 static char         g_game_root[PATH_MAX];
+static char         g_saved_win_game_root[PATH_MAX] = "";
 static char         g_latest_ver[32] = KPX_VERSION_STR;
 static char         g_manifest_url[512] = KPX_UPDATE_MANIFEST_URL;
 static char         g_beta_manifest_url[512] = KPX_BETA_MANIFEST_URL;
@@ -356,12 +561,54 @@ static int IsSeparateInstallDir (void)
     return strcmp(pa, pb) != 0;
 }
 
+/*
+ * Resolve effective writable root for active.cfg / kp_writedir.
+ * Returns 1 if kp_writedir must be passed (separate install OR read-only basedir/launcher dir),
+ * or 0 when g_game_root itself is writable and used in-place.
+ */
+static int ResolveEffectiveWriteDirLinux (char *out, size_t out_sz, int create_dirs)
+{
+    if (!out || out_sz == 0)
+        return 0;
+    out[0] = '\0';
+
+    if (IsSeparateInstallDir())
+    {
+        if (IsDirWritableLinux(g_launcher_dir))
+        {
+            CopyStr(out, g_launcher_dir, out_sz);
+            return 1;
+        }
+        if (GetXdgKpxDataDir(out, out_sz))
+        {
+            if (create_dirs)
+                EnsureDirTree(out);
+            return 1;
+        }
+        CopyStr(out, g_launcher_dir, out_sz);
+        return 1;
+    }
+
+    if (g_game_root[0] && IsDirWritableLinux(g_game_root))
+    {
+        CopyStr(out, g_game_root, out_sz);
+        return 0;
+    }
+
+    if (GetXdgKpxDataDir(out, out_sz))
+    {
+        if (create_dirs)
+            EnsureDirTree(out);
+        return 1;
+    }
+
+    CopyStr(out, g_game_root, out_sz);
+    return 0;
+}
+
 static void GetProfileRootDir (char *out, size_t out_sz)
 {
-    if (IsSeparateInstallDir())
-        CopyStr(out, g_launcher_dir, out_sz);
-    else
-        CopyStr(out, g_game_root, out_sz);
+    ResolveEffectiveWriteDirLinux(out, out_sz, 0);
 }
 
 static int FindInPath (const char *prog, char *out, size_t out_sz)
@@ -421,80 +668,163 @@ static void ScanProtonDir (const char *parent_dir, const char *steam_root)
     closedir(d);
 }
 
+static void AddSteamLibUnique (char libs[][PATH_MAX], int *lib_count, int max_libs, const char *path)
+{
+    char realp[PATH_MAX];
+    const char *p;
+    int i;
+
+    if (!path || !path[0] || !DirExists(path))
+        return;
+    p = realpath(path, realp) ? realp : path;
+    for (i = 0; i < *lib_count; i++)
+    {
+        if (strcmp(libs[i], p) == 0)
+            return;
+    }
+    if (*lib_count < max_libs)
+        CopyStr(libs[(*lib_count)++], p, PATH_MAX);
+}
+
+static void ParseLibraryFoldersVdf (const char *vdf_path, char libs[][PATH_MAX], int *lib_count, int max_libs)
+{
+    FILE *fp = fopen(vdf_path, "r");
+    char line[1024];
+
+    if (!fp)
+        return;
+    while (fgets(line, sizeof(line), fp))
+    {
+        char *p = strstr(line, "\"path\"");
+        char *end;
+        char lp[PATH_MAX];
+        size_t i = 0;
+        if (!p)
+            continue;
+        p += 6;
+        p = strchr(p, '"');
+        if (!p)
+            continue;
+        p++;
+        end = p;
+        while (*end && *end != '"')
+        {
+            if (*end == '\\' && end[1] == '\\')
+            {
+                if (i + 1 < sizeof(lp)) lp[i++] = '/';
+                end += 2;
+            }
+            else
+            {
+                if (i + 1 < sizeof(lp)) lp[i++] = *end;
+                end++;
+            }
+        }
+        if (*end != '"' || i == 0)
+            continue;
+        lp[i] = '\0';
+        StripTrailingSlashes(lp);
+        AddSteamLibUnique(libs, lib_count, max_libs, lp);
+    }
+    fclose(fp);
+}
+
+static void ScanSteamMediaMount (const char *mount_dir, char libs[][PATH_MAX], int *lib_count, int max_libs)
+{
+    char cand[PATH_MAX];
+    if (!mount_dir || !mount_dir[0] || !DirExists(mount_dir))
+        return;
+    snprintf(cand, sizeof(cand), "%s/steamapps", mount_dir);
+    if (DirExists(cand))
+        AddSteamLibUnique(libs, lib_count, max_libs, mount_dir);
+    snprintf(cand, sizeof(cand), "%s/SteamLibrary/steamapps", mount_dir);
+    if (DirExists(cand))
+    {
+        snprintf(cand, sizeof(cand), "%s/SteamLibrary", mount_dir);
+        AddSteamLibUnique(libs, lib_count, max_libs, cand);
+    }
+}
+
 static void CollectSteamLibraries (char libs[][PATH_MAX], int *lib_count, int max_libs, char steam_roots[][PATH_MAX], int *root_count, int max_roots)
 {
     const char *home = getenv("HOME");
+    const char *media_root = getenv("KPX_STEAM_MEDIA_ROOT");
     const char *candidates[4];
     int ci, ncand = 0;
     char buf0[PATH_MAX], buf1[PATH_MAX], buf2[PATH_MAX], buf3[PATH_MAX];
 
     *lib_count = 0;
     *root_count = 0;
-    if (!home || !home[0]) return;
 
-    snprintf(buf0, sizeof(buf0), "%s/.local/share/Steam", home);
-    snprintf(buf1, sizeof(buf1), "%s/.steam/steam", home);
-    snprintf(buf2, sizeof(buf2), "%s/.steam/root", home);
-    snprintf(buf3, sizeof(buf3), "%s/.var/app/com.valvesoftware.Steam/.local/share/Steam", home);
-    candidates[ncand++] = buf0;
-    candidates[ncand++] = buf1;
-    candidates[ncand++] = buf2;
-    candidates[ncand++] = buf3;
-
-    for (ci = 0; ci < ncand; ci++)
+    if (home && home[0])
     {
-        char realb[PATH_MAX], vdf[PATH_MAX];
-        const char *sr;
-        int i, dup = 0;
-        FILE *fp;
-        if (!DirExists(candidates[ci])) continue;
-        sr = realpath(candidates[ci], realb) ? realb : candidates[ci];
-        for (i = 0; i < *root_count; i++)
-            if (strcmp(steam_roots[i], sr) == 0) { dup = 1; break; }
-        if (!dup && *root_count < max_roots)
-            CopyStr(steam_roots[(*root_count)++], sr, PATH_MAX);
+        snprintf(buf0, sizeof(buf0), "%s/.local/share/Steam", home);
+        snprintf(buf1, sizeof(buf1), "%s/.steam/steam", home);
+        snprintf(buf2, sizeof(buf2), "%s/.steam/root", home);
+        snprintf(buf3, sizeof(buf3), "%s/.var/app/com.valvesoftware.Steam/.local/share/Steam", home);
+        candidates[ncand++] = buf0;
+        candidates[ncand++] = buf1;
+        candidates[ncand++] = buf2;
+        candidates[ncand++] = buf3;
 
-        /* Add primary library */
-        dup = 0;
-        for (i = 0; i < *lib_count; i++)
-            if (strcmp(libs[i], sr) == 0) { dup = 1; break; }
-        if (!dup && *lib_count < max_libs)
-            CopyStr(libs[(*lib_count)++], sr, PATH_MAX);
-
-        /* Parse steamapps/libraryfolders.vdf for secondary drives / Steam Deck SD card */
-        snprintf(vdf, sizeof(vdf), "%s/steamapps/libraryfolders.vdf", sr);
-        fp = fopen(vdf, "r");
-        if (fp)
+        for (ci = 0; ci < ncand; ci++)
         {
-            char line[1024];
-            while (fgets(line, sizeof(line), fp))
+            char realb[PATH_MAX], vdf[PATH_MAX];
+            const char *sr;
+            int i, dup = 0;
+            if (!DirExists(candidates[ci])) continue;
+            sr = realpath(candidates[ci], realb) ? realb : candidates[ci];
+            for (i = 0; i < *root_count; i++)
+                if (strcmp(steam_roots[i], sr) == 0) { dup = 1; break; }
+            if (!dup && *root_count < max_roots)
+                CopyStr(steam_roots[(*root_count)++], sr, PATH_MAX);
+
+            AddSteamLibUnique(libs, lib_count, max_libs, sr);
+
+            /* Parse libraryfolders.vdf (both steamapps/ and config/) for secondary drives & SD cards */
+            snprintf(vdf, sizeof(vdf), "%s/steamapps/libraryfolders.vdf", sr);
+            ParseLibraryFoldersVdf(vdf, libs, lib_count, max_libs);
+            snprintf(vdf, sizeof(vdf), "%s/config/libraryfolders.vdf", sr);
+            ParseLibraryFoldersVdf(vdf, libs, lib_count, max_libs);
+        }
+    }
+
+    /* Steam Deck SD cards: /run/media/<mount> (SteamOS 3.4) and /run/media/<user>/<mount> (SteamOS 3.5+) */
+    if (!media_root || !media_root[0])
+        media_root = "/run/media";
+    if (DirExists(media_root))
+    {
+        DIR *md = opendir(media_root);
+        if (md)
+        {
+            struct dirent *de;
+            while ((de = readdir(md)) != NULL)
             {
-                char *p = strstr(line, "\"path\"");
-                if (!p) continue;
-                p += 6;
-                p = strchr(p, '"');
-                if (!p) continue;
-                p++;
+                char sub1[PATH_MAX];
+                if (de->d_name[0] == '.') continue;
+                snprintf(sub1, sizeof(sub1), "%s/%s", media_root, de->d_name);
+                if (!DirExists(sub1)) continue;
+                ScanSteamMediaMount(sub1, libs, lib_count, max_libs);
+
+                /* Check 1 level deeper for /run/media/<user>/<volume> */
                 {
-                    char *end = strchr(p, '"');
-                    char lp[PATH_MAX];
-                    size_t len;
-                    if (!end) continue;
-                    len = (size_t)(end - p);
-                    if (len == 0 || len >= sizeof(lp)) continue;
-                    memcpy(lp, p, len);
-                    lp[len] = '\0';
-                    if (DirExists(lp))
+                    DIR *ud = opendir(sub1);
+                    if (ud)
                     {
-                        dup = 0;
-                        for (i = 0; i < *lib_count; i++)
-                            if (strcmp(libs[i], lp) == 0) { dup = 1; break; }
-                        if (!dup && *lib_count < max_libs)
-                            CopyStr(libs[(*lib_count)++], lp, PATH_MAX);
+                        struct dirent *ude;
+                        while ((ude = readdir(ud)) != NULL)
+                        {
+                            char sub2[PATH_MAX];
+                            if (ude->d_name[0] == '.') continue;
+                            snprintf(sub2, sizeof(sub2), "%s/%s", sub1, ude->d_name);
+                            if (DirExists(sub2))
+                                ScanSteamMediaMount(sub2, libs, lib_count, max_libs);
+                        }
+                        closedir(ud);
                     }
                 }
             }
-            fclose(fp);
+            closedir(md);
         }
     }
 }
@@ -576,14 +906,52 @@ static const kpx_runner_t *ResolveEffectiveRunner (void)
     return &g_runners[g_runner_count - 1]; /* Custom fallback */
 }
 
+static int IsWindowsStylePath (const char *p)
+{
+    if (!p || !p[0])
+        return 0;
+    if (isalpha((unsigned char)p[0]) && p[1] == ':' && (p[2] == '\\' || p[2] == '/' || p[2] == '\0'))
+        return 1;
+    if (p[0] == '\\' && p[1] == '\\')
+        return 1;
+    return 0;
+}
+
+static void GetLauncherIniWritePathLinux (char *out, size_t out_sz)
+{
+    char dir[PATH_MAX];
+    if (IsDirWritableLinux(g_launcher_dir))
+    {
+        snprintf(out, out_sz, "%s/kpx_launcher.ini", g_launcher_dir);
+        return;
+    }
+    if (GetXdgKpxDataDir(dir, sizeof(dir)))
+    {
+        EnsureDirTree(dir);
+        snprintf(out, out_sz, "%s/kpx_launcher.ini", dir);
+        return;
+    }
+    snprintf(out, out_sz, "%s/kpx_launcher.ini", g_launcher_dir);
+}
+
 static void SaveLauncherIni (void)
 {
-    char ini[PATH_MAX];
+    char ini[PATH_MAX], tmp[PATH_MAX];
     FILE *fp;
-    snprintf(ini, sizeof(ini), "%s/kpx_launcher.ini", g_launcher_dir);
-    fp = fopen(ini, "w");
+    int ok;
+
+    GetLauncherIniWritePathLinux(ini, sizeof(ini));
+    snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", ini, (long)getpid());
+    fp = fopen(tmp, "w");
     if (!fp) return;
+    fprintf(fp, "[launcher]\n");
     fprintf(fp, "game_root=%s\n", g_game_root);
+    if (g_game_root[0])
+        fprintf(fp, "game_root_linux=%s\n", g_game_root);
+    if (g_saved_win_game_root[0])
+        fprintf(fp, "game_root_win=%s\n", g_saved_win_game_root);
+    if (g_latest_ver[0] && KPX_ParseSemVer(g_latest_ver, NULL, NULL, NULL))
+        fprintf(fp, "latest_version=%s\n", g_latest_ver);
     fprintf(fp, "runner=%s\n", (g_runner_idx >= 0 && g_runner_idx < g_runner_count) ? g_runners[g_runner_idx].path : "auto");
     fprintf(fp, "custom_runner=%s\n", g_custom_runner);
     fprintf(fp, "auto_update=%d\n", g_auto_update ? 1 : 0);
@@ -591,62 +959,195 @@ static void SaveLauncherIni (void)
     if (g_installed_beta_sha[0])
         fprintf(fp, "installed_beta_sha=%s\n", g_installed_beta_sha);
     fprintf(fp, "close_after_launch=%d\n", g_close_after_launch ? 1 : 0);
+    ok = (fflush(fp) == 0 && !ferror(fp));
+    if (fclose(fp) != 0)
+        ok = 0;
+    if (ok)
+        AtomicCommitFilePosix(tmp, ini);
+    else
+        unlink(tmp);
+}
+
+static int ParseLauncherIniFileLinux (const char *ini_path)
+{
+    char line[PATH_MAX + 128], section[64], cand_root[PATH_MAX], cand_linux[PATH_MAX];
+    FILE *fp;
+    int saw_kv_or_sec = 0;
+
+    if (!ini_path || !ini_path[0])
+        return 0;
+    RecoverZeroByteFileFromBakPosix(ini_path);
+    fp = fopen(ini_path, "r");
+    if (!fp)
+        return 0;
+
+    section[0] = '\0';
+    cand_root[0] = '\0';
+    cand_linux[0] = '\0';
+
+    while (fgets(line, sizeof(line), fp))
+    {
+        char *eq;
+        size_t len;
+
+        TrimStr(line);
+        if (!line[0] || line[0] == '#' || line[0] == ';' || (line[0] == '/' && line[1] == '/'))
+            continue;
+
+        len = strlen(line);
+        if (line[0] == '[' && len >= 3 && line[len - 1] == ']')
+        {
+            size_t slen = len - 2;
+            if (slen >= sizeof(section)) slen = sizeof(section) - 1;
+            memcpy(section, line + 1, slen);
+            section[slen] = '\0';
+            TrimStr(section);
+            saw_kv_or_sec = 1;
+            continue;
+        }
+
+        eq = strchr(line, '=');
+        if (!eq)
+        {
+            /* Legacy bare line-1 path (from older Windows kpx_launcher.ini) */
+            if (!saw_kv_or_sec)
+            {
+                if (IsWindowsStylePath(line))
+                    CopyStr(g_saved_win_game_root, line, sizeof(g_saved_win_game_root));
+                else if (line[0] == '/')
+                    CopyStr(cand_root, line, sizeof(cand_root));
+            }
+            continue;
+        }
+
+        saw_kv_or_sec = 1;
+        {
+            char key[64], val[PATH_MAX];
+            size_t klen = (size_t)(eq - line), vlen;
+            if (klen >= sizeof(key)) klen = sizeof(key) - 1;
+            memcpy(key, line, klen);
+            key[klen] = '\0';
+            TrimStr(key);
+
+            CopyStr(val, eq + 1, sizeof(val));
+            TrimStr(val);
+            vlen = strlen(val);
+            if (vlen >= 2 && val[0] == '"' && val[vlen - 1] == '"')
+            {
+                memmove(val, val + 1, vlen - 2);
+                val[vlen - 2] = '\0';
+            }
+
+            if (section[0] &&
+                strcasecmp(section, "launcher") != 0 &&
+                strcasecmp(section, "general") != 0 &&
+                strcasecmp(section, "linux") != 0 &&
+                strcasecmp(section, "windows") != 0)
+                continue;
+
+            if (strcasecmp(key, "game_root_linux") == 0 && val[0])
+            {
+                CopyStr(cand_linux, val, sizeof(cand_linux));
+                StripTrailingSlashes(cand_linux);
+            }
+            else if (strcasecmp(key, "game_root_win") == 0 && val[0])
+            {
+                CopyStr(g_saved_win_game_root, val, sizeof(g_saved_win_game_root));
+            }
+            else if (strcasecmp(key, "game_root") == 0 && val[0])
+            {
+                if (IsWindowsStylePath(val))
+                    CopyStr(g_saved_win_game_root, val, sizeof(g_saved_win_game_root));
+                else
+                {
+                    CopyStr(cand_root, val, sizeof(cand_root));
+                    StripTrailingSlashes(cand_root);
+                }
+            }
+            else if (strcasecmp(key, "latest_version") == 0 &&
+                     KPX_ParseSemVer(val, NULL, NULL, NULL))
+            {
+                CopyStr(g_latest_ver, val, sizeof(g_latest_ver));
+            }
+            else if (strcasecmp(key, "runner") == 0 && val[0])
+            {
+                int i;
+                for (i = 0; i < g_runner_count; i++)
+                {
+                    if (strcmp(g_runners[i].path, val) == 0)
+                    {
+                        g_runner_idx = i;
+                        break;
+                    }
+                }
+            }
+            else if (strcasecmp(key, "custom_runner") == 0 && val[0])
+            {
+                CopyStr(g_custom_runner, val, sizeof(g_custom_runner));
+            }
+            else if (strcasecmp(key, "auto_update") == 0)
+            {
+                g_auto_update = (atoi(val) != 0) ? 1 : 0;
+            }
+            else if (strcasecmp(key, "beta_branch") == 0)
+            {
+                g_beta_branch = (atoi(val) != 0) ? 1 : 0;
+            }
+            else if (strcasecmp(key, "installed_beta_sha") == 0 && strlen(val) == 64)
+            {
+                CopyStr(g_installed_beta_sha, val, sizeof(g_installed_beta_sha));
+            }
+            else if (strcasecmp(key, "close_after_launch") == 0)
+            {
+                g_close_after_launch = (atoi(val) != 0) ? 1 : 0;
+            }
+        }
+    }
     fclose(fp);
+
+    if (cand_linux[0])
+    {
+        CopyStr(g_game_root, cand_linux, sizeof(g_game_root));
+        return 1;
+    }
+    if (cand_root[0])
+    {
+        CopyStr(g_game_root, cand_root, sizeof(g_game_root));
+        return 1;
+    }
+    return 0;
 }
 
 static int LoadLauncherIni (void)
 {
-    char ini[PATH_MAX], line[PATH_MAX + 64];
-    FILE *fp;
-    int got_root = 0;
+    char xdg_dir[PATH_MAX], xdg_ini[PATH_MAX], xdg_bak[PATH_MAX], local_ini[PATH_MAX];
+    int ldir_writable = IsDirWritableLinux(g_launcher_dir);
 
-    snprintf(ini, sizeof(ini), "%s/kpx_launcher.ini", g_launcher_dir);
-    fp = fopen(ini, "r");
-    if (!fp) return 0;
-    while (fgets(line, sizeof(line), fp))
+    snprintf(local_ini, sizeof(local_ini), "%s/kpx_launcher.ini", g_launcher_dir);
+    if (!ldir_writable && GetXdgKpxDataDir(xdg_dir, sizeof(xdg_dir)))
     {
-        TrimStr(line);
-        if (strncmp(line, "game_root=", 10) == 0 && line[10])
-        {
-            CopyStr(g_game_root, line + 10, sizeof(g_game_root));
-            StripTrailingSlashes(g_game_root);
-            got_root = 1;
-        }
-        else if (strncmp(line, "runner=", 7) == 0 && line[7])
-        {
-            int i;
-            for (i = 0; i < g_runner_count; i++)
-            {
-                if (strcmp(g_runners[i].path, line + 7) == 0)
-                {
-                    g_runner_idx = i;
-                    break;
-                }
-            }
-        }
-        else if (strncmp(line, "custom_runner=", 14) == 0 && line[14])
-        {
-            CopyStr(g_custom_runner, line + 14, sizeof(g_custom_runner));
-        }
-        else if (strncmp(line, "auto_update=", 12) == 0)
-        {
-            g_auto_update = (atoi(line + 12) != 0) ? 1 : 0;
-        }
-        else if (strncmp(line, "beta_branch=", 12) == 0)
-        {
-            g_beta_branch = (atoi(line + 12) != 0) ? 1 : 0;
-        }
-        else if (strncmp(line, "installed_beta_sha=", 19) == 0 && strlen(line + 19) == 64)
-        {
-            CopyStr(g_installed_beta_sha, line + 19, sizeof(g_installed_beta_sha));
-        }
-        else if (strncmp(line, "close_after_launch=", 19) == 0)
-        {
-            g_close_after_launch = (atoi(line + 19) != 0) ? 1 : 0;
-        }
+        snprintf(xdg_ini, sizeof(xdg_ini), "%s/kpx_launcher.ini", xdg_dir);
+        snprintf(xdg_bak, sizeof(xdg_bak), "%s/kpx_launcher.ini.bak", xdg_dir);
+        if (FileExists(xdg_ini) || FileExists(xdg_bak))
+            return ParseLauncherIniFileLinux(xdg_ini);
     }
-    fclose(fp);
-    return got_root;
+
+    if (FileExists(local_ini))
+        return ParseLauncherIniFileLinux(local_ini);
+    {
+        char local_bak[PATH_MAX];
+        snprintf(local_bak, sizeof(local_bak), "%s.bak", local_ini);
+        if (FileExists(local_bak))
+            return ParseLauncherIniFileLinux(local_ini);
+    }
+
+    if (ldir_writable && GetXdgKpxDataDir(xdg_dir, sizeof(xdg_dir)))
+    {
+        snprintf(xdg_ini, sizeof(xdg_ini), "%s/kpx_launcher.ini", xdg_dir);
+        if (FileExists(xdg_ini))
+            return ParseLauncherIniFileLinux(xdg_ini);
+    }
+    return 0;
 }
 
 static void DetectInitialGameRoot (void)
@@ -674,8 +1175,8 @@ static void DetectInitialGameRoot (void)
     for (i = 0; i < nlibs; i++)
     {
         char cand[PATH_MAX];
-        snprintf(cand, sizeof(cand), "%s/steamapps/common/Kingpin", libs[i]);
-        if (HasKingpinData(cand))
+        if (ResolveCaseInsensitive(libs[i], "steamapps/common/Kingpin", cand, sizeof(cand)) &&
+            HasKingpinData(cand))
         {
             CopyStr(g_game_root, cand, sizeof(g_game_root));
             return;
@@ -789,9 +1290,145 @@ static void AddPackUnique (const char *rel, const char *type, const char *author
     g_pack_count++;
 }
 
+#define KPX_PACK_PRECEDENCE_HINT \
+    "Check packs to stack in priority order (Bottom Wins: lower packs override higher ones via kp_packdirs)."
+
+static int NormalizePackRelCandidate (const char *rel_in, char *out_rel, size_t out_sz)
+{
+    char tmp[128];
+    size_t i = 0, len;
+    const char *slash;
+
+    if (!rel_in || !rel_in[0] || !out_rel || out_sz == 0)
+        return 0;
+
+    for (; rel_in[i] && i + 1 < sizeof(tmp); i++)
+        tmp[i] = (rel_in[i] == '\\') ? '/' : rel_in[i];
+    if (rel_in[i])
+        return 0;
+    tmp[i] = '\0';
+
+    while (tmp[0] == '/')
+        memmove(tmp, tmp + 1, strlen(tmp));
+    len = strlen(tmp);
+    while (len > 0 && tmp[len - 1] == '/')
+        tmp[--len] = '\0';
+    if (!tmp[0] || strstr(tmp, "..") != NULL)
+        return 0;
+
+    slash = strchr(tmp, '/');
+    if (slash)
+    {
+        /* Only packs/<name> is allowed with a single slash, matching files.c kp_packdirs rules. */
+        if (strncasecmp(tmp, "packs/", 6) != 0)
+            return 0;
+        if (!tmp[6] || strchr(tmp + 6, '/') != NULL)
+            return 0;
+        if (tmp[6] == '.')
+            return 0;
+        snprintf(out_rel, out_sz, "packs/%s", tmp + 6);
+        return 1;
+    }
+
+    if (tmp[0] == '.' || strcasecmp(tmp, "main") == 0 || strcasecmp(tmp, "packs") == 0)
+        return 0;
+    CopyStr(out_rel, tmp, out_sz);
+    return 1;
+}
+
+static int ResolvePickedPackRelPath (const char *picked, char *out_rel, size_t out_sz)
+{
+    char real_pick[PATH_MAX], write_root[PATH_MAX];
+    const char *cand_roots[3];
+    int nroots = 0, r;
+
+    if (!picked || !picked[0] || !out_rel || out_sz == 0)
+        return 0;
+
+    if (!realpath(picked, real_pick))
+    {
+        CopyStr(real_pick, picked, sizeof(real_pick));
+        StripTrailingSlashes(real_pick);
+    }
+
+    if (g_game_root[0])
+        cand_roots[nroots++] = g_game_root;
+    if (ResolveEffectiveWriteDirLinux(write_root, sizeof(write_root), 0) && write_root[0])
+        cand_roots[nroots++] = write_root;
+    if (g_launcher_dir[0])
+        cand_roots[nroots++] = g_launcher_dir;
+
+    for (r = 0; r < nroots; r++)
+    {
+        char real_root[PATH_MAX];
+        size_t rlen;
+        if (!realpath(cand_roots[r], real_root))
+        {
+            CopyStr(real_root, cand_roots[r], sizeof(real_root));
+            StripTrailingSlashes(real_root);
+        }
+        rlen = strlen(real_root);
+        if (rlen > 0 && strncmp(real_pick, real_root, rlen) == 0 && real_pick[rlen] == '/')
+        {
+            if (NormalizePackRelCandidate(real_pick + rlen + 1, out_rel, out_sz))
+                return 1;
+        }
+    }
+    return 0;
+}
+
+static void SyncPacksToProfile (void);
+
+static int AddPackFromPickedDir (const char *picked, char *out_rel, size_t out_rel_sz, char *err, size_t err_sz)
+{
+    char rel[64], author[64];
+    int i, found = -1;
+
+    if (out_rel && out_rel_sz > 0)
+        out_rel[0] = '\0';
+    if (err && err_sz > 0)
+        err[0] = '\0';
+
+    if (!ResolvePickedPackRelPath(picked, rel, sizeof(rel)))
+    {
+        if (err && err_sz > 0)
+            snprintf(err, err_sz, "Pack folder must be a subfolder or packs/<name> inside Kingpin folder.");
+        return 0;
+    }
+
+    for (i = 0; i < g_pack_count; i++)
+    {
+        if (strcasecmp(g_packs[i].rel, rel) == 0)
+        {
+            found = i;
+            break;
+        }
+    }
+    if (found >= 0)
+    {
+        g_packs[found].enabled = 1;
+    }
+    else
+    {
+        author[0] = '\0';
+        ReadModIniAuthor(picked, author, sizeof(author));
+        AddPackUnique(rel, strncasecmp(rel, "packs/", 6) == 0 ? "Asset Pack" : "Custom Pack",
+                      author[0] ? author : "User");
+        if (g_pack_count > 0 && strcasecmp(g_packs[g_pack_count - 1].rel, rel) == 0)
+            g_packs[g_pack_count - 1].enabled = 1;
+    }
+
+    SyncPacksToProfile();
+    g_prof_dirty = 1;
+    if (out_rel && out_rel_sz > 0)
+        CopyStr(out_rel, rel, out_rel_sz);
+    return 1;
+}
+
 static void ScanBasesAndPacks (void)
 {
-    const char *roots[2];
+    char write_root[PATH_MAX];
+    const char *roots[3];
     int nroots = 1, r, i;
 
     g_base_count = 0;
@@ -799,7 +1436,10 @@ static void ScanBasesAndPacks (void)
     AddBaseUnique("main");
 
     roots[0] = g_game_root;
-    if (IsSeparateInstallDir())
+    if (ResolveEffectiveWriteDirLinux(write_root, sizeof(write_root), 0) &&
+        strcmp(write_root, g_game_root) != 0)
+        roots[nroots++] = write_root;
+    if (IsSeparateInstallDir() && strcmp(g_launcher_dir, write_root) != 0)
         roots[nroots++] = g_launcher_dir;
 
     /* First preserve any already-configured packs in profile order */
@@ -819,7 +1459,8 @@ static void ScanBasesAndPacks (void)
         {
             char sub[PATH_MAX], author[64];
             if (de->d_name[0] == '.') continue;
-            if (strcasecmp(de->d_name, "main") == 0 || strcasecmp(de->d_name, "profiles") == 0
+            if (strcasecmp(de->d_name, "main") == 0 || strcasecmp(de->d_name, "packs") == 0
+                || strcasecmp(de->d_name, "profiles") == 0
                 || strcasecmp(de->d_name, "scrnshot") == 0 || strcasecmp(de->d_name, "demos") == 0
                 || strcasecmp(de->d_name, "save") == 0 || strcasecmp(de->d_name, "docs") == 0)
                 continue;
@@ -839,13 +1480,13 @@ static void ScanBasesAndPacks (void)
         closedir(d);
     }
 
-    /* Also scan main/packs/ if present */
+    /* Scan <root>/packs/ (matching engine files.c and Win32 launcher) */
     for (r = 0; r < nroots; r++)
     {
         char pdir[PATH_MAX];
         DIR *d;
         struct dirent *de;
-        if (!ResolveCaseInsensitive(roots[r], "main/packs", pdir, sizeof(pdir))) continue;
+        if (!ResolveCaseInsensitive(roots[r], "packs", pdir, sizeof(pdir))) continue;
         d = opendir(pdir);
         if (!d) continue;
         while ((de = readdir(d)) != NULL)
@@ -889,7 +1530,7 @@ static void ActiveProfilePath (char *out_full, size_t full_sz, char *out_rel, si
 {
     char root[PATH_MAX], pdir[PATH_MAX];
     const char *gd = g_prof.gamedir[0] ? g_prof.gamedir : "main";
-    GetProfileRootDir(root, sizeof(root));
+    ResolveEffectiveWriteDirLinux(root, sizeof(root), create_dirs);
     snprintf(pdir, sizeof(pdir), "%s/%s/profiles", root, gd);
     if (create_dirs) EnsureDirTree(pdir);
     snprintf(out_full, full_sz, "%s/active.cfg", pdir);
@@ -973,7 +1614,7 @@ static int FindNewestActiveProfile (char *best_path, size_t best_sz, time_t *out
 
     GetProfileRootDir(root, sizeof(root));
     ScanProfilesUnderRoot(root, best_path, best_sz, out_sec, out_nsec, &have_best);
-    if (!have_best && IsSeparateInstallDir() && g_game_root[0])
+    if (!have_best && g_game_root[0] && strcmp(root, g_game_root) != 0)
         ScanProfilesUnderRoot(g_game_root, best_path, best_sz, out_sec, out_nsec, &have_best);
     return have_best;
 }
@@ -998,6 +1639,39 @@ static void RecordActiveProfileMtime (void)
     }
 }
 
+static int SaveLauncherStateProfile (void)
+{
+    char root[PATH_MAX], mdir[PATH_MAX], mfile[PATH_MAX];
+    const char *gd = g_prof.gamedir[0] ? g_prof.gamedir : "main";
+    int ok;
+
+    if (!g_game_root[0] && !g_launcher_dir[0])
+        return 0;
+
+    ResolveEffectiveWriteDirLinux(root, sizeof(root), 1);
+    snprintf(mdir, sizeof(mdir), "%s/main/profiles", root);
+    EnsureDirTree(mdir);
+    snprintf(mfile, sizeof(mfile), "%s/active.cfg", mdir);
+    ok = SaveProfileAtomicPosix(&g_prof, mfile);
+
+    if (strcasecmp(gd, "main") != 0)
+    {
+        char gdir_p[PATH_MAX], gfile[PATH_MAX];
+        snprintf(gdir_p, sizeof(gdir_p), "%s/%s/profiles", root, gd);
+        EnsureDirTree(gdir_p);
+        snprintf(gfile, sizeof(gfile), "%s/active.cfg", gdir_p);
+        if (!SaveProfileAtomicPosix(&g_prof, gfile))
+            ok = 0;
+    }
+
+    if (ok)
+    {
+        g_prof_dirty = 0;
+        RecordActiveProfileMtime();
+    }
+    return ok;
+}
+
 static void LoadStartupProfile (void)
 {
     char prof_full[PATH_MAX];
@@ -1008,7 +1682,7 @@ static void LoadStartupProfile (void)
     KP_ProfileInitPreset(&g_prof, KP_PRESET_EXT_FULL, KP_TARGET_CLIENT);
     have_best = FindNewestActiveProfile(prof_full, sizeof(prof_full), &sec, &nsec);
     if (have_best)
-        KP_ProfileLoad(&g_prof, prof_full);
+        LoadProfileWithRecoveryPosix(&g_prof, prof_full);
     if (!g_prof.gamedir[0])
         CopyStr(g_prof.gamedir, "main", sizeof(g_prof.gamedir));
     KP_ProfileNormalize(&g_prof);
@@ -1088,23 +1762,99 @@ static int SplitArgsTokens (const char *s, char **argv, int max_argv)
     return argc;
 }
 
+static void ResolveProtonCompatDataPath (const kpx_runner_t *r, char *out, size_t out_sz, int create_fallback)
+{
+    char real_gr[PATH_MAX], cdata[PATH_MAX], xdg_dir[PATH_MAX];
+    const char *env_cd = getenv("STEAM_COMPAT_DATA_PATH");
+    char libs[16][PATH_MAX], roots[8][PATH_MAX];
+    int nlibs = 0, nroots = 0, i;
+
+    if (!out || out_sz == 0)
+        return;
+    out[0] = '\0';
+
+    if (env_cd && env_cd[0])
+    {
+        CopyStr(out, env_cd, out_sz);
+        return;
+    }
+
+    /* 1. Derive compatdata/38430 from the same Steam library as g_game_root (handles Steam Deck SD cards). */
+    {
+        const char *gr = realpath(g_game_root, real_gr) ? real_gr : g_game_root;
+        const char *p = gr;
+        while (*p)
+        {
+            if (strncasecmp(p, "/steamapps/common/", 18) == 0)
+            {
+                size_t lib_len = (size_t)(p - gr);
+                if (lib_len > 0 && lib_len + 32 < sizeof(cdata))
+                {
+                    memcpy(cdata, gr, lib_len);
+                    snprintf(cdata + lib_len, sizeof(cdata) - lib_len, "/steamapps/compatdata/38430");
+                    if (DirExists(cdata))
+                    {
+                        CopyStr(out, cdata, out_sz);
+                        return;
+                    }
+                }
+                break;
+            }
+            p++;
+        }
+    }
+
+    /* 2. Check all discovered Steam libraries (including /run/media/* SD cards and libraryfolders.vdf). */
+    CollectSteamLibraries(libs, &nlibs, 16, roots, &nroots, 8);
+    for (i = 0; i < nlibs; i++)
+    {
+        snprintf(cdata, sizeof(cdata), "%s/steamapps/compatdata/38430", libs[i]);
+        if (DirExists(cdata))
+        {
+            CopyStr(out, cdata, out_sz);
+            return;
+        }
+    }
+
+    /* 3. Runner's primary Steam root. */
+    if (r && r->steam_root[0])
+    {
+        snprintf(cdata, sizeof(cdata), "%s/steamapps/compatdata/38430", r->steam_root);
+        if (DirExists(cdata))
+        {
+            CopyStr(out, cdata, out_sz);
+            return;
+        }
+    }
+
+    /* 4. Fallback isolated prefix inside XDG data dir. */
+    if (GetXdgKpxDataDir(xdg_dir, sizeof(xdg_dir)))
+    {
+        snprintf(cdata, sizeof(cdata), "%s/compatdata", xdg_dir);
+        if (create_fallback)
+            EnsureDirTree(cdata);
+        CopyStr(out, cdata, out_sz);
+    }
+}
+
 static void BuildLaunchPreview (char *out, size_t out_sz)
 {
-    char exe[64], args[1280], exe_path[PATH_MAX], wdir[PATH_MAX];
+    char exe[64], args[2048], exe_path[PATH_MAX], write_root[PATH_MAX], wdir[PATH_MAX];
     const kpx_runner_t *r = ResolveEffectiveRunner();
     const char *rlabel = (r->kind == RUNNER_CUSTOM) ? g_custom_runner : r->path;
     const char *latest_arg = KPX_ParseSemVer(g_latest_ver, NULL, NULL, NULL) ? g_latest_ver : KPX_VERSION_STR;
-    int is_exe;
+    int is_exe, use_writedir;
 
     KP_ProfileBuildArgs(&g_prof, "profiles/active.cfg", exe, sizeof(exe), args, sizeof(args));
     ResolveTargetBinary(g_prof.target, exe, exe_path, sizeof(exe_path));
     is_exe = (strlen(exe_path) > 4 && strcasecmp(exe_path + strlen(exe_path) - 4, ".exe") == 0);
+    use_writedir = ResolveEffectiveWriteDirLinux(write_root, sizeof(write_root), 0);
 
     if (is_exe && r->kind == RUNNER_PROTON)
     {
-        if (IsSeparateInstallDir())
+        if (use_writedir && write_root[0])
         {
-            LinuxToWinePath(g_launcher_dir, wdir, sizeof(wdir));
+            LinuxToWinePath(write_root, wdir, sizeof(wdir));
             snprintf(out, out_sz, "\"%s\" run \"%s\" +set kp_writedir \"%s\" %s +set kpx_latest_version \"%s\"",
                      rlabel, exe_path, wdir, args, latest_arg);
         }
@@ -1114,9 +1864,9 @@ static void BuildLaunchPreview (char *out, size_t out_sz)
     }
     else if (is_exe)
     {
-        if (IsSeparateInstallDir())
+        if (use_writedir && write_root[0])
         {
-            LinuxToWinePath(g_launcher_dir, wdir, sizeof(wdir));
+            LinuxToWinePath(write_root, wdir, sizeof(wdir));
             snprintf(out, out_sz, "%s \"%s\" +set kp_writedir \"%s\" %s +set kpx_latest_version \"%s\"",
                      rlabel[0] ? rlabel : "wine", exe_path, wdir, args, latest_arg);
         }
@@ -1132,12 +1882,13 @@ static void BuildLaunchPreview (char *out, size_t out_sz)
 
 static int LaunchGame (int dry_run, char *err_out, size_t err_sz)
 {
-    char prof_full[PATH_MAX], prof_rel[64], exe[64], args[1280], exe_path[PATH_MAX], wdir[PATH_MAX];
+    char prof_full[PATH_MAX], prof_rel[64], exe[64], args[2048], exe_path[PATH_MAX];
+    char write_root[PATH_MAX], wdir[PATH_MAX];
     char ref_probe[PATH_MAX], exe_dir[PATH_MAX];
     const kpx_runner_t *r = ResolveEffectiveRunner();
     const char *latest_arg = KPX_ParseSemVer(g_latest_ver, NULL, NULL, NULL) ? g_latest_ver : KPX_VERSION_STR;
     char *argv[128];
-    int argc = 0, i, is_exe;
+    int argc = 0, i, is_exe, use_writedir;
 
     err_out[0] = '\0';
     SaveLauncherIni();
@@ -1149,20 +1900,20 @@ static int LaunchGame (int dry_run, char *err_out, size_t err_sz)
         return 0;
     }
 
+    use_writedir = ResolveEffectiveWriteDirLinux(write_root, sizeof(write_root), 1);
     ActiveProfilePath(prof_full, sizeof(prof_full), prof_rel, sizeof(prof_rel), 1);
-    if (!KP_ProfileSave(&g_prof, prof_full))
+    if (!SaveProfileAtomicPosix(&g_prof, prof_full))
     {
         snprintf(err_out, err_sz, "Could not save profile to %s", prof_full);
         return 0;
     }
     if (g_prof.gamedir[0] && strcasecmp(g_prof.gamedir, "main") != 0)
     {
-        char root[PATH_MAX], mdir[PATH_MAX], mfile[PATH_MAX];
-        GetProfileRootDir(root, sizeof(root));
-        snprintf(mdir, sizeof(mdir), "%s/main/profiles", root);
+        char mdir[PATH_MAX], mfile[PATH_MAX];
+        snprintf(mdir, sizeof(mdir), "%s/main/profiles", write_root);
         EnsureDirTree(mdir);
         snprintf(mfile, sizeof(mfile), "%s/active.cfg", mdir);
-        KP_ProfileSave(&g_prof, mfile);
+        SaveProfileAtomicPosix(&g_prof, mfile);
     }
     g_prof_dirty = 0;
     RecordActiveProfileMtime();
@@ -1212,9 +1963,12 @@ static int LaunchGame (int dry_run, char *err_out, size_t err_sz)
     {
         argv[argc++] = strdup("-nocwdcheck");
     }
-    else if (IsSeparateInstallDir())
+    else if (use_writedir && write_root[0])
     {
-        LinuxToWinePath(g_launcher_dir, wdir, sizeof(wdir));
+        if (is_exe)
+            LinuxToWinePath(write_root, wdir, sizeof(wdir));
+        else
+            CopyStr(wdir, write_root, sizeof(wdir));
         argv[argc++] = strdup("+set");
         argv[argc++] = strdup("kp_writedir");
         argv[argc++] = strdup(wdir);
@@ -1232,6 +1986,13 @@ static int LaunchGame (int dry_run, char *err_out, size_t err_sz)
     if (dry_run)
     {
         printf("CWD: %s\n", g_game_root);
+        if (is_exe && r->kind == RUNNER_PROTON)
+        {
+            char cdata[PATH_MAX];
+            ResolveProtonCompatDataPath(r, cdata, sizeof(cdata), 0);
+            if (cdata[0])
+                printf("COMPATDATA: %s\n", cdata);
+        }
         printf("CMD:");
         for (i = 0; i < argc; i++)
             printf(" [%s]", argv[i]);
@@ -1258,19 +2019,14 @@ static int LaunchGame (int dry_run, char *err_out, size_t err_sz)
             if (chdir(g_game_root) != 0) _exit(126);
             if (is_exe && r->kind == RUNNER_PROTON)
             {
-                const char *home = getenv("HOME");
                 char cdata[PATH_MAX];
                 if (r->steam_root[0])
                     setenv("STEAM_COMPAT_CLIENT_INSTALL_PATH", r->steam_root, 0);
                 if (!getenv("STEAM_COMPAT_DATA_PATH"))
                 {
-                    snprintf(cdata, sizeof(cdata), "%s/steamapps/compatdata/38430", r->steam_root);
-                    if (!DirExists(cdata) && home && home[0])
-                    {
-                        snprintf(cdata, sizeof(cdata), "%s/.local/share/kpx/compatdata", home);
-                        EnsureDirTree(cdata);
-                    }
-                    setenv("STEAM_COMPAT_DATA_PATH", cdata, 1);
+                    ResolveProtonCompatDataPath(r, cdata, sizeof(cdata), 1);
+                    if (cdata[0])
+                        setenv("STEAM_COMPAT_DATA_PATH", cdata, 1);
                 }
             }
             execvp(argv[0], argv);
@@ -1326,21 +2082,232 @@ static int RunExecWait (char *const argv[])
     return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : -1;
 }
 
+static int UrlHasEncodedTraversalLinux (const char *s)
+{
+    const char *p;
+    for (p = s; *p; p++)
+    {
+        if (p[0] == '%' && p[1] && p[2])
+        {
+            char h1 = (char)tolower((unsigned char)p[1]);
+            char h2 = (char)tolower((unsigned char)p[2]);
+            if ((h1 == '2' && h2 == 'f') || (h1 == '5' && h2 == 'c') || (h1 == '0' && h2 == '0'))
+                return 1;
+            if (h1 == '2' && h2 == 'e')
+            {
+                if (p[3] == '.' || (p[3] == '%' && tolower((unsigned char)p[4]) == '2' && tolower((unsigned char)p[5]) == 'e'))
+                    return 1;
+                if (p > s && p[-1] == '.')
+                    return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static int ValidateUpdateUrlLinux (const char *url, int *out_allow_loopback, char *err, size_t err_sz)
+{
+    const char *p, *host_start, *host_end, *path_start;
+    const char *env_lb = getenv("KPX_ALLOW_LOOPBACK_HTTP");
+    int allow_lb = (env_lb && strcmp(env_lb, "1") == 0) ? 1 : 0;
+    int is_http = 0;
+    size_t len;
+
+    if (out_allow_loopback)
+        *out_allow_loopback = 0;
+    if (!url || !url[0])
+    {
+        snprintf(err, err_sz, "Update URL is empty");
+        return 0;
+    }
+    len = strlen(url);
+    if (len >= 512)
+    {
+        snprintf(err, err_sz, "Update URL exceeds maximum length");
+        return 0;
+    }
+
+    if (strncasecmp(url, "https://", 8) == 0)
+    {
+        host_start = url + 8;
+    }
+    else if (strncasecmp(url, "http://", 7) == 0)
+    {
+        if (!allow_lb)
+        {
+            snprintf(err, err_sz, "Update URL must use https:// (insecure http:// rejected)");
+            return 0;
+        }
+        is_http = 1;
+        host_start = url + 7;
+    }
+    else
+    {
+        snprintf(err, err_sz, "Update URL must use https://");
+        return 0;
+    }
+
+    for (p = url; *p; p++)
+    {
+        unsigned char c = (unsigned char)*p;
+        if (c <= 0x20 || c >= 0x7f)
+        {
+            snprintf(err, err_sz, "Update URL contains whitespace or control characters");
+            return 0;
+        }
+        if (strchr(";|&`$()<>'\"\\*!{}", (char)c) != NULL)
+        {
+            snprintf(err, err_sz, "Update URL contains disallowed shell metacharacters");
+            return 0;
+        }
+    }
+
+    host_end = host_start;
+    while (*host_end && *host_end != '/' && *host_end != '?' && *host_end != '#')
+        host_end++;
+    if (host_end == host_start || *host_start == '-' || *host_start == '.')
+    {
+        snprintf(err, err_sz, "Update URL has invalid host");
+        return 0;
+    }
+    for (p = host_start; p < host_end; p++)
+    {
+        unsigned char c = (unsigned char)*p;
+        if (c == '@')
+        {
+            snprintf(err, err_sz, "Update URL must not contain userinfo");
+            return 0;
+        }
+        if (!(isalnum(c) || c == '.' || c == '-' || c == ':'))
+        {
+            snprintf(err, err_sz, "Update URL host contains invalid characters");
+            return 0;
+        }
+    }
+
+    if (is_http)
+    {
+        size_t hlen = (size_t)(host_end - host_start);
+        int ok_lb = 0;
+        if (hlen == 9 && strncmp(host_start, "127.0.0.1", 9) == 0)
+        {
+            ok_lb = 1;
+        }
+        else if (hlen > 10 && strncmp(host_start, "127.0.0.1:", 10) == 0)
+        {
+            const char *dp = host_start + 10;
+            int digits = 0;
+            ok_lb = 1;
+            while (dp < host_end)
+            {
+                if (!isdigit((unsigned char)*dp))
+                {
+                    ok_lb = 0;
+                    break;
+                }
+                digits++;
+                dp++;
+            }
+            if (digits == 0 || digits > 5)
+                ok_lb = 0;
+        }
+        if (!ok_lb)
+        {
+            snprintf(err, err_sz, "Update URL must use https:// (non-loopback http:// rejected)");
+            return 0;
+        }
+        if (out_allow_loopback)
+            *out_allow_loopback = 1;
+    }
+
+    path_start = host_end;
+    if (*path_start == '/')
+    {
+        const char *seg = path_start + 1;
+        if (UrlHasEncodedTraversalLinux(path_start))
+        {
+            snprintf(err, err_sz, "Update URL contains encoded path traversal");
+            return 0;
+        }
+        while (*seg && *seg != '?' && *seg != '#')
+        {
+            const char *seg_end = seg;
+            size_t slen;
+            while (*seg_end && *seg_end != '/' && *seg_end != '?' && *seg_end != '#')
+                seg_end++;
+            slen = (size_t)(seg_end - seg);
+            if (slen == 2 && seg[0] == '.' && seg[1] == '.')
+            {
+                snprintf(err, err_sz, "Update URL contains path traversal ('..')");
+                return 0;
+            }
+            seg = (*seg_end == '/') ? (seg_end + 1) : seg_end;
+        }
+    }
+
+    return 1;
+}
+
+static const char *JsonFindTopLevelKey (const char *json, const char *key)
+{
+    const char *p = json;
+    size_t klen = strlen(key);
+    int depth = 0;
+
+    if (!json || !key || !key[0])
+        return NULL;
+
+    while (*p)
+    {
+        if (*p == '{' || *p == '[')
+        {
+            depth++;
+            p++;
+            continue;
+        }
+        if (*p == '}' || *p == ']')
+        {
+            if (depth > 0) depth--;
+            p++;
+            continue;
+        }
+        if (*p == '"')
+        {
+            const char *s_start = p + 1;
+            const char *s_end;
+            p++;
+            while (*p && *p != '"')
+            {
+                if (*p == '\\' && p[1]) p += 2;
+                else p++;
+            }
+            s_end = p;
+            if (*p == '"') p++;
+            if (depth == 1 && (size_t)(s_end - s_start) == klen && memcmp(s_start, key, klen) == 0)
+            {
+                const char *q = p;
+                while (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n') q++;
+                if (*q == ':')
+                {
+                    q++;
+                    while (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n') q++;
+                    return q;
+                }
+            }
+            continue;
+        }
+        p++;
+    }
+    return NULL;
+}
+
 static int JsonExtractString (const char *json, const char *key, char *out, size_t out_sz)
 {
-    char needle[96];
-    const char *p, *q;
+    const char *p = JsonFindTopLevelKey(json, key);
+    const char *q;
     size_t i = 0;
 
-    snprintf(needle, sizeof(needle), "\"%s\"", key);
-    p = strstr(json, needle);
-    if (!p) return 0;
-    p += strlen(needle);
-    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
-    if (*p != ':') return 0;
-    p++;
-    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
-    if (*p != '"') return 0;
+    if (!p || *p != '"') return 0;
     p++;
     for (q = p; *q && *q != '"' && i + 1 < out_sz; q++)
     {
@@ -1348,58 +2315,78 @@ static int JsonExtractString (const char *json, const char *key, char *out, size
         {
             q++;
             if (*q == 'n') out[i++] = ' ';
+            else if (*q == 'r') continue;
+            else if (*q == 't') out[i++] = ' ';
             else out[i++] = *q;
         }
         else
             out[i++] = *q;
     }
+    if (*q != '"') return 0;
     out[i] = '\0';
     return 1;
 }
 
 static int JsonExtractU64 (const char *json, const char *key, uint64_t *out)
 {
-    char needle[96];
-    const char *p;
-    snprintf(needle, sizeof(needle), "\"%s\"", key);
-    p = strstr(json, needle);
-    if (!p) return 0;
-    p += strlen(needle);
-    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
-    if (*p != ':') return 0;
-    p++;
-    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
-    if (!isdigit((unsigned char)*p)) return 0;
+    const char *p = JsonFindTopLevelKey(json, key);
+    if (!p || !isdigit((unsigned char)*p)) return 0;
     *out = strtoull(p, NULL, 10);
     return 1;
 }
 
 static int FetchLinuxManifest (const char *url, kpx_linux_manifest_t *out, char *err, size_t err_sz)
 {
-    char tmp[PATH_MAX];
-    char *argv[] = { "curl", "-fsSL", "--connect-timeout", "8", "--max-time", "25", "-o", tmp, (char *)url, NULL };
+    char tmpdir[PATH_MAX], tmp[PATH_MAX];
+    const char *tmpdir_base = getenv("TMPDIR");
+    int allow_lb = 0, i;
     FILE *fp;
-    char buf[8192];
+    char buf[16384];
     size_t nr;
 
     memset(out, 0, sizeof(*out));
-    snprintf(tmp, sizeof(tmp), "/tmp/kpx_manifest_%ld.json", (long)getpid());
-    if (RunExecWait(argv) != 0)
-    {
-        unlink(tmp);
-        snprintf(err, err_sz, "Update check failed (curl unreachable)");
+    if (!ValidateUpdateUrlLinux(url, &allow_lb, err, err_sz))
         return 0;
+
+    if (!tmpdir_base || tmpdir_base[0] != '/')
+        tmpdir_base = "/tmp";
+    snprintf(tmpdir, sizeof(tmpdir), "%s/kpx_manifest_XXXXXX", tmpdir_base);
+    if (!mkdtemp(tmpdir))
+    {
+        snprintf(err, err_sz, "Could not create secure temp directory");
+        return 0;
+    }
+    chmod(tmpdir, 0700);
+    snprintf(tmp, sizeof(tmp), "%s/manifest.json", tmpdir);
+
+    {
+        char *proto = allow_lb ? "=https,http" : "=https";
+        char *argv[] = {
+            "curl", "-fsSL",
+            "--proto", proto,
+            "--proto-redir", proto,
+            "--connect-timeout", "8",
+            "--max-time", "25",
+            "-o", tmp,
+            "--", (char *)url, NULL
+        };
+        if (RunExecWait(argv) != 0)
+        {
+            RemoveTreeRecursive(tmpdir);
+            snprintf(err, err_sz, "Update check failed (curl unreachable)");
+            return 0;
+        }
     }
     fp = fopen(tmp, "rb");
     if (!fp)
     {
-        unlink(tmp);
+        RemoveTreeRecursive(tmpdir);
         snprintf(err, err_sz, "Could not read manifest");
         return 0;
     }
     nr = fread(buf, 1, sizeof(buf) - 1, fp);
     fclose(fp);
-    unlink(tmp);
+    RemoveTreeRecursive(tmpdir);
     buf[nr] = '\0';
 
     if (!JsonExtractString(buf, "version", out->version, sizeof(out->version))
@@ -1419,78 +2406,623 @@ static int FetchLinuxManifest (const char *url, kpx_linux_manifest_t *out, char 
         snprintf(err, err_sz, "Manifest has no Linux package metadata");
         return 0;
     }
+    if (!ValidateUpdateUrlLinux(out->url, NULL, err, err_sz))
+        return 0;
+    if (strlen(out->sha256) != 64)
+    {
+        snprintf(err, err_sz, "Manifest has invalid linux_package_sha256 length");
+        return 0;
+    }
+    for (i = 0; i < 64; i++)
+    {
+        if (!isxdigit((unsigned char)out->sha256[i]))
+        {
+            snprintf(err, err_sz, "Manifest linux_package_sha256 is not hex");
+            return 0;
+        }
+        out->sha256[i] = (char)tolower((unsigned char)out->sha256[i]);
+    }
     JsonExtractU64(buf, "linux_package_bytes", &out->bytes);
     return 1;
 }
 
+static int NormalizeSafeLinuxUpdateRelPath (const char *rel, char *norm, size_t norm_sz, int *out_is_dir)
+{
+    size_t i = 0;
+    const char *p, *seg;
+
+    if (out_is_dir)
+        *out_is_dir = 0;
+    if (!rel || !rel[0] || !norm || norm_sz <= 1)
+        return 0;
+
+    while (rel[0] == '.' && rel[1] == '/')
+        rel += 2;
+    if (!rel[0])
+        return 0;
+
+    for (i = 0; rel[i]; i++)
+    {
+        unsigned char c = (unsigned char)rel[i];
+        if (i + 1 >= norm_sz)
+            return 0;
+        if (c < 0x20 || c >= 0x7f || c == '\\' || c == ':')
+            return 0;
+        if (strchr("*?\"<>|;&`$'", (char)c) != NULL)
+            return 0;
+        norm[i] = (char)c;
+    }
+    norm[i] = '\0';
+
+    if (norm[0] == '/')
+        return 0;
+
+    if (norm[i - 1] == '/')
+    {
+        if (out_is_dir)
+            *out_is_dir = 1;
+        while (i > 0 && norm[i - 1] == '/')
+            norm[--i] = '\0';
+        if (i == 0)
+            return 0;
+    }
+
+    p = norm;
+    while (*p)
+    {
+        size_t slen;
+        seg = p;
+        while (*p && *p != '/')
+            p++;
+        slen = (size_t)(p - seg);
+        if (slen == 0)
+            return 0;
+        if ((slen == 1 && seg[0] == '.') || (slen == 2 && seg[0] == '.' && seg[1] == '.'))
+            return 0;
+        if (*p == '/')
+            p++;
+    }
+    return 1;
+}
+
+static int IsSafeLinuxSubdirToken (const char *s, size_t len)
+{
+    size_t i;
+    if (!s || len == 0 || len >= 64 || s[0] == '.')
+        return 0;
+    for (i = 0; i < len; i++)
+    {
+        unsigned char c = (unsigned char)s[i];
+        if (!(isalnum(c) || c == '_' || c == '-' || c == '.'))
+            return 0;
+        if (c == '.' && i + 1 < len && s[i + 1] == '.')
+            return 0;
+    }
+    return 1;
+}
+
+static int IsAllowedLinuxKpxPakName (const char *name)
+{
+    size_t len, i;
+    if (!name || strchr(name, '/') != NULL)
+        return 0;
+    len = strlen(name);
+    if (len <= 8)
+        return 0;
+    if (strncasecmp(name, "kpx_", 4) != 0)
+        return 0;
+    if (strcasecmp(name + len - 4, ".pak") != 0)
+        return 0;
+    for (i = 4; i < len - 4; i++)
+    {
+        unsigned char c = (unsigned char)name[i];
+        if (!(isalnum(c) || c == '_' || c == '-' || c == '.'))
+            return 0;
+        if (c == '.' && i + 1 < len - 4 && name[i + 1] == '.')
+            return 0;
+    }
+    return 1;
+}
+
+static int IsAllowedLinuxUpdateDir (const char *rel)
+{
+    char norm[512];
+    int is_dir = 0;
+    if (!NormalizeSafeLinuxUpdateRelPath(rel, norm, sizeof(norm), &is_dir))
+        return 0;
+    if (strcasecmp(norm, "main") == 0 ||
+        strcasecmp(norm, "mmod") == 0 ||
+        strcasecmp(norm, "crash") == 0 ||
+        strcasecmp(norm, "packs") == 0)
+        return 1;
+    if (strncasecmp(norm, "packs/", 6) == 0)
+    {
+        const char *sub = norm + 6;
+        if (strchr(sub, '/') == NULL && IsSafeLinuxSubdirToken(sub, strlen(sub)))
+            return 1;
+    }
+    return 0;
+}
+
+static int IsAllowedLinuxUpdateRelPath (const char *rel)
+{
+    static const char *const allowlist[] = {
+        "kingpin_kpx.exe",
+        "ref_kpx.dll",
+        "ragdoll.dll",
+        "gamex86_kpx.dll",
+        "kpxded2",
+        "kpxded2.exe",
+        "kpded2_kpx",
+        "kpded2_kpx.exe",
+        "kpx_crash_stock_arms.pak",
+        "kpx_crash_gman.pak",
+        "README-KPX.txt",
+        "README-KPX-Linux.txt",
+        "kpx_launcher.png",
+        "kpx_launcher.desktop",
+        "kpx_launcher",
+        "main/gamex86_kpx.dll",
+        "mmod/gamex86_kpx.dll",
+        "crash/gamex86_kpx.dll",
+        NULL
+    };
+    char norm[512];
+    const char *last_slash;
+    int is_dir = 0, i;
+
+    if (!NormalizeSafeLinuxUpdateRelPath(rel, norm, sizeof(norm), &is_dir) || is_dir)
+        return 0;
+
+    for (i = 0; allowlist[i]; i++)
+    {
+        if (strcmp(norm, allowlist[i]) == 0)
+            return 1;
+    }
+
+    last_slash = strrchr(norm, '/');
+    if (!last_slash)
+        return IsAllowedLinuxKpxPakName(norm);
+    {
+        char dir_part[512];
+        size_t dlen = (size_t)(last_slash - norm);
+        if (dlen == 0 || dlen >= sizeof(dir_part))
+            return 0;
+        memcpy(dir_part, norm, dlen);
+        dir_part[dlen] = '\0';
+        if (IsAllowedLinuxUpdateDir(dir_part) && IsAllowedLinuxKpxPakName(last_slash + 1))
+            return 1;
+    }
+    return 0;
+}
+
+static int RunExecCaptureLines (char *const argv[], char *out, size_t out_sz)
+{
+    int pfd[2];
+    pid_t pid;
+    ssize_t n;
+    size_t total = 0;
+    int status = 0;
+
+    if (!out || out_sz == 0)
+        return -1;
+    out[0] = '\0';
+    if (pipe(pfd) != 0)
+        return -1;
+    pid = fork();
+    if (pid < 0)
+    {
+        close(pfd[0]);
+        close(pfd[1]);
+        return -1;
+    }
+    if (pid == 0)
+    {
+        int devnull = open("/dev/null", O_WRONLY);
+        close(pfd[0]);
+        dup2(pfd[1], STDOUT_FILENO);
+        if (devnull >= 0) { dup2(devnull, STDERR_FILENO); close(devnull); }
+        close(pfd[1]);
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+    close(pfd[1]);
+    while (total + 1 < out_sz && (n = read(pfd[0], out + total, out_sz - 1 - total)) > 0)
+        total += (size_t)n;
+    /* Drain any excess so child cannot hang on SIGPIPE */
+    {
+        char drain[256];
+        while (read(pfd[0], drain, sizeof(drain)) > 0) {}
+    }
+    close(pfd[0]);
+    out[total] = '\0';
+    if (waitpid(pid, &status, 0) < 0)
+        return -1;
+    return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : -1;
+}
+
+static int ValidateTarArchiveBeforeExtract (const char *archive, char *err, size_t err_sz)
+{
+    char vbuf[32768], lbuf[16384];
+    char *tv_argv[] = { "tar", "-tvzf", (char *)archive, NULL };
+    char *tz_argv[] = { "tar", "-tzf", (char *)archive, NULL };
+    char *line, *sp = NULL;
+    int file_count = 0;
+
+    /* 1. Verify every tar entry is strictly a regular file ('-') or directory ('d') - reject symlinks/hardlinks/devices. */
+    if (RunExecCaptureLines(tv_argv, vbuf, sizeof(vbuf)) != 0)
+    {
+        snprintf(err, err_sz, "Failed inspecting Linux update archive");
+        return 0;
+    }
+    line = strtok_r(vbuf, "\n", &sp);
+    while (line)
+    {
+        if (line[0] && line[0] != '-' && line[0] != 'd')
+        {
+            snprintf(err, err_sz, "Update archive contains disallowed non-regular entry (symlink/special file)");
+            return 0;
+        }
+        line = strtok_r(NULL, "\n", &sp);
+    }
+
+    /* 2. Verify every member path against strict path-traversal rejection and KPX allowlist before extracting. */
+    if (RunExecCaptureLines(tz_argv, lbuf, sizeof(lbuf)) != 0)
+    {
+        snprintf(err, err_sz, "Failed listing Linux update archive");
+        return 0;
+    }
+    sp = NULL;
+    line = strtok_r(lbuf, "\n", &sp);
+    while (line)
+    {
+        char norm[512];
+        int is_dir = 0;
+        TrimStr(line);
+        if (line[0] && strcmp(line, ".") != 0 && strcmp(line, "./") != 0)
+        {
+            if (!NormalizeSafeLinuxUpdateRelPath(line, norm, sizeof(norm), &is_dir))
+            {
+                snprintf(err, err_sz, "Unsafe or path-traversal entry in update archive: %s", line);
+                return 0;
+            }
+            if (is_dir)
+            {
+                if (!IsAllowedLinuxUpdateDir(norm))
+                {
+                    snprintf(err, err_sz, "Update archive contains disallowed directory: %s", norm);
+                    return 0;
+                }
+            }
+            else
+            {
+                if (!IsAllowedLinuxUpdateRelPath(norm))
+                {
+                    snprintf(err, err_sz, "Update archive contains disallowed file: %s", norm);
+                    return 0;
+                }
+                file_count++;
+            }
+        }
+        line = strtok_r(NULL, "\n", &sp);
+    }
+
+    if (file_count == 0)
+    {
+        snprintf(err, err_sz, "Update archive contains no installable KPX files");
+        return 0;
+    }
+    return 1;
+}
+
+typedef struct {
+    char   src_path[PATH_MAX];
+    char   dst_path[PATH_MAX];
+    char   tmp_path[PATH_MAX];
+    char   bak_path[PATH_MAX];
+    char   rel_path[512];
+    mode_t orig_mode;
+    int    existed;
+    int    backed_up;
+    int    installed;
+} linux_stage_item_t;
+
+#define MAX_LINUX_STAGE_ITEMS 64
+
+static int CollectLinuxStageItems (const char *src_dir, const char *dst_dir, const char *rel_prefix,
+                                   linux_stage_item_t *items, int *count, char *err, size_t err_sz)
+{
+    DIR *d = opendir(src_dir);
+    struct dirent *de;
+
+    if (!d)
+    {
+        snprintf(err, err_sz, "Could not open staged update directory");
+        return 0;
+    }
+    while ((de = readdir(d)) != NULL)
+    {
+        char src_item[PATH_MAX], dst_item[PATH_MAX], rel_item[512];
+        struct stat st;
+
+        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0)
+            continue;
+        if (rel_prefix && rel_prefix[0])
+            snprintf(rel_item, sizeof(rel_item), "%s/%s", rel_prefix, de->d_name);
+        else
+            CopyStr(rel_item, de->d_name, sizeof(rel_item));
+
+        snprintf(src_item, sizeof(src_item), "%s/%s", src_dir, de->d_name);
+        snprintf(dst_item, sizeof(dst_item), "%s/%s", dst_dir, de->d_name);
+
+        if (lstat(src_item, &st) != 0)
+        {
+            closedir(d);
+            snprintf(err, err_sz, "Failed stating staged file: %s", rel_item);
+            return 0;
+        }
+        if (S_ISLNK(st.st_mode))
+        {
+            closedir(d);
+            snprintf(err, err_sz, "Symlink rejected in update archive: %s", rel_item);
+            return 0;
+        }
+        if (S_ISDIR(st.st_mode))
+        {
+            if (!IsAllowedLinuxUpdateDir(rel_item))
+            {
+                closedir(d);
+                snprintf(err, err_sz, "Update archive contains disallowed directory: %s", rel_item);
+                return 0;
+            }
+            if (!CollectLinuxStageItems(src_item, dst_item, rel_item, items, count, err, err_sz))
+            {
+                closedir(d);
+                return 0;
+            }
+            continue;
+        }
+        if (!S_ISREG(st.st_mode))
+        {
+            closedir(d);
+            snprintf(err, err_sz, "Non-regular file rejected in update archive: %s", rel_item);
+            return 0;
+        }
+        if (!IsAllowedLinuxUpdateRelPath(rel_item))
+        {
+            closedir(d);
+            snprintf(err, err_sz, "Update archive contains disallowed file: %s", rel_item);
+            return 0;
+        }
+        if (*count >= MAX_LINUX_STAGE_ITEMS)
+        {
+            closedir(d);
+            snprintf(err, err_sz, "Update archive contains too many files");
+            return 0;
+        }
+        {
+            linux_stage_item_t *it = &items[*count];
+            memset(it, 0, sizeof(*it));
+            CopyStr(it->src_path, src_item, sizeof(it->src_path));
+            CopyStr(it->dst_path, dst_item, sizeof(it->dst_path));
+            snprintf(it->tmp_path, sizeof(it->tmp_path), "%s.upd.new", dst_item);
+            snprintf(it->bak_path, sizeof(it->bak_path), "%s.upd.bak", dst_item);
+            CopyStr(it->rel_path, rel_item, sizeof(it->rel_path));
+            (*count)++;
+        }
+    }
+    closedir(d);
+    return 1;
+}
+
+static int CmpLinuxStageItems (const void *a, const void *b)
+{
+    const linux_stage_item_t *ia = (const linux_stage_item_t *)a;
+    const linux_stage_item_t *ib = (const linux_stage_item_t *)b;
+    return strcmp(ia->rel_path, ib->rel_path);
+}
+
 static int ApplyLinuxUpdate (const kpx_linux_manifest_t *man, char *err, size_t err_sz)
 {
-    char archive[PATH_MAX], stage[PATH_MAX], actual_sha[65];
-    char *dl_argv[] = { "curl", "-fsSL", "--connect-timeout", "10", "--max-time", "180", "-o", archive, (char *)man->url, NULL };
-    char *tar_argv[] = { "tar", "-xzf", archive, "-C", stage, NULL };
-    const char *files[] = {
-        "kingpin_kpx.exe", "ref_kpx.dll", "ragdoll.dll", "gamex86_kpx.dll",
-        "kpxded2", "kpxded2.exe", "kpded2_kpx", "kpded2_kpx.exe",
-        "kpx_crash_stock_arms.pak", "kpx_crash_gman.pak",
-        "README-KPX.txt", "README-KPX-Linux.txt", "kpx_launcher.png", "kpx_launcher.desktop",
-        "kpx_launcher", NULL
-    };
-    int i, copied = 0;
+    char work_dir[PATH_MAX], archive[PATH_MAX], stage[PATH_MAX], actual_sha[65];
+    linux_stage_item_t *items = NULL;
+    int allow_lb = 0, count = 0, i = 0, j, fd, ok = 0;
 
-    snprintf(archive, sizeof(archive), "%s/.kpx_update_%ld.tar.gz", g_launcher_dir, (long)getpid());
-    snprintf(stage, sizeof(stage), "%s/.kpx_stage_%ld", g_launcher_dir, (long)getpid());
-
-    if (RunExecWait(dl_argv) != 0)
-    {
-        unlink(archive);
-        snprintf(err, err_sz, "Failed downloading Linux update archive");
+    if (!man || !ValidateUpdateUrlLinux(man->url, &allow_lb, err, err_sz))
         return 0;
+    if (strlen(man->sha256) != 64)
+    {
+        snprintf(err, err_sz, "Invalid expected SHA-256 in manifest");
+        return 0;
+    }
+    if (!IsDirWritableLinux(g_launcher_dir))
+    {
+        snprintf(err, err_sz, "Update failed: install folder %s is not writable", g_launcher_dir);
+        return 0;
+    }
+
+    snprintf(work_dir, sizeof(work_dir), "%s/.kpx_upd_XXXXXX", g_launcher_dir);
+    if (!mkdtemp(work_dir))
+    {
+        snprintf(err, err_sz, "Could not create update staging directory");
+        return 0;
+    }
+    chmod(work_dir, 0700);
+
+    snprintf(archive, sizeof(archive), "%s/pkg_XXXXXX", work_dir);
+    fd = mkstemp(archive);
+    if (fd < 0)
+    {
+        snprintf(err, err_sz, "Could not create temporary update archive file");
+        goto cleanup;
+    }
+    close(fd);
+
+    snprintf(stage, sizeof(stage), "%s/stage_XXXXXX", work_dir);
+    if (!mkdtemp(stage))
+    {
+        snprintf(err, err_sz, "Could not create extraction directory");
+        goto cleanup;
+    }
+
+    {
+        char *proto = allow_lb ? "=https,http" : "=https";
+        char *dl_argv[] = {
+            "curl", "-fsSL",
+            "--proto", proto,
+            "--proto-redir", proto,
+            "--connect-timeout", "10",
+            "--max-time", "180",
+            "-o", archive,
+            "--", (char *)man->url, NULL
+        };
+        if (RunExecWait(dl_argv) != 0)
+        {
+            snprintf(err, err_sz, "Failed downloading Linux update archive");
+            goto cleanup;
+        }
     }
 
     if (!kpx_sha256_file_hex(archive, actual_sha) || strcasecmp(actual_sha, man->sha256) != 0)
     {
-        unlink(archive);
         snprintf(err, err_sz, "SHA-256 verification failed for update archive");
-        return 0;
+        goto cleanup;
     }
 
-    mkdir(stage, 0755);
-    if (RunExecWait(tar_argv) != 0)
+    if (!ValidateTarArchiveBeforeExtract(archive, err, err_sz))
+        goto cleanup;
+
     {
-        unlink(archive);
-        snprintf(err, err_sz, "Failed extracting Linux update archive");
-        return 0;
+        char *tar_argv[] = { "tar", "-xzf", archive, "-C", stage, NULL };
+        if (RunExecWait(tar_argv) != 0)
+        {
+            snprintf(err, err_sz, "Failed extracting Linux update archive");
+            goto cleanup;
+        }
     }
     unlink(archive);
 
-    for (i = 0; files[i]; i++)
+    items = (linux_stage_item_t *)calloc(MAX_LINUX_STAGE_ITEMS, sizeof(linux_stage_item_t));
+    if (!items)
     {
-        char src[PATH_MAX], dst[PATH_MAX], tmp_dst[PATH_MAX];
-        snprintf(src, sizeof(src), "%s/%s", stage, files[i]);
-        if (!FileExists(src)) continue;
-        snprintf(dst, sizeof(dst), "%s/%s", g_launcher_dir, files[i]);
-        snprintf(tmp_dst, sizeof(tmp_dst), "%s/.%s.new", g_launcher_dir, files[i]);
-        if (strcmp(files[i], "kpx_launcher") == 0
-            || strcmp(files[i], "kpxded2") == 0
-            || strcmp(files[i], "kpded2_kpx") == 0)
-            chmod(src, 0755);
-        if (rename(src, tmp_dst) == 0 && rename(tmp_dst, dst) == 0)
-            copied++;
-        else
-            unlink(tmp_dst);
+        snprintf(err, err_sz, "Out of memory staging Linux update");
+        goto cleanup;
     }
 
-    {
-        char *rm_argv[] = { "rm", "-rf", stage, NULL };
-        RunExecWait(rm_argv);
-    }
-
-    if (copied == 0)
+    if (!CollectLinuxStageItems(stage, g_launcher_dir, "", items, &count, err, err_sz))
+        goto cleanup;
+    if (count == 0)
     {
         snprintf(err, err_sz, "Update archive contained no KPX files");
-        return 0;
+        goto cleanup;
     }
-    return 1;
+    if (count > 1)
+        qsort(items, (size_t)count, sizeof(items[0]), CmpLinuxStageItems);
+
+    /* Phase 3: Transactional .upd.bak backup and atomic rename per file, with full rollback on error. */
+    for (i = 0; i < count; i++)
+    {
+        char parent[PATH_MAX], *sl;
+        struct stat dst_st;
+        mode_t target_mode = (strcmp(items[i].rel_path, "kpx_launcher") == 0 ||
+                              strcmp(items[i].rel_path, "kpxded2") == 0 ||
+                              strcmp(items[i].rel_path, "kpded2_kpx") == 0) ? 0755 : 0644;
+
+        CopyStr(parent, items[i].dst_path, sizeof(parent));
+        sl = strrchr(parent, '/');
+        if (sl && sl != parent)
+        {
+            *sl = '\0';
+            EnsureDirTree(parent);
+        }
+
+        chmod(items[i].src_path, target_mode);
+        unlink(items[i].tmp_path);
+        if (rename(items[i].src_path, items[i].tmp_path) != 0)
+        {
+            if (!CopyFilePosix(items[i].src_path, items[i].tmp_path, target_mode))
+            {
+                snprintf(err, err_sz, "Failed staging %s (%s)", items[i].rel_path, strerror(errno));
+                goto rollback;
+            }
+        }
+
+        if (lstat(items[i].dst_path, &dst_st) == 0)
+        {
+            if (S_ISREG(dst_st.st_mode))
+            {
+                items[i].existed = 1;
+                items[i].orig_mode = dst_st.st_mode & 07777;
+                unlink(items[i].bak_path);
+                if (!CopyFilePosix(items[i].dst_path, items[i].bak_path,
+                                   items[i].orig_mode ? items[i].orig_mode : 0644))
+                {
+                    unlink(items[i].tmp_path);
+                    snprintf(err, err_sz, "Failed backing up %s (%s)", items[i].rel_path, strerror(errno));
+                    goto rollback;
+                }
+                items[i].backed_up = 1;
+            }
+        }
+
+        if (rename(items[i].tmp_path, items[i].dst_path) != 0)
+        {
+            int rerr = errno;
+            unlink(items[i].tmp_path);
+            if (items[i].backed_up)
+            {
+                unlink(items[i].bak_path);
+                items[i].backed_up = 0;
+            }
+            snprintf(err, err_sz, "Failed replacing %s (%s)", items[i].rel_path, strerror(rerr));
+            goto rollback;
+        }
+        items[i].installed = 1;
+    }
+
+    /* Phase 4: Commit succeeded - remove all .upd.bak backups. */
+    for (j = 0; j < count; j++)
+    {
+        if (items[j].backed_up)
+            unlink(items[j].bak_path);
+    }
+    ok = 1;
+    goto cleanup;
+
+rollback:
+    for (j = i - 1; j >= 0; j--)
+    {
+        if (!items[j].installed)
+            continue;
+        if (items[j].existed && items[j].backed_up)
+        {
+            if (rename(items[j].bak_path, items[j].dst_path) != 0)
+            {
+                CopyFilePosix(items[j].bak_path, items[j].dst_path,
+                              items[j].orig_mode ? items[j].orig_mode : 0644);
+                unlink(items[j].bak_path);
+            }
+            else if (items[j].orig_mode)
+            {
+                chmod(items[j].dst_path, items[j].orig_mode);
+            }
+        }
+        else if (!items[j].existed)
+        {
+            unlink(items[j].dst_path);
+        }
+    }
+    for (j = 0; j < count; j++)
+    {
+        unlink(items[j].tmp_path);
+        if (items[j].backed_up)
+            unlink(items[j].bak_path);
+    }
+
+cleanup:
+    free(items);
+    RemoveTreeRecursive(work_dir);
+    return ok;
 }
 
 static void *UpdateCheckThread (void *arg)
@@ -1817,10 +3349,221 @@ static void DrawRoundBox (canvas_t *c, rect_t r, double rad, uint32_t fill_rgb, 
     }
 }
 
+/* Built-in 8x8 ASCII bitmap font (0x20..0x7E) used whenever libcairo.so.2 is unavailable. */
+static const uint8_t kpx_font8x8[95][8] = {
+    {0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00}, /* 0x20 ' ' */
+    {0x18,0x3C,0x3C,0x18,0x18,0x00,0x18,0x00}, /* 0x21 '!' */
+    {0x66,0x66,0x24,0x00,0x00,0x00,0x00,0x00}, /* 0x22 '"' */
+    {0x6C,0x6C,0xFE,0x6C,0xFE,0x6C,0x6C,0x00}, /* 0x23 '#' */
+    {0x18,0x3E,0x60,0x3C,0x06,0x7C,0x18,0x00}, /* 0x24 '$' */
+    {0x00,0xC6,0xCC,0x18,0x30,0x66,0xC6,0x00}, /* 0x25 '%' */
+    {0x38,0x6C,0x38,0x76,0xDC,0xCC,0x76,0x00}, /* 0x26 '&' */
+    {0x18,0x18,0x30,0x00,0x00,0x00,0x00,0x00}, /* 0x27 '\'' */
+    {0x0C,0x18,0x30,0x30,0x30,0x18,0x0C,0x00}, /* 0x28 '(' */
+    {0x30,0x18,0x0C,0x0C,0x0C,0x18,0x30,0x00}, /* 0x29 ')' */
+    {0x00,0x66,0x3C,0xFF,0x3C,0x66,0x00,0x00}, /* 0x2A '*' */
+    {0x00,0x18,0x18,0x7E,0x18,0x18,0x00,0x00}, /* 0x2B '+' */
+    {0x00,0x00,0x00,0x00,0x00,0x18,0x18,0x30}, /* 0x2C ',' */
+    {0x00,0x00,0x00,0x7E,0x00,0x00,0x00,0x00}, /* 0x2D '-' */
+    {0x00,0x00,0x00,0x00,0x00,0x18,0x18,0x00}, /* 0x2E '.' */
+    {0x06,0x0C,0x18,0x30,0x60,0xC0,0x80,0x00}, /* 0x2F '/' */
+    {0x3C,0x66,0x6E,0x76,0x66,0x66,0x3C,0x00}, /* 0x30 '0' */
+    {0x18,0x38,0x18,0x18,0x18,0x18,0x7E,0x00}, /* 0x31 '1' */
+    {0x3C,0x66,0x06,0x1C,0x30,0x60,0x7E,0x00}, /* 0x32 '2' */
+    {0x3C,0x66,0x06,0x1C,0x06,0x66,0x3C,0x00}, /* 0x33 '3' */
+    {0x0C,0x1C,0x3C,0x6C,0x7E,0x0C,0x0C,0x00}, /* 0x34 '4' */
+    {0x7E,0x60,0x7C,0x06,0x06,0x66,0x3C,0x00}, /* 0x35 '5' */
+    {0x3C,0x60,0x7C,0x66,0x66,0x66,0x3C,0x00}, /* 0x36 '6' */
+    {0x7E,0x66,0x0C,0x18,0x18,0x18,0x18,0x00}, /* 0x37 '7' */
+    {0x3C,0x66,0x66,0x3C,0x66,0x66,0x3C,0x00}, /* 0x38 '8' */
+    {0x3C,0x66,0x66,0x3E,0x06,0x0C,0x38,0x00}, /* 0x39 '9' */
+    {0x00,0x00,0x18,0x18,0x00,0x18,0x18,0x00}, /* 0x3A ':' */
+    {0x00,0x00,0x18,0x18,0x00,0x18,0x18,0x30}, /* 0x3B ';' */
+    {0x0C,0x18,0x30,0x60,0x30,0x18,0x0C,0x00}, /* 0x3C '<' */
+    {0x00,0x00,0x7E,0x00,0x7E,0x00,0x00,0x00}, /* 0x3D '=' */
+    {0x30,0x18,0x0C,0x06,0x0C,0x18,0x30,0x00}, /* 0x3E '>' */
+    {0x3C,0x66,0x06,0x1C,0x18,0x00,0x18,0x00}, /* 0x3F '?' */
+    {0x3C,0x66,0x6E,0x6E,0x60,0x62,0x3C,0x00}, /* 0x40 '@' */
+    {0x18,0x3C,0x66,0x66,0x7E,0x66,0x66,0x00}, /* 0x41 'A' */
+    {0x7C,0x66,0x66,0x7C,0x66,0x66,0x7C,0x00}, /* 0x42 'B' */
+    {0x3C,0x66,0x60,0x60,0x60,0x66,0x3C,0x00}, /* 0x43 'C' */
+    {0x78,0x6C,0x66,0x66,0x66,0x6C,0x78,0x00}, /* 0x44 'D' */
+    {0x7E,0x60,0x60,0x78,0x60,0x60,0x7E,0x00}, /* 0x45 'E' */
+    {0x7E,0x60,0x60,0x78,0x60,0x60,0x60,0x00}, /* 0x46 'F' */
+    {0x3C,0x66,0x60,0x6E,0x66,0x66,0x3E,0x00}, /* 0x47 'G' */
+    {0x66,0x66,0x66,0x7E,0x66,0x66,0x66,0x00}, /* 0x48 'H' */
+    {0x3C,0x18,0x18,0x18,0x18,0x18,0x3C,0x00}, /* 0x49 'I' */
+    {0x1E,0x0C,0x0C,0x0C,0x6C,0x6C,0x38,0x00}, /* 0x4A 'J' */
+    {0x66,0x6C,0x78,0x70,0x78,0x6C,0x66,0x00}, /* 0x4B 'K' */
+    {0x60,0x60,0x60,0x60,0x60,0x60,0x7E,0x00}, /* 0x4C 'L' */
+    {0xC6,0xEE,0xFE,0xD6,0xC6,0xC6,0xC6,0x00}, /* 0x4D 'M' */
+    {0x66,0x76,0x7E,0x7E,0x6E,0x66,0x66,0x00}, /* 0x4E 'N' */
+    {0x3C,0x66,0x66,0x66,0x66,0x66,0x3C,0x00}, /* 0x4F 'O' */
+    {0x7C,0x66,0x66,0x7C,0x60,0x60,0x60,0x00}, /* 0x50 'P' */
+    {0x3C,0x66,0x66,0x66,0x6A,0x6C,0x36,0x00}, /* 0x51 'Q' */
+    {0x7C,0x66,0x66,0x7C,0x6C,0x66,0x66,0x00}, /* 0x52 'R' */
+    {0x3C,0x66,0x60,0x3C,0x06,0x66,0x3C,0x00}, /* 0x53 'S' */
+    {0x7E,0x18,0x18,0x18,0x18,0x18,0x18,0x00}, /* 0x54 'T' */
+    {0x66,0x66,0x66,0x66,0x66,0x66,0x3C,0x00}, /* 0x55 'U' */
+    {0x66,0x66,0x66,0x66,0x66,0x3C,0x18,0x00}, /* 0x56 'V' */
+    {0xC6,0xC6,0xC6,0xD6,0xFE,0xEE,0xC6,0x00}, /* 0x57 'W' */
+    {0x66,0x66,0x3C,0x18,0x3C,0x66,0x66,0x00}, /* 0x58 'X' */
+    {0x66,0x66,0x66,0x3C,0x18,0x18,0x18,0x00}, /* 0x59 'Y' */
+    {0x7E,0x06,0x0C,0x18,0x30,0x60,0x7E,0x00}, /* 0x5A 'Z' */
+    {0x3C,0x30,0x30,0x30,0x30,0x30,0x3C,0x00}, /* 0x5B '[' */
+    {0xC0,0x60,0x30,0x18,0x0C,0x06,0x02,0x00}, /* 0x5C '\\' */
+    {0x3C,0x0C,0x0C,0x0C,0x0C,0x0C,0x3C,0x00}, /* 0x5D ']' */
+    {0x18,0x3C,0x66,0x00,0x00,0x00,0x00,0x00}, /* 0x5E '^' */
+    {0x00,0x00,0x00,0x00,0x00,0x00,0x7E,0x00}, /* 0x5F '_' */
+    {0x30,0x18,0x0C,0x00,0x00,0x00,0x00,0x00}, /* 0x60 '`' */
+    {0x00,0x00,0x3C,0x06,0x3E,0x66,0x3E,0x00}, /* 0x61 'a' */
+    {0x60,0x60,0x7C,0x66,0x66,0x66,0x7C,0x00}, /* 0x62 'b' */
+    {0x00,0x00,0x3C,0x60,0x60,0x60,0x3C,0x00}, /* 0x63 'c' */
+    {0x06,0x06,0x3E,0x66,0x66,0x66,0x3E,0x00}, /* 0x64 'd' */
+    {0x00,0x00,0x3C,0x66,0x7E,0x60,0x3C,0x00}, /* 0x65 'e' */
+    {0x1C,0x30,0x7C,0x30,0x30,0x30,0x30,0x00}, /* 0x66 'f' */
+    {0x00,0x00,0x3E,0x66,0x66,0x3E,0x06,0x3C}, /* 0x67 'g' */
+    {0x60,0x60,0x7C,0x66,0x66,0x66,0x66,0x00}, /* 0x68 'h' */
+    {0x18,0x00,0x38,0x18,0x18,0x18,0x3C,0x00}, /* 0x69 'i' */
+    {0x0C,0x00,0x1C,0x0C,0x0C,0x0C,0x6C,0x38}, /* 0x6A 'j' */
+    {0x60,0x60,0x66,0x6C,0x78,0x6C,0x66,0x00}, /* 0x6B 'k' */
+    {0x38,0x18,0x18,0x18,0x18,0x18,0x3C,0x00}, /* 0x6C 'l' */
+    {0x00,0x00,0xCC,0xFE,0xD6,0xC6,0xC6,0x00}, /* 0x6D 'm' */
+    {0x00,0x00,0x7C,0x66,0x66,0x66,0x66,0x00}, /* 0x6E 'n' */
+    {0x00,0x00,0x3C,0x66,0x66,0x66,0x3C,0x00}, /* 0x6F 'o' */
+    {0x00,0x00,0x7C,0x66,0x66,0x7C,0x60,0x60}, /* 0x70 'p' */
+    {0x00,0x00,0x3E,0x66,0x66,0x3E,0x06,0x06}, /* 0x71 'q' */
+    {0x00,0x00,0x7C,0x66,0x60,0x60,0x60,0x00}, /* 0x72 'r' */
+    {0x00,0x00,0x3E,0x60,0x3C,0x06,0x7C,0x00}, /* 0x73 's' */
+    {0x30,0x30,0x7C,0x30,0x30,0x30,0x1C,0x00}, /* 0x74 't' */
+    {0x00,0x00,0x66,0x66,0x66,0x66,0x3E,0x00}, /* 0x75 'u' */
+    {0x00,0x00,0x66,0x66,0x66,0x3C,0x18,0x00}, /* 0x76 'v' */
+    {0x00,0x00,0xC6,0xC6,0xD6,0xFE,0x6C,0x00}, /* 0x77 'w' */
+    {0x00,0x00,0x66,0x3C,0x18,0x3C,0x66,0x00}, /* 0x78 'x' */
+    {0x00,0x00,0x66,0x66,0x66,0x3E,0x06,0x3C}, /* 0x79 'y' */
+    {0x00,0x00,0x7E,0x0C,0x18,0x30,0x7E,0x00}, /* 0x7A 'z' */
+    {0x0E,0x18,0x18,0x70,0x18,0x18,0x0E,0x00}, /* 0x7B '{' */
+    {0x18,0x18,0x18,0x00,0x18,0x18,0x18,0x00}, /* 0x7C '|' */
+    {0x70,0x18,0x18,0x0E,0x18,0x18,0x70,0x00}, /* 0x7D '}' */
+    {0x76,0xDC,0x00,0x00,0x00,0x00,0x00,0x00}  /* 0x7E '~' */
+};
+
+static const uint8_t kpx_font8x8_middot[8] = {
+    0x00,0x00,0x00,0x18,0x18,0x00,0x00,0x00
+};
+
+static void BitmapPutPixel (canvas_t *c, int px, int py, uint32_t rgb, int cx0, int cy0, int cx1, int cy1)
+{
+    unsigned char *d;
+    if (!c || !c->pixels) return;
+    if (px < cx0 || px >= cx1 || py < cy0 || py >= cy1) return;
+    if (px < 0 || px >= c->w || py < 0 || py >= c->h) return;
+    d = c->pixels + ((size_t)py * (size_t)c->w + (size_t)px) * 4;
+    d[0] = (unsigned char)(rgb & 255);
+    d[1] = (unsigned char)((rgb >> 8) & 255);
+    d[2] = (unsigned char)((rgb >> 16) & 255);
+    d[3] = 255;
+}
+
+static void DrawBitmapGlyph (canvas_t *c, const uint8_t glyph[8], int gx, int gy,
+                             int scale, int bold, uint32_t rgb, int cx0, int cy0, int cx1, int cy1)
+{
+    int row, col, sx, sy;
+    for (row = 0; row < 8; row++)
+    {
+        uint8_t bits = glyph[row];
+        if (!bits) continue;
+        for (col = 0; col < 8; col++)
+        {
+            if (!(bits & (uint8_t)(0x80u >> col)))
+                continue;
+            for (sy = 0; sy < scale; sy++)
+            {
+                for (sx = 0; sx < scale; sx++)
+                {
+                    int px = gx + col * scale + sx;
+                    int py = gy + row * scale + sy;
+                    BitmapPutPixel(c, px, py, rgb, cx0, cy0, cx1, cy1);
+                    if (bold)
+                        BitmapPutPixel(c, px + 1, py, rgb, cx0, cy0, cx1, cy1);
+                }
+            }
+        }
+    }
+}
+
+static int BitmapCountDisplayChars (const char *txt)
+{
+    const unsigned char *p = (const unsigned char *)txt;
+    int n = 0;
+    while (*p)
+    {
+        if (p[0] == 0xC2 && p[1] == 0xB7) { p += 2; n++; }
+        else if ((p[0] & 0xC0) == 0x80) { p++; }
+        else { p++; n++; }
+    }
+    return n;
+}
+
+static void DrawBitmapTextLine (canvas_t *c, const char *txt, int x, int y, int max_w, int max_h,
+                                double size, int bold, uint32_t rgb, int align_center)
+{
+    int scale = (size >= 16.0) ? 2 : 1;
+    int adv = (scale > 1) ? (8 * scale) : 7;
+    int gh = 8 * scale;
+    int cx0 = (max_w > 0) ? x : 0;
+    int cy0 = (max_h > 0) ? y : 0;
+    int cx1 = (max_w > 0) ? (x + max_w) : c->w;
+    int cy1 = (max_h > 0) ? (y + max_h) : c->h;
+    int tx = x;
+    int ty = y + (max_h > 0 ? ((max_h - gh) / 2) : 0);
+    const unsigned char *p = (const unsigned char *)txt;
+
+    if (align_center && max_w > 0)
+    {
+        int total_w = BitmapCountDisplayChars(txt) * adv;
+        if (total_w < max_w)
+            tx = x + (max_w - total_w) / 2;
+    }
+
+    while (*p)
+    {
+        const uint8_t *glyph = NULL;
+        if (p[0] == 0xC2 && p[1] == 0xB7)
+        {
+            glyph = kpx_font8x8_middot;
+            p += 2;
+        }
+        else if ((p[0] & 0xC0) == 0x80)
+        {
+            p++;
+            continue;
+        }
+        else
+        {
+            unsigned char ch = *p++;
+            if (ch >= 0x20 && ch <= 0x7E)
+                glyph = kpx_font8x8[ch - 0x20];
+            else
+                glyph = kpx_font8x8['?' - 0x20];
+        }
+        if (tx + 8 * scale > cx0 && tx < cx1)
+            DrawBitmapGlyph(c, glyph, tx, ty, scale, bold, rgb, cx0, cy0, cx1, cy1);
+        tx += adv;
+        if (tx >= cx1)
+            break;
+    }
+}
+
 static void DrawTextClip (canvas_t *c, const char *txt, int x, int y, int max_w, int max_h,
                           double size, int bold, int mono, uint32_t rgb, int align_center)
 {
-    if (!txt || !txt[0] || !c->cr) return;
+    if (!txt || !txt[0] || !c || !c->pixels) return;
+    if (!c->cr)
+    {
+        DrawBitmapTextLine(c, txt, x, y, max_w, max_h, size, bold, rgb, align_center);
+        return;
+    }
     g_cairo.save(c->cr);
     if (max_w > 0 && max_h > 0)
     {
@@ -1851,7 +3594,35 @@ static void DrawWrappedText (canvas_t *c, const char *txt, rect_t box, double si
     const char *p = txt;
     int ly = box.y + 2;
     int line_h = (int)(size * 1.45);
-    if (!txt || !txt[0] || !c->cr) return;
+    if (!txt || !txt[0] || !c || !c->pixels) return;
+    if (!c->cr)
+    {
+        int adv = 7;
+        int max_chars = (box.w - 4) / adv;
+        int lh = 12;
+        if (max_chars < 4) max_chars = 4;
+        while (*p && ly + 8 <= box.y + box.h + 2)
+        {
+            size_t len = 0, last_sp = 0;
+            while (p[len] && p[len] != '\n' && len + 1 < sizeof(line))
+            {
+                if (p[len] == ' ') last_sp = len;
+                if ((int)len >= max_chars)
+                {
+                    if (last_sp > 0) len = last_sp;
+                    break;
+                }
+                len++;
+            }
+            memcpy(line, p, len);
+            line[len] = '\0';
+            DrawBitmapTextLine(c, line, box.x, ly, box.w, lh, 11.0, 0, rgb, 0);
+            p += len;
+            while (*p == ' ' || *p == '\n') p++;
+            ly += lh;
+        }
+        return;
+    }
 
     g_cairo.save(c->cr);
     g_cairo.rectangle(c->cr, box.x, box.y, box.w, box.h);
@@ -1926,11 +3697,36 @@ static void DrawCheckbox (canvas_t *c, rect_t r, int checked, int hover)
         g_cairo.stroke(c->cr);
         g_cairo.restore(c->cr);
     }
+    else if (checked && c->pixels)
+    {
+        int k;
+        for (k = 0; k < 4; k++)
+        {
+            BitmapPutPixel(c, r.x + 3 + k, r.y + 8 + k, 0x141714, r.x, r.y, r.x + r.w, r.y + r.h);
+            BitmapPutPixel(c, r.x + 3 + k, r.y + 9 + k, 0x141714, r.x, r.y, r.x + r.w, r.y + r.h);
+        }
+        for (k = 0; k < 7; k++)
+        {
+            BitmapPutPixel(c, r.x + 6 + k, r.y + 11 - k, 0x141714, r.x, r.y, r.x + r.w, r.y + r.h);
+            BitmapPutPixel(c, r.x + 6 + k, r.y + 12 - k, 0x141714, r.x, r.y, r.x + r.w, r.y + r.h);
+        }
+    }
 }
 
 static void DrawArrowDown (canvas_t *c, int cx, int cy, uint32_t rgb)
 {
-    if (!c->cr) return;
+    if (!c->cr)
+    {
+        int row;
+        for (row = 0; row < 5; row++)
+        {
+            int half = 4 - row;
+            int dx;
+            for (dx = -half; dx <= half; dx++)
+                BitmapPutPixel(c, cx + dx, cy - 2 + row, rgb, 0, 0, c->w, c->h);
+        }
+        return;
+    }
     g_cairo.save(c->cr);
     g_cairo.set_source_rgba(c->cr, ((rgb >> 16) & 255) / 255.0, ((rgb >> 8) & 255) / 255.0, (rgb & 255) / 255.0, 1.0);
     g_cairo.move_to(c->cr, cx - 4.0, cy - 2.0);
@@ -1943,7 +3739,18 @@ static void DrawArrowDown (canvas_t *c, int cx, int cy, uint32_t rgb)
 
 static void DrawArrowUp (canvas_t *c, int cx, int cy, uint32_t rgb)
 {
-    if (!c->cr) return;
+    if (!c->cr)
+    {
+        int row;
+        for (row = 0; row < 5; row++)
+        {
+            int half = row;
+            int dx;
+            for (dx = -half; dx <= half; dx++)
+                BitmapPutPixel(c, cx + dx, cy - 2 + row, rgb, 0, 0, c->w, c->h);
+        }
+        return;
+    }
     g_cairo.save(c->cr);
     g_cairo.set_source_rgba(c->cr, ((rgb >> 16) & 255) / 255.0, ((rgb >> 8) & 255) / 255.0, (rgb & 255) / 255.0, 1.0);
     g_cairo.move_to(c->cr, cx - 4.0, cy + 2.0);
@@ -1963,6 +3770,7 @@ static long long NowMonotonicMs (void)
 
 static kp_lmap_list_t g_maps;
 static int g_maps_inited = 0;
+static int g_maps_scanned = 0;
 
 /* -------------------------------------------------------------------------
  * UI State & Layout
@@ -2127,6 +3935,7 @@ static void RefreshLinuxMapView (void)
 
 static void ScanLauncherMaps (void)
 {
+    char extra_root[PATH_MAX];
     const char *extra = NULL;
     if (!g_maps_inited)
     {
@@ -2134,9 +3943,11 @@ static void ScanLauncherMaps (void)
         g_maps_inited = 1;
         g_ui.last_map_click_idx = -1;
     }
-    if (g_launcher_dir[0] && g_game_root[0] && strcmp(g_launcher_dir, g_game_root) != 0)
-        extra = g_launcher_dir;
+    if (ResolveEffectiveWriteDirLinux(extra_root, sizeof(extra_root), 0) &&
+        extra_root[0] && strcmp(extra_root, g_game_root) != 0)
+        extra = extra_root;
     KP_LMaps_Scan(&g_maps, g_game_root, extra);
+    g_maps_scanned = 1;
     RefreshLinuxMapView();
 }
 
@@ -2148,6 +3959,8 @@ static void ApplySelectedLinuxMap (int view_idx)
         return;
     e = &g_maps.items[g_maps.view[view_idx]];
     CopyStr(g_ui.map_buf, e->bsp, sizeof(g_ui.map_buf));
+    if (g_prof.target == KP_TARGET_CLIENT)
+        g_prof.target = KP_TARGET_LISTEN;
     SyncProfileFromEdits();
     g_prof_dirty = 1;
     snprintf(msg, sizeof(msg), "Map set to '%s' (%s)", e->bsp, e->rel_loc);
@@ -2492,7 +4305,10 @@ static void RenderUI (canvas_t *c)
         char t1[48], t2[48], t3[48];
         snprintf(t1, sizeof(t1), "Features (%d)", KP_FeatureCount());
         snprintf(t2, sizeof(t2), "Mod / Asset Packs (%d)", g_pack_count);
-        snprintf(t3, sizeof(t3), "Maps (%d)", g_maps.count);
+        if (g_maps_scanned)
+            snprintf(t3, sizeof(t3), "Maps (%d)", g_maps.count);
+        else
+            CopyStr(t3, "Maps", sizeof(t3));
         g_ui.r_tab_feat = (rect_t){ pad, y, 138, 28 };
         g_ui.r_tab_pack = (rect_t){ pad + 144, y, 174, 28 };
         g_ui.r_tab_maps = (rect_t){ pad + 324, y, 132, 28 };
@@ -2634,11 +4450,11 @@ static void RenderUI (canvas_t *c)
                 int cx_typ = pad + content_w - 210;
                 int cx_aut = pad + content_w - 105;
 
-                DrawTextClip(c, "On",     cx_chk, y + 2, 26,  20, 11.0, 1, 0, 0xa8b0a8, 0);
-                DrawTextClip(c, "#",      cx_ord, y + 2, 32,  20, 11.0, 1, 0, 0xa8b0a8, 0);
-                DrawTextClip(c, "Folder", cx_rel, y + 2, cx_typ - cx_rel - 8, 20, 11.0, 1, 0, 0xa8b0a8, 0);
-                DrawTextClip(c, "Type",   cx_typ, y + 2, 98,  20, 11.0, 1, 0, 0xa8b0a8, 0);
-                DrawTextClip(c, "Author", cx_aut, y + 2, 100, 20, 11.0, 1, 0, 0xa8b0a8, 0);
+                DrawTextClip(c, "On",                   cx_chk, y + 2, 26,  20, 11.0, 1, 0, 0xa8b0a8, 0);
+                DrawTextClip(c, "#",                    cx_ord, y + 2, 32,  20, 11.0, 1, 0, 0xa8b0a8, 0);
+                DrawTextClip(c, "Folder (Bottom Wins)", cx_rel, y + 2, cx_typ - cx_rel - 8, 20, 11.0, 1, 0, 0xa8b0a8, 0);
+                DrawTextClip(c, "Type",                 cx_typ, y + 2, 98,  20, 11.0, 1, 0, 0xa8b0a8, 0);
+                DrawTextClip(c, "Author",               cx_aut, y + 2, 100, 20, 11.0, 1, 0, 0xa8b0a8, 0);
 
                 if (g_pack_count == 0)
                     DrawTextClip(c, "No additional mod or asset packs found in Kingpin folder.", pad + 16, body_y + 16, content_w - 24, 24, 12.0, 0, 0, 0x8a928c, 0);
@@ -2780,7 +4596,7 @@ static void RenderUI (canvas_t *c)
         }
         else if (g_ui.active_tab == 1)
         {
-            DrawWrappedText(c, "Check packs to stack in priority order (top-most overrides lower packs via kp_packdirs).",
+            DrawWrappedText(c, KPX_PACK_PRECEDENCE_HINT,
                             (rect_t){ desc_box.x + 10, desc_box.y + 10, desc_box.w - 20, desc_box.h - 14 }, 11.5, 0x9aa39c);
         }
         else if (g_ui.active_tab == 2)
@@ -3052,8 +4868,13 @@ static int HandleClick (int x, int y, int *should_quit)
             CopyStr(g_game_root, picked, sizeof(g_game_root));
             StripTrailingSlashes(g_game_root);
             SaveLauncherIni();
+            LoadStartupProfile();
             ScanBasesAndPacks();
-            ScanLauncherMaps();
+            SyncEditsFromProfile();
+            RebuildFilteredFeatures();
+            g_maps_scanned = 0;
+            if (g_ui.active_tab == 2)
+                ScanLauncherMaps();
             SetToast(HasKingpinData(g_game_root) ? "Kingpin folder updated." : "Warning: main/pak0.pak not found in folder.", !HasKingpinData(g_game_root));
         }
         else
@@ -3072,7 +4893,13 @@ static int HandleClick (int x, int y, int *should_quit)
     /* Tabs & search */
     if (PtInRect(x, y, g_ui.r_tab_feat)) { g_ui.active_tab = 0; return 1; }
     if (PtInRect(x, y, g_ui.r_tab_pack)) { g_ui.active_tab = 1; return 1; }
-    if (PtInRect(x, y, g_ui.r_tab_maps)) { g_ui.active_tab = 2; return 1; }
+    if (PtInRect(x, y, g_ui.r_tab_maps))
+    {
+        g_ui.active_tab = 2;
+        if (!g_maps_scanned)
+            ScanLauncherMaps();
+        return 1;
+    }
     if (g_ui.r_map_ref.w > 0 && PtInRect(x, y, g_ui.r_map_ref))
     {
         ScanLauncherMaps();
@@ -3202,22 +5029,27 @@ static int HandleClick (int x, int y, int *should_quit)
         }
         if (PtInRect(x, y, g_ui.r_pack_add))
         {
-            char picked[PATH_MAX];
+            char picked[PATH_MAX], rel[64], err[256];
             if (PickDirectoryDialog("Add Mod / Asset Pack Folder", g_game_root, picked, sizeof(picked)))
             {
-                const char *base = strrchr(picked, '/');
-                AddPackUnique(base ? base + 1 : picked, "Custom Pack", "User");
-                if (g_pack_count > 0) g_packs[g_pack_count - 1].enabled = 1;
-                SyncPacksToProfile();
-                g_prof_dirty = 1;
+                if (AddPackFromPickedDir(picked, rel, sizeof(rel), err, sizeof(err)))
+                {
+                    char msg[128];
+                    snprintf(msg, sizeof(msg), "Added pack '%s'.", rel);
+                    SetToast(msg, 0);
+                }
+                else
+                {
+                    SetToast(err[0] ? err : "Invalid pack folder.", 1);
+                }
             }
             return 1;
         }
         if (PtInRect(x, y, g_ui.r_pack_ref))
         {
             ScanBasesAndPacks();
-            ScanLauncherMaps();
-            SetToast("Refreshed mod, pack, and map lists.", 0);
+            g_maps_scanned = 0;
+            SetToast("Refreshed mod and pack lists.", 0);
             return 1;
         }
     }
@@ -3258,10 +5090,11 @@ static int HandleClick (int x, int y, int *should_quit)
     }
     if (PtInRect(x, y, g_ui.r_load_btn))
     {
-        char picked[PATH_MAX];
-        if (PickFileDialog("Load KPX Profile", 0, g_launcher_dir, picked, sizeof(picked)))
+        char picked[PATH_MAX], start_dir[PATH_MAX];
+        GetProfileRootDir(start_dir, sizeof(start_dir));
+        if (PickFileDialog("Load KPX Profile", 0, start_dir, picked, sizeof(picked)))
         {
-            if (KP_ProfileLoad(&g_prof, picked))
+            if (LoadProfileWithRecoveryPosix(&g_prof, picked))
             {
                 KP_ProfileNormalize(&g_prof);
                 SyncEditsFromProfile();
@@ -3277,12 +5110,13 @@ static int HandleClick (int x, int y, int *should_quit)
     }
     if (PtInRect(x, y, g_ui.r_save_btn))
     {
-        char picked[PATH_MAX];
+        char picked[PATH_MAX], start_dir[PATH_MAX];
         SyncProfileFromEdits();
         SyncPacksToProfile();
-        if (PickFileDialog("Save KPX Profile", 1, g_launcher_dir, picked, sizeof(picked)))
+        ResolveEffectiveWriteDirLinux(start_dir, sizeof(start_dir), 1);
+        if (PickFileDialog("Save KPX Profile", 1, start_dir, picked, sizeof(picked)))
         {
-            if (KP_ProfileSave(&g_prof, picked))
+            if (SaveProfileAtomicPosix(&g_prof, picked))
                 SetToast("Saved profile.", 0);
             else
                 SetToast("Failed to save profile.", 1);
@@ -3307,6 +5141,17 @@ static int HandleClick (int x, int y, int *should_quit)
     return 0;
 }
 
+static void OnGuiClose (void)
+{
+    if (g_prof_dirty)
+    {
+        SyncProfileFromEdits();
+        SyncPacksToProfile();
+        SaveLauncherStateProfile();
+    }
+    SaveLauncherIni();
+}
+
 static int ReloadActiveProfileIfChanged (void)
 {
     char best_path[PATH_MAX];
@@ -3320,7 +5165,7 @@ static int ReloadActiveProfileIfChanged (void)
     if (g_have_active_prof_mtime && !MtimeIsNewer(sec, nsec, g_active_prof_mtime_sec, g_active_prof_mtime_nsec))
         return 0;
 
-    if (KP_ProfileLoad(&g_prof, best_path))
+    if (LoadProfileWithRecoveryPosix(&g_prof, best_path))
     {
         if (!g_prof.gamedir[0])
             CopyStr(g_prof.gamedir, "main", sizeof(g_prof.gamedir));
@@ -3357,7 +5202,7 @@ static int RunGuiLoop (void)
 
     InitCairo();
     if (!g_cairo.ok)
-        fprintf(stderr, "kpx_launcher: warning: libcairo.so.2 not found (install libcairo2 for GUI text, or use --help for CLI mode)\n");
+        fprintf(stderr, "kpx_launcher: notice: libcairo.so.2 not found; using built-in bitmap font fallback\n");
     memset(&canvas, 0, sizeof(canvas));
     g_ui.w = 1020;
     g_ui.h = 710;
@@ -3543,8 +5388,13 @@ static int RunGuiLoop (void)
                             {
                                 StripTrailingSlashes(g_game_root);
                                 SaveLauncherIni();
+                                LoadStartupProfile();
                                 ScanBasesAndPacks();
-                                ScanLauncherMaps();
+                                SyncEditsFromProfile();
+                                RebuildFilteredFeatures();
+                                g_maps_scanned = 0;
+                                if (g_ui.active_tab == 2)
+                                    ScanLauncherMaps();
                             }
                             else if (g_ui.active_edit == EDIT_RUNNER_CUSTOM)
                                 SaveLauncherIni();
@@ -3601,7 +5451,7 @@ static int RunGuiLoop (void)
         }
     }
 
-    SaveLauncherIni();
+    OnGuiClose();
     CanvasDestroy(&canvas);
     XFreeGC(dpy, gc);
     XDestroyWindow(dpy, win);
@@ -3619,6 +5469,8 @@ static void PrintUsage (void)
            "  (no args)              Open native X11 GUI launcher\n"
            "  --version              Print KPX version and feature count\n"
            "  --list-runners         List detected Steam Proton / Wine runners\n"
+           "  --list-packs           List discovered mod/asset packs and override order\n"
+           "  --add-pack <dir>       Add a mod/asset pack folder inside Kingpin root and save\n"
            "  --gamedir <path>       Set Kingpin install directory\n"
            "  --runner <cmd|auto>    Set Wine/Proton runner command\n"
            "  --preset <name>        Select preset: vanilla | patched | full\n"
@@ -3627,6 +5479,7 @@ static void PrintUsage (void)
            "  --manifest-url <url>   Override update manifest URL\n"
            "  --check-update         Check manifest for Linux updates\n"
            "  --apply-update         Download, SHA-256 verify, and apply Linux update\n"
+           "  --tab <0|1|2>          Initial tab for --dump-screenshot (0=Features,1=Packs,2=Maps)\n"
            "  --dump-screenshot <f>  Render GUI to a PPM image file and exit\n"
            "  --help                 Show this help\n",
            KPX_VERSION_STR);
@@ -3635,33 +5488,16 @@ static void PrintUsage (void)
 int main (int argc, char **argv)
 {
     int i;
-    int do_launch = 0, dry_run = 0, do_list_runners = 0;
-    int do_check_upd = 0, do_apply_upd = 0;
+    int do_launch = 0, dry_run = 0, do_list_runners = 0, do_list_packs = 0;
+    int do_check_upd = 0, do_apply_upd = 0, do_test_close_save = 0;
+    int init_tab = 0;
     const char *dump_ppm = NULL;
+    const char *add_pack_dir = NULL;
+    const char *opt_gamedir = NULL;
+    const char *opt_runner = NULL;
+    const char *opt_preset = NULL;
 
-    GetLauncherDir();
-    {
-        char crash_dir[PATH_MAX];
-        if (access(g_launcher_dir, W_OK) == 0)
-            snprintf(crash_dir, sizeof(crash_dir), "%s/kpx_crash", g_launcher_dir);
-        else
-            CopyStr(crash_dir, "/tmp/kpx_crash", sizeof(crash_dir));
-        Sys_InstallLinuxCrashHandler(crash_dir, "kpx-launcher", NULL);
-        Sys_LinuxCrashLog("kpx_launcher startup");
-    }
-    DiscoverRunners();
-    DetectInitialGameRoot();
-    {
-        char log_line[256];
-        snprintf(log_line, sizeof(log_line), "game_root=%s", g_game_root);
-        Sys_LinuxCrashLog(log_line);
-    }
-    LoadStartupProfile();
-    ScanBasesAndPacks();
-    ScanLauncherMaps();
-    SyncEditsFromProfile();
-    RebuildFilteredFeatures();
-
+    /* Fast path: --version and --help exit immediately before any disk scan or X11 init (< 50 ms). */
     for (i = 1; i < argc; i++)
     {
         if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0)
@@ -3669,70 +5505,71 @@ int main (int argc, char **argv)
             PrintUsage();
             return 0;
         }
-        else if (strcmp(argv[i], "--version") == 0)
+        if (strcmp(argv[i], "--version") == 0)
         {
             printf("KPX v%s (Linux launcher, %d features)\n", KPX_VERSION_STR, KP_FeatureCount());
             return 0;
         }
-        else if (strcmp(argv[i], "--list-runners") == 0)
-        {
+    }
+
+    /* Parse remaining CLI options before expensive filesystem/runner scans. */
+    for (i = 1; i < argc; i++)
+    {
+        if (strcmp(argv[i], "--list-runners") == 0)
             do_list_runners = 1;
-        }
+        else if (strcmp(argv[i], "--list-packs") == 0)
+            do_list_packs = 1;
+        else if (strcmp(argv[i], "--add-pack") == 0 && i + 1 < argc)
+            add_pack_dir = argv[++i];
         else if (strcmp(argv[i], "--gamedir") == 0 && i + 1 < argc)
-        {
-            CopyStr(g_game_root, argv[++i], sizeof(g_game_root));
-            StripTrailingSlashes(g_game_root);
-            ScanBasesAndPacks();
-            ScanLauncherMaps();
-        }
+            opt_gamedir = argv[++i];
         else if (strcmp(argv[i], "--runner") == 0 && i + 1 < argc)
-        {
-            const char *rv = argv[++i];
-            if (strcasecmp(rv, "auto") == 0)
-                g_runner_idx = 0;
-            else
-            {
-                g_runner_idx = g_runner_count - 1;
-                CopyStr(g_custom_runner, rv, sizeof(g_custom_runner));
-            }
-        }
+            opt_runner = argv[++i];
         else if (strcmp(argv[i], "--preset") == 0 && i + 1 < argc)
-        {
-            const char *pv = argv[++i];
-            if (strcasecmp(pv, "vanilla") == 0) ApplyDropdownSelection(DD_PRESET, KP_PRESET_VANILLA);
-            else if (strcasecmp(pv, "patched") == 0) ApplyDropdownSelection(DD_PRESET, KP_PRESET_MODERN_ONLINE);
-            else if (strcasecmp(pv, "full") == 0) ApplyDropdownSelection(DD_PRESET, KP_PRESET_EXT_FULL);
-            SyncEditsFromProfile();
-        }
+            opt_preset = argv[++i];
         else if (strcmp(argv[i], "--manifest-url") == 0 && i + 1 < argc)
-        {
             CopyStr(g_manifest_url, argv[++i], sizeof(g_manifest_url));
-        }
         else if (strcmp(argv[i], "--launch") == 0)
-        {
             do_launch = 1;
-        }
         else if (strcmp(argv[i], "--dry-run") == 0)
         {
             do_launch = 1;
             dry_run = 1;
         }
         else if (strcmp(argv[i], "--check-update") == 0)
-        {
             do_check_upd = 1;
-        }
         else if (strcmp(argv[i], "--apply-update") == 0)
-        {
             do_apply_upd = 1;
+        else if (strcmp(argv[i], "--tab") == 0 && i + 1 < argc)
+        {
+            init_tab = atoi(argv[++i]);
+            if (init_tab < 0 || init_tab > 2) init_tab = 0;
         }
         else if (strcmp(argv[i], "--dump-screenshot") == 0 && i + 1 < argc)
-        {
             dump_ppm = argv[++i];
+        else if (strcmp(argv[i], "--test-close-save") == 0)
+            do_test_close_save = 1;
+    }
+
+    GetLauncherDir();
+    {
+        char crash_dir[PATH_MAX], xdg_dir[PATH_MAX];
+        if (IsDirWritableLinux(g_launcher_dir))
+            snprintf(crash_dir, sizeof(crash_dir), "%s/kpx_crash", g_launcher_dir);
+        else if (GetXdgKpxDataDir(xdg_dir, sizeof(xdg_dir)))
+        {
+            EnsureDirTree(xdg_dir);
+            snprintf(crash_dir, sizeof(crash_dir), "%s/kpx_crash", xdg_dir);
         }
+        else
+            snprintf(crash_dir, sizeof(crash_dir), "/tmp/kpx_crash_%lu", (unsigned long)getuid());
+        Sys_InstallLinuxCrashHandler(crash_dir, "kpx-launcher", NULL);
+        Sys_LinuxCrashLog("kpx_launcher startup");
     }
 
     if (do_list_runners)
     {
+        DiscoverRunners();
         for (i = 0; i < g_runner_count; i++)
             printf("[%d] %s (%s)\n", i, g_runners[i].label, g_runners[i].path);
         return 0;
@@ -3763,6 +5600,73 @@ int main (int argc, char **argv)
         return 0;
     }
 
+    DiscoverRunners();
+    DetectInitialGameRoot();
+    if (opt_gamedir && opt_gamedir[0])
+    {
+        CopyStr(g_game_root, opt_gamedir, sizeof(g_game_root));
+        StripTrailingSlashes(g_game_root);
+    }
+    if (opt_runner && opt_runner[0])
+    {
+        if (strcasecmp(opt_runner, "auto") == 0)
+            g_runner_idx = 0;
+        else
+        {
+            g_runner_idx = g_runner_count - 1;
+            CopyStr(g_custom_runner, opt_runner, sizeof(g_custom_runner));
+        }
+    }
+    {
+        char log_line[256];
+        snprintf(log_line, sizeof(log_line), "game_root=%s", g_game_root);
+        Sys_LinuxCrashLog(log_line);
+    }
+    LoadStartupProfile();
+    ScanBasesAndPacks();
+    SyncEditsFromProfile();
+    RebuildFilteredFeatures();
+
+    if (opt_preset && opt_preset[0])
+    {
+        if (strcasecmp(opt_preset, "vanilla") == 0) ApplyDropdownSelection(DD_PRESET, KP_PRESET_VANILLA);
+        else if (strcasecmp(opt_preset, "patched") == 0) ApplyDropdownSelection(DD_PRESET, KP_PRESET_MODERN_ONLINE);
+        else if (strcasecmp(opt_preset, "full") == 0) ApplyDropdownSelection(DD_PRESET, KP_PRESET_EXT_FULL);
+        SyncEditsFromProfile();
+    }
+
+    if (add_pack_dir)
+    {
+        char rel[64], err[256];
+        if (!AddPackFromPickedDir(add_pack_dir, rel, sizeof(rel), err, sizeof(err)))
+        {
+            fprintf(stderr, "ERROR: %s\n", err);
+            return 1;
+        }
+        if (!SaveLauncherStateProfile())
+        {
+            fprintf(stderr, "ERROR: Failed saving active profile after adding pack '%s'\n", rel);
+            return 1;
+        }
+        printf("ADDED_PACK=%s\n", rel);
+        return 0;
+    }
+
+    if (do_list_packs)
+    {
+        printf("HINT=%s\n", KPX_PACK_PRECEDENCE_HINT);
+        for (i = 0; i < g_pack_count; i++)
+            printf("%d\t%s\t%s\n", g_packs[i].enabled ? 1 : 0, g_packs[i].rel, g_packs[i].type);
+        return 0;
+    }
+
+    if (do_test_close_save)
+    {
+        g_prof_dirty = 1;
+        OnGuiClose();
+        return 0;
+    }
+
     if (dump_ppm)
     {
         canvas_t c;
@@ -3770,6 +5674,9 @@ int main (int argc, char **argv)
         InitCairo();
         g_ui.w = 1020;
         g_ui.h = 710;
+        g_ui.active_tab = init_tab;
+        if (init_tab == 2 && !g_maps_scanned)
+            ScanLauncherMaps();
         CanvasResize(&c, g_ui.w, g_ui.h);
         RenderUI(&c);
         if (!DumpCanvasPPM(&c, dump_ppm))

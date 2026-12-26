@@ -542,25 +542,32 @@ void SV_ReadLevelFile (void)
 ==============
 SV_WriteServerFile
 
+CC-02: Pin on-disk server.ssv binary record widths to 1999 retail 128 bytes
+(independent of host MAX_OSPATH) so retail savegames remain 100% ABI-compatible.
 ==============
 */
+#define KP_SSV_MAPCMD_LEN	128
+#define KP_SSV_CVAR_LEN		128
+
 void SV_WriteServerFile (qboolean autosave)
 {
 	FILE	*f;
 	cvar_t	*var;
-	char	name[MAX_OSPATH], string[128];
+	char	filepath[MAX_OSPATH];
+	char	cvar_name[KP_SSV_CVAR_LEN], string[KP_SSV_CVAR_LEN];
+	char	mapcmd_disk[KP_SSV_MAPCMD_LEN];
 	char	comment[32];
 	time_t	aclock;
 	struct tm	*newtime;
 
 	Com_DPrintf("SV_WriteServerFile(%s)\n", autosave ? "true" : "false");
 
-	Com_sprintf (name, sizeof(name), "%s/kpx_save/current/server.ssv", FS_Gamedir());
-	FS_CreatePath (name);
-	f = FS_fopen (name, "wb");
+	Com_sprintf (filepath, sizeof(filepath), "%s/kpx_save/current/server.ssv", FS_Gamedir());
+	FS_CreatePath (filepath);
+	f = FS_fopen (filepath, "wb");
 	if (!f)
 	{
-		Com_Printf ("Couldn't write %s\n", name);
+		Com_Printf ("Couldn't write %s\n", filepath);
 		return;
 	}
 	// write the comment field
@@ -591,8 +598,10 @@ void SV_WriteServerFile (qboolean autosave)
 
 	fwrite (comment, 1, sizeof(comment), f);
 
-	// write the mapcmd
-	fwrite (svs.mapcmd, 1, sizeof(svs.mapcmd), f);
+	// write the mapcmd (fixed 128-byte retail ABI record)
+	memset (mapcmd_disk, 0, sizeof(mapcmd_disk));
+	strncpy (mapcmd_disk, svs.mapcmd, sizeof(mapcmd_disk) - 1);
+	fwrite (mapcmd_disk, 1, sizeof(mapcmd_disk), f);
 
 	// write all CVAR_LATCH cvars
 	// these will be things like coop, skill, deathmatch, etc
@@ -600,28 +609,28 @@ void SV_WriteServerFile (qboolean autosave)
 	{
 		if (!(var->flags & CVAR_LATCH))
 			continue;
-		if (strlen(var->name) >= sizeof(name)-1
+		if (strlen(var->name) >= sizeof(cvar_name)-1
 			|| strlen(var->string) >= sizeof(string)-1)
 		{
 			Com_Printf ("Cvar too long: %s = %s\n", var->name, var->string);
 			continue;
 		}
-		memset (name, 0, sizeof(name));
+		memset (cvar_name, 0, sizeof(cvar_name));
 		memset (string, 0, sizeof(string));
-		strcpy (name, var->name);
+		strcpy (cvar_name, var->name);
 		if (!sv.kpx_active && !Q_stricmp (var->name, "maxentities") && atoi (var->string) > MAX_EDICTS)
 			Com_sprintf (string, sizeof(string), "%i", MAX_EDICTS);
 		else
 			strcpy (string, var->string);
-		fwrite (name, 1, sizeof(name), f);
+		fwrite (cvar_name, 1, sizeof(cvar_name), f);
 		fwrite (string, 1, sizeof(string), f);
 	}
 
 	fclose (f);
 
 	// write game state
-	Com_sprintf (name, sizeof(name), "%s/kpx_save/current/game.ssv", FS_Gamedir());
-	ge->WriteGame (name, autosave);
+	Com_sprintf (filepath, sizeof(filepath), "%s/kpx_save/current/game.ssv", FS_Gamedir());
+	ge->WriteGame (filepath, autosave);
 }
 
 /*
@@ -633,34 +642,51 @@ SV_ReadServerFile
 void SV_ReadServerFile (void)
 {
 	FILE	*f;
-	char	name[MAX_OSPATH], string[128];
+	char	filepath[MAX_OSPATH];
+	char	cvar_name[KP_SSV_CVAR_LEN], string[KP_SSV_CVAR_LEN];
 	char	comment[32];
-	char	mapcmd[MAX_TOKEN_CHARS];
+	char	mapcmd[KP_SSV_MAPCMD_LEN];
 
 	Com_DPrintf("SV_ReadServerFile()\n");
 
-	Com_sprintf (name, sizeof(name), "%s/kpx_save/current/server.ssv", FS_Gamedir());
-	f = FS_fopen (name, "rb");
+	Com_sprintf (filepath, sizeof(filepath), "%s/kpx_save/current/server.ssv", FS_Gamedir());
+	f = FS_fopen (filepath, "rb");
 	if (!f)
 	{
-		Com_Printf ("Couldn't read %s\n", name);
+		Com_Printf ("Couldn't read %s\n", filepath);
 		return;
 	}
 	// read the comment field
 	FS_Read (comment, sizeof(comment), f);
+	comment[sizeof(comment) - 1] = 0;
 
-	// read the mapcmd
+	// read the mapcmd (fixed 128-byte retail ABI record, NUL-guarded)
 	FS_Read (mapcmd, sizeof(mapcmd), f);
+	mapcmd[sizeof(mapcmd) - 1] = 0;
 
 	// read all CVAR_LATCH cvars
 	// these will be things like coop, skill, deathmatch, etc
 	while (1)
 	{
-		if (!fread (name, 1, sizeof(name), f))
+		if (fread (cvar_name, 1, sizeof(cvar_name), f) != sizeof(cvar_name))
 			break;
+		cvar_name[sizeof(cvar_name) - 1] = 0;
 		FS_Read (string, sizeof(string), f);
-		Com_DPrintf ("Set %s = %s\n", name, string);
-		Cvar_ForceSet (name, string);
+		string[sizeof(string) - 1] = 0;
+		if (!cvar_name[0])
+			continue;
+		/* E-14: under kp_extlimits_game 1, do not let a retail 1999 server.ssv shrink
+		 * maxentities below KPX_DEFAULT_MAX_EDICTS before SV_InitGame allocates g_edicts. */
+		if (kp_extlimits_game && kp_extlimits_game->value != 0
+			&& !Q_stricmp (cvar_name, "maxentities")
+			&& atoi (string) < KPX_DEFAULT_MAX_EDICTS)
+		{
+			Com_DPrintf ("SV_ReadServerFile: preserving maxentities >= %i (save had %s)\n",
+				KPX_DEFAULT_MAX_EDICTS, string);
+			continue;
+		}
+		Com_DPrintf ("Set %s = %s\n", cvar_name, string);
+		Cvar_ForceSet (cvar_name, string);
 	}
 
 	fclose (f);
@@ -668,11 +694,12 @@ void SV_ReadServerFile (void)
 	// start a new game fresh with new cvars
 	SV_InitGame (false);
 
-	strcpy (svs.mapcmd, mapcmd);
+	strncpy (svs.mapcmd, mapcmd, sizeof(svs.mapcmd) - 1);
+	svs.mapcmd[sizeof(svs.mapcmd) - 1] = 0;
 
 	// read game state
-	Com_sprintf (name, sizeof(name), "%s/kpx_save/current/game.ssv", FS_Gamedir());
-	ge->ReadGame (name);
+	Com_sprintf (filepath, sizeof(filepath), "%s/kpx_save/current/game.ssv", FS_Gamedir());
+	ge->ReadGame (filepath);
 }
 
 
@@ -1295,10 +1322,11 @@ static qboolean sv_autorecord_active = false;
 static void SV_ServerRecordStart (const char *demoname, qboolean is_auto)
 {
 	char	name[MAX_OSPATH];
-	char	buf_data[32768];
+	static byte	buf_data[KPX_MAX_MSGLEN];
 	sizebuf_t	buf;
 	int		len;
 	int		i;
+	int		prev_proto;
 
 	if (svs.demofile)
 	{
@@ -1342,7 +1370,12 @@ static void SV_ServerRecordStart (const char *demoname, qboolean is_auto)
 	Com_Printf ("%srecording to %s.\n", is_auto ? "Auto-server" : "", name);
 
 	SZ_Init (&svs.demo_multicast, svs.demo_multicast_buf, sizeof(svs.demo_multicast_buf));
-	SZ_Init (&buf, (byte *)buf_data, sizeof(buf_data));
+	svs.demo_multicast.allowoverflow = true;
+	SZ_Init (&buf, buf_data, sizeof(buf_data));
+	buf.allowoverflow = true;
+
+	prev_proto = MSG_GetWriteProtocol ();
+	MSG_SetWriteProtocol (sv.kpx_active ? PROTOCOL_KPX : PROTOCOL_VERSION);
 
 	// write serverdata header matching stock Q2 / kpded2 serverrecord format
 	MSG_WriteByte (&buf, svc_serverdata);
@@ -1360,18 +1393,29 @@ static void SV_ServerRecordStart (const char *demoname, qboolean is_auto)
 		for (i=0 ; i<max_cs ; i++)
 			if (sv.configstrings[i][0])
 			{
-				if (buf.cursize + (int)strlen (sv.configstrings[i]) + 16 >= buf.maxsize)
-					break;
+				if (buf.cursize + (int)strlen (sv.configstrings[i]) + 32 >= buf.maxsize)
+				{
+					/* Flush full signon chunk so extended maps never truncate configstrings */
+					len = LittleLong (buf.cursize);
+					fwrite (&len, 4, 1, svs.demofile);
+					fwrite (buf.data, buf.cursize, 1, svs.demofile);
+					SZ_Clear (&buf);
+				}
 				MSG_WriteByte (&buf, svc_configstring);
 				MSG_WriteShort (&buf, i);
 				MSG_WriteString (&buf, sv.configstrings[i]);
 			}
 	}
 
-	Com_DPrintf ("signon message length: %i\n", buf.cursize);
-	len = LittleLong (buf.cursize);
-	fwrite (&len, 4, 1, svs.demofile);
-	fwrite (buf.data, buf.cursize, 1, svs.demofile);
+	MSG_SetWriteProtocol (prev_proto);
+
+	if (buf.cursize > 0 && !buf.overflowed)
+	{
+		Com_DPrintf ("signon message length: %i\n", buf.cursize);
+		len = LittleLong (buf.cursize);
+		fwrite (&len, 4, 1, svs.demofile);
+		fwrite (buf.data, buf.cursize, 1, svs.demofile);
+	}
 }
 
 static int SV_CountHumanClients (void)

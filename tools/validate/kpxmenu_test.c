@@ -15,6 +15,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <sys/utime.h>
+#else
+#include <utime.h>
+#endif
 
 static int g_checks = 0;
 static int g_fails = 0;
@@ -199,6 +204,31 @@ static void test_default_labels (void)
     CHECK(strcmp(buf, "default OFF") == 0, "Patched: r_bloom -> default OFF");
     KP_Menu_FormatDefaultLabel(f_pow2, KP_PRESET_MODERN_ONLINE, buf, sizeof(buf));
     CHECK(strcmp(buf, "default OFF") == 0, "Patched: gl_pow2 -> default OFF");
+
+    /* Preset-purity defaults for gl_anisotropy, m_interpolate, vr_laser, r_post, s_reverb */
+    {
+        const kp_feature_t *f_aniso = KP_FeatureGet(KP_FeatureFind("gl_anisotropy"));
+        const kp_feature_t *f_mi    = KP_FeatureGet(KP_FeatureFind("m_interpolate"));
+        const kp_feature_t *f_vrl   = KP_FeatureGet(KP_FeatureFind("vr_laser"));
+        const kp_feature_t *f_rev   = KP_FeatureGet(KP_FeatureFind("s_reverb"));
+        CHECK(f_aniso && f_mi && f_vrl && f_rev, "purity features found for default labels");
+        KP_Menu_FormatDefaultLabel(f_aniso, KP_PRESET_VANILLA, buf, sizeof(buf));
+        CHECK(strcmp(buf, "default 1") == 0, "Vanilla: gl_anisotropy -> default 1");
+        KP_Menu_FormatDefaultLabel(f_aniso, KP_PRESET_MODERN_ONLINE, buf, sizeof(buf));
+        CHECK(strcmp(buf, "default 1") == 0, "Patched: gl_anisotropy -> default 1");
+        KP_Menu_FormatDefaultLabel(f_aniso, KP_PRESET_EXT_FULL, buf, sizeof(buf));
+        CHECK(strcmp(buf, "default 16") == 0, "Full KPX: gl_anisotropy -> default 16");
+        KP_Menu_FormatDefaultLabel(f_mi, KP_PRESET_VANILLA, buf, sizeof(buf));
+        CHECK(strcmp(buf, "default ON") == 0, "Vanilla: m_interpolate -> default ON");
+        KP_Menu_FormatDefaultLabel(f_mi, KP_PRESET_MODERN_ONLINE, buf, sizeof(buf));
+        CHECK(strcmp(buf, "default OFF") == 0, "Patched: m_interpolate -> default OFF");
+        KP_Menu_FormatDefaultLabel(f_vrl, KP_PRESET_EXT_FULL, buf, sizeof(buf));
+        CHECK(strcmp(buf, "default OFF") == 0, "Full KPX: vr_laser -> default OFF");
+        KP_Menu_FormatDefaultLabel(f_rev, KP_PRESET_VANILLA, buf, sizeof(buf));
+        CHECK(strcmp(buf, "default 1") == 0, "Vanilla: s_reverb -> default 1");
+        KP_Menu_FormatDefaultLabel(f_rev, KP_PRESET_MODERN_ONLINE, buf, sizeof(buf));
+        CHECK(strcmp(buf, "default 2") == 0, "Patched: s_reverb -> default 2");
+    }
 }
 
 static void test_numeric_step_and_wrap (void)
@@ -358,9 +388,57 @@ static void test_profile_sync_roundtrip (void)
           "new active.cfg defaults to client target with toggled feature");
     CHECK(KP_ProfileDetectPreset(&reloaded) == KP_PRESET_CUSTOM, "new active.cfg with toggle is Custom");
 
+    /* 9. Custom cliff elimination: Full KPX -> Custom keeps kp_client_kpx_opts=1; Patched -> Custom keeps 0 */
+    {
+        int i_kpxopts = KP_FeatureFind("kp_client_kpx_opts");
+        int i_hurt = KP_FeatureFind("cl_hurt_indicator");
+        CHECK(i_kpxopts >= 0 && i_hurt >= 0, "kp_client_kpx_opts and cl_hurt_indicator present");
+        CHECK(KP_Menu_SyncPresetToProfileFile(p_main, KP_PRESET_MODERN_ONLINE, &out) == 1, "reset p_main to Patched");
+        CHECK(out.enabled[i_kpxopts] == 0, "Patched sets kp_client_kpx_opts=0");
+        CHECK(KP_Menu_SyncFeatureToProfileFile(p_main, "cl_hurt_indicator", "1", 1, &out) == 1, "toggle cl_hurt_indicator in Patched");
+        CHECK(out.preset == KP_PRESET_CUSTOM && out.enabled[i_kpxopts] == 0,
+              "Patched -> Custom preserves kp_client_kpx_opts=0 (no Custom cliff)");
+
+        CHECK(KP_Menu_SyncPresetToProfileFile(p_main, KP_PRESET_EXT_FULL, &out) == 1, "reset p_main to Full KPX");
+        CHECK(out.enabled[i_kpxopts] == 1, "Full KPX sets kp_client_kpx_opts=1");
+        CHECK(KP_Menu_SyncFeatureToProfileFile(p_main, "cl_hurt_indicator", "0", 0, &out) == 1, "toggle cl_hurt_indicator in Full KPX");
+        CHECK(out.preset == KP_PRESET_CUSTOM && out.enabled[i_kpxopts] == 1,
+              "Full KPX -> Custom preserves kp_client_kpx_opts=1 (no Custom cliff)");
+    }
+
+    /* 10. mtime-based two-way sync: newer main/active.cfg wins over older mod/active.cfg (F-09) */
+    {
+        kp_profile_t p_v, p_f;
+#ifdef _WIN32
+        struct _utimbuf tb_old, tb_new;
+#else
+        struct utimbuf tb_old, tb_new;
+#endif
+        KP_ProfileInitPreset(&p_v, KP_PRESET_VANILLA, KP_TARGET_CLIENT);
+        KP_ProfileInitPreset(&p_f, KP_PRESET_EXT_FULL, KP_TARGET_CLIENT);
+        CHECK(KP_ProfileSave(&p_v, p_mod) == 1, "write stale Vanilla mod active.cfg");
+        CHECK(KP_ProfileSave(&p_f, p_main) == 1, "write newer Full KPX main active.cfg");
+        tb_old.actime = tb_old.modtime = 1700000000;
+        tb_new.actime = tb_new.modtime = 1700003600;
+#ifdef _WIN32
+        _utime(p_mod, &tb_old);
+        _utime(p_main, &tb_new);
+#else
+        utime(p_mod, &tb_old);
+        utime(p_main, &tb_new);
+#endif
+        CHECK(KP_Menu_SyncFeatureChange(p_main, p_mod, "cl_hurt_indicator", "0", 0, &out) == 1,
+              "mtime-aware dual sync succeeds");
+        CHECK(out.enabled[i_bloom] == 1,
+              "newer main active.cfg (Full KPX) wins over older mod active.cfg (Vanilla)");
+    }
+
     remove(p_main);
+    remove("kpxmenu_test_main_active.cfg.bak");
     remove(p_mod);
+    remove("kpxmenu_test_mod_active.cfg.bak");
     remove(p_new);
+    remove("kpxmenu_test_new_active.cfg.bak");
 }
 
 int main (void)

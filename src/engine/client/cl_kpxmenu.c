@@ -23,6 +23,7 @@ of the License, or (at your option) any later version.
 
 #include <ctype.h>
 #include <math.h>
+#include <sys/stat.h>
 
 #define KPXMENU_CLICK_DEBOUNCE_MS	120
 #define KPXMENU_TOAST_MS			3500
@@ -286,19 +287,67 @@ static void KPXM_EnsureProfileDirs (const char *main_path, const char *mod_path)
 	}
 }
 
+static long long KPXM_FileMtime (const char *path)
+{
+	if (!path || !path[0])
+		return 0;
+#ifdef _WIN32
+	{
+		struct __stat64 st;
+		if (_stat64 (path, &st) == 0 && st.st_size > 0)
+			return (long long)st.st_mtime;
+	}
+#else
+	{
+		struct stat st;
+		if (stat (path, &st) == 0 && st.st_size > 0)
+			return (long long)st.st_mtime;
+	}
+#endif
+	return 0;
+}
+
 static void KPXM_LoadAndReconcileProfile (void)
 {
 	char main_path[MAX_OSPATH], mod_path[MAX_OSPATH];
+	const char *first_path = NULL, *second_path = NULL;
 	qboolean loaded = false;
 	int i, total;
 
 	KPXM_GetProfilePaths (main_path, sizeof(main_path), mod_path, sizeof(mod_path));
-	if (mod_path[0] && KP_ProfileLoad (&s_kpxm.prof, mod_path))
+	if (mod_path[0] && main_path[0])
+	{
+		/* Match Win32/Linux launcher precedence: load whichever active.cfg has newer mtime. */
+		long long mt_mod = KPXM_FileMtime (mod_path);
+		long long mt_main = KPXM_FileMtime (main_path);
+		if (mt_main > mt_mod)
+		{
+			first_path = main_path;
+			second_path = mod_path;
+		}
+		else
+		{
+			first_path = mod_path;
+			second_path = main_path;
+		}
+	}
+	else if (mod_path[0])
+		first_path = mod_path;
+	else if (main_path[0])
+		first_path = main_path;
+
+	if (first_path && KP_ProfileLoad (&s_kpxm.prof, first_path))
 		loaded = true;
-	else if (main_path[0] && KP_ProfileLoad (&s_kpxm.prof, main_path))
+	else if (second_path && KP_ProfileLoad (&s_kpxm.prof, second_path))
 		loaded = true;
 	else
 		KP_ProfileInitPreset (&s_kpxm.prof, KP_PRESET_EXT_FULL, KP_TARGET_CLIENT);
+
+	if (loaded && KP_ProfileLastLoadRecoveredFromBak ())
+	{
+		Com_Printf ("KPX: recovered active.cfg from backup.\n");
+		s_kpxm.dirty_in_session = true;
+	}
 
 	/* Reconcile live cvars for already-registered non-startup features so console tweaks stay accurate.
 	 * Startup-only features (CVAR_NOSET) keep their active.cfg value if loaded, or fall back to live cvar. */
@@ -308,7 +357,9 @@ static void KPXM_LoadAndReconcileProfile (void)
 		const kp_feature_t *f = KP_FeatureGet (i);
 		cvar_t *v;
 
-		if (!KP_Menu_IsEligibleFeature (f))
+		if (!f)
+			continue;
+		if (!KP_Menu_IsEligibleFeature (f) && f->scope != KP_SCOPE_MMOD)
 			continue;
 		v = Cvar_FindVar ((char *)f->cvar);
 		if (!v || !v->string)
@@ -351,10 +402,8 @@ static qboolean KPXM_IsStartupPendingDiff (int fidx)
 static void KPXM_ApplyNonStartupCvarsFromProfile (const kp_profile_t *old_prof, const kp_profile_t *new_prof)
 {
 	int i, total = KP_FeatureCount ();
-	kp_preset_t detected = KP_ProfileDetectPreset (new_prof);
-
-	Cvar_Set ("kp_client_kpx_opts",
-		(detected == KP_PRESET_VANILLA || detected == KP_PRESET_MODERN_ONLINE) ? "0" : "1");
+	const char *cur_game = (fs_gamedirvar && fs_gamedirvar->string) ? fs_gamedirvar->string : "";
+	qboolean is_mmod = (!Q_stricmp ((char *)cur_game, "mmod")) ? true : false;
 
 	for (i = 0; i < total; i++)
 	{
@@ -362,8 +411,14 @@ static void KPXM_ApplyNonStartupCvarsFromProfile (const kp_profile_t *old_prof, 
 		char old_val[48], new_val[48];
 		cvar_t *v;
 
-		if (!KP_Menu_IsEligibleFeature (f))
+		if (!f)
 			continue;
+		v = Cvar_FindVar ((char *)f->cvar);
+		if (!KP_Menu_IsEligibleFeature (f))
+		{
+			if (f->scope != KP_SCOPE_MMOD || (!is_mmod && !v))
+				continue;
+		}
 
 		KP_ProfileGetValue (old_prof, i, old_val, sizeof(old_val));
 		KP_ProfileGetValue (new_prof, i, new_val, sizeof(new_val));
@@ -375,10 +430,13 @@ static void KPXM_ApplyNonStartupCvarsFromProfile (const kp_profile_t *old_prof, 
 			s_kpxm.startup_toggled = true;
 			continue;
 		}
+		if (v && (v->flags & CVAR_NOSET))
+			continue;
 
-		v = Cvar_FindVar ((char *)f->cvar);
 		if (!v)
-			Cvar_Get ((char *)f->cvar, new_val, CVAR_ARCHIVE);
+			v = Cvar_Get ((char *)f->cvar, new_val, CVAR_ARCHIVE);
+		else
+			v->flags |= CVAR_ARCHIVE;
 		Cvar_Set ((char *)f->cvar, new_val);
 
 		if (f->apply == KP_APPLY_VID)

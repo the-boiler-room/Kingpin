@@ -1994,6 +1994,7 @@ static void WL_Draw (int mode)
 	GLP_Use (NULL);
 	GLV_BindBuffer (GLC_ARRAY_BUFFER, 0);
 	GLV_BindBuffer (GLC_ELEMENT_ARRAY_BUFFER, 0);
+	GLV_Invalidate ();
 	PROF_END (PROF_WLFLUSH);
 }
 
@@ -2193,6 +2194,7 @@ qboolean RW_DrawAlphaNormalSurface (msurface_t *surf, image_t *image, const floa
 	qglDisableClientState (GL_VERTEX_ARRAY);
 	GLV_BindBuffer (GLC_ARRAY_BUFFER, 0);
 	GLP_Use (NULL);
+	GLV_Invalidate ();
 
 	if (surf->flags & SURF_CLAMP_T)
 	{

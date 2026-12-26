@@ -350,6 +350,7 @@ void S_Init (void)
 		s_testsound = Cvar_Get ("s_testsound", "0", 0);
 		s_primary = Cvar_Get ("s_primary", "0", 0);	// win32 specific
 		Cvar_Get ("s_ext_audio", "1", CVAR_ARCHIVE);
+		S_MemInit ();
 		s_reverb_delay = Cvar_Get ("s_reverb_delay", "1500", 0);
 		s_reverb_count = Cvar_Get ("s_reverb_count", "4", 0);
 		s_reverb_volscale = Cvar_Get ("s_reverb_volscale", "0.4", 0);
@@ -630,6 +631,22 @@ void S_FreeSounds (void)
 
 //=============================================================================
 
+static void S_FreeScaledSfx (sfx_t *sfx)
+{
+	if (sfx && sfx->kp_scale != 0.0f && sfx->kp_scale != 1.0f)
+	{
+		if (sfx->cache)
+			Z_Free (sfx->cache);
+		Z_Free (sfx);
+	}
+}
+
+static void S_ClearChannel (channel_t *ch)
+{
+	S_FreeScaledSfx (ch->sfx);
+	memset (ch, 0, sizeof(*ch));
+}
+
 /*
 =================
 S_PickChannel
@@ -659,7 +676,7 @@ channel_t *S_PickChannel(int entnum, int entchannel)
 		}
 
 		// don't let monster sounds override player sounds
-		if (channels[ch_idx].entnum == cl.playernum+1 && entnum != cl.playernum+1 && channels[ch_idx].sfx)
+		if (cl.playernum >= 0 && channels[ch_idx].entnum == cl.playernum+1 && entnum != cl.playernum+1 && channels[ch_idx].sfx)
 			continue;
 
 		if (channels[ch_idx].end - paintedtime < life_left)
@@ -675,12 +692,7 @@ channel_t *S_PickChannel(int entnum, int entchannel)
 	ch = &channels[first_to_die];
 	// Kingpin: a channel whose sfx carries a pitch/scale float (sfx_t + 0x48, not 0 or 1) owns a
 	// private copy of the sound; free it with the channel
-	if (ch->sfx && ch->sfx->kp_scale != 0.0f && ch->sfx->kp_scale != 1.0)
-	{
-		Z_Free (ch->sfx->cache);
-		Z_Free (ch->sfx);
-	}
-	memset (ch, 0, sizeof(*ch));
+	S_ClearChannel (ch);
 
     return ch;
 }       
@@ -749,7 +761,7 @@ void S_Spatialize(channel_t *ch)
 	vec3_t		origin;
 
 	// anything coming from the view entity will always be full volume
-	if (ch->entnum == cl.playernum+1)
+	if (cl.playernum >= 0 && ch->entnum == cl.playernum+1)
 	{
 		ch->leftvol = ch->master_vol;
 		ch->rightvol = ch->master_vol;
@@ -787,7 +799,7 @@ static qboolean S_FXIsViewEntity (int entnum)
 {
 	int chase_ent;
 
-	if (entnum == cl.playernum + 1)
+	if (cl.playernum >= 0 && entnum == cl.playernum + 1)
 		return true;
 	if (cl.frame.valid)
 	{
@@ -1193,6 +1205,8 @@ void S_IssuePlaysound (playsound_t *ps)
 	ch = ps->sfx->name[0] ? S_PickChannel(ps->entnum, ps->entchannel) : NULL;
 	if (!ch)
 	{
+		S_FreeScaledSfx (ps->sfx);
+		ps->sfx = NULL;
 		S_FreePlaysound (ps);
 		return;
 	}
@@ -1207,6 +1221,7 @@ void S_IssuePlaysound (playsound_t *ps)
 	ch->entnum = ps->entnum;
 	ch->entchannel = ps->entchannel;
 	ch->sfx = ps->sfx;
+	ps->sfx = NULL;
 	VectorCopy (ps->origin, ch->origin);
 	ch->fixed_origin = ps->fixed_origin;
 
@@ -1219,6 +1234,7 @@ void S_IssuePlaysound (playsound_t *ps)
 	sc = S_LoadSound (ch->sfx);
 	if (!sc || sc->length <= 0)
 	{
+		S_FreeScaledSfx (ch->sfx);
 		ch->sfx = NULL;
 		S_FreePlaysound (ps);
 		return;
@@ -1228,6 +1244,7 @@ void S_IssuePlaysound (playsound_t *ps)
 		int start_pos = (int)(ps->start_ofs_sec * (float)dma.speed + 0.5f);
 		if (start_pos >= sc->length)
 		{
+			S_FreeScaledSfx (ch->sfx);
 			ch->sfx = NULL;
 			S_FreePlaysound (ps);
 			return;
@@ -1400,7 +1417,7 @@ static void S_StartSoundInternal (vec3_t origin, int entnum, int entchannel, sfx
 
 	// while the view weapon's model declares animation events, a sound it lists with `mute sound` is not played
 	// for the listener's own entity (the events replace it). No declaration: nothing is muted.
-	if (entnum == cl.playernum+1 && CL_AnimMuted (sfx->name))
+	if (cl.playernum >= 0 && entnum == cl.playernum+1 && CL_AnimMuted (sfx->name))
 		return;
 
 	// make sure the sound is loaded; s_async: S_Update starts it when the loader thread has it
@@ -1524,7 +1541,7 @@ void S_StartLocalSound (char *sound)
 		Com_Printf ("S_StartLocalSound: can't cache %s\n", sound);
 		return;
 	}
-	S_StartSound (NULL, cl.playernum+1, 0, sfx, 1, 1, 0);
+	S_StartSound (NULL, cl.playernum+1, 0, sfx, 1, (cl.playernum >= 0) ? 1 : ATTN_NONE, 0);
 }
 
 
@@ -1574,7 +1591,18 @@ Stops every playing sound, but leaves the dma buffer as it is
 */
 static void S_StopVoices (void)
 {
-	int		i;
+	int			i;
+	playsound_t	*ps;
+
+	// E-08: free any private pitch-scaled (kp_scale) sfx copies queued in s_pendingplays or active on channels
+	if (s_pendingplays.next)
+	{
+		for (ps = s_pendingplays.next; ps && ps != &s_pendingplays; ps = ps->next)
+		{
+			S_FreeScaledSfx (ps->sfx);
+			ps->sfx = NULL;
+		}
+	}
 
 	// clear all the playsounds
 	memset(s_playsounds, 0, sizeof(s_playsounds));
@@ -1589,8 +1617,9 @@ static void S_StopVoices (void)
 		s_playsounds[i].next->prev = &s_playsounds[i];
 	}
 
-	// clear all the channels
-	memset(channels, 0, sizeof(channels));
+	// clear all the channels (freeing any private kp_scale copies)
+	for (i = 0; i < MAX_CHANNELS; i++)
+		S_ClearChannel (&channels[i]);
 	S_SetStopAll ();		// the set voices and their pending starts
 	S_FXResetAll ();		// clear listener/Doppler trackers
 }
@@ -1934,13 +1963,13 @@ void S_Update(vec3_t origin, vec3_t forward, vec3_t right, vec3_t up)
 				if (keep_auto)
 					ch->fx_auto_seen = 0;
 				else
-					memset (ch, 0, sizeof(*ch));
+					S_ClearChannel (ch);
 				continue;
 			}
 			S_Spatialize(ch);         // respatialize channel
 			if (!ch->leftvol && !ch->rightvol)
 			{
-				memset (ch, 0, sizeof(*ch));
+				S_ClearChannel (ch);
 				continue;
 			}
 			S_FXUpdateChannel (ch, NULL, i);
@@ -1959,7 +1988,7 @@ void S_Update(vec3_t origin, vec3_t forward, vec3_t right, vec3_t up)
 			for (i=0 ; i<MAX_CHANNELS; i++, ch++)
 			{
 				if (ch->sfx && ch->autosound && !ch->fx_auto_seen)
-					memset (ch, 0, sizeof(*ch));
+					S_ClearChannel (ch);
 			}
 		}
 	}

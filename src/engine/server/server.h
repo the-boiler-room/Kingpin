@@ -109,11 +109,15 @@ typedef enum
 	spawn_begin			// the last datagram of them is written: it ends in cmd begin
 } spawn_stage_t;
 
+#ifndef KPX_MAX_AREABITS
+#define KPX_MAX_AREABITS		64		/* up to 512 areas (Protocol 33); Protocol 32 clamps to MAX_MAP_AREAS/8 (32) */
+#endif
+
 /* as Quake II 3.19 */
 typedef struct
 {
 	int					areabytes;
-	byte				areabits[MAX_MAP_AREAS/8];		// portalarea visibility bits
+	byte				areabits[KPX_MAX_AREABITS];		// portalarea visibility bits
 	player_state_t		ps;
 	int					num_entities;
 	int					first_entity;		// into the circular sv_packet_entities[]
@@ -230,7 +234,7 @@ typedef struct
 	// serverrecord values
 	FILE		*demofile;
 	sizebuf_t	demo_multicast;
-	byte		demo_multicast_buf[MAX_MSGLEN];
+	byte		demo_multicast_buf[16384];
 	// KPX Layer B (GetGameAPIEx v4)
 	qboolean	kpx_game_ex;
 	int			kpx_client_pmove_ex_offset;

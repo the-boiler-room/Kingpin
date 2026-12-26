@@ -301,7 +301,7 @@ static void CL_CollectPredMovers (void)
 	cl_pred_mover_elapsed = 0.0f;
 	cl_pred_mover_active = false;
 
-	if (!cl_pred_movers || !cl_pred_movers->value || !cl_ent_hist || cl_max_entities <= 0)
+	if (!cl_pred_movers || !cl_pred_movers->value || !CL_KPXClientOptsAllowed () || !cl_ent_hist || cl_max_entities <= 0)
 		return;
 
 	for (i = 0; i < cl.frame.num_entities && cl_pred_mover_count < CL_MAX_PRED_MOVERS; i++)
@@ -377,7 +377,7 @@ static int CL_SoftCollTeam (void)
 	cache_time = cls.realtime;
 	cache_frame = cl.frame.serverframe;
 	cache_bits = 0;
-	if (!cl_entities || cl.playernum + 1 >= cl_max_entities || !KP_OptEnabled ("bm_team_softcoll"))
+	if (!cl_entities || cl.playernum < 0 || cl.playernum + 1 >= cl_max_entities || !KP_OptEnabled ("bm_team_softcoll"))
 		return 0;
 	bits = cl_entities[cl.playernum + 1].current.renderfx2 & (RF2_TEAM1 | RF2_TEAM2);
 	if (bits != RF2_TEAM1 && bits != RF2_TEAM2)

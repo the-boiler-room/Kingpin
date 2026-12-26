@@ -485,7 +485,7 @@ void rd_joy_init(void)
 		g_dll = LoadLibraryA("ragdoll.dll");
 
 	if (!g_dll) {
-		Cvar_Get("cl_ragdoll", "0", 0);
+		Cvar_Get("cl_ragdoll", "0", CVAR_ARCHIVE);
 		Com_Printf("KPX: ragdoll.dll not found; running without ragdoll plugin.\n");
 		return;
 	}
@@ -497,7 +497,7 @@ void rd_joy_init(void)
 		Com_Printf("KPX: ragdoll.dll ABI mismatch; running without ragdoll plugin.\n");
 		FreeLibrary(g_dll);
 		g_dll = NULL;
-		Cvar_Get("cl_ragdoll", "0", 0);
+		Cvar_Get("cl_ragdoll", "0", CVAR_ARCHIVE);
 		return;
 	}
 
@@ -507,6 +507,11 @@ void rd_joy_init(void)
 
 	if (g_plugin->init)
 		g_plugin->init();
+	{
+		cvar_t *cv_rd = Cvar_FindVar("cl_ragdoll");
+		if (cv_rd)
+			cv_rd->flags |= CVAR_ARCHIVE;
+	}
 	if (g_pending_renderer && g_plugin->attach_renderer)
 		g_plugin->attach_renderer(g_pending_renderer);
 	if (g_pending_game && g_plugin->attach_game)

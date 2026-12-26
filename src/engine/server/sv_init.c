@@ -770,8 +770,10 @@ void SV_InitGame (qboolean nogame)
 
 	// init clients
 	{
-		int cap_clients = (kp_extlimits_game && kp_extlimits_game->value != 0) ? KPX_DEFAULT_MAX_CLIENTS : MAX_CLIENTS;
-		int ents_per_frame = (kp_extlimits_game && kp_extlimits_game->value != 0) ? ((maxclients->value > 64) ? 128 : 256) : 64;
+		int ext_on = (kp_extlimits_game && kp_extlimits_game->value != 0) ? 1 : 0;
+		int cap_clients = ext_on ? KPX_DEFAULT_MAX_CLIENTS : MAX_CLIENTS;
+		int ents_per_frame;
+		int mc;
 
 		if (Cvar_VariableValue ("deathmatch"))
 		{
@@ -794,10 +796,19 @@ void SV_InitGame (qboolean nogame)
 				Sys_CopyProtect ();
 		}
 
+		mc = (int)maxclients->value;
+		if (mc < 1)
+			mc = 1;
+		ents_per_frame = ext_on ? ((mc > 64) ? 128 : 256) : 64;
+
 		SV_StepClientRand ();
 		svs.spawncount = SV_Rand ();
-		svs.clients = Z_Malloc (sizeof(client_t)*(int)maxclients->value);
-		svs.num_client_entities = (int)maxclients->value * UPDATE_BACKUP * ents_per_frame;
+		svs.clients = Z_Malloc (sizeof(client_t)*mc);
+		svs.num_client_entities = mc * UPDATE_BACKUP * ents_per_frame;
+		/* E-10: In SP/small-coop with kp_extlimits_game 1, match client cl_parse_entities (32768)
+		 * so dense 16K QBSP levels do not wrap snapshot entity storage within UPDATE_BACKUP frames. */
+		if (ext_on && svs.num_client_entities < 32768)
+			svs.num_client_entities = 32768;
 		svs.client_entities = Z_Malloc (sizeof(entity_state_t)*svs.num_client_entities);
 	}
 

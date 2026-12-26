@@ -61,6 +61,7 @@ static _Atomic int	sa_head;		// written by the main thread
 static _Atomic int	sa_loaded;		// written by the loader thread
 static int			sa_done;		// the main thread's
 static _Atomic int	sa_running;		// 1: the loader thread runs, or is being started
+static _Atomic int	sa_active_threads;	// E-11: number of SA_Thread invocations still executing
 static _Atomic int	sa_stop;		// 1: the loader thread leaves the loads that remain (S_AsyncFlush)
 static _Atomic int	sa_fatal;		// 1: the codec could not go on in the loader thread (sa_fatalmsg)
 static char			sa_fatalmsg[256];
@@ -96,11 +97,12 @@ static void SA_Thread (void *arg)
 		SA_Work ();
 		atomic_store (&sa_running, 0);
 		if (atomic_load (&sa_loaded) == atomic_load (&sa_head))
-			return;
+			break;
 		idle = 0;
 		if (!atomic_compare_exchange_strong (&sa_running, &idle, 1))
-			return;			// a slot came in and S_AsyncQueue started a new thread for it
+			break;			// a slot came in and S_AsyncQueue started a new thread for it
 	}
+	atomic_fetch_sub (&sa_active_threads, 1);
 }
 
 qboolean S_AsyncIsLoader (void)
@@ -160,9 +162,11 @@ qboolean S_AsyncQueue (vec3_t origin, int entnum, int entchannel, sfx_t *sfx, fl
 	{
 		if (sa_thread)
 			Sys_ThreadRelease (sa_thread);
+		atomic_fetch_add (&sa_active_threads, 1);
 		sa_thread = Sys_ThreadStart (SA_Thread, NULL);
 		if (!sa_thread)
 		{
+			atomic_fetch_sub (&sa_active_threads, 1);
 			SA_Work ();			// no thread to be had: this one is loaded here
 			atomic_store (&sa_running, 0);
 		}
@@ -200,17 +204,27 @@ void S_AsyncUpdate (void)
 	}
 }
 
-// waits until the loader thread has gone through the queue (the sounds stay queued for S_Update)
+// waits until the loader thread has gone through the queue and fully exited (the sounds stay queued for S_Update)
 void S_AsyncWait (void)
 {
-	while (atomic_load (&sa_loaded) != atomic_load (&sa_head) && !atomic_load (&sa_fatal))
+	if (sa_isloader)
+		return;
+	while (!atomic_load (&sa_fatal)
+		&& (atomic_load (&sa_loaded) != atomic_load (&sa_head)
+			|| atomic_load (&sa_running) != 0
+			|| atomic_load (&sa_active_threads) != 0))
+	{
 		Sys_SleepMs (1);
+	}
 }
 
 // drops the sounds in the queue: the thread leaves the loads that remain, and what it has loaded is freed
 void S_AsyncFlush (void)
 {
-	if (atomic_load (&sa_loaded) == atomic_load (&sa_head) && sa_done == atomic_load (&sa_head))
+	if (atomic_load (&sa_loaded) == atomic_load (&sa_head)
+		&& sa_done == atomic_load (&sa_head)
+		&& atomic_load (&sa_running) == 0
+		&& atomic_load (&sa_active_threads) == 0)
 		return;
 	atomic_store (&sa_stop, 1);
 	S_AsyncWait ();
@@ -224,9 +238,10 @@ void S_AsyncFlush (void)
 	}
 }
 
-// lets go of the loader thread's handle (S_Shutdown, after S_AsyncFlush)
+// lets go of the loader thread's handle (S_Shutdown, after draining any live loader thread)
 void S_AsyncShutdown (void)
 {
+	S_AsyncFlush ();
 	if (sa_thread)
 		Sys_ThreadRelease (sa_thread);
 	sa_thread = NULL;

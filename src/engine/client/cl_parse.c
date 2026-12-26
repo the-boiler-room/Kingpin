@@ -196,14 +196,30 @@ int		cl_dlranges[CL_MAX_DLRANGES][2];
 int		cl_numdlranges;
 byte	cl_demo_evred_tail[CL_DEMO_EVRED_MAX];
 int		cl_demo_evred_len;
+byte	cl_demo_cpacket_tail[XDL_CPACKET_MAX];
+int		cl_demo_cpacket_len;
+static int	cl_cpacket_dlranges[CL_MAX_DLRANGES][2];
+static int	cl_cpacket_numdlranges;
 
 static void CL_DemoExcludeRange (int start_ofs)
 {
-	if (!cl_parse_depth && !cl_in_evred && cl_numdlranges < CL_MAX_DLRANGES
-		&& start_ofs >= 0 && net_message.readcount > start_ofs)
+	if (cl_in_evred || start_ofs < 0 || net_message.readcount <= start_ofs)
+		return;
+	if (!cl_parse_depth)
 	{
-		cl_dlranges[cl_numdlranges][0] = start_ofs;
-		cl_dlranges[cl_numdlranges++][1] = net_message.readcount;
+		if (cl_numdlranges < CL_MAX_DLRANGES)
+		{
+			cl_dlranges[cl_numdlranges][0] = start_ofs;
+			cl_dlranges[cl_numdlranges++][1] = net_message.readcount;
+		}
+	}
+	else if (cl_parse_depth == 1)
+	{
+		if (cl_cpacket_numdlranges < CL_MAX_DLRANGES)
+		{
+			cl_cpacket_dlranges[cl_cpacket_numdlranges][0] = start_ofs;
+			cl_cpacket_dlranges[cl_cpacket_numdlranges++][1] = net_message.readcount;
+		}
 	}
 }
 
@@ -542,7 +558,7 @@ qboolean	CL_CheckOrDownloadFile (char *filename)
 		strcat (cls.downloadtempname, ".tmp");
 
 	// KPX Step 5a: try native HTTP/HTTPS FastDL first when the server announced a valid base URL
-	if (cl_httpdl && cl_httpdl->value && CL_HttpDL_HasBaseUrl () && !CL_HttpDL_IsFailed (cls.downloadname))
+	if (cl_httpdl && cl_httpdl->value && CL_KPXClientOptsAllowed () && CL_HttpDL_HasBaseUrl () && !CL_HttpDL_IsFailed (cls.downloadname))
 	{
 		char	temp_os[MAX_OSPATH];
 		char	herr[128];
@@ -774,6 +790,13 @@ int CL_FindFreeDownloadSlot (void)
 qboolean CL_DownloadActive (void)
 {
 	return cls.state == ca_connected && (cls.download || cls.dl_got || dl_pending || CL_HttpDL_IsActive ());
+}
+
+/* true only while an in-band UDP download needs high-rate main-loop polling (off-thread HttpDL does not) */
+qboolean CL_UdpDownloadActive (void)
+{
+	return (cls.state == ca_connected && !CL_HttpDL_IsActive ()
+		&& (cls.download || cls.dl_got || dl_pending)) ? true : false;
 }
 
 void CL_DownloadSetPending (qboolean on)
@@ -1537,7 +1560,7 @@ static qboolean CL_ParsePatchCmd (const char *s)
 			}
 			else if (hcmd == HTTPDL_CMD_GET)
 			{
-				if (cl_httpdl && cl_httpdl->value && cls.state == ca_connected && cls.downloadname[0]
+				if (cl_httpdl && cl_httpdl->value && CL_KPXClientOptsAllowed () && cls.state == ca_connected && cls.downloadname[0]
 					&& !Q_stricmp (cls.downloadname, rel)
 					&& !CL_HttpDL_IsActive () && !CL_HttpDL_IsFailed (rel))
 				{
@@ -1839,26 +1862,45 @@ void CL_ParseServerData (void)
 	else
 	{
 		byte		*old_rcv = cls.netchan.kpx_frag_recv_buf;
+		qboolean	keep_loopback_demo_frag = (cls.netchan.remote_address.type == NA_LOOPBACK && SV_DemoPlaying ()) ? true : false;
 
 		// BIG HACK to let demos from release work with the 3.0x patch!!!
 		if (!Com_ServerState() && i != PROTOCOL_VERSION)
 			Com_Error (ERR_DROP,"Server returned version %i, not %i", i, PROTOCOL_VERSION);
-		if (cl_parse_depth && old_rcv && cl_parse_saved.data == old_rcv)
+		if (!keep_loopback_demo_frag)
 		{
-			int copy_len = cl_parse_saved.cursize;
-			if (copy_len < 0)
-				copy_len = 0;
-			if (copy_len > (int)sizeof(net_message_buffer))
-				copy_len = (int)sizeof(net_message_buffer);
-			if (copy_len > 0)
-				memcpy (net_message_buffer, old_rcv, (size_t)copy_len);
-			cl_parse_saved.data = net_message_buffer;
-			cl_parse_saved.maxsize = sizeof(net_message_buffer);
-			cl_parse_saved.cursize = copy_len;
-			if (cl_parse_saved.readcount > copy_len)
-				cl_parse_saved.readcount = copy_len;
+			if (cl_parse_depth && old_rcv && cl_parse_saved.data == old_rcv)
+			{
+				int copy_len = cl_parse_saved.cursize;
+				if (copy_len < 0)
+					copy_len = 0;
+				if (copy_len > (int)sizeof(net_message_buffer))
+					copy_len = (int)sizeof(net_message_buffer);
+				if (copy_len > 0)
+					memcpy (net_message_buffer, old_rcv, (size_t)copy_len);
+				cl_parse_saved.data = net_message_buffer;
+				cl_parse_saved.maxsize = sizeof(net_message_buffer);
+				cl_parse_saved.cursize = copy_len;
+				if (cl_parse_saved.readcount > copy_len)
+					cl_parse_saved.readcount = copy_len;
+			}
+			else if (!cl_parse_depth && old_rcv && net_message.data == old_rcv)
+			{
+				int copy_len = net_message.cursize;
+				if (copy_len < 0)
+					copy_len = 0;
+				if (copy_len > (int)sizeof(net_message_buffer))
+					copy_len = (int)sizeof(net_message_buffer);
+				if (copy_len > 0)
+					memcpy (net_message_buffer, old_rcv, (size_t)copy_len);
+				net_message.data = net_message_buffer;
+				net_message.maxsize = sizeof(net_message_buffer);
+				net_message.cursize = copy_len;
+				if (net_message.readcount > copy_len)
+					net_message.readcount = copy_len;
+			}
+			Netchan_FreeKPX (&cls.netchan);
 		}
-		Netchan_FreeKPX (&cls.netchan);
 		MSG_SetReadProtocol (PROTOCOL_VERSION);
 	}
 
@@ -1940,7 +1982,7 @@ void CL_ParseServerData (void)
 	// get the full level name
 	str = MSG_ReadString (&net_message);
 
-	if (cl.playernum == -1)
+	if (cl.playernum == -1 && cl.attractloop != 2)
 	{	// playing a cinematic or showing a pic, not a level
 		SCR_PlayCinematic (str);
 	}
@@ -2729,9 +2771,10 @@ void CL_ParseRestore (void)
 		net_message = cl_parse_saved;
 		cl_parse_depth = 0;
 	}
+	cl_cpacket_numdlranges = 0;
 }
 
-static void CL_ParseCompressedPacket (void)
+static void CL_ParseCompressedPacket (int cpacket_start_ofs)
 {
 	static byte	buf[XDL_CPACKET_MAX];
 	const byte	*payload = NULL;
@@ -2768,8 +2811,47 @@ static void CL_ParseCompressedPacket (void)
 	net_message.cursize = n;
 	net_message.readcount = 0;
 	cl_parse_depth = 1;
+	cl_cpacket_numdlranges = 0;
 	CL_ParseMessages ();
-	CL_ParseRestore ();
+	{
+		int num_excluded = cl_cpacket_numdlranges;
+		CL_ParseRestore ();
+
+		/* E-02: If this svc_cpacket contained excluded opcodes (svc_evred, svc_cradar,
+		 * svc_hitconfirm, svc_zsnap, svc_download*) while recording a .dm2 demo, exclude
+		 * the compressed wrapper from the outer packet and emit only the sanitized clean
+		 * P32 inner payload so recorded .dm2 files remain 100% pure Protocol-32 compatible. */
+		if (num_excluded > 0 && cls.demorecording)
+		{
+			int pos = 0, r;
+			CL_DemoExcludeRange (cpacket_start_ofs);
+			for (r = 0; r < num_excluded; r++)
+			{
+				int r0 = cl_cpacket_dlranges[r][0];
+				int r1 = cl_cpacket_dlranges[r][1];
+				if (r0 > pos)
+				{
+					int chunk = r0 - pos;
+					if (cl_demo_cpacket_len + chunk <= (int)sizeof(cl_demo_cpacket_tail))
+					{
+						memcpy (cl_demo_cpacket_tail + cl_demo_cpacket_len, buf + pos, (size_t)chunk);
+						cl_demo_cpacket_len += chunk;
+					}
+				}
+				if (r1 > pos)
+					pos = r1;
+			}
+			if (n > pos)
+			{
+				int chunk = n - pos;
+				if (cl_demo_cpacket_len + chunk <= (int)sizeof(cl_demo_cpacket_tail))
+				{
+					memcpy (cl_demo_cpacket_tail + cl_demo_cpacket_len, buf + pos, (size_t)chunk);
+					cl_demo_cpacket_len += chunk;
+				}
+			}
+		}
+	}
 }
 
 static void CL_ParseZsnap (void)
@@ -2866,9 +2948,9 @@ static void CL_ParseEvRed (void)
 			if (op == svc_sound || op == svc_muzzleflash || op == svc_muzzleflash2
 				|| op == svc_muzzleflash3 || op == svc_temp_entity || op == svc_hitconfirm)
 			{
-				/* Wave 2 KPX-3: preserve deduplicated unseen standard P32 events in recorded .dm2 demos
-				 * (outer svc_evred is stripped via CL_DemoExcludeRange, and svc_hitconfirm is excluded to keep .dm2 pure P32). */
-				if (op != svc_hitconfirm && !cl_parse_depth && cls.demorecording && !cls.demowaiting
+				/* Wave 2 KPX-3 + E-02: preserve deduplicated unseen standard P32 events in recorded .dm2 demos
+				 * even when svc_evred arrived inside svc_cpacket (cl_parse_depth == 1). */
+				if (op != svc_hitconfirm && cls.demorecording
 					&& cl_demo_evred_len + ev_len <= CL_DEMO_EVRED_MAX)
 				{
 					memcpy (cl_demo_evred_tail + cl_demo_evred_len, ev_buf, (size_t)ev_len);
@@ -2942,6 +3024,8 @@ void CL_ParseServerMessage (void)
 
 	cl_numdlranges = 0;
 	cl_demo_evred_len = 0;
+	cl_demo_cpacket_len = 0;
+	cl_cpacket_numdlranges = 0;
 
 	CL_ParseMessages ();
 
@@ -3009,13 +3093,15 @@ static void CL_ParseMessages (void)
 		case svc_reconnect:
 			Com_DPrintf ("Server disconnected, reconnecting\n");	// a map change; map.load tells how it went
 			cl_log_reconnect = 1;
+			if (cls.demorecording)
+				CL_Stop_f ();		// E-13: close demo cleanly on reconnect so next map never appends corruptly
 			CL_HttpDL_Cancel ();
 			if (cls.download) {
 				//ZOID, close download
 				fclose (cls.download);
 				cls.download = NULL;
 			}
-			if (cl_autoreconnect && cl_autoreconnect->value && !Com_ServerState () && !cl.attractloop && cls.servername[0])
+			if (cl_autoreconnect && cl_autoreconnect->value && CL_KPXClientOptsAllowed () && !Com_ServerState () && !cl.attractloop && cls.servername[0])
 			{
 				CL_AutoReconnect_Start (cls.servername, true);
 			}
@@ -3169,7 +3255,8 @@ static void CL_ParseMessages (void)
 			break;
 
 		case svc_cpacket:
-			CL_ParseCompressedPacket ();
+			i = net_message.readcount - 1;
+			CL_ParseCompressedPacket (i);
 			break;
 
 		case svc_hud:

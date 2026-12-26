@@ -76,11 +76,28 @@ SYSTEM IO
 */
 
 
+static qboolean s_timer_1ms_active = false;
+
+static void Sys_SetTimerResolution (qboolean high_res)
+{
+	if (high_res && !s_timer_1ms_active)
+	{
+		if (timeBeginPeriod (1) == TIMERR_NOERROR)
+			s_timer_1ms_active = true;
+	}
+	else if (!high_res && s_timer_1ms_active)
+	{
+		timeEndPeriod (1);
+		s_timer_1ms_active = false;
+	}
+}
+
 void Sys_Error (char *error, ...)
 {
 	va_list		argptr;
 	char		text[1024];
 
+	Sys_SetTimerResolution (false);
 	CL_Shutdown ();
 	Qcommon_Shutdown ();
 
@@ -105,7 +122,7 @@ void Sys_Error (char *error, ...)
 
 void Sys_Quit (void)
 {
-	timeEndPeriod( 1 );
+	Sys_SetTimerResolution (false);
 
 	Qcommon_Shutdown ();
 	CloseHandle (qwclsemaphore);
@@ -516,7 +533,7 @@ void Sys_Init (void)
         "qwcl"); /* Semaphore name      */
 #endif
 
-	timeBeginPeriod( 1 );
+	Sys_SetTimerResolution (true);
 
 	if (!KPLog_OsVersion (&vinfo))
 		Sys_Error ("Couldn't get OS info");
@@ -701,11 +718,23 @@ static qboolean Sys_KPXGameDLLWanted (void)
 		const kp_feature_t	*f = KP_FeatureGet (i);
 		cvar_t				*v;
 
-		if (!f || f->sync != KP_SYNC_SERVER_OPT || f->kind != KP_FEAT_BOOL)
+		if (!f || f->sync != KP_SYNC_SERVER_OPT)
+			continue;
+		if (f->kind != KP_FEAT_BOOL && f->kind != KP_FEAT_FLOAT)
 			continue;
 		v = Cvar_FindVar ((char *)f->cvar);
-		if (v && v->string[0] && Q_stricmp (v->string, (char *)f->val_off))
+		if (!v || !v->string[0])
+			continue;
+		if (f->kind == KP_FEAT_FLOAT)
+		{
+			const char *off_s = (f->val_off && f->val_off[0]) ? f->val_off : "0";
+			if (fabs (atof (v->string) - atof (off_s)) > 1e-4)
+				return true;
+		}
+		else if (Q_stricmp (v->string, (char *)f->val_off))
+		{
 			return true;
+		}
 	}
 	return false;
 }
@@ -1070,15 +1099,19 @@ static void Sys_UpdatePriority (void)
 	if (!win_priority)
 		return;
 	prio = (int)win_priority->value;
-	fg = (ActiveApp && !Minimized) ? 1 : 0;
+	fg = ((dedicated && dedicated->value) || (ActiveApp && !Minimized)) ? 1 : 0;
 	if (!win_priority->modified && prio == last_prio && fg == last_active)
 		return;
 	win_priority->modified = false;
 	last_prio = prio;
 	last_active = fg;
 
-	if (!fg && prio > 0)
-		prio = 0;		// drop raised priority back to normal in background
+	if (!fg && prio >= 0)
+	{
+		cvar_t *sf = Cvar_FindVar ("s_focus");
+		/* Drop background client priority below normal unless user keeps background audio unmuted (s_focus 0). */
+		prio = (sf && sf->value == 0.0f) ? 0 : -1;
+	}
 	switch (prio)
 	{
 	case -2: cls_prio = IDLE_PRIORITY_CLASS; break;
@@ -1274,49 +1307,90 @@ int WINAPI WinMain (HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLin
 	sys_precise = Cvar_Get ("sys_precisetiming", "1", CVAR_ARCHIVE);
 	cpusleep = Cvar_Get ("cpusleep", "0", CVAR_ARCHIVE);		// as the community patch's "lower cpu usage"
 	win_priority = Cvar_Get ("win_priority", "1", CVAR_ARCHIVE);
-	timeBeginPeriod (1);
+	Sys_SetTimerResolution (true);
 	oldtime = Sys_Milliseconds ();
 
     /* main window message loop */
 	while (1)
 	{
-		double	loop_top = Sys_MicroSeconds ();
-		double	lag_t0 = loop_top;
-		static int	bg_since_ms = 0;
+		double		loop_top = Sys_MicroSeconds ();
+		double		lag_t0 = loop_top;
+		static double	bg_next_frame_us = 0.0;
+		qboolean	ded_on = (dedicated && dedicated->value) ? true : false;
+		qboolean	timedemo_on =
+#ifdef KP_TIMEDEMO_UNCAPPED
+			(timedemo_var && timedemo_var->value) ? true : false;
+#else
+			false;
+#endif
+		extern qboolean CL_IsConnectedForSleep (void);
+		extern qboolean CL_UdpDownloadActive (void);
+		qboolean	udp_dl = (!ded_on && CL_UdpDownloadActive ()) ? true : false;
+		qboolean	in_bg = (!ded_on && (Minimized || !ActiveApp) && !timedemo_on && !udp_dl) ? true : false;
 
 		Sys_UpdatePriority ();
+		/* E-04: Release global 1 ms Windows timer resolution immediately on focus loss; restore on focus regain. */
+		Sys_SetTimerResolution (in_bg ? false : true);
 
-		if (!ActiveApp || Minimized)
+		if (ded_on)
 		{
-			if (!bg_since_ms)
-				bg_since_ms = Sys_Milliseconds ();
+			Sleep (1);
+			lag_t0 = Sys_MicroSeconds ();
+			Sys_PumpSessionMessages ();
+			cl_lag_loop_us[0] = loop_top;
+			cl_lag_loop_us[1] = lag_t0;
+			cl_lag_loop_us[2] = Sys_MicroSeconds ();
+			perf_pump_us += cl_lag_loop_us[2] - lag_t0;
+			cl_lag_msg_ms = (cl_lag_loop_us[2] - lag_t0) * 0.001;
+		}
+		else if (in_bg)
+		{
+			/* E-04: Yield immediately on focus loss (no 5-second grace spin), ignore mouse-hover
+			 * QS_MOUSEMOVE wakeup storms, and hold calm background cadence until focus returns. */
+			DWORD	bg_sleep_ms = CL_IsConnectedForSleep () ? 25 : 50;
+			double	now_us = loop_top;
+
+			if (bg_next_frame_us <= 0.0 || now_us - bg_next_frame_us > 500000.0)
+				bg_next_frame_us = now_us + (double)bg_sleep_ms * 1000.0;
+
+			while (now_us < bg_next_frame_us)
+			{
+				DWORD rem_ms = (DWORD)((bg_next_frame_us - now_us) / 1000.0);
+				DWORD wait_rc;
+				if (rem_ms < 1)
+					rem_ms = 1;
+				if (rem_ms > bg_sleep_ms)
+					rem_ms = bg_sleep_ms;
+				wait_rc = MsgWaitForMultipleObjects (0, NULL, FALSE, rem_ms,
+					QS_KEY | QS_MOUSEBUTTON | QS_SENDMESSAGE | QS_POSTMESSAGE | QS_PAINT);
+				VID_PumpEvents ();
+				if (ActiveApp && !Minimized)
+				{
+					in_bg = false;
+					bg_next_frame_us = 0.0;
+					Sys_SetTimerResolution (true);
+					Sys_UpdatePriority ();
+					break;
+				}
+				if (wait_rc == WAIT_OBJECT_0)
+					Sleep (1);
+				now_us = Sys_MicroSeconds ();
+			}
+			if (in_bg)
+				bg_next_frame_us = Sys_MicroSeconds () + (double)bg_sleep_ms * 1000.0;
+
+			lag_t0 = Sys_MicroSeconds ();
+			VID_PumpEvents ();
+			cl_lag_loop_us[0] = loop_top;
+			cl_lag_loop_us[1] = lag_t0;
+			cl_lag_loop_us[2] = Sys_MicroSeconds ();
+			perf_pump_us += cl_lag_loop_us[2] - lag_t0;
+			cl_lag_msg_ms = (cl_lag_loop_us[2] - lag_t0) * 0.001;
 		}
 		else
-			bg_since_ms = 0;
-
-		// if at a full screen console or inactive background, sleep to cut CPU use
-		if (Minimized || (dedicated && dedicated->value) || (!ActiveApp && !CL_DownloadActive ()
-#ifdef KP_TIMEDEMO_UNCAPPED
-			&& !(timedemo_var && timedemo_var->value)
-#endif
-			))
 		{
-			int bg_ms = bg_since_ms ? (Sys_Milliseconds () - bg_since_ms) : 0;
-			extern qboolean CL_IsConnectedForSleep (void);
-			DWORD max_bg_sleep = CL_IsConnectedForSleep () ? 15 : 50;
-			DWORD sleep_ms = (DWORD)(bg_ms > 5000 ? max_bg_sleep : 1);
-			if (dedicated && dedicated->value)
-				Sleep (sleep_ms);
-			else
-				MsgWaitForMultipleObjects (0, NULL, FALSE, sleep_ms, QS_ALLINPUT);
-			lag_t0 = Sys_MicroSeconds ();
-		}
-
-		{
-			if (dedicated && dedicated->value)
-				Sys_PumpSessionMessages ();
-			else
-				VID_PumpEvents ();
+			bg_next_frame_us = 0.0;
+			VID_PumpEvents ();
 			cl_lag_loop_us[0] = loop_top;
 			cl_lag_loop_us[1] = lag_t0;
 			cl_lag_loop_us[2] = Sys_MicroSeconds ();
@@ -1327,7 +1401,7 @@ int WINAPI WinMain (HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLin
 #ifdef KP_TIMEDEMO_UNCAPPED
 		// optimised branch: during a timedemo, do not wait for the millisecond clock to tick (that caps the frame rate
 		// at 1000 fps and makes the benchmark measure the wait); the engine still gets at least 1 ms per frame
-		if (timedemo_var && timedemo_var->value)
+		if (timedemo_on)
 		{
 			newtime = Sys_Milliseconds ();
 			time = newtime - oldtime;
@@ -1336,10 +1410,10 @@ int WINAPI WinMain (HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLin
 		}
 		else
 #endif
-		if (!(dedicated && dedicated->value) && CL_DownloadActive ())
+		if (udp_dl)
 		{
-			// (patch readme "Faster downloading": not limited by cl_maxfps or vsync): while a download runs the loop is not
-			// paced to the frame rate; CL_Frame (CL_DownloadPump) reads packets and asks for chunks on every pass, and renders only now and then
+			// (patch readme "Faster downloading": not limited by cl_maxfps or vsync): while an in-band UDP download runs,
+			// the loop is not paced to the frame rate; CL_Frame (CL_DownloadPump) reads packets and asks for chunks on every pass.
 			Sys_FramePaced = 0;
 			Sleep (1);
 			newtime = Sys_Milliseconds ();
@@ -1348,7 +1422,7 @@ int WINAPI WinMain (HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLin
 				time = 1;
 		}
 		else
-		if (sys_precise && sys_precise->value && !(dedicated && dedicated->value) && !Minimized)
+		if (sys_precise && sys_precise->value && !ded_on && ActiveApp && !Minimized)
 		{
 			// precise pacing : wait on the performance counter until the next frame is due (cl_maxfps,
 			// 0 = no limit), sleeping for the long part and spinning only for the last ~2 ms. The engine's own time stays

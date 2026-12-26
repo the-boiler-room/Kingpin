@@ -481,6 +481,8 @@ static rserr_t GLimp_SetMode_wgl( int *pwidth, int *pheight, int mode, qboolean 
 	else
 	{
 		cvar_t *cv_vr = ri.Cvar_Get( "vr_enable", "0", CVAR_ARCHIVE );
+		cvar_t *cv_vr_fb = ri.Cvar_Get( "_vr_fallback", "0", 0 );
+		qboolean vr_mirror_want = ( cv_vr && cv_vr->value != 0.0f && !( cv_vr_fb && cv_vr_fb->value != 0.0f ) );
 
 		R_Printf ( PRINT_ALL, "...setting windowed mode\n" );
 
@@ -490,7 +492,7 @@ static rserr_t GLimp_SetMode_wgl( int *pwidth, int *pheight, int mode, qboolean 
 			s_modeChanged = false;
 		}
 
-		if ( cv_vr && cv_vr->value != 0.0f )
+		if ( vr_mirror_want )
 		{
 			/* Size the VR desktop mirror comfortably inside the monitor work area (preserving saved vid_size) */
 			RECT mon, work, frame;
@@ -523,6 +525,7 @@ static rserr_t GLimp_SetMode_wgl( int *pwidth, int *pheight, int mode, qboolean 
 				{
 					GLW_FitWindowedToDisplay( &width, &height );
 				}
+				ri.Cvar_Set( "_vr_mode_applied", "1" );
 				R_Printf( PRINT_ALL, "...VR mirror window sized to %dx%d\n", width, height );
 			}
 		}
@@ -811,10 +814,16 @@ static qboolean GLimp_InitGL (void)
 	{
 		int msaa_samples = 0, msaa_got = 0, msaa_format = 0;
 		cvar_t *cv_vr = ri.Cvar_Get( "vr_enable", "0", CVAR_ARCHIVE );
+		cvar_t *cv_vr_fb = ri.Cvar_Get( "_vr_fallback", "0", 0 );
+		qboolean vr_mirror_want = ( cv_vr && cv_vr->value != 0.0f && !( cv_vr_fb && cv_vr_fb->value != 0.0f ) );
 
 		/* In VR mode, 3D renders to OpenXR swapchain FBOs and the desktop window is only a 2D mirror blit;
 		   skip creating a probe WGL context + MSAA default backbuffer on the mirror window. */
-		if ( gl_multisample->value >= 2 && !( cv_vr && cv_vr->value != 0.0f ) )
+		if ( gl_multisample->value >= 2 && vr_mirror_want )
+		{
+			ri.Cvar_Set( "_vr_mode_applied", "1" );
+		}
+		if ( gl_multisample->value >= 2 && !vr_mirror_want )
 		{
 			msaa_samples = (int) gl_multisample->value;
 			if ( msaa_samples > 16 )
@@ -929,22 +938,36 @@ static void GLimp_AppActivate_wgl( qboolean active )
 
 	if ( active )
 	{
-		if ( s_modeChanged && vid_fullscreen->value )
+		if ( s_modeChanged && gl_state.fullscreen )
 			ChangeDisplaySettings( &s_savedDevMode, CDS_FULLSCREEN );
 		if ( IsIconic( glw_state.hWnd ) )
 			ShowWindow( glw_state.hWnd, SW_RESTORE );
+		if ( IsIconic( glw_state.hWnd ) )
+			return;
 		SetForegroundWindow( glw_state.hWnd );
-		if ( vid_fullscreen->value )
+		if ( gl_state.fullscreen )
 			SetWindowPos( glw_state.hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE );
+
+		if ( glw_state.hDC && glw_state.hGLRC && qwglMakeCurrent )
+		{
+			if ( !qwglMakeCurrent( glw_state.hDC, glw_state.hGLRC ) )
+				R_Printf( PRINT_ALL, "GLimp_AppActivate: wglMakeCurrent failed\n" );
+		}
+		R_OnContextRestore ();
 	}
 	else
 	{
+		// always drop WS_EX_TOPMOST so desktop windows are never trapped behind KPX on Alt-Tab
+		if ( gl_state.fullscreen || ( GetWindowLong( glw_state.hWnd, GWL_EXSTYLE ) & WS_EX_TOPMOST ) )
+			SetWindowPos( glw_state.hWnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE );
+
 		// a fullscreen window minimises itself and restores desktop mode when legacy CDS is active
-		if ( vid_fullscreen->value )
+		if ( gl_state.fullscreen )
 		{
 			if ( s_modeChanged )
 				ChangeDisplaySettings( 0, 0 );
-			ShowWindow( glw_state.hWnd, SW_MINIMIZE );
+			if ( !IsIconic( glw_state.hWnd ) )
+				ShowWindow( glw_state.hWnd, SW_MINIMIZE );
 		}
 	}
 }

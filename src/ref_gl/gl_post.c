@@ -157,7 +157,7 @@ static void POST_CheckCvars (void)
 
 void POST_Register (void)
 {
-	r_post = ri.Cvar_Get ("r_post", "0", 0);
+	r_post = ri.Cvar_Get ("r_post", "1", CVAR_ARCHIVE);
 	r_post_frame = ri.Cvar_Get ("r_post_frame", "0", 0);
 	r_post_resolve = ri.Cvar_Get ("r_post_resolve", "1", 0);
 	r_bloom = ri.Cvar_Get ("r_bloom", "0", CVAR_ARCHIVE);
@@ -685,7 +685,7 @@ static void POST_Emissive (GLuint src)
 	GLboolean	dm = GL_TRUE;
 	int		x0 = post.vx, y0 = post.vy;
 
-	if (post.emissive <= 0 || post.emis_failed)
+	if (post.emissive <= 0 || post.emis_failed || !OVL_HasEmissive ())
 		return;
 	if (!post.rdepth || !post.bdepth)
 	{

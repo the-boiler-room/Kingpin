@@ -3652,6 +3652,23 @@ void SCR_UpdateScreen (void)
 	if (Sys_IsMinimized ())
 		return;				// never render/swap onto a minimized window
 
+	/* E-04: While unfocused (!ActiveApp), skip heavy 3D rendering so the desktop/GPU stays
+	 * responsive; allow throttled 2D progress redraws (4 Hz) for downloads/console/menus,
+	 * and never block timedemos, screenshots, or automated bench_quit runs. */
+	if (!IN_IsAppActive () && !(cl_timedemo && cl_timedemo->value) && !(scr_shot_flags & 3))
+	{
+		static int s_last_bg_draw_ms = 0;
+		cvar_t *bq = Cvar_FindVar ("cl_bench_quit");
+		if (!bq || bq->value <= 0.0f)
+		{
+			if (cls.state == ca_active && cls.key_dest == key_game && !CL_DownloadActive ())
+				return;
+			if (cls.realtime >= s_last_bg_draw_ms && (cls.realtime - s_last_bg_draw_ms) < 250)
+				return;
+			s_last_bg_draw_ms = cls.realtime;
+		}
+	}
+
 	/*
 	** range check cl_camera_separation so we don't inadvertently fry someone's
 	** brain

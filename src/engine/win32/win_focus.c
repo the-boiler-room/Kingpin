@@ -318,8 +318,11 @@ static void VID_Minimize_f( void )
 
 static void VID_Front_f( void )
 {
-	SetWindowLong( cl_hwnd, GWL_EXSTYLE, WS_EX_TOPMOST );
-	SetForegroundWindow( cl_hwnd );
+	if ( cl_hwnd )
+	{
+		SetWindowPos( cl_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE );
+		SetForegroundWindow( cl_hwnd );
+	}
 }
 
 /*
@@ -371,7 +374,12 @@ void WIN_FocusActivate( qboolean active )
 	if ( active )
 		WIN_InstallKeyboardHook ();
 	else
+	{
 		WIN_RemoveKeyboardHook ();
+		/* E-04: Clear WS_EX_TOPMOST on focus loss so desktop windows never fight KPX z-order. */
+		if ( cl_hwnd && ( GetWindowLong( cl_hwnd, GWL_EXSTYLE ) & WS_EX_TOPMOST ) )
+			SetWindowPos( cl_hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE );
+	}
 
 	if ( !win_allowalttab->value )
 	{

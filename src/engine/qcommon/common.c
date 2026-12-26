@@ -1623,10 +1623,10 @@ void COM_InitArgv (int argc, char **argv)
 	{
 		if (!argv[i])
 			com_argv[i] = "";
-		else if (strlen(argv[i]) >= MAX_TOKEN_CHARS)
-			// the original game (and Quake II) replaced it by "" silently, so a long basedir or cddir was dropped without a word
+		else if (strlen(argv[i]) >= MAX_STRING_CHARS)
+			// allow deep Steam/Flatpak/kp_writedir/kp_packdirs CLI tokens up to MAX_STRING_CHARS (1024)
 			Sys_Error ("command line argument %i is too long (%i characters, the limit is %i): %.40s... Shorten it (a long folder name for basedir or cddir, a long path in +exec).",
-				i, (int)strlen (argv[i]), MAX_TOKEN_CHARS - 1, argv[i]);
+				i, (int)strlen (argv[i]), MAX_STRING_CHARS - 1, argv[i]);
 		else
 			com_argv[i] = argv[i];
 	}
@@ -1964,18 +1964,35 @@ static void KP_Preset_f (void)
 
 	KP_ProfileInitPreset (&prof, preset, KP_TARGET_CLIENT);
 	count = KP_FeatureCount ();
-	for (i = 0; i < count; i++)
 	{
-		const kp_feature_t	*f = KP_FeatureGet (i);
-		char				valbuf[64];
+		const char *cur_game = (fs_gamedirvar && fs_gamedirvar->string) ? fs_gamedirvar->string : "";
+		qboolean is_mmod = (!Q_stricmp ((char *)cur_game, "mmod")) ? true : false;
+		qboolean is_ded = (dedicated && dedicated->value != 0.0f) ? true : false;
 
-		if (f->scope == KP_SCOPE_KPDED2 || f->scope == KP_SCOPE_MMOD || f->apply == KP_APPLY_STARTUP)
-			continue;
-		KP_ProfileGetValue (&prof, i, valbuf, sizeof(valbuf));
-		Cvar_Set ((char *)f->cvar, valbuf);
+		for (i = 0; i < count; i++)
+		{
+			const kp_feature_t	*f = KP_FeatureGet (i);
+			cvar_t				*v;
+			char				valbuf[64];
+
+			if (!f || f->apply == KP_APPLY_STARTUP)
+				continue;
+			v = Cvar_FindVar ((char *)f->cvar);
+			if (f->scope == KP_SCOPE_KPDED2 && !is_ded && !v)
+				continue;
+			if (f->scope == KP_SCOPE_MMOD && !is_mmod && !v)
+				continue;
+			if (v && (v->flags & CVAR_NOSET))
+				continue;
+
+			KP_ProfileGetValue (&prof, i, valbuf, sizeof(valbuf));
+			if (!v)
+				v = Cvar_Get ((char *)f->cvar, valbuf, CVAR_ARCHIVE);
+			else
+				v->flags |= CVAR_ARCHIVE;
+			Cvar_Set ((char *)f->cvar, valbuf);
+		}
 	}
-	Cvar_Set ("kp_client_kpx_opts",
-		(preset == KP_PRESET_VANILLA || preset == KP_PRESET_MODERN_ONLINE) ? "0" : "1");
 	Com_Printf ("Applied live preset \"%s\" (startup-latched limits require restart or launcher).\n", KP_PresetName (preset));
 }
 
@@ -1991,9 +2008,93 @@ absent and strip only "set cl_ragdoll_*" lines back out of config.cfg.
 Clean stock configs are left completely untouched.
 =================
 */
+static qboolean Com_AtomicReplaceFile (const char *tmp_path, const char *dst_path)
+{
+#ifdef _WIN32
+	int attempt;
+	for (attempt = 0; attempt < 5; attempt++)
+	{
+		if (MoveFileExA (tmp_path, dst_path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+			return true;
+		{
+			DWORD err = GetLastError ();
+			if (err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED && err != ERROR_LOCK_VIOLATION)
+				break;
+		}
+		Sleep (20);
+	}
+	return false;
+#else
+	return (rename (tmp_path, dst_path) == 0) ? true : false;
+#endif
+}
+
+static qboolean Com_RestoreFileFromBak (const char *dst_path, const char *bak_path, long min_bytes)
+{
+	char	tmp_path[MAX_OSPATH + 96];
+	FILE	*src, *dst;
+	long	dst_sz = -1, bak_sz = -1;
+	char	buf[4096];
+	size_t	nr;
+	int		copy_ok = 1;
+
+	if (!dst_path || !dst_path[0] || !bak_path || !bak_path[0])
+		return false;
+
+	src = fopen (dst_path, "rb");
+	if (src)
+	{
+		if (fseek (src, 0, SEEK_END) == 0)
+			dst_sz = ftell (src);
+		fclose (src);
+	}
+	if (dst_sz > min_bytes)
+		return false;
+
+	src = fopen (bak_path, "rb");
+	if (!src)
+		return false;
+	if (fseek (src, 0, SEEK_END) == 0)
+		bak_sz = ftell (src);
+	if (bak_sz <= min_bytes || fseek (src, 0, SEEK_SET) != 0)
+	{
+		fclose (src);
+		return false;
+	}
+
+	Com_sprintf (tmp_path, sizeof(tmp_path), "%s.restore.tmp", dst_path);
+	Com_CreatePath (tmp_path);
+	dst = fopen (tmp_path, "wb");
+	if (!dst)
+	{
+		fclose (src);
+		return false;
+	}
+	while ((nr = fread (buf, 1, sizeof(buf), src)) > 0)
+	{
+		if (fwrite (buf, 1, nr, dst) != nr)
+		{
+			copy_ok = 0;
+			break;
+		}
+	}
+	if (ferror (src) || fflush (dst) != 0 || ferror (dst))
+		copy_ok = 0;
+	if (fclose (dst) != 0)
+		copy_ok = 0;
+	fclose (src);
+
+	if (!copy_ok || !Com_AtomicReplaceFile (tmp_path, dst_path))
+	{
+		remove (tmp_path);
+		return false;
+	}
+	return true;
+}
+
 static void KP_HealBloatedStockConfig (const char *gamedir)
 {
-	char	cfg_path[512], kpx_path[512], tmp_path[512];
+	char	cfg_path[MAX_OSPATH + 32], kpx_path[MAX_OSPATH + 32], tmp_path[MAX_OSPATH + 32];
 	FILE	*f, *out;
 	long	orig_sz = -1, kpx_sz = -1, new_sz = -1;
 	char	*buf;
@@ -2106,18 +2207,10 @@ static void KP_HealBloatedStockConfig (const char *gamedir)
 		return;
 	}
 
-#ifdef _WIN32
-	if (MoveFileExA (tmp_path, cfg_path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+	if (Com_AtomicReplaceFile (tmp_path, cfg_path))
 		Com_Printf ("KPX: cleaned legacy cl_ragdoll_* entries from config.cfg (preserved in kpx_config.cfg).\n");
 	else
 		remove (tmp_path);
-#else
-	remove (cfg_path);
-	if (rename (tmp_path, cfg_path) == 0)
-		Com_Printf ("KPX: cleaned legacy cl_ragdoll_* entries from config.cfg (preserved in kpx_config.cfg).\n");
-	else
-		remove (tmp_path);
-#endif
 }
 
 #ifdef _WIN32
@@ -2135,7 +2228,7 @@ Returns 1 if kpx_config.cfg was seeded, 2 if loaded directly into *out_inline
 */
 static int KP_ImportVirtualStoreConfig (const char *read_gamedir, const char *write_gamedir, char **out_inline)
 {
-	char	stock_rel[512], stock_full[MAX_PATH], local_app[MAX_PATH], vs_path[MAX_PATH], kpx_path[512];
+	char	stock_rel[MAX_OSPATH + 32], stock_full[MAX_OSPATH + 64], local_app[MAX_OSPATH], vs_path[MAX_OSPATH * 2], kpx_path[MAX_OSPATH + 32];
 	WIN32_FILE_ATTRIBUTE_DATA vs_attr, real_attr;
 	int		has_real = 0;
 	FILE	*src, *dst;
@@ -2382,14 +2475,14 @@ void Qcommon_Init (int argc, char **argv)
 		Com_Printf ("KPX: restored regular Kingpin weapon binds in kpx_config.cfg (cleaned leaked Crash mod binds).\n");
 
 	{
-		char		kpx_cfg_path[512], kpx_bak_path[512], try_path[512];
+		char		kpx_cfg_path[MAX_OSPATH + 32], kpx_bak_path[MAX_OSPATH + 32], try_path[MAX_OSPATH + 32];
 		const char	*gd = FS_Gamedir ();
 		const char	*rgd = FS_ReadGamedir ();
 		const char	*wbd = FS_WriteBasedir ();
 		const char	*bd = FS_Basedir ();
 		const char	*game_str = (fs_gamedirvar && fs_gamedirvar->string) ? fs_gamedirvar->string : "";
 		qboolean	is_mod = (game_str[0] && Q_stricmp ((char *)game_str, BASEDIRNAME) != 0) ? true : false;
-		long		kpx_cfg_sz = -1, kpx_bak_sz = -1;
+		long		kpx_cfg_sz = -1;
 		FILE		*chk;
 		char		*base_cfg_buf = NULL;
 		char		*mod_cfg_buf = NULL;
@@ -2399,53 +2492,15 @@ void Qcommon_Init (int argc, char **argv)
 		qboolean	used_exec_fallback = false;
 
 		Com_sprintf (kpx_cfg_path, sizeof(kpx_cfg_path), "%s/kpx_config.cfg", gd);
+		Com_sprintf (kpx_bak_path, sizeof(kpx_bak_path), "%s/kpx_config.cfg.bak", gd);
+		if (Com_RestoreFileFromBak (kpx_cfg_path, kpx_bak_path, 64))
+			Com_Printf ("Restored empty/missing kpx_config.cfg from kpx_config.cfg.bak.\n");
 		chk = fopen (kpx_cfg_path, "rb");
 		if (chk)
 		{
 			if (fseek (chk, 0, SEEK_END) == 0)
 				kpx_cfg_sz = ftell (chk);
 			fclose (chk);
-		}
-		if (kpx_cfg_sz <= 64)
-		{
-			Com_sprintf (kpx_bak_path, sizeof(kpx_bak_path), "%s/kpx_config.cfg.bak", gd);
-			chk = fopen (kpx_bak_path, "rb");
-			if (chk)
-			{
-				if (fseek (chk, 0, SEEK_END) == 0)
-					kpx_bak_sz = ftell (chk);
-				if (kpx_bak_sz > 64)
-				{
-					FILE *dst;
-					Com_CreatePath (kpx_cfg_path);
-					dst = fopen (kpx_cfg_path, "wb");
-					if (dst)
-					{
-						char	buf[4096];
-						size_t	nr;
-						int		copy_ok = 1;
-						fseek (chk, 0, SEEK_SET);
-						while ((nr = fread (buf, 1, sizeof(buf), chk)) > 0)
-						{
-							if (fwrite (buf, 1, nr, dst) != nr)
-							{
-								copy_ok = 0;
-								break;
-							}
-						}
-						if (ferror (chk) || ferror (dst))
-							copy_ok = 0;
-						if (fclose (dst) != 0)
-							copy_ok = 0;
-						if (copy_ok)
-						{
-							kpx_cfg_sz = kpx_bak_sz;
-							Com_Printf ("Restored empty/missing kpx_config.cfg from kpx_config.cfg.bak.\n");
-						}
-					}
-				}
-				fclose (chk);
-			}
 		}
 
 		if (kpx_cfg_sz > 64)
@@ -2664,7 +2719,27 @@ void Qcommon_Init (int argc, char **argv)
 			if (strstr (kp_profile->string, "..") || strchr (kp_profile->string, ':'))
 				Com_Printf ("WARNING: ignoring unsafe kp_profile path \"%s\"\n", kp_profile->string);
 			else
+			{
+				char		prof_path[MAX_OSPATH + 64], prof_bak[MAX_OSPATH + 72];
+				const char	*gd = FS_Gamedir ();
+				const char	*wbd = FS_WriteBasedir ();
+
+				if (gd && gd[0])
+				{
+					Com_sprintf (prof_path, sizeof(prof_path), "%s/%s", gd, kp_profile->string);
+					Com_sprintf (prof_bak, sizeof(prof_bak), "%s.bak", prof_path);
+					if (Com_RestoreFileFromBak (prof_path, prof_bak, 16))
+						Com_Printf ("KPX: recovered empty/missing %s from %s.bak.\n", kp_profile->string, kp_profile->string);
+				}
+				if (wbd && wbd[0])
+				{
+					Com_sprintf (prof_path, sizeof(prof_path), "%s/%s/%s", wbd, BASEDIRNAME, kp_profile->string);
+					Com_sprintf (prof_bak, sizeof(prof_bak), "%s.bak", prof_path);
+					if (Com_RestoreFileFromBak (prof_path, prof_bak, 16))
+						Com_Printf ("KPX: recovered empty/missing %s/%s from backup.\n", BASEDIRNAME, kp_profile->string);
+				}
 				Cbuf_AddText (va ("exec \"%s\"\n", kp_profile->string));
+			}
 		}
 	}
 

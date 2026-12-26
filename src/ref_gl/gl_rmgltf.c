@@ -5006,9 +5006,9 @@ static byte *RM_FindRep (const char *name, int *len, int *kind, int only)
 	int		orank, rrank, n, has[3], rank[3], c, best = -1, nbest = 0;
 
 	if (!r_gltf)
-		r_gltf = ri.Cvar_Get ("r_gltf", "1", 0);
+		r_gltf = ri.Cvar_Get ("r_gltf", "1", CVAR_ARCHIVE);
 	if (!r_md3)
-		r_md3 = ri.Cvar_Get ("r_md3", "1", 0);
+		r_md3 = ri.Cvar_Get ("r_md3", "1", CVAR_ARCHIVE);
 	if (!RM_GltfName (name, cand[0], sizeof(cand[0])))
 		return NULL;
 	strcpy (cand[1], cand[0]);

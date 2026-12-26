@@ -535,9 +535,19 @@ void LoadPCX (char *filename, byte **pic, byte **palette, int *width, int *heigh
 
 	columns = pcx->xmax + 1;
 	rows = pcx->ymax + 1;
-	pixels = malloc (columns * rows);
-	*pic = pixels;
+	pixels = malloc ((size_t)columns * rows);
 	*palette = malloc (768);
+	if (!pixels || !*palette)
+	{
+		R_Printf (PRINT_ALL, "WARNING: LoadPCX: out of memory loading %s\n", filename);
+		free (pixels);
+		free (*palette);
+		*pic = NULL;
+		*palette = NULL;
+		ri.FS_FreeFile (filedata);
+		return;
+	}
+	*pic = pixels;
 	memcpy (*palette, filedata + filelen - 768, 768);
 	if (width)
 		*width = columns;
@@ -636,7 +646,7 @@ enum { TGA_OK, TGA_BAD_TYPE, TGA_BAD_FORMAT, TGA_BAD_SIZE, TGA_SHORT, TGA_NOMEM 
 // (*info: the image type of TGA_BAD_TYPE)
 static int TGA_Header (const byte *filedata, int filelen, TargaHeader *header, unsigned *info)
 {
-	if (filelen < 18)
+	if (!filedata || filelen < 18)
 		return TGA_SHORT;
 
 	header->id_length = filedata[0];
@@ -702,9 +712,12 @@ static int TGA_Decode (const byte *filedata, int filelen, qboolean zero_short, b
 
 	// the image id field, then the pixels, which the file must hold
 	if (header.id_length > end - src)
-		src = end;
-	else
-		src += header.id_length;
+	{
+		if (zero_short && size <= TGA_SHORT_MAX_BYTES)
+			*pic = calloc (1, size);
+		return TGA_SHORT;
+	}
+	src += header.id_length;
 	if (header.image_type == 2
 		? (long long)(end - src) < (long long)pixelbytes * columns * rows
 		: (long long)columns * rows > (long long)(end - src) * 32)
@@ -795,7 +808,7 @@ void LoadTGA (char *name, byte **pic, int *width, int *height)
 	byte		*filedata;
 	int			filelen, status, w, h, skinpart;
 	unsigned	info = 0;
-	char		skinpath[256];
+	char		skinpath[MAX_OSPATH];
 	const char	*root;
 
 	*pic = NULL;
@@ -819,20 +832,34 @@ void LoadTGA (char *name, byte **pic, int *width, int *height)
 	switch (status)
 	{
 	case TGA_BAD_TYPE:
-		ri.Sys_Error (ERR_DROP, "LoadTGA: Only type 2 and 10 targa RGB images supported %d\n", (int)info);
+		R_Printf (PRINT_ALL, "WARNING: LoadTGA: unsupported targa image type %d in %s (only type 2 and 10 RGB supported)\n", (int)info, name);
+		free (*pic);
+		*pic = NULL;
 		break;
 	case TGA_BAD_FORMAT:
-		ri.Sys_Error (ERR_DROP, "LoadTGA: Only 32 or 24 bit images supported (no colormaps)\n");
+		R_Printf (PRINT_ALL, "WARNING: LoadTGA: unsupported targa format in %s (only 24 or 32 bit images without colormaps supported)\n", name);
+		free (*pic);
+		*pic = NULL;
 		break;
 	case TGA_BAD_SIZE:
-		ri.Sys_Error (ERR_DROP, "LoadTGA: bad image size %ix%i in %s\n", w, h, name);
+		R_Printf (PRINT_ALL, "WARNING: LoadTGA: bad image size %ix%i in %s\n", w, h, name);
+		free (*pic);
+		*pic = NULL;
 		break;
 	case TGA_NOMEM:
-		ri.Sys_Error (ERR_FATAL, "LoadTGA: out of memory (%u bytes)", info);
+		R_Printf (PRINT_ALL, "WARNING: LoadTGA: out of memory (%u bytes) loading %s\n", info, name);
+		free (*pic);
+		*pic = NULL;
 		break;
 	default:
 		if (!skinpart)
-			ri.Sys_Error (ERR_DROP, "Corrupt tga file %s\n\nPlease un-install, then re-install Kingpin from the CD.\n", name);
+		{
+			R_Printf (PRINT_ALL, "WARNING: LoadTGA: corrupt or truncated tga file %s\n", name);
+			free (*pic);
+			*pic = NULL;
+			break;
+		}
+		R_Printf (PRINT_ALL, "WARNING: LoadTGA: truncated player skin part %s; removing partial file\n", name);
 		// remove the player skin part so that it is fetched again
 		if (!strncmp (name, "players", 7))
 		{
@@ -3001,6 +3028,8 @@ void GL_FreeUnusedImages (void)
 		GL_FreeImage (image);
 	}
 	R_PruneUnusedPainSkins ();
+	R_PruneUnusedArmorSkins ();
+	R_PruneUnusedHandSkins ();
 }
 
 
@@ -3019,6 +3048,14 @@ void GL_FreeImages (void)
 
 	GL_ClearImageNegCache ();
 	R_FlushPainSkinCache ();
+	R_FlushArmorSkinCache ();
+	R_FlushHandSkinCache ();
+	SPR_ClearImages ();
+	fire_overlay_image = NULL;
+	refl_window_image = NULL;
+	env_spec_image = NULL;
+	env_refl_image = NULL;
+	env_model_image = NULL;
 	for (i = 0, image = gltextures; i < numgltextures; i++, image++)
 	{
 		if (!image->registration_sequence)
@@ -3030,6 +3067,9 @@ void GL_FreeImages (void)
 		GL_FreeImage (image);
 	}
 	memset (scrap_allocated, 0, sizeof(scrap_allocated));
+	memset (scrap_texels, 0, sizeof(scrap_texels));
+	scrap_dirty = true;
+	GL_ResetTexEnv ();
 	gl_state.currenttextures[0] = gl_state.currenttextures[1] = -1;
 }
 

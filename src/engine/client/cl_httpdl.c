@@ -60,17 +60,49 @@ typedef struct
 	char           path[HTTPDL_MAX_URL_LEN];
 } httpdl_parsed_url_t;
 
+#ifdef _WIN32
+/* E-03: Per-worker refcounted job state completely decoupled from g_httpdl.
+ * The worker thread ONLY accesses its own httpdl_job_t (never g_httpdl.cs or globals),
+ * so CL_HttpDL_Cancel() and CL_HttpDL_Shutdown() return immediately without blocking 5s
+ * on getaddrinfo(), without UAF on g_httpdl.cs, and without dual-worker races. */
+typedef struct httpdl_job_s
+{
+	volatile LONG       refcount;
+	volatile LONG       cancel_flag;
+	CRITICAL_SECTION    job_cs;
+	HANDLE              thread;         /* owned exclusively by main thread */
+
+	char                url[HTTPDL_MAX_URL_LEN];
+	char                relpath[HTTPDL_MAX_RELPATH_LEN];
+	char                destpath[512];
+	char                tmppath[560];
+	char                expected_sha[65];
+	unsigned long long  expected_size;
+	int                 allow_private;
+
+	HINTERNET           active_session;
+	HINTERNET           active_connect;
+	HINTERNET           active_request;
+
+	httpdl_poll_t       poll_state;
+	unsigned long long  bytes_downloaded;
+	unsigned long long  bytes_total;
+	int                 percent;
+	char                last_err[256];
+	int                 mark_failed;
+} httpdl_job_t;
+
+static volatile LONG g_httpdl_live_workers = 0;
+#endif
+
 typedef struct
 {
 	int                 inited;
 	int                 wsa_started;
 #ifdef _WIN32
 	CRITICAL_SECTION    cs;
-	HANDLE              thread;
-	HINTERNET           active_session;
-	HINTERNET           active_connect;
-	HINTERNET           active_request;
-	volatile LONG       cancel_flag;
+	httpdl_job_t        *active_job;
+	volatile LONG       job_seq;
 #endif
 	char                base_url[HTTPDL_MAX_URL_LEN];
 	int                 has_base_url;
@@ -78,21 +110,6 @@ typedef struct
 
 	char                failed_files[HTTPDL_MAX_FAILED_CACHE][HTTPDL_MAX_RELPATH_LEN];
 	int                 failed_count;
-
-	/* Current job parameters & live state (protected by cs) */
-	httpdl_poll_t       poll_state;
-	char                job_url[HTTPDL_MAX_URL_LEN];
-	char                job_relpath[HTTPDL_MAX_RELPATH_LEN];
-	char                job_destpath[512];
-	char                job_tmppath[528];
-	char                job_expected_sha[65];
-	unsigned long long  job_expected_size;
-	int                 job_allow_private;
-
-	unsigned long long  bytes_downloaded;
-	unsigned long long  bytes_total;
-	int                 percent;
-	char                last_err[256];
 } httpdl_state_t;
 
 static httpdl_state_t g_httpdl;
@@ -1126,17 +1143,19 @@ void CL_HttpDL_Shutdown (void)
 		return;
 	CL_HttpDL_Reset ();
 #ifdef _WIN32
-	if (g_httpdl.wsa_started)
+	/* Only tear down Winsock if no detached DNS worker thread is still executing getaddrinfo(). */
+	if (g_httpdl.wsa_started && InterlockedCompareExchange (&g_httpdl_live_workers, 0, 0) == 0)
 	{
 		WSACleanup ();
 		g_httpdl.wsa_started = 0;
 	}
+	/* Safe: worker threads only touch their own refcounted job->job_cs, never g_httpdl.cs. */
 	DeleteCriticalSection (&g_httpdl.cs);
 #endif
 	memset (&g_httpdl, 0, sizeof(g_httpdl));
 }
 
-httpdl_status_t CL_HttpDL_ValidateResolvedHost (const char *host, int allow_private)
+static httpdl_status_t ValidateResolvedHostCore (const char *host, int allow_private)
 {
 #ifdef _WIN32
 	struct addrinfo hints;
@@ -1145,7 +1164,6 @@ httpdl_status_t CL_HttpDL_ValidateResolvedHost (const char *host, int allow_priv
 	int rc;
 	int saw_addr = 0;
 
-	EnsureInitialized ();
 	if (!host || !host[0])
 		return HTTPDL_ERR_BAD_HOST;
 
@@ -1190,6 +1208,12 @@ httpdl_status_t CL_HttpDL_ValidateResolvedHost (const char *host, int allow_priv
 	(void)allow_private;
 	return HTTPDL_OK;
 #endif
+}
+
+httpdl_status_t CL_HttpDL_ValidateResolvedHost (const char *host, int allow_private)
+{
+	EnsureInitialized ();
+	return ValidateResolvedHostCore (host, allow_private);
 }
 
 static void MarkFailedLocked (const char *rel_path)
@@ -1424,15 +1448,28 @@ httpdl_cmd_t CL_HttpDL_HandlePatchArgs (const char *args, int server_is_private,
 
 #ifdef _WIN32
 
-static void CloseActiveWinHttpHandles (void)
+static void HttpDL_JobRelease (httpdl_job_t *job)
+{
+	if (!job)
+		return;
+	if (InterlockedDecrement (&job->refcount) == 0)
+	{
+		DeleteCriticalSection (&job->job_cs);
+		free (job);
+	}
+}
+
+static void HttpDL_CloseJobHandles (httpdl_job_t *job)
 {
 	HINTERNET hReq = NULL, hConn = NULL, hSess = NULL;
 
-	EnterCriticalSection (&g_httpdl.cs);
-	hReq = g_httpdl.active_request;   g_httpdl.active_request = NULL;
-	hConn = g_httpdl.active_connect;  g_httpdl.active_connect = NULL;
-	hSess = g_httpdl.active_session;  g_httpdl.active_session = NULL;
-	LeaveCriticalSection (&g_httpdl.cs);
+	if (!job)
+		return;
+	EnterCriticalSection (&job->job_cs);
+	hReq = job->active_request;   job->active_request = NULL;
+	hConn = job->active_connect;  job->active_connect = NULL;
+	hSess = job->active_session;  job->active_session = NULL;
+	LeaveCriticalSection (&job->job_cs);
 
 	if (hReq)  WinHttpCloseHandle (hReq);
 	if (hConn) WinHttpCloseHandle (hConn);
@@ -1488,10 +1525,10 @@ static int ParseWideContentLength (const wchar_t *s, unsigned long long *out_len
 
 static unsigned __stdcall HttpDL_WorkerThread (void *arg)
 {
+	httpdl_job_t *job = (httpdl_job_t *)arg;
 	char cur_url[HTTPDL_MAX_URL_LEN];
 	char dest_path[512];
-	char tmp_path[528];
-	char rel_path[HTTPDL_MAX_RELPATH_LEN];
+	char tmp_path[560];
 	char expected_sha[65];
 	unsigned long long expected_size;
 	int allow_private;
@@ -1504,18 +1541,19 @@ static unsigned __stdcall HttpDL_WorkerThread (void *arg)
 	unsigned char chunk[32768];
 	sha256_t sha;
 
-	(void)arg;
 	err[0] = '\0';
+	if (!job)
+	{
+		InterlockedDecrement (&g_httpdl_live_workers);
+		return 0;
+	}
 
-	EnterCriticalSection (&g_httpdl.cs);
-	CopyStrSafe (cur_url, sizeof(cur_url), g_httpdl.job_url);
-	CopyStrSafe (dest_path, sizeof(dest_path), g_httpdl.job_destpath);
-	CopyStrSafe (tmp_path, sizeof(tmp_path), g_httpdl.job_tmppath);
-	CopyStrSafe (rel_path, sizeof(rel_path), g_httpdl.job_relpath);
-	CopyStrSafe (expected_sha, sizeof(expected_sha), g_httpdl.job_expected_sha);
-	expected_size = g_httpdl.job_expected_size;
-	allow_private = g_httpdl.job_allow_private;
-	LeaveCriticalSection (&g_httpdl.cs);
+	CopyStrSafe (cur_url, sizeof(cur_url), job->url);
+	CopyStrSafe (dest_path, sizeof(dest_path), job->destpath);
+	CopyStrSafe (tmp_path, sizeof(tmp_path), job->tmppath);
+	CopyStrSafe (expected_sha, sizeof(expected_sha), job->expected_sha);
+	expected_size = job->expected_size;
+	allow_private = job->allow_private;
 
 	for (;;)
 	{
@@ -1532,7 +1570,7 @@ static unsigned __stdcall HttpDL_WorkerThread (void *arg)
 		unsigned long long total_written = 0;
 		unsigned long long prog_total = 0;
 
-		if (InterlockedCompareExchange (&g_httpdl.cancel_flag, 0, 0) != 0)
+		if (InterlockedCompareExchange (&job->cancel_flag, 0, 0) != 0)
 		{
 			cancelled = 1;
 			FormatErr (err, sizeof(err), "HTTP download cancelled");
@@ -1547,14 +1585,14 @@ static unsigned __stdcall HttpDL_WorkerThread (void *arg)
 		}
 
 		/* Mandatory post-DNS SSRF verification BEFORE connecting (and on every redirect) */
-		st = CL_HttpDL_ValidateResolvedHost (parsed.host, allow_private);
+		st = ValidateResolvedHostCore (parsed.host, allow_private);
 		if (st != HTTPDL_OK)
 		{
 			FormatErr (err, sizeof(err), "Blocked HTTP host after DNS (%s)", CL_HttpDL_StatusString (st));
 			goto finish;
 		}
 
-		if (InterlockedCompareExchange (&g_httpdl.cancel_flag, 0, 0) != 0)
+		if (InterlockedCompareExchange (&job->cancel_flag, 0, 0) != 0)
 		{
 			cancelled = 1;
 			FormatErr (err, sizeof(err), "HTTP download cancelled");
@@ -1583,17 +1621,17 @@ static unsigned __stdcall HttpDL_WorkerThread (void *arg)
 			HTTPDL_CONNECT_TIMEOUT_MS,
 			HTTPDL_RECV_TIMEOUT_MS);
 
-		EnterCriticalSection (&g_httpdl.cs);
-		if (InterlockedCompareExchange (&g_httpdl.cancel_flag, 0, 0) != 0)
+		EnterCriticalSection (&job->job_cs);
+		if (InterlockedCompareExchange (&job->cancel_flag, 0, 0) != 0)
 		{
-			LeaveCriticalSection (&g_httpdl.cs);
+			LeaveCriticalSection (&job->job_cs);
 			WinHttpCloseHandle (hSession);
 			cancelled = 1;
 			FormatErr (err, sizeof(err), "HTTP download cancelled");
 			goto finish;
 		}
-		g_httpdl.active_session = hSession;
-		LeaveCriticalSection (&g_httpdl.cs);
+		job->active_session = hSession;
+		LeaveCriticalSection (&job->job_cs);
 
 		hConnect = WinHttpConnect (hSession, whost, (INTERNET_PORT)parsed.port, 0);
 		if (!hConnect)
@@ -1602,17 +1640,17 @@ static unsigned __stdcall HttpDL_WorkerThread (void *arg)
 			goto finish;
 		}
 
-		EnterCriticalSection (&g_httpdl.cs);
-		if (InterlockedCompareExchange (&g_httpdl.cancel_flag, 0, 0) != 0)
+		EnterCriticalSection (&job->job_cs);
+		if (InterlockedCompareExchange (&job->cancel_flag, 0, 0) != 0)
 		{
-			LeaveCriticalSection (&g_httpdl.cs);
+			LeaveCriticalSection (&job->job_cs);
 			WinHttpCloseHandle (hConnect);
 			cancelled = 1;
 			FormatErr (err, sizeof(err), "HTTP download cancelled");
 			goto finish;
 		}
-		g_httpdl.active_connect = hConnect;
-		LeaveCriticalSection (&g_httpdl.cs);
+		job->active_connect = hConnect;
+		LeaveCriticalSection (&job->job_cs);
 
 		if (parsed.is_https)
 			flags |= WINHTTP_FLAG_SECURE;
@@ -1625,17 +1663,17 @@ static unsigned __stdcall HttpDL_WorkerThread (void *arg)
 			goto finish;
 		}
 
-		EnterCriticalSection (&g_httpdl.cs);
-		if (InterlockedCompareExchange (&g_httpdl.cancel_flag, 0, 0) != 0)
+		EnterCriticalSection (&job->job_cs);
+		if (InterlockedCompareExchange (&job->cancel_flag, 0, 0) != 0)
 		{
-			LeaveCriticalSection (&g_httpdl.cs);
+			LeaveCriticalSection (&job->job_cs);
 			WinHttpCloseHandle (hRequest);
 			cancelled = 1;
 			FormatErr (err, sizeof(err), "HTTP download cancelled");
 			goto finish;
 		}
-		g_httpdl.active_request = hRequest;
-		LeaveCriticalSection (&g_httpdl.cs);
+		job->active_request = hRequest;
+		LeaveCriticalSection (&job->job_cs);
 
 		/* Disable automatic redirects so EVERY redirect goes through full SSRF + scheme checks */
 		if (!WinHttpSetOption (hRequest, WINHTTP_OPTION_REDIRECT_POLICY, &redirect_policy, sizeof(redirect_policy)))
@@ -1648,7 +1686,7 @@ static unsigned __stdcall HttpDL_WorkerThread (void *arg)
 				WINHTTP_NO_REQUEST_DATA, 0, 0, 0)
 			|| !WinHttpReceiveResponse (hRequest, NULL))
 		{
-			if (InterlockedCompareExchange (&g_httpdl.cancel_flag, 0, 0) != 0)
+			if (InterlockedCompareExchange (&job->cancel_flag, 0, 0) != 0)
 			{
 				cancelled = 1;
 				FormatErr (err, sizeof(err), "HTTP download cancelled");
@@ -1694,7 +1732,7 @@ static unsigned __stdcall HttpDL_WorkerThread (void *arg)
 			}
 			loc_utf8[sizeof(loc_utf8) - 1] = '\0';
 
-			CloseActiveWinHttpHandles ();
+			HttpDL_CloseJobHandles (job);
 
 			st = CL_HttpDL_ResolveRedirectUrl (cur_url, loc_utf8, allow_private, next_url, sizeof(next_url));
 			if (st != HTTPDL_OK)
@@ -1739,11 +1777,11 @@ static unsigned __stdcall HttpDL_WorkerThread (void *arg)
 		}
 
 		prog_total = expected_size > 0 ? expected_size : (has_content_length ? content_length : 0ULL);
-		EnterCriticalSection (&g_httpdl.cs);
-		g_httpdl.bytes_downloaded = 0;
-		g_httpdl.bytes_total = prog_total;
-		g_httpdl.percent = 0;
-		LeaveCriticalSection (&g_httpdl.cs);
+		EnterCriticalSection (&job->job_cs);
+		job->bytes_downloaded = 0;
+		job->bytes_total = prog_total;
+		job->percent = 0;
+		LeaveCriticalSection (&job->job_cs);
 
 		EnsureParentDirsWin32 (dest_path);
 		hFile = CreateFileA (tmp_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -1759,7 +1797,7 @@ static unsigned __stdcall HttpDL_WorkerThread (void *arg)
 		{
 			DWORD avail = 0;
 
-			if (InterlockedCompareExchange (&g_httpdl.cancel_flag, 0, 0) != 0)
+			if (InterlockedCompareExchange (&job->cancel_flag, 0, 0) != 0)
 			{
 				cancelled = 1;
 				FormatErr (err, sizeof(err), "HTTP download cancelled");
@@ -1768,7 +1806,7 @@ static unsigned __stdcall HttpDL_WorkerThread (void *arg)
 
 			if (!WinHttpQueryDataAvailable (hRequest, &avail))
 			{
-				if (InterlockedCompareExchange (&g_httpdl.cancel_flag, 0, 0) != 0)
+				if (InterlockedCompareExchange (&job->cancel_flag, 0, 0) != 0)
 				{
 					cancelled = 1;
 					FormatErr (err, sizeof(err), "HTTP download cancelled");
@@ -1788,7 +1826,7 @@ static unsigned __stdcall HttpDL_WorkerThread (void *arg)
 				DWORD got = 0;
 				DWORD wr = 0;
 
-				if (InterlockedCompareExchange (&g_httpdl.cancel_flag, 0, 0) != 0)
+				if (InterlockedCompareExchange (&job->cancel_flag, 0, 0) != 0)
 				{
 					cancelled = 1;
 					FormatErr (err, sizeof(err), "HTTP download cancelled");
@@ -1797,7 +1835,7 @@ static unsigned __stdcall HttpDL_WorkerThread (void *arg)
 
 				if (!WinHttpReadData (hRequest, chunk, want, &got))
 				{
-					if (InterlockedCompareExchange (&g_httpdl.cancel_flag, 0, 0) != 0)
+					if (InterlockedCompareExchange (&job->cancel_flag, 0, 0) != 0)
 					{
 						cancelled = 1;
 						FormatErr (err, sizeof(err), "HTTP download cancelled");
@@ -1840,16 +1878,23 @@ static unsigned __stdcall HttpDL_WorkerThread (void *arg)
 						pct = (int)((total_written * 100ULL) / prog_total);
 						if (pct > 99) pct = 99;
 					}
-					EnterCriticalSection (&g_httpdl.cs);
-					g_httpdl.bytes_downloaded = total_written;
-					g_httpdl.percent = pct;
-					LeaveCriticalSection (&g_httpdl.cs);
+					EnterCriticalSection (&job->job_cs);
+					job->bytes_downloaded = total_written;
+					job->percent = pct;
+					LeaveCriticalSection (&job->job_cs);
 				}
 			}
 		}
 
 		CloseHandle (hFile);
 		hFile = INVALID_HANDLE_VALUE;
+
+		if (InterlockedCompareExchange (&job->cancel_flag, 0, 0) != 0)
+		{
+			cancelled = 1;
+			FormatErr (err, sizeof(err), "HTTP download cancelled");
+			goto finish;
+		}
 
 		if (has_content_length && total_written != content_length)
 		{
@@ -1890,25 +1935,28 @@ finish:
 		CloseHandle (hFile);
 		hFile = INVALID_HANDLE_VALUE;
 	}
-	CloseActiveWinHttpHandles ();
+	HttpDL_CloseJobHandles (job);
 	if (!ok)
 		DeleteFileA (tmp_path);
 
-	EnterCriticalSection (&g_httpdl.cs);
+	EnterCriticalSection (&job->job_cs);
 	if (ok)
 	{
-		g_httpdl.percent = 100;
-		g_httpdl.last_err[0] = '\0';
-		g_httpdl.poll_state = HTTPDL_POLL_DONE;
+		job->percent = 100;
+		job->last_err[0] = '\0';
+		job->mark_failed = 0;
+		job->poll_state = HTTPDL_POLL_DONE;
 	}
 	else
 	{
-		if (!cancelled)
-			MarkFailedLocked (rel_path);
-		CopyStrSafe (g_httpdl.last_err, sizeof(g_httpdl.last_err), err[0] ? err : "HTTP download failed");
-		g_httpdl.poll_state = cancelled ? HTTPDL_POLL_IDLE : HTTPDL_POLL_FAILED;
+		job->mark_failed = cancelled ? 0 : 1;
+		CopyStrSafe (job->last_err, sizeof(job->last_err), err[0] ? err : "HTTP download failed");
+		job->poll_state = cancelled ? HTTPDL_POLL_IDLE : HTTPDL_POLL_FAILED;
 	}
-	LeaveCriticalSection (&g_httpdl.cs);
+	LeaveCriticalSection (&job->job_cs);
+
+	HttpDL_JobRelease (job);
+	InterlockedDecrement (&g_httpdl_live_workers);
 	return 0;
 }
 
@@ -1921,10 +1969,12 @@ int CL_HttpDL_Start (const char *rel_path, const char *dest_path,
 #ifdef _WIN32
 	char base_copy[HTTPDL_MAX_URL_LEN];
 	char full_url[HTTPDL_MAX_URL_LEN];
-	char tmp_path[528];
+	char tmp_path[560];
 	char lower_sha[65];
 	int allow_private = 0;
 	httpdl_status_t st;
+	httpdl_job_t *job;
+	LONG seq;
 	uintptr_t th;
 
 	EnsureInitialized ();
@@ -1936,7 +1986,7 @@ int CL_HttpDL_Start (const char *rel_path, const char *dest_path,
 		FormatErr (out_err, err_sz, "Invalid HTTP download arguments");
 		return 0;
 	}
-	if (strlen (dest_path) + 10u >= sizeof(tmp_path))
+	if (strlen (dest_path) >= sizeof(((httpdl_job_t *)0)->destpath) || strlen (dest_path) + 28u >= sizeof(tmp_path))
 	{
 		FormatErr (out_err, err_sz, "Destination path too long");
 		return 0;
@@ -1972,7 +2022,7 @@ int CL_HttpDL_Start (const char *rel_path, const char *dest_path,
 		FormatErr (out_err, err_sz, "No HTTP FastDL base URL announced");
 		return 0;
 	}
-	if (g_httpdl.poll_state != HTTPDL_POLL_IDLE)
+	if (g_httpdl.active_job != NULL)
 	{
 		LeaveCriticalSection (&g_httpdl.cs);
 		FormatErr (out_err, err_sz, "HTTP download already active");
@@ -2002,38 +2052,51 @@ int CL_HttpDL_Start (const char *rel_path, const char *dest_path,
 		return 0;
 	}
 
-	snprintf (tmp_path, sizeof(tmp_path), "%s.http.tmp", dest_path);
+	seq = InterlockedIncrement (&g_httpdl.job_seq);
+	snprintf (tmp_path, sizeof(tmp_path), "%s.http.%lu.tmp", dest_path, (unsigned long)seq);
 	tmp_path[sizeof(tmp_path) - 1] = '\0';
 
-	EnterCriticalSection (&g_httpdl.cs);
-	if (g_httpdl.thread)
+	job = (httpdl_job_t *)calloc (1, sizeof(*job));
+	if (!job)
 	{
-		CloseHandle (g_httpdl.thread);
-		g_httpdl.thread = NULL;
+		FormatErr (out_err, err_sz, "Out of memory starting HTTP download");
+		return 0;
 	}
-	InterlockedExchange (&g_httpdl.cancel_flag, 0);
-	CopyStrSafe (g_httpdl.job_url, sizeof(g_httpdl.job_url), full_url);
-	CopyStrSafe (g_httpdl.job_relpath, sizeof(g_httpdl.job_relpath), rel_path);
-	CopyStrSafe (g_httpdl.job_destpath, sizeof(g_httpdl.job_destpath), dest_path);
-	CopyStrSafe (g_httpdl.job_tmppath, sizeof(g_httpdl.job_tmppath), tmp_path);
-	CopyStrSafe (g_httpdl.job_expected_sha, sizeof(g_httpdl.job_expected_sha), lower_sha);
-	g_httpdl.job_expected_size = expected_size;
-	g_httpdl.job_allow_private = allow_private;
-	g_httpdl.bytes_downloaded = 0;
-	g_httpdl.bytes_total = expected_size;
-	g_httpdl.percent = 0;
-	g_httpdl.last_err[0] = '\0';
-	g_httpdl.poll_state = HTTPDL_POLL_RUNNING;
+	job->refcount = 2; /* 1 for g_httpdl.active_job, 1 for HttpDL_WorkerThread */
+	job->cancel_flag = 0;
+	InitializeCriticalSection (&job->job_cs);
+	CopyStrSafe (job->url, sizeof(job->url), full_url);
+	CopyStrSafe (job->relpath, sizeof(job->relpath), rel_path);
+	CopyStrSafe (job->destpath, sizeof(job->destpath), dest_path);
+	CopyStrSafe (job->tmppath, sizeof(job->tmppath), tmp_path);
+	CopyStrSafe (job->expected_sha, sizeof(job->expected_sha), lower_sha);
+	job->expected_size = expected_size;
+	job->allow_private = allow_private;
+	job->bytes_total = expected_size;
+	job->poll_state = HTTPDL_POLL_RUNNING;
 
-	th = _beginthreadex (NULL, 0, HttpDL_WorkerThread, NULL, 0, NULL);
+	EnterCriticalSection (&g_httpdl.cs);
+	if (g_httpdl.active_job != NULL)
+	{
+		LeaveCriticalSection (&g_httpdl.cs);
+		DeleteCriticalSection (&job->job_cs);
+		free (job);
+		FormatErr (out_err, err_sz, "HTTP download already active");
+		return 0;
+	}
+	InterlockedIncrement (&g_httpdl_live_workers);
+	th = _beginthreadex (NULL, 0, HttpDL_WorkerThread, job, 0, NULL);
 	if (th == 0)
 	{
-		g_httpdl.poll_state = HTTPDL_POLL_IDLE;
+		InterlockedDecrement (&g_httpdl_live_workers);
 		LeaveCriticalSection (&g_httpdl.cs);
+		DeleteCriticalSection (&job->job_cs);
+		free (job);
 		FormatErr (out_err, err_sz, "Failed to start HTTP worker thread");
 		return 0;
 	}
-	g_httpdl.thread = (HANDLE)th;
+	job->thread = (HANDLE)th;
+	g_httpdl.active_job = job;
 	LeaveCriticalSection (&g_httpdl.cs);
 	return 1;
 #else
@@ -2046,40 +2109,34 @@ int CL_HttpDL_Start (const char *rel_path, const char *dest_path,
 void CL_HttpDL_Cancel (void)
 {
 #ifdef _WIN32
+	httpdl_job_t *job = NULL;
 	HANDLE th = NULL;
-	char tmp_path[528];
 
 	if (!g_httpdl.inited)
 		return;
 
-	InterlockedExchange (&g_httpdl.cancel_flag, 1);
-	CloseActiveWinHttpHandles ();
-
 	EnterCriticalSection (&g_httpdl.cs);
-	th = g_httpdl.thread;
-	g_httpdl.thread = NULL;
-	CopyStrSafe (tmp_path, sizeof(tmp_path), g_httpdl.job_tmppath);
+	job = g_httpdl.active_job;
+	g_httpdl.active_job = NULL;
 	LeaveCriticalSection (&g_httpdl.cs);
 
+	if (!job)
+		return;
+
+	/* Signal cancel and close active WinHTTP handles immediately; never block 5s on getaddrinfo(). */
+	InterlockedExchange (&job->cancel_flag, 1);
+	HttpDL_CloseJobHandles (job);
+
+	th = job->thread;
+	job->thread = NULL;
 	if (th)
 	{
-		WaitForSingleObject (th, 5000);
+		/* Tiny bounded reap for fast cancellations; detached DNS threads self-clean via refcount. */
+		WaitForSingleObject (th, 25);
 		CloseHandle (th);
 	}
 
-	if (tmp_path[0])
-		DeleteFileA (tmp_path);
-
-	EnterCriticalSection (&g_httpdl.cs);
-	g_httpdl.poll_state = HTTPDL_POLL_IDLE;
-	g_httpdl.bytes_downloaded = 0;
-	g_httpdl.bytes_total = 0;
-	g_httpdl.percent = 0;
-	g_httpdl.job_relpath[0] = '\0';
-	g_httpdl.job_destpath[0] = '\0';
-	g_httpdl.job_tmppath[0] = '\0';
-	g_httpdl.last_err[0] = '\0';
-	LeaveCriticalSection (&g_httpdl.cs);
+	HttpDL_JobRelease (job);
 #endif
 }
 
@@ -2102,14 +2159,17 @@ void CL_HttpDL_Reset (void)
 
 int CL_HttpDL_IsActive (void)
 {
-	int active;
+	int active = 0;
 	if (!g_httpdl.inited)
 		return 0;
 #ifdef _WIN32
 	EnterCriticalSection (&g_httpdl.cs);
-#endif
-	active = (g_httpdl.poll_state != HTTPDL_POLL_IDLE) ? 1 : 0;
-#ifdef _WIN32
+	if (g_httpdl.active_job)
+	{
+		EnterCriticalSection (&g_httpdl.active_job->job_cs);
+		active = (g_httpdl.active_job->poll_state != HTTPDL_POLL_IDLE) ? 1 : 0;
+		LeaveCriticalSection (&g_httpdl.active_job->job_cs);
+	}
 	LeaveCriticalSection (&g_httpdl.cs);
 #endif
 	return active;
@@ -2117,8 +2177,9 @@ int CL_HttpDL_IsActive (void)
 
 httpdl_poll_t CL_HttpDL_Poll (int *out_percent, char *out_err, int err_sz)
 {
-	httpdl_poll_t st;
+	httpdl_poll_t st = HTTPDL_POLL_IDLE;
 #ifdef _WIN32
+	httpdl_job_t *done_job = NULL;
 	HANDLE finished_th = NULL;
 #endif
 
@@ -2130,73 +2191,86 @@ httpdl_poll_t CL_HttpDL_Poll (int *out_percent, char *out_err, int err_sz)
 
 #ifdef _WIN32
 	EnterCriticalSection (&g_httpdl.cs);
-#endif
-	st = g_httpdl.poll_state;
-	if (out_percent)
-		*out_percent = g_httpdl.percent;
-	if (st == HTTPDL_POLL_DONE || st == HTTPDL_POLL_FAILED)
+	if (g_httpdl.active_job)
 	{
+		httpdl_job_t *job = g_httpdl.active_job;
+		int mark_failed = 0;
+
+		EnterCriticalSection (&job->job_cs);
+		st = job->poll_state;
+		if (out_percent)
+			*out_percent = job->percent;
 		if (st == HTTPDL_POLL_FAILED && out_err && err_sz > 0)
-			CopyStrSafe (out_err, (size_t)err_sz, g_httpdl.last_err);
-#ifdef _WIN32
-		finished_th = g_httpdl.thread;
-		g_httpdl.thread = NULL;
-#endif
-		g_httpdl.poll_state = HTTPDL_POLL_IDLE;
-		g_httpdl.job_relpath[0] = '\0';
-		g_httpdl.job_destpath[0] = '\0';
-		g_httpdl.job_tmppath[0] = '\0';
+			CopyStrSafe (out_err, (size_t)err_sz, job->last_err);
+		mark_failed = job->mark_failed;
+		LeaveCriticalSection (&job->job_cs);
+
+		if (st == HTTPDL_POLL_DONE || st == HTTPDL_POLL_FAILED || st == HTTPDL_POLL_IDLE)
+		{
+			if (st == HTTPDL_POLL_FAILED && mark_failed)
+				MarkFailedLocked (job->relpath);
+			done_job = job;
+			g_httpdl.active_job = NULL;
+			finished_th = done_job->thread;
+			done_job->thread = NULL;
+		}
 	}
-#ifdef _WIN32
 	LeaveCriticalSection (&g_httpdl.cs);
 	if (finished_th)
 	{
-		WaitForSingleObject (finished_th, 5000);
+		WaitForSingleObject (finished_th, 50);
 		CloseHandle (finished_th);
 	}
+	if (done_job)
+		HttpDL_JobRelease (done_job);
 #endif
 	return st;
 }
 
 void CL_HttpDL_GetProgress (unsigned long long *out_downloaded, unsigned long long *out_total, int *out_percent)
 {
+	if (out_downloaded) *out_downloaded = 0;
+	if (out_total) *out_total = 0;
+	if (out_percent) *out_percent = 0;
 	if (!g_httpdl.inited)
-	{
-		if (out_downloaded) *out_downloaded = 0;
-		if (out_total) *out_total = 0;
-		if (out_percent) *out_percent = 0;
 		return;
-	}
 #ifdef _WIN32
 	EnterCriticalSection (&g_httpdl.cs);
-#endif
-	if (out_downloaded) *out_downloaded = g_httpdl.bytes_downloaded;
-	if (out_total) *out_total = g_httpdl.bytes_total;
-	if (out_percent) *out_percent = g_httpdl.percent;
-#ifdef _WIN32
+	if (g_httpdl.active_job)
+	{
+		EnterCriticalSection (&g_httpdl.active_job->job_cs);
+		if (out_downloaded) *out_downloaded = g_httpdl.active_job->bytes_downloaded;
+		if (out_total) *out_total = g_httpdl.active_job->bytes_total;
+		if (out_percent) *out_percent = g_httpdl.active_job->percent;
+		LeaveCriticalSection (&g_httpdl.active_job->job_cs);
+	}
 	LeaveCriticalSection (&g_httpdl.cs);
 #endif
 }
 
 int CL_HttpDL_GetCurrentFile (char *out_relpath, int relpath_sz, char *out_destpath, int destpath_sz)
 {
-	int active;
+	int active = 0;
 	if (out_relpath && relpath_sz > 0) out_relpath[0] = '\0';
 	if (out_destpath && destpath_sz > 0) out_destpath[0] = '\0';
 	if (!g_httpdl.inited)
 		return 0;
 #ifdef _WIN32
 	EnterCriticalSection (&g_httpdl.cs);
-#endif
-	active = (g_httpdl.poll_state != HTTPDL_POLL_IDLE) ? 1 : 0;
-	if (active)
+	if (g_httpdl.active_job)
 	{
-		if (out_relpath && relpath_sz > 0)
-			CopyStrSafe (out_relpath, (size_t)relpath_sz, g_httpdl.job_relpath);
-		if (out_destpath && destpath_sz > 0)
-			CopyStrSafe (out_destpath, (size_t)destpath_sz, g_httpdl.job_destpath);
+		httpdl_job_t *job = g_httpdl.active_job;
+		EnterCriticalSection (&job->job_cs);
+		active = (job->poll_state != HTTPDL_POLL_IDLE) ? 1 : 0;
+		LeaveCriticalSection (&job->job_cs);
+		if (active)
+		{
+			if (out_relpath && relpath_sz > 0)
+				CopyStrSafe (out_relpath, (size_t)relpath_sz, job->relpath);
+			if (out_destpath && destpath_sz > 0)
+				CopyStrSafe (out_destpath, (size_t)destpath_sz, job->destpath);
+		}
 	}
-#ifdef _WIN32
 	LeaveCriticalSection (&g_httpdl.cs);
 #endif
 	return active;

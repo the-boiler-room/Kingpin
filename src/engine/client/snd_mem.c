@@ -136,10 +136,16 @@ static qboolean S_EndsWith (const char *s, const char *e)
 	return a >= b && !Q_strcasecmp ((char *)s + a - b, (char *)e);
 }
 
+static cvar_t	*cv_ext_audio;
+
+void S_MemInit (void)
+{
+	if (!cv_ext_audio)
+		cv_ext_audio = Cvar_Get ("s_ext_audio", "1", CVAR_ARCHIVE);
+}
+
 static qboolean S_ExtAudioEnabled (void)
 {
-	static cvar_t	*cv_ext_audio;
-
 	if (!cv_ext_audio)
 	{
 		if (S_AsyncIsLoader ())

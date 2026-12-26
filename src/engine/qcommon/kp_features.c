@@ -10,7 +10,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifndef _WIN32
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <unistd.h>
 #define _snprintf snprintf
 #endif
 
@@ -27,11 +31,115 @@
 static const kp_feature_t kp_feature_table[] = {
     /* Graphics & Rendering */
     {
+        "r_post", "Post-Processing Pipeline (Auto-Bypass)", "Graphics",
+        "Enables the post-processing pipeline automatically when an effect such as bloom needs it (0.00 ms bypass when unused).",
+        "Steve Carratt / Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
         "r_bloom", "Bloom & Post-Frame Glow", "Graphics",
         "Adds soft glow around bright lights, muzzle flashes, and emissive surfaces.",
         "Steve Carratt",
         KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
         "0", "1", PM_EXTFULL, NULL, NULL
+    },
+    {
+        "gl_anisotropy", "Anisotropic Texture Filtering (1=Off, 2..16)", "Graphics",
+        "Sharpens oblique floor and wall textures using anisotropic filtering (1 = retail/patched off, 16 = Full KPX max).",
+        "Steve Carratt / Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_VID, COMPAT_ALL,
+        "1", "16", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_FLOAT, KP_SYNC_CLIENT, "16", 1.0f, 16.0f, 1.0f
+    },
+    {
+        "gl_shadows", "Entity Shadows (0=Off, 1=Retail, 2=Enhanced)", "Graphics",
+        "Controls dynamic model shadows: 0 = off (retail/patched default), 1 = retail shadow, 2 = enhanced ground-projected shadow.",
+        "Monkey Harris / Steve Carratt",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "2", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_FLOAT, KP_SYNC_CLIENT, "2", 0.0f, 2.0f, 1.0f
+    },
+    {
+        "gl_shadowstyle", "Blended Height-Fading Shadows (Community Patch)", "Graphics",
+        "Uses Community Patch translucent height-fading shadows instead of opaque 1999 Kingpin 1.21 shadows when gl_shadows is active.",
+        "Monkey Harris / Steve Carratt",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_ALL_MOD, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "r_directional_lighting", "Model Directional Lighting Ambient Floor", "Graphics",
+        "Sets r_directional_lighting to 2 (Community Patch ambient floor) instead of 1 (1999 retail 1.21 directional lighting).",
+        "Monkey Harris / Steve Carratt",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "1", "2", PM_ALL_MOD, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "r_dewobble", "MD2/MDX Vertex Position Dewobble", "Graphics",
+        "Smooths quantized 8-bit MD2/MDX vertex wobble and averages seam normals when models load.",
+        "Steve Carratt",
+        KP_SCOPE_CLIENT, KP_APPLY_MAP, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "r_alphalightmaps", "Lightmaps on Masked & Translucent Brushes", "Graphics",
+        "Applies BSP lightmap illumination to masked alpha-test and translucent brush entities.",
+        "Steve Carratt",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "r_picblend", "Alpha-Blended 2D HUD Pictures", "Graphics",
+        "Uses smooth alpha blending for 2D HUD pictures instead of hard 1999 alpha-test edges.",
+        "Steve Carratt",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "r_lightkeephue", "Preserve Model Lighting Hue", "Graphics",
+        "Preserves saturated colored lighting hues on models instead of clamping channels to white.",
+        "Steve Carratt",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "r_glowpulse", "Pulsing RF_GLOW Entity Lighting", "Graphics",
+        "Adds smooth pulsing brightness to glowing pickups and RF_GLOW entities.",
+        "Steve Carratt",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "r_gunflashlight", "First-Person Weapon Flashlight Illumination", "Graphics",
+        "Allows dynamic lights and flashlights to illuminate the first-person weapon model.",
+        "Steve Carratt",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "r_worldfast", "Chunked Static World Renderer", "Graphics",
+        "Batches static BSP world surfaces into GPU chunks for faster rendering on modern GPUs.",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_MAP, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "r_worldtexarray", "World Diffuse & Lightmap Texture Arrays", "Graphics",
+        "Packs world diffuse and lightmap textures into 2D texture arrays to minimize draw-call binds.",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_MAP, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, "r_worldfast", NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
     },
     {
         "r_hires", "Hi-Res Texture & Model Overrides", "Graphics",
@@ -126,6 +234,14 @@ static const kp_feature_t kp_feature_table[] = {
         "0", "1", PM_EXTFULL, NULL, NULL
     },
     {
+        "cl_ragdoll_nogib", "Prefer Whole-Body Ragdolls Over Gibbing", "Graphics",
+        "Keeps killed ragdoll bodies intact on heavy hits instead of immediately exploding into gibs.",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, "cl_ragdoll", NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
         "cl_flashlight_smooth", "Smooth High-FPS Flashlight", "Graphics",
         "Interpolates the player flashlight beam every frame instead of stepping at low tick rate.",
         "Joyeuse",
@@ -154,6 +270,14 @@ static const kp_feature_t kp_feature_table[] = {
         "0", "1", PM_EXTFULL, "r_flashlight_projected", NULL
     },
     {
+        "r_flashlight_volumetric", "Projected Flashlight Volumetric Cone", "Graphics",
+        "Renders a soft volumetric dust/light cone around projected flashlight beams.",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, "r_flashlight_projected", NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
         "cl_mp_hands", "Matching Multiplayer First-Person Hands", "Graphics",
         "Matches your first-person weapon arm and hand skin to your selected multiplayer/coop character model (always stock in singleplayer).",
         "Joyeuse",
@@ -177,6 +301,22 @@ static const kp_feature_t kp_feature_table[] = {
     },
 
     /* HUD & UI */
+    {
+        "r_hires_font", "Hi-Res Crisp Console & Scoreboard Font", "HUD & UI",
+        "Uses the crisp high-resolution scoreboard glyph sheet for console, HUD, and chat text.",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "cl_hitconfirm_hud", "Crosshair Hit-Confirm Flash", "HUD & UI",
+        "Flashes a subtle crosshair tick when a KPX Wave 2 server confirms your shot landed.",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
     {
         "cl_hurt_indicator", "Directional Hurt Indicator", "HUD & UI",
         "Shows a red screen-edge gradient indicating the direction of the last incoming hit.",
@@ -249,6 +389,38 @@ static const kp_feature_t kp_feature_table[] = {
         "0", "1", PM_ALL_MOD, NULL, NULL
     },
     {
+        "s_reverb", "Audio Reverb Mode (0=Off, 1=Retail 1.21, 2=Room)", "Audio",
+        "Controls acoustic reverb: 0 = off, 1 = retail 1999 echoes, 2 = Community Patch room reverb.",
+        "Monkey Harris / Steve Carratt",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "1", "2", PM_ALL_MOD, NULL, NULL,
+        KP_FEAT_FLOAT, KP_SYNC_CLIENT, "2", 0.0f, 2.0f, 1.0f
+    },
+    {
+        "s_models", "Custom Model Sounds (Community Patch)", "Audio",
+        "Allows custom player/model sound overrides as in the Community Patch.",
+        "Monkey Harris / Steve Carratt",
+        KP_SCOPE_CLIENT, KP_APPLY_SND, COMPAT_ALL,
+        "0", "1", PM_ALL_MOD, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "s_async", "Background Async Sound Loader (Community Patch)", "Audio",
+        "Loads sound files on a background thread to reduce mid-match hitches.",
+        "Monkey Harris / Steve Carratt",
+        KP_SCOPE_CLIENT, KP_APPLY_SND, COMPAT_ALL,
+        "0", "1", PM_ALL_MOD, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "cl_hitconfirm_sound", "Hit-Confirm Audio Tick", "Audio",
+        "Plays an optional short audio tick when a KPX Wave 2 server confirms your shot landed (default OFF).",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", 0u, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
         "s_sets", "Sound Sets & Animation Sound Events", "Audio",
         "Enables layered .wav.props sound sets and animation-frame sound triggers.",
         "Steve Carratt",
@@ -305,6 +477,54 @@ static const kp_feature_t kp_feature_table[] = {
     {
         "cl_interp_auto", "Adaptive Snapshot Interp Smoothing", "Network",
         "Automatically tunes render interpolation delay between 1x and 2x snapshot intervals based on live arrival jitter and packet loss.",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "kp_client_kpx_opts", "Accept Remote KPX Server Options & Extensions", "Network",
+        "Allows remote KPX servers to enable synced gameplay options, modstack, voting, and KPX userinfo keys (OFF in Vanilla/Patched, preserved in Custom).",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "cl_kpxnet", "KPX Wave 2 Negotiated Netcode Extensions", "Network",
+        "Negotiates Wave 2 kpxded2 netcode extensions (64-slot delta ring, bundled moves, Zstd snapshots, event redundancy, hit confirm).",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "cl_interp_ring", "Entity Interpolation History Ring", "Network",
+        "Uses a 4-slot timestamped entity history ring with teleport reset guards for smoother remote player movement.",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "cl_pred_movers", "Client-Side Moving Door & Lift Prediction", "Network",
+        "Predicts SOLID_BSP moving doors and lifts locally between server snapshots with zero extra bandwidth.",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "cl_autoreconnect", "Automatic Reconnect on Server Timeout", "Network",
+        "Automatically retries reconnecting when a server restarts or times out transiently.",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "cl_httpdl", "Native HTTP/HTTPS FastDL Downloads", "Network",
+        "Downloads maps and assets over HTTP/HTTPS when advertised by a KPX server, with automatic UDP fallback.",
         "Joyeuse",
         KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
         "0", "1", PM_EXTFULL, NULL, NULL,
@@ -383,7 +603,8 @@ static const kp_feature_t kp_feature_table[] = {
         "Allows all cast_* character entities and ai_* helper entities to spawn and operate in multiplayer maps.",
         "Joyeuse",
         KP_SCOPE_BOTH, KP_APPLY_MAP, COMPAT_ALL,
-        "0", "1", PM_EXTFULL, NULL, NULL
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_SERVER_OPT, NULL, 0.0f, 1.0f, 1.0f
     },
 
     /* KPX Server */
@@ -518,35 +739,40 @@ static const kp_feature_t kp_feature_table[] = {
         "Sets dm_realmode 2: bazooka-only gameplay with reduced splash and instant reload.",
         "Monkey Harris, Tical, Snap",
         KP_SCOPE_MMOD, KP_APPLY_MAP, COMPAT_ALL,
-        "0", "2", 0u, NULL, NULL
+        "0", "2", 0u, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_SERVER_OPT, NULL, 0.0f, 1.0f, 1.0f
     },
     {
         "bonus", "Monkey Mod Frag-Deficit Bonus Hits", "Monkey Mod",
         "Awards +2 frags when killing leaders with at least 5 more frags in Deathmatch.",
         "Monkey Harris, Tical, Snap",
         KP_SCOPE_MMOD, KP_APPLY_LIVE, COMPAT_ALL,
-        "0", "5", 0u, NULL, NULL
+        "0", "5", 0u, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_SERVER_OPT, NULL, 0.0f, 1.0f, 1.0f
     },
     {
         "no_zoom", "Monkey Mod Disable FOV Zoom", "Monkey Mod",
         "Disables player toggle_zoom command when enabled.",
         "Monkey Harris, Tical, Snap",
         KP_SCOPE_MMOD, KP_APPLY_LIVE, COMPAT_ALL,
-        "0", "1", 0u, NULL, NULL
+        "0", "1", 0u, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_SERVER_OPT, NULL, 0.0f, 1.0f, 1.0f
     },
     {
         "dm_ragdoll_corpses", "Monkey Mod Non-Blocking Deathmatch Corpses", "Monkey Mod",
         "Keeps dead bodies and gibs non-blocking in Deathmatch so client ragdolls do not stop shots or projectiles.",
         "Joyeuse",
         KP_SCOPE_MMOD, KP_APPLY_LIVE, COMPAT_ALL,
-        "0", "1", PM_EXTFULL, NULL, NULL
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_SERVER_OPT, NULL, 0.0f, 1.0f, 1.0f
     },
     {
         "dm_gore", "Monkey Mod Deathmatch Dismemberment & Pain Skins", "Monkey Mod",
         "Applies body-part dismemberment and progressive pain skins (p1/p2) to players in Deathmatch.",
         "Joyeuse",
         KP_SCOPE_MMOD, KP_APPLY_LIVE, COMPAT_ALL,
-        "0", "1", PM_EXTFULL, NULL, NULL
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_SERVER_OPT, NULL, 0.0f, 1.0f, 1.0f
     },
 
     /* General KPX Visuals, Audio & Controls */
@@ -596,6 +822,14 @@ static const kp_feature_t kp_feature_table[] = {
         "Joyeuse",
         KP_SCOPE_CLIENT, KP_APPLY_SND, COMPAT_ALL,
         "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "m_interpolate", "Legacy 1999 Mouse Filtering (m_interpolate)", "Controls",
+        "Averages consecutive mouse reads as in 1999 retail Kingpin (ON in Vanilla 1.21, OFF in Patched and Full KPX for zero-latency aim).",
+        "Id Software / Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_VANILLA, NULL, NULL,
         KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
     },
     {
@@ -782,7 +1016,7 @@ static const kp_feature_t kp_feature_table[] = {
         "Joyeuse",
         KP_SCOPE_BOTH, KP_APPLY_LIVE, COMPAT_ALL,
         "0", "1", PM_EXTFULL, NULL, NULL,
-        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+        KP_FEAT_BOOL, KP_SYNC_SERVER_OPT, NULL, 0.0f, 1.0f, 1.0f
     },
 
     /* Mapping & Entity Extensions */
@@ -792,7 +1026,7 @@ static const kp_feature_t kp_feature_table[] = {
         "Joyeuse",
         KP_SCOPE_BOTH, KP_APPLY_MAP, COMPAT_ALL,
         "0", "1", PM_EXTFULL, NULL, NULL,
-        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+        KP_FEAT_BOOL, KP_SYNC_SERVER_OPT, NULL, 0.0f, 1.0f, 1.0f
     },
     {
         "g_entity_scale", "Uncapped Point Entity Scale", "Mapping",
@@ -800,7 +1034,7 @@ static const kp_feature_t kp_feature_table[] = {
         "Joyeuse",
         KP_SCOPE_BOTH, KP_APPLY_MAP, COMPAT_ALL,
         "0", "1", PM_EXTFULL, NULL, NULL,
-        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+        KP_FEAT_BOOL, KP_SYNC_SERVER_OPT, NULL, 0.0f, 1.0f, 1.0f
     },
     {
         "sv_allow_dm_entities", "Allow Singleplayer Entities in Deathmatch", "Mapping",
@@ -816,7 +1050,7 @@ static const kp_feature_t kp_feature_table[] = {
         "Joyeuse",
         KP_SCOPE_BOTH, KP_APPLY_MAP, COMPAT_ALL,
         "0", "1", PM_EXTFULL, NULL, NULL,
-        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+        KP_FEAT_BOOL, KP_SYNC_SERVER_OPT, NULL, 0.0f, 1.0f, 1.0f
     },
     {
         "sv_dm_cutscenes", "Deathmatch Cutscene Cameras", "Mapping",
@@ -832,7 +1066,7 @@ static const kp_feature_t kp_feature_table[] = {
         "Joyeuse",
         KP_SCOPE_BOTH, KP_APPLY_MAP, COMPAT_ALL,
         "0", "1", PM_EXTFULL, NULL, NULL,
-        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+        KP_FEAT_BOOL, KP_SYNC_SERVER_OPT, NULL, 0.0f, 1.0f, 1.0f
     },
 
     /* Bagman */
@@ -850,7 +1084,7 @@ static const kp_feature_t kp_feature_table[] = {
         "Joyeuse",
         KP_SCOPE_BOTH, KP_APPLY_LIVE, COMPAT_ALL,
         "0", "1", PM_EXTFULL, NULL, NULL,
-        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+        KP_FEAT_BOOL, KP_SYNC_SERVER_OPT, NULL, 0.0f, 1.0f, 1.0f
     },
     {
         "bm_team_grenades", "Team-Colored Grenades & Glow", "Bagman",
@@ -1012,7 +1246,7 @@ static const kp_feature_t kp_feature_table[] = {
         "Joyeuse",
         KP_SCOPE_BOTH, KP_APPLY_MAP, COMPAT_ALL,
         "0", "1", PM_EXTFULL, NULL, NULL,
-        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+        KP_FEAT_BOOL, KP_SYNC_SERVER_OPT, NULL, 0.0f, 1.0f, 1.0f
     },
     {
         "crash_fix_corpses", "Crash Round-Reset Corpse Collision Fix", "Crash",
@@ -1028,7 +1262,7 @@ static const kp_feature_t kp_feature_table[] = {
         "Joyeuse",
         KP_SCOPE_BOTH, KP_APPLY_LIVE, COMPAT_ALL,
         "0", "1", PM_EXTFULL, NULL, NULL,
-        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+        KP_FEAT_BOOL, KP_SYNC_SERVER_OPT, NULL, 0.0f, 1.0f, 1.0f
     },
     {
         "cl_crash_bomb_lower", "Crash Bomb Lowering Animation While Planting", "Crash",
@@ -1194,11 +1428,19 @@ static const kp_feature_t kp_feature_table[] = {
     },
     {
         "vr_laser", "VR Weapon Laser Sight", "Virtual Reality",
-        "Draws a 3D laser sight and hit dot from your dominant VR controller so shots converge accurately with zero parallax.",
+        "Draws a 3D laser sight and hit dot from your dominant VR controller so shots converge accurately with zero parallax (default OFF).",
         "Joyeuse",
         KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
-        "0", "1", PM_EXTFULL, NULL, NULL,
+        "0", "1", 0u, NULL, NULL,
         KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "sv_kpx_vr_cmds", "Server VR Hand/Aim Command Support", "Virtual Reality",
+        "Allows KPX servers to accept 6DOF VR hand aim, lean, and melee commands from VR clients.",
+        "Joyeuse",
+        KP_SCOPE_BOTH, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_SERVER_OPT, NULL, 0.0f, 1.0f, 1.0f
     },
     {
         "vr_haptics", "VR Controller Haptics (Recoil, Hits, Menus)", "Virtual Reality",
@@ -1805,21 +2047,96 @@ static int kp_should_emit_cvar (const kp_profile_t *prof, const kp_feature_t *f)
     return 1;
 }
 
+static int g_last_load_recovered_bak = 0;
+
+int KP_ProfileLastLoadRecoveredFromBak (void)
+{
+    return g_last_load_recovered_bak;
+}
+
+static long kp_file_size (const char *path)
+{
+    FILE *f;
+    long sz = -1;
+
+    if (!path || !path[0])
+        return -1;
+    f = fopen(path, "rb");
+    if (!f)
+        return -1;
+    if (fseek(f, 0, SEEK_END) == 0)
+        sz = ftell(f);
+    fclose(f);
+    return sz;
+}
+
+#ifndef _WIN32
+static int kp_copy_file_atomic (const char *src, const char *dst)
+{
+    char tmp[1024];
+    FILE *in, *out;
+    char buf[4096];
+    size_t nr;
+    int ok = 1;
+
+    in = fopen(src, "rb");
+    if (!in)
+        return 0;
+    _snprintf(tmp, sizeof(tmp), "%s.tmp-%ld", dst, (long)getpid());
+    tmp[sizeof(tmp) - 1] = 0;
+    out = fopen(tmp, "wb");
+    if (!out)
+    {
+        fclose(in);
+        return 0;
+    }
+    while ((nr = fread(buf, 1, sizeof(buf), in)) > 0)
+    {
+        if (fwrite(buf, 1, nr, out) != nr)
+        {
+            ok = 0;
+            break;
+        }
+    }
+    if (ferror(in) || fflush(out) != 0 || ferror(out) || fclose(out) != 0)
+        ok = 0;
+    fclose(in);
+    if (!ok || rename(tmp, dst) != 0)
+    {
+        remove(tmp);
+        return 0;
+    }
+    return 1;
+}
+#endif
+
 int KP_ProfileSave (const kp_profile_t *prof, const char *path)
 {
     FILE *f;
-    char packbuf[512];
+    char packbuf[1024];
+    char tmp[1024], bak[1024];
     int i, count;
+    int ok = 1;
 
     if (!prof || !path || !path[0])
         return 0;
-    f = fopen(path, "w");
+
+#ifdef _WIN32
+    _snprintf(tmp, sizeof(tmp), "%s.tmp-%lu", path, (unsigned long)GetCurrentProcessId());
+#else
+    _snprintf(tmp, sizeof(tmp), "%s.tmp-%ld", path, (long)getpid());
+#endif
+    tmp[sizeof(tmp) - 1] = 0;
+    _snprintf(bak, sizeof(bak), "%s.bak", path);
+    bak[sizeof(bak) - 1] = 0;
+
+    f = fopen(tmp, "w");
     if (!f)
         return 0;
 
     KP_ProfileFormatPackDirs(prof, packbuf, sizeof(packbuf));
     fprintf(f, "// Kingpin Extended Launcher Profile (valid Quake/Kingpin cfg)\n");
-    fprintf(f, "// kp_meta schema=4\n");
+    fprintf(f, "// kp_meta schema=5\n");
     fprintf(f, "// kp_meta target=%d\n", (int)prof->target);
     fprintf(f, "// kp_meta preset=%d\n", (int)KP_ProfileDetectPreset(prof));
     fprintf(f, "// kp_meta gamedir=%s\n", prof->gamedir);
@@ -1834,12 +2151,6 @@ int KP_ProfileSave (const kp_profile_t *prof, const char *path)
     }
     fprintf(f, "\n");
     fprintf(f, "set kp_packdirs \"%s\"\n", packbuf);
-    if (prof->target == KP_TARGET_CLIENT || prof->target == KP_TARGET_LISTEN)
-    {
-        kp_preset_t detected = KP_ProfileDetectPreset(prof);
-        int allow_kpx = (detected == KP_PRESET_VANILLA || detected == KP_PRESET_MODERN_ONLINE) ? 0 : 1;
-        fprintf(f, "set kp_client_kpx_opts \"%d\"\n", allow_kpx);
-    }
 
     count = KP_FeatureCount();
     for (i = 0; i < count; i++)
@@ -1855,7 +2166,53 @@ int KP_ProfileSave (const kp_profile_t *prof, const char *path)
             fprintf(f, "// kp_meta feat=%s:%d\n", feat->cvar, prof->enabled[i] ? 1 : 0);
     }
 
-    fclose(f);
+    if (fflush(f) != 0)
+        ok = 0;
+    if (ferror(f))
+        ok = 0;
+    if (fclose(f) != 0)
+        ok = 0;
+
+    if (!ok || kp_file_size(tmp) <= 16)
+    {
+        remove(tmp);
+        return 0;
+    }
+
+#ifdef _WIN32
+    if (kp_file_size(path) > 16)
+        CopyFileA(path, bak, FALSE);
+    {
+        int attempt, moved = 0;
+        for (attempt = 0; attempt < 5; attempt++)
+        {
+            if (MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+            {
+                moved = 1;
+                break;
+            }
+            {
+                DWORD err = GetLastError();
+                if (err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED && err != ERROR_LOCK_VIOLATION)
+                    break;
+            }
+            Sleep(20);
+        }
+        if (!moved)
+        {
+            remove(tmp);
+            return 0;
+        }
+    }
+#else
+    if (kp_file_size(path) > 16)
+        kp_copy_file_atomic(path, bak);
+    if (rename(tmp, path) != 0)
+    {
+        remove(tmp);
+        return 0;
+    }
+#endif
     return 1;
 }
 
@@ -1894,12 +2251,14 @@ static void kp_unquote (const char *src, char *dst, int dst_size)
     dst[i] = 0;
 }
 
-int KP_ProfileLoad (kp_profile_t *prof, const char *path)
+static int kp_profile_load_one (kp_profile_t *prof, const char *path)
 {
     FILE *f;
-    char line[1024];
+    char line[2048];
     int meta_schema = 0;
     int meta_preset = -1;
+    int valid_lines = 0;
+    int read_err = 0;
     unsigned char feat_seen[KP_MAX_FEATURES];
     unsigned char feat_val[KP_MAX_FEATURES];
     unsigned char feat_has_fval[KP_MAX_FEATURES];
@@ -1907,6 +2266,8 @@ int KP_ProfileLoad (kp_profile_t *prof, const char *path)
     int i, count;
 
     if (!prof || !path || !path[0])
+        return 0;
+    if (kp_file_size(path) <= 0)
         return 0;
     f = fopen(path, "r");
     if (!f)
@@ -1928,6 +2289,7 @@ int KP_ProfileLoad (kp_profile_t *prof, const char *path)
         if (strncmp(p, "// kp_meta ", 11) == 0)
         {
             const char *kv = p + 11;
+            valid_lines++;
             if (strncmp(kv, "schema=", 7) == 0)
             {
                 meta_schema = atoi(kv + 7);
@@ -2019,9 +2381,10 @@ int KP_ProfileLoad (kp_profile_t *prof, const char *path)
             continue;
         if (strncmp(p, "set ", 4) == 0 || strncmp(p, "seta ", 5) == 0)
         {
-            char name[128], val[256];
+            char name[128], val[1024];
             int idx;
             const char *q = (p[3] == 'a') ? p + 5 : p + 4;
+            valid_lines++;
             q = kp_skip_ws(q);
             kp_unquote(q, name, sizeof(name));
             while (*q && *q != ' ' && *q != '\t')
@@ -2047,7 +2410,13 @@ int KP_ProfileLoad (kp_profile_t *prof, const char *path)
         }
     }
 
+    if (ferror(f))
+        read_err = 1;
     fclose(f);
+
+    /* Reject 0-byte, truncated, or garbage files instead of silently resetting user's preset */
+    if (read_err || valid_lines == 0)
+        return 0;
 
     count = KP_FeatureCount();
     if (meta_schema < 2)
@@ -2065,7 +2434,7 @@ int KP_ProfileLoad (kp_profile_t *prof, const char *path)
     }
     else
     {
-        /* Schema >= 2 (including schema=2 -> schema=3 migration): seed defaults from saved preset (0/1/2)
+        /* Schema >= 2 migration: seed defaults from saved preset (0/1/2)
          * before applying per-cvar overrides so existing checkboxes are preserved and new toggles/numeric
          * defaults do not flip saved Vanilla/Patched/Full KPX profiles into Custom. */
         kp_preset_t seed = KP_PRESET_EXT_FULL;
@@ -2101,8 +2470,21 @@ int KP_ProfileLoad (kp_profile_t *prof, const char *path)
             }
             else if (feat_seen[i])
             {
-                prof->enabled[i] = feat_val[i];
+                /* Schema < 5 migration: vr_laser was dead default-ON in Full KPX and is now default-OFF */
+                if (meta_schema < 5 && meta_preset == KP_PRESET_EXT_FULL
+                    && kp_stricmp(feat->cvar, "vr_laser") == 0)
+                    prof->enabled[i] = 0;
+                else
+                    prof->enabled[i] = feat_val[i];
             }
+        }
+        /* Schema < 5 migration: if legacy profile explicitly enabled r_bloom without r_post, enable r_post */
+        if (meta_schema < 5)
+        {
+            int i_bl = KP_FeatureFind("r_bloom");
+            int i_po = KP_FeatureFind("r_post");
+            if (i_bl >= 0 && i_po >= 0 && feat_seen[i_bl] && prof->enabled[i_bl] && !feat_seen[i_po])
+                prof->enabled[i_po] = 1;
         }
     }
 
@@ -2110,11 +2492,31 @@ int KP_ProfileLoad (kp_profile_t *prof, const char *path)
     return 1;
 }
 
+int KP_ProfileLoad (kp_profile_t *prof, const char *path)
+{
+    char bak[1024];
+
+    g_last_load_recovered_bak = 0;
+    if (!prof || !path || !path[0])
+        return 0;
+    if (kp_profile_load_one(prof, path))
+        return 1;
+
+    _snprintf(bak, sizeof(bak), "%s.bak", path);
+    bak[sizeof(bak) - 1] = 0;
+    if (kp_profile_load_one(prof, bak))
+    {
+        g_last_load_recovered_bak = 1;
+        return 1;
+    }
+    return 0;
+}
+
 int KP_ProfileBuildArgs (const kp_profile_t *prof, const char *profile_rel,
                          char *out_exe, int exe_size,
                          char *out_args, int args_size)
 {
-    char packbuf[512], tmp[256];
+    char packbuf[1024], tmp[1024];
     int is_ded;
 
     if (!prof || !out_exe || !out_args || exe_size <= 0 || args_size <= 0)
@@ -2232,7 +2634,7 @@ int KP_FeaturesWriteJSON (const char *path)
     }
 
     count = KP_FeatureCount();
-    fprintf(f, "{\n  \"schema\": 4,\n  \"features\": [\n");
+    fprintf(f, "{\n  \"schema\": 5,\n  \"features\": [\n");
     for (i = 0; i < count; i++)
     {
         const kp_feature_t *feat = &kp_feature_table[i];

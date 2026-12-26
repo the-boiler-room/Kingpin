@@ -36,6 +36,7 @@ qboolean	mouseactive;	// false when not focus app
 qboolean	mouseinitialized;
 
 static qboolean	in_appactive;
+static qboolean	in_focus_known;
 static float	old_mouse_x, old_mouse_y;	// counts (fractions are kept: the m_interpolate average must not lose slow movement)
 
 static void IN_MLookDown (void) { mlooking = true; }
@@ -54,7 +55,7 @@ IN_Init
 void IN_Init (void)
 {
 	// mouse variables
-	m_interpolate			= Cvar_Get ("m_interpolate",			"1",		0);
+	m_interpolate			= Cvar_Get ("m_interpolate",			"1",		CVAR_ARCHIVE);
 	in_mouse				= Cvar_Get ("in_mouse",					"2",		CVAR_ARCHIVE);
 	in_statsframes			= Cvar_Get ("in_statsframes",			"0",		0);
 	cl_zoom_sens			= Cvar_Get ("cl_zoom_sens",				"1",		CVAR_ARCHIVE);	// KPX client feature (kp_features.c)
@@ -136,8 +137,14 @@ between a deactivate and an activate.
 */
 void IN_Activate (qboolean active)
 {
+	in_focus_known = true;
 	in_appactive = active;
 	mouseactive = !active;		// force a new window check or turn off
+}
+
+qboolean IN_IsAppActive (void)
+{
+	return (!in_focus_known || in_appactive) ? true : false;
 }
 
 /*

@@ -758,13 +758,16 @@ void CMod_LoadBrushSides (lump_t *l)
 CMod_LoadAreas
 =================
 */
+#define KPX_MAX_AREABITS	64						/* up to 512 areas in Protocol 33; Protocol 32 clamps to 32 bytes */
+#define KPX_MAX_AREAS		(KPX_MAX_AREABITS * 8)
+
 void CMod_LoadAreas (lump_t *l)
 {
 	int			i;
 	carea_t		*out;
 	darea_t 	*in;
 	int			count;
-	int			limit = (CM_ExtEnabled () && kp_extlimits_game && kp_extlimits_game->value != 0) ? KPX_MAX_MAP_LUMP_ELEMS : MAX_MAP_AREAS;
+	int			limit = (CM_ExtEnabled () && kp_extlimits_game && kp_extlimits_game->value != 0) ? KPX_MAX_AREAS : MAX_MAP_AREAS;
 
 	in = CMod_LumpItems (l, sizeof(*in), &count);
 
@@ -2202,9 +2205,23 @@ int CM_WriteAreaBits (byte *buffer, int area)
 {
 	int		i;
 	int		floodnum;
+	int		max_areas;
 	int		bytes;
 
-	bytes = (numareas+7)>>3;
+	if (!buffer)
+		return 0;
+
+	max_areas = numareas;
+	if (max_areas < 1)
+		max_areas = 1;
+	if (max_areas > KPX_MAX_AREAS)
+		max_areas = KPX_MAX_AREAS;
+	if (area < 0 || area >= numareas)
+		area = 0;
+
+	bytes = (max_areas+7)>>3;
+	if (bytes > KPX_MAX_AREABITS)
+		bytes = KPX_MAX_AREABITS;
 
 	if (map_noareas->value)
 	{	// for debugging, send everything
@@ -2215,7 +2232,7 @@ int CM_WriteAreaBits (byte *buffer, int area)
 		memset (buffer, 0, bytes);
 
 		floodnum = map_areas[area].floodnum;
-		for (i=0 ; i<numareas ; i++)
+		for (i=0 ; i<max_areas ; i++)
 		{
 			if (map_areas[i].floodnum == floodnum || !area)
 				buffer[i>>3] |= 1<<(i&7);
@@ -2230,13 +2247,28 @@ int CM_WriteAreaBits (byte *buffer, int area)
 ===================
 CM_WritePortalState
 
-Writes the portal state to a savegame file
+Writes the portal state to a savegame file.
+Always preserves the exact 1024-portal retail prefix; appends extra portals (>1024)
+via a tagged KPXS/PTRL footer when extended maps have more than MAX_MAP_AREAPORTALS.
 ===================
 */
+#define KPX_PORTAL_MAGIC	0x5358504Bu	/* "KPXS" */
+#define KPX_PORTAL_TAG		0x5054524Cu	/* "PTRL" */
+
 void	CM_WritePortalState (FILE *f)
 {
 	CM_EnsureNullMap ();
 	fwrite (portalopen, sizeof(qboolean) * MAX_MAP_AREAPORTALS, 1, f);
+	if (cap_portalopen > MAX_MAP_AREAPORTALS)
+	{
+		unsigned int hdr[3];
+		unsigned int extra = (unsigned int)(cap_portalopen - MAX_MAP_AREAPORTALS);
+		hdr[0] = KPX_PORTAL_MAGIC;
+		hdr[1] = KPX_PORTAL_TAG;
+		hdr[2] = extra;
+		fwrite (hdr, sizeof(hdr), 1, f);
+		fwrite (portalopen + MAX_MAP_AREAPORTALS, sizeof(qboolean), (size_t)extra, f);
+	}
 }
 
 /*
@@ -2249,8 +2281,36 @@ and recalculates the area connections
 */
 void	CM_ReadPortalState (FILE *f)
 {
+	long			pos_after_stock;
+	unsigned int	hdr[3];
+
 	CM_EnsureNullMap ();
+	if (cap_portalopen > MAX_MAP_AREAPORTALS)
+		memset (portalopen + MAX_MAP_AREAPORTALS, 0, sizeof(qboolean) * (size_t)(cap_portalopen - MAX_MAP_AREAPORTALS));
 	FS_Read (portalopen, sizeof(qboolean) * MAX_MAP_AREAPORTALS, f);
+
+	pos_after_stock = ftell (f);
+	if (pos_after_stock >= 0
+		&& fread (hdr, sizeof(hdr), 1, f) == 1
+		&& hdr[0] == KPX_PORTAL_MAGIC
+		&& hdr[1] == KPX_PORTAL_TAG
+		&& hdr[2] <= (unsigned int)KPX_MAX_MAP_LUMP_ELEMS)
+	{
+		unsigned int extra = hdr[2];
+		unsigned int avail = (cap_portalopen > MAX_MAP_AREAPORTALS)
+			? (unsigned int)(cap_portalopen - MAX_MAP_AREAPORTALS) : 0u;
+		unsigned int to_read = (extra < avail) ? extra : avail;
+		if (to_read > 0)
+			FS_Read (portalopen + MAX_MAP_AREAPORTALS, (int)(sizeof(qboolean) * to_read), f);
+		if (extra > to_read)
+			fseek (f, (long)(sizeof(qboolean) * (extra - to_read)), SEEK_CUR);
+	}
+	else if (pos_after_stock >= 0)
+	{
+		clearerr (f);
+		fseek (f, pos_after_stock, SEEK_SET);
+	}
+
 	FloodAreaConnections ();
 }
 

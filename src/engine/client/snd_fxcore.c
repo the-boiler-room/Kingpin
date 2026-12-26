@@ -439,18 +439,43 @@ void SNDFX_ComputeSpatialEQ (float distance, float occlusion,
  * Doppler Pitch Shift & Velocity Safety
  * ============================================================================ */
 
+static int sndfx_isfinite (float x)
+{
+    return (x == x) && ((x - x) == 0.0f);
+}
+
 void SNDFX_ClampVelocity (float vel[3], float max_speed)
 {
     float spd2, max2, scale;
 
     if (!vel || max_speed <= 0.0f)
         return;
-    if (!(vel[0] == vel[0]) || !(vel[1] == vel[1]) || !(vel[2] == vel[2]))
+    /* E-12: reject both NaN and +-Inf before squaring/scaling so +-Inf * 0.0f can never produce NaN */
+    if (!sndfx_isfinite (vel[0]) || !sndfx_isfinite (vel[1]) || !sndfx_isfinite (vel[2]))
     {
         vel[0] = vel[1] = vel[2] = 0.0f;
         return;
     }
     spd2 = vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2];
+    if (!sndfx_isfinite (spd2))
+    {
+        float ax = fabsf (vel[0]), ay = fabsf (vel[1]), az = fabsf (vel[2]);
+        float m = ax > ay ? (ax > az ? ax : az) : (ay > az ? ay : az);
+        if (m <= 0.0f || !sndfx_isfinite (m))
+        {
+            vel[0] = vel[1] = vel[2] = 0.0f;
+            return;
+        }
+        vel[0] /= m;
+        vel[1] /= m;
+        vel[2] /= m;
+        spd2 = vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2];
+        scale = (spd2 > 0.0f && sndfx_isfinite (spd2)) ? (max_speed / sqrtf (spd2)) : 0.0f;
+        vel[0] *= scale;
+        vel[1] *= scale;
+        vel[2] *= scale;
+        return;
+    }
     max2 = max_speed * max_speed;
     if (spd2 > max2)
     {
@@ -469,15 +494,17 @@ int SNDFX_SafeDeltaVelocity (const float prev_org[3], const float cur_org[3],
     if (!out_vel)
         return 0;
     out_vel[0] = out_vel[1] = out_vel[2] = 0.0f;
-    if (!prev_org || !cur_org || dt_sec < 1.0e-4f)
+    if (!prev_org || !cur_org || dt_sec < 1.0e-4f || !sndfx_isfinite (dt_sec))
         return 0;
 
     dx = cur_org[0] - prev_org[0];
     dy = cur_org[1] - prev_org[1];
     dz = cur_org[2] - prev_org[2];
+    if (!sndfx_isfinite (dx) || !sndfx_isfinite (dy) || !sndfx_isfinite (dz))
+        return 0;
     d2 = dx * dx + dy * dy + dz * dz;
 
-    if (!(d2 == d2) || d2 > SNDFX_TELEPORT_DIST * SNDFX_TELEPORT_DIST)
+    if (!sndfx_isfinite (d2) || d2 > SNDFX_TELEPORT_DIST * SNDFX_TELEPORT_DIST)
         return 0;
 
     out_vel[0] = dx / dt_sec;
