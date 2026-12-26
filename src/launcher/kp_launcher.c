@@ -2324,6 +2324,37 @@ typedef struct {
     kp_lmap_list_t list;
 } maps_scan_res_t;
 
+static volatile LONG g_maps_active_workers = 0;
+
+static void DrainPendingAsyncMapsMessages (HWND hwnd)
+{
+    MSG pend;
+    while (PeekMessageA(&pend, hwnd, WM_APP_MAPS_READY, WM_APP_MAPS_READY, PM_REMOVE))
+    {
+        maps_scan_res_t *stale = (maps_scan_res_t *)pend.lParam;
+        if (stale)
+        {
+            KP_LMaps_Free(&stale->list);
+            free(stale);
+        }
+    }
+}
+
+static void ShutdownAsyncMapsWin32 (DWORD timeout_ms)
+{
+    DWORD start_tick = GetTickCount();
+    InterlockedExchange(&g_maps_closing, 1);
+    InterlockedIncrement(&g_maps_scan_gen);
+    while (InterlockedCompareExchange(&g_maps_active_workers, 0, 0) > 0)
+    {
+        DrainPendingAsyncMapsMessages(NULL);
+        if ((DWORD)(GetTickCount() - start_tick) >= timeout_ms)
+            break;
+        Sleep(1);
+    }
+    DrainPendingAsyncMapsMessages(NULL);
+}
+
 static int Win32MapsScanCancel (void *ctx)
 {
     LONG my_gen = *(const LONG *)ctx;
@@ -2337,17 +2368,19 @@ static int Win32MapsScanCancel (void *ctx)
 static DWORD WINAPI MapsScanThreadProc (LPVOID param)
 {
     maps_scan_req_t *req = (maps_scan_req_t *)param;
-    maps_scan_res_t *res;
+    maps_scan_res_t *res = NULL;
+    DWORD exit_code = 0;
     int rc;
 
     if (!req)
-        return 0;
+        goto done;
 
     res = (maps_scan_res_t *)calloc(1, sizeof(maps_scan_res_t));
     if (!res)
     {
         free(req);
-        return 1;
+        exit_code = 1;
+        goto done;
     }
     res->gen = req->gen;
     KP_LMaps_Init(&res->list);
@@ -2360,7 +2393,7 @@ static DWORD WINAPI MapsScanThreadProc (LPVOID param)
         KP_LMaps_Free(&res->list);
         free(res);
         free(req);
-        return 0;
+        goto done;
     }
 
     if (!PostMessageA(req->hwnd, WM_APP_MAPS_READY, (WPARAM)req->gen, (LPARAM)res))
@@ -2369,7 +2402,10 @@ static DWORD WINAPI MapsScanThreadProc (LPVOID param)
         free(res);
     }
     free(req);
-    return 0;
+
+done:
+    InterlockedDecrement(&g_maps_active_workers);
+    return exit_code;
 }
 
 static void StartAsyncMapsScan (void)
@@ -2411,12 +2447,14 @@ static void StartAsyncMapsScan (void)
     g_maps_scanned = 0;
     RefreshMapsListView();
 
+    InterlockedIncrement(&g_maps_active_workers);
     th = CreateThread(NULL, 0, MapsScanThreadProc, req, 0, NULL);
     if (th)
     {
         CloseHandle(th);
         return;
     }
+    InterlockedDecrement(&g_maps_active_workers);
 
     /* Fallback to synchronous scan only if thread creation fails. */
     KP_LMaps_Scan(&g_maps, req->game_root, req->extra_root[0] ? req->extra_root : NULL);
@@ -4517,6 +4555,7 @@ int WINAPI WinMain (HINSTANCE hinst, HINSTANCE hprev, LPSTR cmdline, int show)
         }
     }
 
+    ShutdownAsyncMapsWin32(1500);
     CoUninitialize();
     return (int)msg.wParam;
 }
