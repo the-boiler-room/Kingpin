@@ -7,10 +7,23 @@
 #include <stdlib.h>
 #include <string.h>
 
+typedef struct {
+    rd_entity_key key;
+    uint32_t part;
+    const void *mdx;
+    uint32_t bytes;
+    uint32_t vertices;
+    uint32_t vert_offset;
+    float origin[3];
+    float angles[3];
+    float scale;
+} rd_mesh_cache_entry;
+
 static uint32_t scene_epoch;
 static const entity_t *scene_entities;
 static uint32_t scene_count;
 static rd_scene_binding *scene_bindings;
+static int32_t *scene_mesh_slots;
 static uint32_t scene_capacity;
 static int services_valid;
 static rd_render_lighting_services services;
@@ -18,10 +31,21 @@ static const void *light_entity;
 static int light_state;
 static float light_origin[3];
 static const void *normals_entity;
+static const float (*normals_active)[3];
 static float (*normals_scratch)[3];
 static uint32_t normals_capacity;
 static float (*culled_points)[4];
 static uint32_t culled_capacity;
+
+/* Single-pass per-frame skinned mesh cache (shared across flashlight shadow pass,
+ * reflections, and main color pass so each ragdoll part is skinned once per frame). */
+static rd_mesh_cache_entry *mesh_cache_entries;
+static uint32_t mesh_cache_count;
+static uint32_t mesh_cache_entry_cap;
+static float (*mesh_cache_pts)[4];
+static float (*mesh_cache_nrms)[3];
+static uint32_t mesh_cache_verts_used;
+static uint32_t mesh_cache_verts_cap;
 
 static void clear_scene(void)
 {
@@ -33,18 +57,55 @@ static void clear_scene(void)
     light_entity = NULL;
     light_state = RD_LIGHT_ORIGIN_NONE;
     normals_entity = NULL;
+    normals_active = NULL;
+    mesh_cache_count = 0;
+    mesh_cache_verts_used = 0;
 }
 
 static int ensure_binding_capacity(uint32_t count)
 {
-    rd_scene_binding *grown;
+    rd_scene_binding *grown_b;
+    int32_t *grown_s;
     if (count <= scene_capacity)
         return 1;
-    grown = (rd_scene_binding *)realloc(scene_bindings, (size_t)count * sizeof *grown);
-    if (!grown)
+    grown_b = (rd_scene_binding *)realloc(scene_bindings, (size_t)count * sizeof *grown_b);
+    if (!grown_b)
         return 0;
-    scene_bindings = grown;
+    scene_bindings = grown_b;
+    grown_s = (int32_t *)realloc(scene_mesh_slots, (size_t)count * sizeof *grown_s);
+    if (!grown_s)
+        return 0;
+    scene_mesh_slots = grown_s;
     scene_capacity = count;
+    return 1;
+}
+
+static int ensure_mesh_cache_space(uint32_t extra_verts)
+{
+    if (mesh_cache_count >= mesh_cache_entry_cap) {
+        uint32_t cap = mesh_cache_entry_cap ? mesh_cache_entry_cap * 2u : 64u;
+        rd_mesh_cache_entry *grown = (rd_mesh_cache_entry *)realloc(mesh_cache_entries, (size_t)cap * sizeof *grown);
+        if (!grown)
+            return 0;
+        mesh_cache_entries = grown;
+        mesh_cache_entry_cap = cap;
+    }
+    if (mesh_cache_verts_used + extra_verts > mesh_cache_verts_cap) {
+        uint32_t cap = mesh_cache_verts_cap ? mesh_cache_verts_cap : 8192u;
+        float (*gp)[4];
+        float (*gn)[3];
+        while (cap < mesh_cache_verts_used + extra_verts)
+            cap *= 2u;
+        gp = (float (*)[4])realloc(mesh_cache_pts, (size_t)cap * sizeof *gp);
+        if (!gp)
+            return 0;
+        mesh_cache_pts = gp;
+        gn = (float (*)[3])realloc(mesh_cache_nrms, (size_t)cap * sizeof *gn);
+        if (!gn)
+            return 0;
+        mesh_cache_nrms = gn;
+        mesh_cache_verts_cap = cap;
+    }
     return 1;
 }
 
@@ -62,8 +123,10 @@ static int bind_frame(const rd_scene_frame *frame)
     scene_epoch = frame->epoch;
     scene_entities = (const entity_t *)frame->entities;
     scene_count = frame->count;
-    if (frame->count)
+    if (frame->count) {
         memcpy(scene_bindings, frame->bindings, (size_t)frame->count * sizeof *scene_bindings);
+        memset(scene_mesh_slots, -1, (size_t)frame->count * sizeof *scene_mesh_slots);
+    }
     memcpy(&services, frame->services, frame->services->bytes);
     services_valid = 1;
     return 1;
@@ -135,6 +198,7 @@ void rd_renderer_begin_alias(void)
     light_entity = NULL;
     light_state = RD_LIGHT_ORIGIN_NONE;
     normals_entity = NULL;
+    normals_active = NULL;
 }
 
 int rd_renderer_world_bounds(const void *entity_ptr, float bounds[8][3])
@@ -185,10 +249,36 @@ int rd_renderer_capture_pending(const void *entity_ptr, const char *name)
 int rd_renderer_process_mesh(const void *entity_ptr, const char *name, const void *mdx,
     uint32_t bytes, uint32_t vertices, float (*points)[4])
 {
+    const entity_t *e = (const entity_t *)entity_ptr;
     rd_scene_binding binding;
-    if (!entity_ptr || !name || !mdx || !vertices || !points || !services_valid ||
+    ptrdiff_t idx;
+    int32_t slot;
+
+    if (!e || !name || !mdx || !vertices || !points || !services_valid ||
         !services.base.Mesh || !rd_renderer_binding(entity_ptr, &binding))
         return 0;
+
+    idx = e - scene_entities;
+    if (idx >= 0 && (uint32_t)idx < scene_count && scene_mesh_slots) {
+        slot = scene_mesh_slots[(uint32_t)idx];
+        if (slot >= 0 && (uint32_t)slot < mesh_cache_count) {
+            const rd_mesh_cache_entry *ce = &mesh_cache_entries[(uint32_t)slot];
+            if (rd_key_equal(&ce->key, &binding.key) &&
+                ce->part == binding.part &&
+                ce->mdx == mdx &&
+                ce->bytes == bytes &&
+                ce->vertices == vertices &&
+                ce->scale == e->scale &&
+                memcmp(ce->origin, e->origin, sizeof ce->origin) == 0 &&
+                memcmp(ce->angles, e->angles, sizeof ce->angles) == 0) {
+                memcpy(points, mesh_cache_pts + ce->vert_offset, (size_t)vertices * sizeof *points);
+                normals_entity = entity_ptr;
+                normals_active = (const float (*)[3])(mesh_cache_nrms + ce->vert_offset);
+                return 1;
+            }
+        }
+    }
+
     if (vertices > normals_capacity) {
         float (*grown)[3] = (float (*)[3])realloc(normals_scratch, (size_t)vertices * sizeof *grown);
         if (!grown)
@@ -198,13 +288,36 @@ int rd_renderer_process_mesh(const void *entity_ptr, const char *name, const voi
     }
     if (!services.base.Mesh(&binding, entity_ptr, name, mdx, bytes, vertices, points, normals_scratch))
         return 0;
+
     normals_entity = entity_ptr;
+    normals_active = (const float (*)[3])normals_scratch;
+
+    if (idx >= 0 && (uint32_t)idx < scene_count && scene_mesh_slots && ensure_mesh_cache_space(vertices)) {
+        uint32_t new_slot = mesh_cache_count++;
+        uint32_t voff = mesh_cache_verts_used;
+        rd_mesh_cache_entry *ce = &mesh_cache_entries[new_slot];
+
+        mesh_cache_verts_used += vertices;
+        ce->key = binding.key;
+        ce->part = binding.part;
+        ce->mdx = mdx;
+        ce->bytes = bytes;
+        ce->vertices = vertices;
+        ce->vert_offset = voff;
+        memcpy(ce->origin, e->origin, sizeof ce->origin);
+        memcpy(ce->angles, e->angles, sizeof ce->angles);
+        ce->scale = e->scale;
+        memcpy(mesh_cache_pts + voff, points, (size_t)vertices * sizeof *points);
+        memcpy(mesh_cache_nrms + voff, normals_scratch, (size_t)vertices * sizeof *normals_scratch);
+        scene_mesh_slots[(uint32_t)idx] = (int32_t)new_slot;
+        normals_active = (const float (*)[3])(mesh_cache_nrms + voff);
+    }
     return 1;
 }
 
 const float (*rd_renderer_normals(const void *entity_ptr))[3]
 {
-    return (entity_ptr && entity_ptr == normals_entity) ? (const float (*)[3])normals_scratch : NULL;
+    return (entity_ptr && entity_ptr == normals_entity) ? normals_active : NULL;
 }
 
 void rd_renderer_capture_culled_mdx(void *entity_ptr, const char *name, const void *rm_ptr, float backlerp)

@@ -59,15 +59,12 @@ static int kpm_strnicmp (const char *a, const char *b, size_t n)
     return 0;
 }
 
-static int kpm_contains_ci (const char *hay, const char *needle)
+static int kpm_contains_ci_n (const char *hay, const char *needle, size_t nlen)
 {
-    size_t nlen;
-
-    if (!needle || !needle[0])
+    if (!needle || nlen == 0)
         return 1;
     if (!hay || !hay[0])
         return 0;
-    nlen = strlen(needle);
     for (; *hay; hay++)
     {
         if (kpm_strnicmp(hay, needle, nlen) == 0)
@@ -181,10 +178,29 @@ int KP_Menu_FeatureMatchesFilter (const kp_feature_t *f, const char *category, c
 
     if (search && search[0])
     {
-        if (!kpm_contains_ci(f->label, search) &&
-            !kpm_contains_ci(f->cvar, search) &&
-            !kpm_contains_ci(f->description, search))
-            return 0;
+        const char *p = search;
+        while (*p)
+        {
+            const char *tok;
+            size_t tlen = 0;
+
+            while (*p == ' ' || *p == '\t')
+                p++;
+            if (!*p)
+                break;
+            tok = p;
+            while (*p && *p != ' ' && *p != '\t')
+            {
+                p++;
+                tlen++;
+            }
+            if (!kpm_contains_ci_n(f->label, tok, tlen) &&
+                !kpm_contains_ci_n(f->cvar, tok, tlen) &&
+                !kpm_contains_ci_n(f->category, tok, tlen) &&
+                !kpm_contains_ci_n(f->description, tok, tlen) &&
+                !kpm_contains_ci_n(f->contributor, tok, tlen))
+                return 0;
+        }
     }
 
     return 1;
@@ -665,4 +681,249 @@ int KP_Menu_SyncPresetChange (const char *main_profile_path, const char *mod_pro
     if (out_prof)
         *out_prof = prof;
     return ok;
+}
+
+/*
+ * Live type-to-filter search input state machine:
+ *   Returns 0 = ignored, 1 = focused only (e.g. '/' hotkey), 2 = query text changed.
+ */
+int KP_Menu_SearchHandleChar (char *buf, int buf_cap, int *io_len, int *io_focused, int ch)
+{
+    int len, focused;
+
+    if (!buf || buf_cap <= 1 || !io_len || !io_focused)
+        return 0;
+
+    len = *io_len;
+    if (len < 0)
+        len = 0;
+    if (len >= buf_cap)
+        len = buf_cap - 1;
+    buf[len] = '\0';
+    *io_len = len;
+    focused = (*io_focused != 0) ? 1 : 0;
+
+    if (ch < 32 || ch >= 127 || ch == '`' || ch == '~')
+        return 0;
+
+    /* '/' focuses the search bar cleanly without inserting a leading slash. */
+    if (ch == '/')
+    {
+        if (!focused || len == 0)
+        {
+            *io_focused = 1;
+            return 1;
+        }
+    }
+
+    /* Leading space toggles the selected feature rather than inserting whitespace. */
+    if (ch == ' ' && (!focused || len == 0))
+        return 0;
+
+    *io_focused = 1;
+    if (len + 1 < buf_cap)
+    {
+        buf[len++] = (char)ch;
+        buf[len] = '\0';
+        *io_len = len;
+        return 2;
+    }
+    return 0;
+}
+
+int KP_Menu_SearchBackspace (char *buf, int *io_len, int *io_focused)
+{
+    if (!buf || !io_len || *io_len <= 0)
+        return 0;
+    (*io_len)--;
+    buf[*io_len] = '\0';
+    (void)io_focused;
+    return 1;
+}
+
+int KP_Menu_SearchClear (char *buf, int *io_len, int *io_focused)
+{
+    int had = (io_len && *io_len > 0) ? 1 : 0;
+    if (buf)
+        buf[0] = '\0';
+    if (io_len)
+        *io_len = 0;
+    if (io_focused)
+        *io_focused = 0;
+    return had;
+}
+
+/*
+ * Two-step Escape handling:
+ *   - If a search filter is active (*io_len > 0), clears it and returns 1 (stay in menu).
+ *   - Otherwise clears focus and returns 0 (close menu).
+ */
+int KP_Menu_HandleEscape (char *buf, int *io_len, int *io_focused)
+{
+    if (io_len && *io_len > 0)
+    {
+        KP_Menu_SearchClear(buf, io_len, io_focused);
+        return 1;
+    }
+    if (io_focused)
+        *io_focused = 0;
+    return 0;
+}
+
+/*
+ * List navigation helper with safe bounds on empty and filtered lists:
+ *   action: 0=UP, 1=DOWN, 2=PGUP, 3=PGDN, 4=HOME, 5=END, 6=CLAMP
+ */
+void KP_Menu_NavMove (int *io_sel, int *io_scroll, int total_items, int visible_rows, int action)
+{
+    int sel;
+
+    if (!io_sel || !io_scroll)
+        return;
+    if (total_items <= 0)
+    {
+        *io_sel = 0;
+        *io_scroll = 0;
+        return;
+    }
+    if (visible_rows < 1)
+        visible_rows = 1;
+
+    sel = *io_sel;
+    if (sel < 0)
+        sel = 0;
+    if (sel >= total_items)
+        sel = total_items - 1;
+
+    switch (action)
+    {
+    case 0: /* UP */
+        sel = (sel - 1 + total_items) % total_items;
+        break;
+    case 1: /* DOWN */
+        sel = (sel + 1) % total_items;
+        break;
+    case 2: /* PGUP */
+        sel -= visible_rows;
+        if (sel < 0)
+            sel = 0;
+        break;
+    case 3: /* PGDN */
+        sel += visible_rows;
+        if (sel >= total_items)
+            sel = total_items - 1;
+        break;
+    case 4: /* HOME */
+        sel = 0;
+        break;
+    case 5: /* END */
+        sel = total_items - 1;
+        break;
+    default: /* 6=CLAMP */
+        break;
+    }
+
+    *io_sel = sel;
+    *io_scroll = KP_Menu_EnsureSelVisible(sel, *io_scroll, total_items, visible_rows);
+}
+
+int KP_Menu_FeatureDiffersFromPreset (const kp_profile_t *prof, int fidx, kp_preset_t base_preset)
+{
+    const kp_feature_t *f;
+    kp_preset_t base;
+    unsigned bit;
+    int want;
+
+    if (!prof)
+        return 0;
+    f = KP_FeatureGet(fidx);
+    if (!f)
+        return 0;
+
+    if (base_preset == KP_PRESET_VANILLA ||
+        base_preset == KP_PRESET_MODERN_ONLINE ||
+        base_preset == KP_PRESET_EXT_FULL)
+        base = base_preset;
+    else
+        base = KP_PRESET_EXT_FULL;
+
+    bit = 1u << (unsigned)base;
+    want = (f->preset_on_mask & bit) ? 1 : 0;
+
+    if (KP_FeatureIsNumeric(f))
+    {
+        const char *exp_str;
+        float cur, expected;
+        if (!want && f->val_off && f->val_off[0])
+            exp_str = f->val_off;
+        else if (f->val_default && f->val_default[0])
+            exp_str = f->val_default;
+        else
+            exp_str = f->val_off;
+        expected = exp_str ? (float)atof(exp_str) : 0.0f;
+        cur = KP_ProfileGetFloat(prof, fidx);
+        return (fabs((double)(cur - expected)) >= 0.0005) ? 1 : 0;
+    }
+
+    return ((prof->enabled[fidx] ? 1 : 0) != want) ? 1 : 0;
+}
+
+int KP_Menu_CountModifiedEligible (const kp_profile_t *prof, kp_preset_t base_preset)
+{
+    int i, total, diffs = 0;
+
+    if (!prof)
+        return 0;
+    total = KP_FeatureCount();
+    for (i = 0; i < total; i++)
+    {
+        const kp_feature_t *f = KP_FeatureGet(i);
+        if (!KP_Menu_IsEligibleFeature(f))
+            continue;
+        if (KP_Menu_FeatureDiffersFromPreset(prof, i, base_preset))
+            diffs++;
+    }
+    return diffs;
+}
+
+kp_preset_t KP_Menu_ClosestPreset (const kp_profile_t *prof)
+{
+    static const kp_preset_t order[3] = {
+        KP_PRESET_EXT_FULL,
+        KP_PRESET_MODERN_ONLINE,
+        KP_PRESET_VANILLA
+    };
+    kp_preset_t detected, best = KP_PRESET_EXT_FULL;
+    int best_diffs = 0x7fffffff, i;
+
+    if (!prof)
+        return KP_PRESET_EXT_FULL;
+
+    detected = KP_ProfileDetectPreset(prof);
+    if (detected == KP_PRESET_VANILLA ||
+        detected == KP_PRESET_MODERN_ONLINE ||
+        detected == KP_PRESET_EXT_FULL)
+        return detected;
+
+    for (i = 0; i < 3; i++)
+    {
+        int d = KP_Menu_CountModifiedEligible(prof, order[i]);
+        if (d < best_diffs)
+        {
+            best_diffs = d;
+            best = order[i];
+        }
+    }
+    return best;
+}
+
+void KP_Menu_FormatMatchCount (int shown, int total, int is_filtering, char *out, int out_size)
+{
+    (void)is_filtering;
+    if (!out || out_size <= 0)
+        return;
+    if (shown < 0) shown = 0;
+    if (total < 0) total = 0;
+    _snprintf(out, (size_t)out_size, "%d / %d", shown, total);
+    out[out_size - 1] = 0;
 }

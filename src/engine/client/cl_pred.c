@@ -20,8 +20,31 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #define KPLOG_AREA	LA_CLIENT		// this file's prints are in this log area (qcommon.h, kplog.h)
 #include "client.h"
+#include "cl_sys.h"
 #include "snd_fxcore.h"
 #include "../qcommon/kp_svopts.h"
+
+/* Ablation 6b: committed fixed-step origin sequence tags & prediction statics reset on map change */
+double				cl_predicted_step_exact_ms = 0.0;
+static unsigned int	cl_pred_org_seq[CMD_BACKUP];
+static byte			cl_pred_org_valid[CMD_BACKUP];
+static int			cl_pred_step_seq;
+static int			cl_pred_pending_step_seq;
+static int			cl_softcoll_cache_time = -1;
+static int			cl_softcoll_cache_frame = -1;
+static int			cl_softcoll_cache_bits = 0;
+
+void CL_PredictReset (void)
+{
+	cl_predicted_step_exact_ms = 0.0;
+	memset (cl_pred_org_seq, 0, sizeof(cl_pred_org_seq));
+	memset (cl_pred_org_valid, 0, sizeof(cl_pred_org_valid));
+	cl_pred_step_seq = 0;
+	cl_pred_pending_step_seq = 0;
+	cl_softcoll_cache_time = -1;
+	cl_softcoll_cache_frame = -1;
+	cl_softcoll_cache_bits = 0;
+}
 
 /* KPX s_jump_timing: immediate client-predicted jump sound + FIFO server-echo deduplication */
 static sndfx_jump_dedup_t	cl_jump_dedup;
@@ -222,6 +245,8 @@ void CL_CheckPredictionError (void)
 		if (len)
 			CL_NetStats_PredictionMiss (len);		// net.window (cl_netstats.c)
 		VectorCopy (cl.frame.kpx_pm_origin, cl.predicted_origins32[frame]);
+		cl_pred_org_seq[frame] = ack_cmd;
+		cl_pred_org_valid[frame] = 1;
 		for (i=0 ; i<3 ; i++)
 		{
 			int v = cl.frame.kpx_pm_origin[i];
@@ -368,21 +393,20 @@ the prediction, as the server's Pmove lets them pass; the gentle separation push
 */
 static int CL_SoftCollTeam (void)
 {
-	static int	cache_time = -1, cache_frame = -1, cache_bits;
 	int		bits;
 
 	// one resolution per client frame: the movement traces call this many times
-	if (cache_time == cls.realtime && cache_frame == cl.frame.serverframe)
-		return cache_bits;
-	cache_time = cls.realtime;
-	cache_frame = cl.frame.serverframe;
-	cache_bits = 0;
+	if (cl_softcoll_cache_time == cls.realtime && cl_softcoll_cache_frame == cl.frame.serverframe)
+		return cl_softcoll_cache_bits;
+	cl_softcoll_cache_time = cls.realtime;
+	cl_softcoll_cache_frame = cl.frame.serverframe;
+	cl_softcoll_cache_bits = 0;
 	if (!cl_entities || cl.playernum < 0 || cl.playernum + 1 >= cl_max_entities || !KP_OptEnabled ("bm_team_softcoll"))
 		return 0;
 	bits = cl_entities[cl.playernum + 1].current.renderfx2 & (RF2_TEAM1 | RF2_TEAM2);
 	if (bits != RF2_TEAM1 && bits != RF2_TEAM2)
 		return 0;
-	return cache_bits = bits;
+	return cl_softcoll_cache_bits = bits;
 }
 
 /*
@@ -525,14 +549,26 @@ trace_t		CL_FlareTrace (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end)
 	if (t.fraction < 1.0f)
 		t.ent = (struct edict_s *)1;
 
-	if (pm_trace_clip_ents && !t.allsolid)
+	/* CC-04: Skip entity trace loop ONLY when static world already hit an opaque non-sky surface.
+	 * Preserve entity occlusion (SOLID_BSP doors, shutters, lifts, actors) whenever the ray hits
+	 * SURF_SKY or reaches open air (t.fraction == 1.0f). */
+	if (pm_trace_clip_ents && !t.allsolid && !t.startsolid
+		&& !(t.fraction < 1.0f && !(t.surface && (t.surface->flags & SURF_SKY))))
 	{
-		int				i, num, x, zd, zu, headnode;
+		int				i, num, x, zd, zu, headnode, k;
 		entity_state_t	*ent;
 		cmodel_t		*cmodel;
-		vec3_t			bmins, bmaxs;
+		vec3_t			bmins, bmaxs, rmin, rmax;
 		float			*angles;
 		trace_t			trace;
+
+		for (k = 0; k < 3; k++)
+		{
+			float lo = start[k] < end[k] ? start[k] : end[k];
+			float hi = start[k] > end[k] ? start[k] : end[k];
+			rmin[k] = lo + mins[k];
+			rmax[k] = hi + maxs[k];
+		}
 
 		for (i = 0; i < cl.frame.num_entities; i++)
 		{
@@ -548,9 +584,29 @@ trace_t		CL_FlareTrace (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end)
 			{
 				if (cl_model_clip_gen != CM_MapGeneration ())
 					continue;
+				if (!cl.model_clip || ent->modelindex <= 0 || ent->modelindex >= CL_MAX_MODELS ())
+					continue;
 				cmodel = cl.model_clip[ent->modelindex];
 				if (!cmodel)
 					continue;
+				if (ent->angles[0] == 0.0f && ent->angles[1] == 0.0f && ent->angles[2] == 0.0f)
+				{
+					if (rmax[0] < ent->origin[0] + cmodel->mins[0] || rmin[0] > ent->origin[0] + cmodel->maxs[0]
+						|| rmax[1] < ent->origin[1] + cmodel->mins[1] || rmin[1] > ent->origin[1] + cmodel->maxs[1]
+						|| rmax[2] < ent->origin[2] + cmodel->mins[2] || rmin[2] > ent->origin[2] + cmodel->maxs[2])
+						continue;
+				}
+				else
+				{
+					float mx = fabsf (cmodel->mins[0]) > fabsf (cmodel->maxs[0]) ? fabsf (cmodel->mins[0]) : fabsf (cmodel->maxs[0]);
+					float my = fabsf (cmodel->mins[1]) > fabsf (cmodel->maxs[1]) ? fabsf (cmodel->mins[1]) : fabsf (cmodel->maxs[1]);
+					float mz = fabsf (cmodel->mins[2]) > fabsf (cmodel->maxs[2]) ? fabsf (cmodel->mins[2]) : fabsf (cmodel->maxs[2]);
+					float rad = sqrtf (mx * mx + my * my + mz * mz);
+					if (rmax[0] < ent->origin[0] - rad || rmin[0] > ent->origin[0] + rad
+						|| rmax[1] < ent->origin[1] - rad || rmin[1] > ent->origin[1] + rad
+						|| rmax[2] < ent->origin[2] - rad || rmin[2] > ent->origin[2] + rad)
+						continue;
+				}
 				headnode = cmodel->headnode;
 				angles = ent->angles;
 			}
@@ -559,6 +615,10 @@ trace_t		CL_FlareTrace (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end)
 				x  = 8 * (ent->solid & 31);
 				zd = 8 * ((ent->solid >> 5) & 31);
 				zu = 8 * ((ent->solid >> 10) & 63) - 32;
+				if (rmax[0] < ent->origin[0] - (float)x || rmin[0] > ent->origin[0] + (float)x
+					|| rmax[1] < ent->origin[1] - (float)x || rmin[1] > ent->origin[1] + (float)x
+					|| rmax[2] < ent->origin[2] - (float)zd || rmin[2] > ent->origin[2] + (float)zu)
+					continue;
 				bmins[0] = bmins[1] = (float)-x;
 				bmaxs[0] = bmaxs[1] = (float)x;
 				bmins[2] = (float)-zd;
@@ -581,9 +641,14 @@ trace_t		CL_FlareTrace (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end)
 				}
 				else
 					t = trace;
+				if (t.allsolid || t.startsolid || (t.fraction < 1.0f && !(t.surface && (t.surface->flags & SURF_SKY))))
+					break;
 			}
 			else if (trace.startsolid)
+			{
 				t.startsolid = true;
+				break;
+			}
 		}
 	}
 
@@ -744,8 +809,12 @@ static qboolean CL_StepSmooth (int step, const pmove_t *pm)
 {
 	if (step > 63 && step < 160 && (pm->s.pm_flags & PMF_ON_GROUND) )
 	{
-		cl.predicted_step = step * 0.125;
+		double half_ms = (sys_frame_exact_ms > 0.0 && sys_frame_exact_ms < 250.0)
+			? (sys_frame_exact_ms * 0.5)
+			: ((double)cls.frametime * 500.0);
+		cl.predicted_step = step * 0.125f;
 		cl.predicted_step_time = cls.realtime - cls.frametime * 500;
+		cl_predicted_step_exact_ms = Sys_MicroSeconds () * 0.001 - half_ms;
 		return true;
 	}
 	return false;
@@ -760,7 +829,7 @@ void CL_PredictMovement (void)
 	int			i;
 	int			oldz;
 	int			frame_ran = 0;		// a command was predicted (see the end)
-	static int	step_seq, pending_step_seq;	// the commands whose stair step has been taken (sent, pending)
+	qboolean	phys_smooth = false;
 
 	int			cur_org[3];
 	int			cur_vel[3];
@@ -851,6 +920,14 @@ void CL_PredictMovement (void)
 		if (cl_jump_pred_seq > current || cl_jump_pred_seq < ack - CMD_BACKUP)
 			cl_jump_pred_seq = ack;
 
+		/* Stamp the authoritative start origin for sequence `ack` before replaying unacked commands */
+		{
+			int ack_slot = ack & (CMD_BACKUP - 1);
+			VectorCopy (cur_org, cl.predicted_origins32[ack_slot]);
+			cl_pred_org_seq[ack_slot] = (unsigned int)ack;
+			cl_pred_org_valid[ack_slot] = 1;
+		}
+
 		// run frames
 		while (++ack < current)
 		{
@@ -908,8 +985,10 @@ void CL_PredictMovement (void)
 				}
 			}
 
-			// save for debug checking
+			// save for debug checking and smooth committed-step visual interpolation
 			VectorCopy (cur_org, cl.predicted_origins32[frame]);
+			cl_pred_org_seq[frame] = (unsigned int)ack;
+			cl_pred_org_valid[frame] = 1;
 			for (k=0 ; k<3 ; k++)
 				cl.predicted_origins[frame][k] = (short)((cur_org[k] < -32768) ? -32768 : (cur_org[k] > 32767 ? 32767 : cur_org[k]));
 
@@ -925,20 +1004,22 @@ void CL_PredictMovement (void)
 		// per command (it restarted the smoothing on each of those frames), and not again if it was taken while the command
 		// was pending
 		cl_jump_pred_held = (pm.s.pm_flags & PMF_JUMP_HELD) ? 1 : 0;
-		if (!cl_async_on || (step_seq != current - 1 && pending_step_seq != current - 1))
+		if (!cl_async_on || (cl_pred_step_seq != current - 1 && cl_pred_pending_step_seq != current - 1))
 		{
-			int		prev_seq = (cl_async_on && step_seq > current - CMD_BACKUP && step_seq < current - 1) ? step_seq : (ack - 2);
+			int		prev_seq = (cl_async_on && cl_pred_step_seq > current - CMD_BACKUP && cl_pred_step_seq < current - 1) ? cl_pred_step_seq : (ack - 2);
 			int		oldframe = prev_seq & (CMD_BACKUP-1);
 
 			oldz = cl.predicted_origins32[oldframe][2];
 			CL_StepSmooth (cur_org[2] - oldz, &pm);
 		}
-		step_seq = current - 1;
+		cl_pred_step_seq = current - 1;
 
-		// cl_async: the time since the last command, as the command that would be sent now. Without it the view only moved when
-		// a command went out (cl_maxfps, or about 20 a second while idle) however many frames were drawn. Vehicles keep the commands
-		// sent: their movement carries state from one Pmove to the next.
-		if (cl_pending_msec >= 1 && !CL_PmVehicle (pm.s.pm_type))
+		phys_smooth = (CL_PhysSmoothActive () && !CL_PmVehicle (pm.s.pm_type) && pm.s.pm_type != PM_FREEZE) ? true : false;
+
+		// cl_async (legacy path when cl_phys_smooth 0 or non-cl_fps_physics): run a speculative partial-msec PmoveEx.
+		// When cl_phys_smooth 1 is active under cl_fps_physics, skip speculative double-PM_SnapPosition and
+		// smoothly interpolate visual camera origin between exact committed 12 ms physics states below (Ablation 6b).
+		if (!phys_smooth && cl_pending_msec >= 1 && !CL_PmVehicle (pm.s.pm_type))
 		{
 			usercmd_t	pending;
 
@@ -967,8 +1048,8 @@ void CL_PredictMovement (void)
 			CL_UpdateKickAirlockPostStep (&pm, &pred_airlock, &pred_airborne);
 			frame_ran = 1;
 
-			if (pending_step_seq != current && CL_StepSmooth (cur_org[2] - oldz, &pm))
-				pending_step_seq = current;
+			if (cl_pred_pending_step_seq != current && CL_StepSmooth (cur_org[2] - oldz, &pm))
+				cl_pred_pending_step_seq = current;
 		}
 	}
 	cl_pred_mover_active = false;
@@ -978,28 +1059,108 @@ void CL_PredictMovement (void)
 
 
 	// copy results out for rendering
-	cl.predicted_origin[0] = cur_org[0]*0.125;
-	cl.predicted_origin[1] = cur_org[1]*0.125;
-	cl.predicted_origin[2] = cur_org[2]*0.125;
+	cl.predicted_origin[0] = cur_org[0]*0.125f;
+	cl.predicted_origin[1] = cur_org[1]*0.125f;
+	cl.predicted_origin[2] = cur_org[2]*0.125f;
 
-	// the commands cover whole milliseconds; the rest of the frame's exact time (under a millisecond either way, cl_main.c)
-	// is covered by the velocity, so the view moves by the same distance in every frame of a steady run. The same movement
-	// types as the pending command (spectators too), except frozen: Pmove does not move it, but keeps the server's velocity
-	if (cl_move_frac && !CL_PmVehicle (pm.s.pm_type) && pm.s.pm_type != PM_FREEZE)
+	if (phys_smooth)
 	{
+		/* Ablation 6b (E-05): Smooth visual interpolation along the exact committed physics timeline.
+		 * Visual time trails real time by 1 fixed step (12 ms): lag = step_ms - banked_ms.
+		 * Walking back across exact committed cmd.msec spans eliminates:
+		 *  - 1/8-unit PM_SnapPosition sawtooth beat judder at 60/90/120/144/240 Hz
+		 *  - 25% per-step semi-implicit Euler gravity split error
+		 *  - backward camera pop on CL_PhysSched_FlushShot negative borrow (banked_ms < 0)
+		 * while leaving discrete 12 ms pmove & server usercmd_t 100% bit-identical! */
+		double	step_ms = (double)CL_PhysSched_VisualStepMsec ();
+		double	banked_ms = CL_PhysSched_VisualBankedMs ();
+		double	rem_lag = step_ms - banked_ms;
+		int		seq = current - 1;
+		int		steps_back = 0;
+
+		while (rem_lag > 0.0 && steps_back < 16 && seq >= (int)cl.first_cmd_seq)
+		{
+			int		s_end = seq & (CMD_BACKUP - 1);
+			int		s_start = (seq - 1) & (CMD_BACKUP - 1);
+			int		cmd_ms = cl.cmds[s_end].msec;
+			vec3_t	o_start, o_end, diff;
+
+			if (cmd_ms < 1)
+				break;
+			if (!cl_pred_org_valid[s_end] || cl_pred_org_seq[s_end] != (unsigned int)seq
+				|| !cl_pred_org_valid[s_start] || cl_pred_org_seq[s_start] != (unsigned int)(seq - 1))
+				break;
+
+			o_end[0]   = cl.predicted_origins32[s_end][0] * 0.125f;
+			o_end[1]   = cl.predicted_origins32[s_end][1] * 0.125f;
+			o_end[2]   = cl.predicted_origins32[s_end][2] * 0.125f;
+			o_start[0] = cl.predicted_origins32[s_start][0] * 0.125f;
+			o_start[1] = cl.predicted_origins32[s_start][1] * 0.125f;
+			o_start[2] = cl.predicted_origins32[s_start][2] * 0.125f;
+
+			VectorSubtract (o_end, o_start, diff);
+			if (DotProduct (diff, diff) > 64.0f * 64.0f)
+			{
+				VectorCopy (o_end, cl.predicted_origin);
+				break;
+			}
+
+			if (rem_lag <= (double)cmd_ms)
+			{
+				float alpha = (float)(1.0 - rem_lag / (double)cmd_ms);
+				cl.predicted_origin[0] = o_start[0] + (o_end[0] - o_start[0]) * alpha;
+				cl.predicted_origin[1] = o_start[1] + (o_end[1] - o_start[1]) * alpha;
+				cl.predicted_origin[2] = o_start[2] + (o_end[2] - o_start[2]) * alpha;
+				break;
+			}
+
+			rem_lag -= (double)cmd_ms;
+			seq--;
+			steps_back++;
+		}
+	}
+	else if (cl_move_frac && !CL_PmVehicle (pm.s.pm_type) && pm.s.pm_type != PM_FREEZE)
+	{
+		// Legacy path: commands cover whole milliseconds; cover sub-ms remainder by velocity
 		for (i=0 ; i<3 ; i++)
-			cl.predicted_origin[i] += cur_vel[i] * 0.125 * (cl_move_frac * 0.001);
+			cl.predicted_origin[i] += cur_vel[i] * 0.125f * (cl_move_frac * 0.001f);
 	}
 
-	if (frame_ran)
+	if ((phys_smooth || (!frame_ran && cl_phys_smooth && cl_phys_smooth->value && cl_async_on))
+		&& !cl.attractloop && !CL_PmVehicle (pm.s.pm_type))
+	{
+		/* Ablation 6b (E-05): Update rendered viewangles from live post-sleep cl.viewangles on every
+		 * render frame — eliminating frame_ran == 0 stale-angle freezes and zero-latency aim lag. */
+		if (pm.s.pm_flags & PMF_TIME_TELEPORT)
+		{
+			float yaw = fmodf (cl.viewangles[YAW] + SHORT2ANGLE(pm.s.delta_angles[YAW]), 360.0f);
+			if (!(yaw == yaw)) yaw = 0.0f;
+			else if (yaw < 0.0f) yaw += 360.0f;
+			cl.predicted_angles[YAW] = yaw;
+			cl.predicted_angles[PITCH] = 0.0f;
+			cl.predicted_angles[ROLL] = 0.0f;
+		}
+		else
+		{
+			for (i = 0; i < 3; i++)
+			{
+				float a = fmodf (cl.viewangles[i] + SHORT2ANGLE(pm.s.delta_angles[i]), 360.0f);
+				if (!(a == a))
+					a = 0.0f;
+				else if (a < 0.0f)
+					a += 360.0f;
+				if (i == PITCH && a >= 180.0f)
+					a -= 360.0f;
+				cl.predicted_angles[i] = a;
+			}
+			cl.predicted_angles[PITCH] = PM_ClampPitch (cl.predicted_angles[PITCH]);
+		}
+	}
+	else if (frame_ran)
 		VectorCopy (pm.viewangles, cl.predicted_angles);
 	else
 	{
-		// every command sent has been acknowledged, so no Pmove ran and pm.viewangles is the memset's
-		// (0, 0, 0). Quake II sent a command every frame before this call, so one was always outstanding; with cl_async (N6) commands go
-		// out at cl_maxfps and frames are drawn in between, and those frames looked north (yaw 0) until the next command: the view
-		// alternated between two directions at a high frame rate. The angles are those of the last command sent, as PM_ClampAngles
-		// makes them (the origin above is the server's, which has run that command).
+		// Legacy fallback (cl_phys_smooth 0 / vehicles / demos)
 		cmd = &cl.cmds[(current - 1) & (CMD_BACKUP-1)];
 		if (pm.s.pm_flags & PMF_TIME_TELEPORT)
 		{

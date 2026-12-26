@@ -36,6 +36,7 @@ typedef struct {
 
 static bufreg_t *reg;
 static int       reg_count, reg_max;
+static cvar_t   *r_stream_unsync;
 
 static void Reg_Add (const glbuf_t *b, int stream)
 {
@@ -107,11 +108,18 @@ void GLB_CreateStream (glbuf_t *b, GLenum target, int size)
 void GLB_StreamCommit (glbuf_t *b)
 {
 	int bytes = b->head - b->committed;
+	int use_unsync;
 
 	if (!b->id || bytes <= 0)
 		return;
+	if (!r_stream_unsync && ri.Cvar_Get)
+		r_stream_unsync = ri.Cvar_Get ("r_stream_unsync", "1", 0);
+	/* Ablation 3: Tiny < 6 KB 2D batches are faster via glBufferSubData on NVIDIA
+	 * (avoids glMapBufferRange/glUnmapBuffer driver overhead), while >= 6 KB ragdoll
+	 * and entity dynamic streams benefit from GL_MAP_UNSYNCHRONIZED_BIT. */
+	use_unsync = (!r_stream_unsync || r_stream_unsync->value != 0.0f) ? (bytes >= 6144) : (bytes > 32768);
 	GLV_BindBuffer (b->target, b->id);
-	if (glcaps.map_buffer_range && bytes > 32768)
+	if (glcaps.map_buffer_range && qglMapBufferRange && qglUnmapBuffer && use_unsync)
 	{
 		void *p = qglMapBufferRange (b->target, b->committed, bytes, GLC_MAP_WRITE_BIT | GLC_MAP_INVALIDATE_RANGE_BIT | GLC_MAP_UNSYNCHRONIZED_BIT);
 
@@ -182,6 +190,7 @@ void GLB_FreeAll (void)
 	free (reg);
 	reg = NULL;
 	reg_max = 0;
+	r_stream_unsync = NULL;
 	memset (&glb_stats, 0, sizeof (glb_stats));
 }
 

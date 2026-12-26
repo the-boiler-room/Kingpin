@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tarfile
@@ -14,6 +15,29 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+
+
+def make_pak_with_maps(map_names) -> bytes:
+    """Create a minimal valid Quake2/Kingpin PACK archive containing maps/<name>.bsp entries."""
+    body = bytearray()
+    dir_entries = []
+    offset = 12
+    for name in map_names:
+        data = b"IBSP" + b"\x00" * 16
+        entry_name = f"maps/{name}.bsp".encode("ascii")[:55]
+        dir_entries.append((entry_name.ljust(56, b"\x00"), offset, len(data)))
+        body.extend(data)
+        offset += len(data)
+    dirofs = 12 + len(body)
+    dirlen = len(dir_entries) * 64
+    out = bytearray()
+    out.extend(b"PACK")
+    out.extend(struct.pack("<II", dirofs, dirlen))
+    out.extend(body)
+    for ename, eofs, elen in dir_entries:
+        out.extend(ename)
+        out.extend(struct.pack("<II", eofs, elen))
+    return bytes(out)
 
 
 def make_tar_gz(entries) -> bytes:
@@ -66,11 +90,15 @@ def main() -> int:
         (kp_dir / "crash/gamex86.dll").write_bytes(b"MZ")
         (sd_lib / "steamapps/compatdata/38430").mkdir(parents=True)
 
-        # Create many dummy maps so --version/--help timing catches any regression that scans maps eagerly.
+        # Create many dummy maps (+ a valid .pak containing BSP entries) so --version/--help timing
+        # catches any eager scan regression AND --test-async-maps exercises realistic loose + PAK scanning.
         maps_dir = kp_dir / "MAIN/maps"
         maps_dir.mkdir(parents=True)
         for idx in range(150):
             (maps_dir / f"dm_test_{idx:03d}.bsp").write_bytes(b"IBSP" + b"\x00" * 64)
+        (kp_dir / "MAIN/PAK0.PAK").write_bytes(
+            make_pak_with_maps([f"pak_map_{idx:02d}" for idx in range(20)])
+        )
 
         # Create <game_root>/packs/<name> (correct) and decoy main/packs/<name> (must NOT be scanned!)
         (kp_dir / "packs/hd_textures").mkdir(parents=True)
@@ -283,6 +311,32 @@ def main() -> int:
                     bright_px += 1
         assert bright_px > 100, f"no-Cairo bitmap fallback rendered too few title pixels ({bright_px})"
 
+        # 7b. Async Maps-tab scanning (non-blocking < 16 ms switch, wake pipe, gen cancellation, sorted results)
+        async_r = subprocess.run(
+            [str(launcher), "--gamedir", str(kp_dir), "--test-async-maps"],
+            env=env, capture_output=True, text=True, check=True,
+        )
+        kv = {}
+        for ln in async_r.stdout.splitlines():
+            if "=" in ln:
+                k, v = ln.split("=", 1)
+                kv[k.strip()] = v.strip()
+        assert int(kv.get("ASYNC_SWITCH_MS", "9999")) < 16, async_r.stdout
+        assert kv.get("ASYNC_GEN_CANCEL_OK") == "1", async_r.stdout
+        assert kv.get("ASYNC_WAKE_PIPE_OK") == "1", async_r.stdout
+        assert int(kv.get("ASYNC_MAPS_COUNT", "0")) == 170, async_r.stdout
+        assert int(kv.get("ASYNC_VIEW_COUNT", "0")) == 170, async_r.stdout
+        assert kv.get("ASYNC_FIRST_MAP") == "dm_test_000", async_r.stdout
+        assert kv.get("ASYNC_LAST_MAP") == "pak_map_19", async_r.stdout
+        assert kv.get("ASYNC_SHUTDOWN_OK") == "1", async_r.stdout
+
+        ppm_maps = td / "ui_maps.ppm"
+        subprocess.run(
+            [str(launcher), "--gamedir", str(kp_dir), "--tab", "2", "--dump-screenshot", str(ppm_maps)],
+            env=env, check=True,
+        )
+        assert ppm_maps.read_bytes()[:32].startswith(b"P6\n1020 710\n255\n")
+
         # 8. Linux auto-updater security (HTTPS enforcement, shell metachars, traversal, subdirs, kpx_*.pak, rollback)
         for bad_url in [
             "http://example.com/manifest.json",
@@ -299,15 +353,23 @@ def main() -> int:
             assert rej.returncode != 0, f"expected bad URL rejected: {bad_url}"
 
         good_tgz = make_tar_gz([
-            ("kingpin_kpx.exe", b"NEW_EXE_999", 0o644),
-            ("ref_kpx.dll", b"NEW_REF_999", 0o644),
-            ("mmod/gamex86_kpx.dll", b"NEW_MMOD_999", 0o644),
+            ("kingpin_kpx.exe", b"NEW_EXE_999", 0o4777),
+            ("ref_kpx.dll", b"NEW_REF_999", 0o2777),
+            ("mmod/gamex86_kpx.dll", b"NEW_MMOD_999", 0o666),
             ("crash/gamex86_kpx.dll", b"NEW_CRASH_999", 0o644),
             ("kpx_crash_gman.pak", b"PACK_GMAN_999", 0o644),
             ("kpx_custom_wild.pak", b"PACK_WILD_999", 0o644),
             ("packs/kpx_hd/kpx_hd0.pak", b"PACK_HD0_999", 0o644),
-            ("kpx_launcher", b"#!/bin/sh\necho NEW_LAUNCHER_999\n", 0o755),
+            ("kpx_launcher", b"#!/bin/sh\necho NEW_LAUNCHER_999\n", 0o4777),
         ])
+        # Huge archive whose `tar -tvzf` listing exceeds the 256 KB pipe-capture ceiling, with a
+        # disallowed tail member placed past 256 KB to prove truncation fails closed before extraction (CG2-01).
+        huge_entries = [
+            (f"packs/kpx_pad_{idx:04d}/kpx_pad_{idx:04d}_overflow_listing_guard.pak", b"", 0o644)
+            for idx in range(3200)
+        ]
+        huge_entries.append(("main/pak0.pak", b"TAIL_SHOULD_NEVER_EXTRACT", 0o644))
+        huge_tgz = make_tar_gz(huge_entries)
         trav_tgz = make_tar_gz([
             ("kingpin_kpx.exe", b"TRAV_EXE", 0o644),
             ("../escaped.txt", b"EVIL", 0o644),
@@ -338,6 +400,7 @@ def main() -> int:
             "/dis.tar.gz": disallowed_tgz,
             "/sym.tar.gz": symlink_tgz,
             "/rollback.tar.gz": rollback_tgz,
+            "/huge.tar.gz": huge_tgz,
         }
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -409,11 +472,12 @@ def main() -> int:
             assert bad_r.returncode != 0 and "SHA-256" in bad_r.stderr, (bad_r.returncode, bad_r.stderr)
             assert (kpx_dir / "kingpin_kpx.exe").read_bytes() == b"OLD_EXE"
 
-            # Path traversal, disallowed retail pak0.pak, and symlink archives all rejected before extraction
+            # Path traversal, disallowed retail pak0.pak, symlink, and huge/truncated listing archives all rejected
             for path_key, payload in [
                 ("/trav.tar.gz", trav_tgz),
                 ("/dis.tar.gz", disallowed_tgz),
                 ("/sym.tar.gz", symlink_tgz),
+                ("/huge.tar.gz", huge_tgz),
             ]:
                 state["pkg_url"] = f"http://127.0.0.1:{port}{path_key}"
                 state["sha"] = hashlib.sha256(payload).hexdigest()
@@ -421,8 +485,9 @@ def main() -> int:
                     [str(launcher), "--manifest-url", f"http://127.0.0.1:{port}/manifest.json", "--apply-update"],
                     env=lb_env, capture_output=True, text=True,
                 )
-                assert mal_r.returncode != 0, f"malicious archive {path_key} must be rejected"
+                assert mal_r.returncode != 0, f"malicious/oversized archive {path_key} must be rejected"
                 assert (kpx_dir / "kingpin_kpx.exe").read_bytes() == b"OLD_EXE"
+                assert not (kpx_dir / "packs/kpx_pad_0000").exists(), "oversized archive must not extract before rejection"
 
             # Mid-update failure triggers atomic .upd.bak rollback!
             # Create a directory at mmod/gamex86_kpx.dll so rename() fails on the 3rd file AFTER
@@ -456,7 +521,16 @@ def main() -> int:
             assert (kpx_dir / "kpx_crash_gman.pak").read_bytes() == b"PACK_GMAN_999"
             assert (kpx_dir / "kpx_custom_wild.pak").read_bytes() == b"PACK_WILD_999"
             assert (kpx_dir / "packs/kpx_hd/kpx_hd0.pak").read_bytes() == b"PACK_HD0_999"
-            assert (launcher.stat().st_mode & stat.S_IXUSR) != 0
+            # Verify CG2-01 clean extraction permissions (--no-same-permissions + strict target_mode):
+            # archive carried 04777 / 02777 / 0666, installed files must strip setuid/setgid/world-write!
+            exe_mode = stat.S_IMODE((kpx_dir / "kingpin_kpx.exe").stat().st_mode)
+            ref_mode = stat.S_IMODE((kpx_dir / "ref_kpx.dll").stat().st_mode)
+            mmod_mode = stat.S_IMODE((kpx_dir / "mmod/gamex86_kpx.dll").stat().st_mode)
+            lnch_mode = stat.S_IMODE(launcher.stat().st_mode)
+            assert exe_mode == 0o644, f"expected kingpin_kpx.exe 0644, got {oct(exe_mode)}"
+            assert ref_mode == 0o644, f"expected ref_kpx.dll 0644, got {oct(ref_mode)}"
+            assert mmod_mode == 0o644, f"expected mmod/gamex86_kpx.dll 0644, got {oct(mmod_mode)}"
+            assert lnch_mode == 0o755, f"expected kpx_launcher 0755, got {oct(lnch_mode)}"
             assert b"NEW_LAUNCHER_999" in launcher.read_bytes()
             assert not (kpx_dir / "kingpin_kpx.exe.upd.bak").exists()
         finally:

@@ -59,6 +59,13 @@ typedef struct
 	short			*surf_lights;		/* [num_surfaces * WN_SURF_LIGHTS] */
 	int				*water_slot;		/* [num_surfaces], -1 = not rippled water */
 	wn_water_surf_t	*water_surfs;		/* [num_water_surfs] */
+
+	/* Sticky per-map light palette state to prevent per-frame wl_sshadow re-uploads */
+	int				sticky_palette[WN_FRAME_LIGHTS];
+	signed char		sticky_map_to_slot[WN_MAX_MAP_LIGHTS];
+	int				sticky_last_frame[WN_FRAME_LIGHTS];
+	int				sticky_count;
+	int				sticky_init;
 } wn_map_t;
 
 static wn_map_t	wn_map;
@@ -773,6 +780,232 @@ int WN_MapLightCount (void)
 	return wn_map.num_lights;
 }
 
+static void WN_InitStickyPalette (void)
+{
+	int i;
+
+	for (i = 0; i < WN_FRAME_LIGHTS; i++)
+	{
+		wn_map.sticky_palette[i] = -1;
+		wn_map.sticky_last_frame[i] = -1;
+	}
+	memset (wn_map.sticky_map_to_slot, -1, sizeof(wn_map.sticky_map_to_slot));
+	wn_map.sticky_count = 0;
+	wn_map.sticky_init = 1;
+}
+
+int WN_BuildStableLightPalette (const short *const *surf_light_ptrs, const unsigned int *surf_weights,
+	int num_visible_surfs, int lights_per_surf, int total_map_lights, int is_entity,
+	int *out_palette, int max_palette, signed char *out_map_to_slot)
+{
+	unsigned long long	scores[WN_MAX_MAP_LIGHTS];
+	int					missing[WN_MAX_MAP_LIGHTS];
+	int					n_missing = 0, s, k, i;
+
+	if (!out_palette || !out_map_to_slot || max_palette <= 0 || total_map_lights <= 0)
+		return 0;
+	if (total_map_lights > WN_MAX_MAP_LIGHTS)
+		total_map_lights = WN_MAX_MAP_LIGHTS;
+	if (max_palette > WN_FRAME_LIGHTS)
+		max_palette = WN_FRAME_LIGHTS;
+
+	if (!wn_map.sticky_init)
+		WN_InitStickyPalette ();
+
+	/* Fast path: when the whole map has <= max_palette lights, pin light id -> slot id permanently (zero churn ever) */
+	if (total_map_lights <= max_palette)
+	{
+		for (i = 0; i < total_map_lights; i++)
+		{
+			wn_map.sticky_palette[i] = i;
+			wn_map.sticky_map_to_slot[i] = (signed char)i;
+			wn_map.sticky_last_frame[i] = r_framecount;
+			out_palette[i] = i;
+			out_map_to_slot[i] = (signed char)i;
+		}
+		wn_map.sticky_count = total_map_lights;
+		return total_map_lights;
+	}
+
+	memset (scores, 0, (size_t)total_map_lights * sizeof(scores[0]));
+	if (surf_light_ptrs && num_visible_surfs > 0 && lights_per_surf > 0)
+	{
+		for (s = 0; s < num_visible_surfs; s++)
+		{
+			const short *sl = surf_light_ptrs[s];
+			unsigned long long w = (surf_weights && surf_weights[s] > 0) ? (unsigned long long)surf_weights[s] : 1ull;
+			if (!sl)
+				continue;
+			for (k = 0; k < lights_per_surf; k++)
+			{
+				int lid = (int)sl[k];
+				if (lid < 0 || lid >= total_map_lights)
+					continue;
+				scores[lid] += w * (unsigned long long)(lights_per_surf - k);
+			}
+		}
+	}
+
+	/* Keep every already-slotted light that is still active in its exact existing slot */
+	for (i = 0; i < wn_map.sticky_count; i++)
+	{
+		int lid = wn_map.sticky_palette[i];
+		if (lid >= 0 && lid < total_map_lights && scores[lid] > 0)
+			wn_map.sticky_last_frame[i] = r_framecount;
+	}
+
+	/* Collect needed lights not currently in the sticky palette */
+	for (i = 0; i < total_map_lights; i++)
+	{
+		if (scores[i] > 0 && wn_map.sticky_map_to_slot[i] < 0)
+			missing[n_missing++] = i;
+	}
+
+	/* Sort missing lights descending by score so highest-priority lights claim slots first */
+	for (i = 0; i < n_missing; i++)
+	{
+		int best = i, j;
+		for (j = i + 1; j < n_missing; j++)
+		{
+			int bi = missing[best], cj = missing[j];
+			if (scores[cj] > scores[bi] || (scores[cj] == scores[bi] && cj < bi))
+				best = j;
+		}
+		if (best != i)
+		{
+			int tmp = missing[i];
+			missing[i] = missing[best];
+			missing[best] = tmp;
+		}
+	}
+
+	for (i = 0; i < n_missing; i++)
+	{
+		int new_lid = missing[i];
+		int slot = -1;
+
+		if (wn_map.sticky_count < max_palette)
+		{
+			slot = wn_map.sticky_count++;
+		}
+		else
+		{
+			/* Prefer evicting an unused slot (oldest last_frame first); during entity flushes never evict world lights from this frame */
+			int j, oldest_unused = -1;
+			for (j = 0; j < max_palette; j++)
+			{
+				int old_lid = wn_map.sticky_palette[j];
+				if (is_entity && wn_map.sticky_last_frame[j] == r_framecount)
+					continue;
+				if (old_lid < 0 || old_lid >= total_map_lights || scores[old_lid] == 0)
+				{
+					if (oldest_unused < 0 || wn_map.sticky_last_frame[j] < wn_map.sticky_last_frame[oldest_unused])
+						oldest_unused = j;
+				}
+			}
+			if (oldest_unused >= 0)
+			{
+				slot = oldest_unused;
+			}
+			else if (!is_entity)
+			{
+				/* All slots active this frame: replace lowest-scoring slot only with 2x hysteresis to prevent jitter thrash */
+				int lowest = -1;
+				for (j = 0; j < max_palette; j++)
+				{
+					int old_lid = wn_map.sticky_palette[j];
+					if (lowest < 0 || scores[old_lid] < scores[wn_map.sticky_palette[lowest]])
+						lowest = j;
+				}
+				if (lowest >= 0 && scores[new_lid] > scores[wn_map.sticky_palette[lowest]] * 2ull)
+					slot = lowest;
+			}
+		}
+
+		if (slot >= 0)
+		{
+			int old_lid = wn_map.sticky_palette[slot];
+			if (old_lid >= 0 && old_lid < total_map_lights)
+				wn_map.sticky_map_to_slot[old_lid] = -1;
+			wn_map.sticky_palette[slot] = new_lid;
+			wn_map.sticky_map_to_slot[new_lid] = (signed char)slot;
+			wn_map.sticky_last_frame[slot] = r_framecount;
+		}
+	}
+
+	memcpy (out_palette, wn_map.sticky_palette, (size_t)wn_map.sticky_count * sizeof(int));
+	memcpy (out_map_to_slot, wn_map.sticky_map_to_slot, (size_t)total_map_lights);
+	return wn_map.sticky_count;
+}
+
+qboolean WN_ResolveSurfaceSlots (const short *sl, int *out_palette, int *out_count, byte out_sidx[4])
+{
+	int total = wn_map.num_lights;
+	int k, out_n = 0;
+
+	out_sidx[0] = out_sidx[1] = out_sidx[2] = out_sidx[3] = 255;
+	if (!sl || total <= 0)
+	{
+		*out_count = 0;
+		return false;
+	}
+	if (!wn_map.sticky_init)
+		WN_InitStickyPalette ();
+	if (total <= WN_FRAME_LIGHTS && wn_map.sticky_count < total)
+	{
+		int i;
+		for (i = 0; i < total; i++)
+		{
+			wn_map.sticky_palette[i] = i;
+			wn_map.sticky_map_to_slot[i] = (signed char)i;
+			wn_map.sticky_last_frame[i] = r_framecount;
+		}
+		wn_map.sticky_count = total;
+	}
+
+	for (k = 0; k < WN_SURF_LIGHTS && out_n < 4; k++)
+	{
+		int lid = sl[k];
+		if (lid < 0 || lid >= total)
+			continue;
+		if (wn_map.sticky_map_to_slot[lid] < 0)
+		{
+			if (wn_map.sticky_count < WN_FRAME_LIGHTS)
+			{
+				int slot = wn_map.sticky_count++;
+				wn_map.sticky_palette[slot] = lid;
+				wn_map.sticky_map_to_slot[lid] = (signed char)slot;
+				wn_map.sticky_last_frame[slot] = r_framecount;
+			}
+			else
+			{
+				int j, victim = -1;
+				for (j = 0; j < WN_FRAME_LIGHTS; j++)
+				{
+					if (wn_map.sticky_last_frame[j] != r_framecount
+						&& (victim < 0 || wn_map.sticky_last_frame[j] < wn_map.sticky_last_frame[victim]))
+						victim = j;
+				}
+				if (victim >= 0)
+				{
+					int old_lid = wn_map.sticky_palette[victim];
+					if (old_lid >= 0 && old_lid < total)
+						wn_map.sticky_map_to_slot[old_lid] = -1;
+					wn_map.sticky_palette[victim] = lid;
+					wn_map.sticky_map_to_slot[lid] = (signed char)victim;
+					wn_map.sticky_last_frame[victim] = r_framecount;
+				}
+			}
+		}
+		if (wn_map.sticky_map_to_slot[lid] >= 0)
+			out_sidx[out_n++] = (byte)wn_map.sticky_map_to_slot[lid];
+	}
+
+	memcpy (out_palette, wn_map.sticky_palette, (size_t)wn_map.sticky_count * sizeof(int));
+	*out_count = wn_map.sticky_count;
+	return true;
+}
+
 void WN_FillLightUniforms (const int *palette, int count, int max_slots,
 	float *out_pos, float *out_col, float *out_dir, float *out_off)
 {
@@ -992,8 +1225,9 @@ static const char wn_water_fs[] =
 	"\t\tbase = fl_tonemap (base);\n"
 	"\t\tw2 = fl_tonemap (w2);\n"
 	"\t}\n"
-	"\tvec3 wf = fog_apply (vec4 (base, 1.0)).rgb;\n"
-	"\tvec3 add = fog_apply (vec4 (w2, 1.0)).rgb - fog_apply (vec4 (b0, 1.0)).rgb;\n"
+	"\tfloat fog_k = (u_fogon > 0.5) ? clamp (exp (-gl_Fog.density * v_fogz), 0.0, 1.0) : 1.0;\n"
+	"\tvec3 wf = mix (gl_Fog.color.rgb, base, fog_k);\n"
+	"\tvec3 add = (w2 - b0) * fog_k;\n"
 	"\tif (u_env.z > 0.5)\n"
 	"\t{\n"
 	"\t\tfloat a = mix (t.a * u_color.a, 1.0, Fg);\n"
@@ -1237,16 +1471,19 @@ qboolean WN_DrawWater (msurface_t *surf, image_t *image, const float tint[4],
 	if (is_translucent)
 		qglBlendFunc (GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
 
-	for (bp = surf->polys; bp; bp = bp->next)
+	if (!R_WaterDrawSurfVBO (surf))
 	{
-		float *v = bp->verts[0];
-		qglBegin (GL_TRIANGLE_FAN);
-		for (i = 0; i < bp->numverts; i++, v += VERTEXSIZE)
+		for (bp = surf->polys; bp; bp = bp->next)
 		{
-			qglTexCoord2f (v[3] * (1.0f / 64.0f), v[4] * (1.0f / 64.0f));
-			qglVertex3fv (v);
+			float *v = bp->verts[0];
+			qglBegin (GL_TRIANGLE_FAN);
+			for (i = 0; i < bp->numverts; i++, v += VERTEXSIZE)
+			{
+				qglTexCoord2f (v[3] * (1.0f / 64.0f), v[4] * (1.0f / 64.0f));
+				qglVertex3fv (v);
+			}
+			qglEnd ();
 		}
-		qglEnd ();
 	}
 
 	if (is_translucent)

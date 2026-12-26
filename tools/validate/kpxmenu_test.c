@@ -21,6 +21,16 @@
 #include <utime.h>
 #endif
 
+extern int         KP_Menu_SearchHandleChar (char *buf, int buf_cap, int *io_len, int *io_focused, int ch);
+extern int         KP_Menu_SearchBackspace (char *buf, int *io_len, int *io_focused);
+extern int         KP_Menu_SearchClear (char *buf, int *io_len, int *io_focused);
+extern int         KP_Menu_HandleEscape (char *buf, int *io_len, int *io_focused);
+extern void        KP_Menu_NavMove (int *io_sel, int *io_scroll, int total_items, int visible_rows, int action);
+extern int         KP_Menu_FeatureDiffersFromPreset (const kp_profile_t *prof, int fidx, kp_preset_t base_preset);
+extern int         KP_Menu_CountModifiedEligible (const kp_profile_t *prof, kp_preset_t base_preset);
+extern kp_preset_t KP_Menu_ClosestPreset (const kp_profile_t *prof);
+extern void        KP_Menu_FormatMatchCount (int shown, int total, int is_filtering, char *out, int out_size);
+
 static int g_checks = 0;
 static int g_fails = 0;
 
@@ -441,6 +451,164 @@ static void test_profile_sync_roundtrip (void)
     remove("kpxmenu_test_new_active.cfg.bak");
 }
 
+static void test_live_search_escape_nav_and_status (void)
+{
+    char search[16];
+    int slen = 0, focused = 0;
+    int out[KP_MAX_FEATURES];
+    int n, total_elig;
+    int sel = 0, scroll = 0;
+    int i_bloom = KP_FeatureFind("r_bloom");
+    int i_proj  = KP_FeatureFind("r_flashlight_projected");
+    int i_ogg   = KP_FeatureFind("ogg_enable");
+    int i_arm   = KP_FeatureFind("sv_respawn_armor");
+    char mcnt[32];
+    kp_profile_t prof;
+
+    search[0] = '\0';
+    total_elig = KP_Menu_FilterFeatures("All", "", out, KP_MAX_FEATURES);
+    CHECK(total_elig > 100, "eligible feature count > 100");
+
+    /* 1. Multi-token search across label/cvar/category/description/contributor + whitespace-only query */
+    n = KP_Menu_FilterFeatures("All", "   \t  ", out, KP_MAX_FEATURES);
+    CHECK(n == total_elig, "whitespace-only query matches all eligible features");
+
+    n = KP_Menu_FilterFeatures("All", "graphics bloom", out, KP_MAX_FEATURES);
+    CHECK(n >= 1 && idx_in_list(out, n, i_bloom), "multi-token 'graphics bloom' matches r_bloom");
+
+    n = KP_Menu_FilterFeatures("All", "spotlight doom", out, KP_MAX_FEATURES);
+    CHECK(n >= 1 && idx_in_list(out, n, i_proj), "multi-token 'spotlight doom' matches r_flashlight_projected");
+
+    n = KP_Menu_FilterFeatures("All", "bloom audio_no_such_token", out, KP_MAX_FEATURES);
+    CHECK(n == 0, "multi-token search requires ALL tokens to match");
+
+    /* 2. '/' focuses search bar without inserting '/', leading space ignored, console keys ignored */
+    CHECK(KP_Menu_SearchHandleChar(search, (int)sizeof(search), &slen, &focused, ' ') == 0 && !focused && slen == 0,
+          "leading space while unfocused is ignored");
+    CHECK(KP_Menu_SearchHandleChar(search, (int)sizeof(search), &slen, &focused, '`') == 0 && !focused,
+          "console backtick is ignored");
+    CHECK(KP_Menu_SearchHandleChar(search, (int)sizeof(search), &slen, &focused, '~') == 0 && !focused,
+          "tilde is ignored");
+    CHECK(KP_Menu_SearchHandleChar(search, (int)sizeof(search), &slen, &focused, 1) == 0 && !focused,
+          "control chars are ignored");
+    CHECK(KP_Menu_SearchHandleChar(search, (int)sizeof(search), &slen, &focused, '/') == 1 && focused && slen == 0 && search[0] == '\0',
+          "'/' focuses search without inserting slash");
+    CHECK(KP_Menu_SearchHandleChar(search, (int)sizeof(search), &slen, &focused, '/') == 1 && focused && slen == 0,
+          "second '/' on empty search keeps focus without inserting slash");
+    CHECK(KP_Menu_SearchHandleChar(search, (int)sizeof(search), &slen, &focused, ' ') == 0 && slen == 0,
+          "leading space on focused empty search is ignored");
+
+    /* 3. Typing printable chars filters in real time, mid-query space and '/' allowed */
+    CHECK(KP_Menu_SearchHandleChar(search, (int)sizeof(search), &slen, &focused, 'b') == 2, "type 'b'");
+    CHECK(KP_Menu_SearchHandleChar(search, (int)sizeof(search), &slen, &focused, 'l') == 2, "type 'l'");
+    CHECK(KP_Menu_SearchHandleChar(search, (int)sizeof(search), &slen, &focused, 'o') == 2, "type 'o'");
+    CHECK(KP_Menu_SearchHandleChar(search, (int)sizeof(search), &slen, &focused, 'o') == 2, "type 'o'");
+    CHECK(KP_Menu_SearchHandleChar(search, (int)sizeof(search), &slen, &focused, 'm') == 2, "type 'm'");
+    CHECK(strcmp(search, "bloom") == 0 && slen == 5 && focused == 1, "search buffer holds 'bloom'");
+
+    n = KP_Menu_FilterFeatures("All", search, out, KP_MAX_FEATURES);
+    CHECK(n >= 1 && idx_in_list(out, n, i_bloom), "live filter 'bloom' finds r_bloom");
+
+    /* Mid-query space works for multi-token filtering */
+    CHECK(KP_Menu_SearchHandleChar(search, (int)sizeof(search), &slen, &focused, ' ') == 2 && strcmp(search, "bloom ") == 0,
+          "mid-query space appended cleanly");
+    CHECK(KP_Menu_SearchHandleChar(search, (int)sizeof(search), &slen, &focused, 'q') == 2 && strcmp(search, "bloom q") == 0,
+          "second token char 'q' appended");
+    CHECK(KP_Menu_SearchHandleChar(search, (int)sizeof(search), &slen, &focused, 'z') == 2 && strcmp(search, "bloom qz") == 0,
+          "second token char 'z' appended");
+    CHECK(KP_Menu_FilterFeatures("All", search, out, KP_MAX_FEATURES) == 0,
+          "'bloom qz' narrows to 0 matches");
+
+    /* 4. Backspace deletes last chars and restores matches without losing focus */
+    CHECK(KP_Menu_SearchBackspace(search, &slen, &focused) == 1 && strcmp(search, "bloom q") == 0 && slen == 7 && focused == 1,
+          "Backspace deletes 'z' and preserves focus");
+    CHECK(KP_Menu_SearchBackspace(search, &slen, &focused) == 1 && strcmp(search, "bloom ") == 0 && slen == 6 && focused == 1,
+          "Backspace deletes 'q' and preserves focus");
+    CHECK(KP_Menu_SearchBackspace(search, &slen, &focused) == 1 && strcmp(search, "bloom") == 0 && slen == 5,
+          "Backspace deletes trailing space");
+    n = KP_Menu_FilterFeatures("All", search, out, KP_MAX_FEATURES);
+    CHECK(n >= 1 && idx_in_list(out, n, i_bloom), "matches restored after Backspace");
+
+    /* 5. Escape clears active search filter FIRST (returns 1), second Escape exits menu (returns 0) */
+    CHECK(KP_Menu_HandleEscape(search, &slen, &focused) == 1, "first Esc clears active search filter");
+    CHECK(slen == 0 && search[0] == '\0' && focused == 0, "Esc cleared buffer, length, and focus");
+    CHECK(KP_Menu_HandleEscape(search, &slen, &focused) == 0, "second Esc signals close menu");
+
+    /* Typing printable char directly while unfocused auto-focuses and appends */
+    CHECK(KP_Menu_SearchHandleChar(search, (int)sizeof(search), &slen, &focused, 'p') == 2 && focused == 1 && strcmp(search, "p") == 0,
+          "printable char while unfocused auto-focuses and filters");
+    CHECK(KP_Menu_SearchClear(search, &slen, &focused) == 1 && slen == 0 && !focused, "SearchClear resets non-empty search");
+    CHECK(KP_Menu_SearchClear(search, &slen, &focused) == 0, "SearchClear on empty returns 0");
+    CHECK(KP_Menu_SearchBackspace(search, &slen, &focused) == 0 && slen == 0, "Backspace on empty search is safe no-op");
+
+    /* Capacity clamp: never overflows small search buffer */
+    {
+        int k;
+        for (k = 0; k < 25; k++)
+            KP_Menu_SearchHandleChar(search, (int)sizeof(search), &slen, &focused, 'a');
+        CHECK(slen == (int)sizeof(search) - 1 && search[sizeof(search) - 1] == '\0',
+              "search buffer strictly bounded by buf_cap - 1");
+        KP_Menu_SearchClear(search, &slen, &focused);
+    }
+
+    /* 6. Navigation bounds on empty (0), single-item (1), and multi-item filtered lists */
+    sel = 5; scroll = 3;
+    KP_Menu_NavMove(&sel, &scroll, 0, 10, 0); /* UP on empty */
+    CHECK(sel == 0 && scroll == 0, "UP on empty list clamps sel=0, scroll=0");
+    KP_Menu_NavMove(&sel, &scroll, 0, 10, 1); /* DOWN on empty */
+    CHECK(sel == 0 && scroll == 0, "DOWN on empty list clamps sel=0, scroll=0");
+    KP_Menu_NavMove(&sel, &scroll, 0, 10, 5); /* END on empty */
+    CHECK(sel == 0 && scroll == 0, "END on empty list clamps sel=0, scroll=0");
+
+    /* Single-item filtered result */
+    sel = 4; scroll = 2;
+    KP_Menu_NavMove(&sel, &scroll, 1, 10, 1); /* DOWN wraps 0 -> 0 */
+    CHECK(sel == 0 && scroll == 0, "DOWN on 1-item list stays at 0");
+    KP_Menu_NavMove(&sel, &scroll, 1, 10, 0); /* UP wraps 0 -> 0 */
+    CHECK(sel == 0 && scroll == 0, "UP on 1-item list stays at 0");
+
+    /* Multi-item filtered list (12 items, 5 visible rows) */
+    sel = 0; scroll = 0;
+    KP_Menu_NavMove(&sel, &scroll, 12, 5, 0); /* UP wraps 0 -> 11 */
+    CHECK(sel == 11 && scroll == 7, "UP from 0 wraps to last item and scrolls to bottom");
+    KP_Menu_NavMove(&sel, &scroll, 12, 5, 1); /* DOWN wraps 11 -> 0 */
+    CHECK(sel == 0 && scroll == 0, "DOWN from last item wraps to 0 and scrolls to top");
+    KP_Menu_NavMove(&sel, &scroll, 12, 5, 3); /* PGDN 0 -> 5 */
+    CHECK(sel == 5 && scroll == 1, "PGDN advances by visible_rows and reveals sel");
+    KP_Menu_NavMove(&sel, &scroll, 12, 5, 5); /* END -> 11 */
+    CHECK(sel == 11 && scroll == 7, "END jumps to last item");
+    KP_Menu_NavMove(&sel, &scroll, 12, 5, 2); /* PGUP 11 -> 6 */
+    CHECK(sel == 6 && scroll == 6, "PGUP steps up cleanly");
+    KP_Menu_NavMove(&sel, &scroll, 12, 5, 4); /* HOME -> 0 */
+    CHECK(sel == 0 && scroll == 0, "HOME jumps to 0");
+
+    /* 7. Clean status cues: match count formatting, modified-from-preset count, closest preset */
+    KP_Menu_FormatMatchCount(4, total_elig, 1, mcnt, sizeof(mcnt));
+    CHECK(strncmp(mcnt, "4 / ", 4) == 0 && atoi(mcnt + 4) == total_elig, "match count formats as 'X / N'");
+    KP_Menu_FormatMatchCount(0, total_elig, 1, mcnt, sizeof(mcnt));
+    CHECK(strncmp(mcnt, "0 / ", 4) == 0, "zero match count formats cleanly");
+
+    KP_ProfileInitPreset(&prof, KP_PRESET_EXT_FULL, KP_TARGET_CLIENT);
+    CHECK(KP_Menu_CountModifiedEligible(&prof, KP_PRESET_EXT_FULL) == 0, "pure Full KPX has 0 modified features");
+    CHECK(KP_Menu_ClosestPreset(&prof) == KP_PRESET_EXT_FULL, "closest preset for Full KPX is Full KPX");
+
+    KP_Menu_ApplyFeatureToProfile(&prof, "r_bloom", "0", 0);
+    CHECK(KP_Menu_FeatureDiffersFromPreset(&prof, i_bloom, KP_PRESET_EXT_FULL) == 1, "r_bloom=0 differs from Full KPX");
+    CHECK(KP_Menu_CountModifiedEligible(&prof, KP_PRESET_EXT_FULL) == 1, "1 modified feature after toggling r_bloom");
+    CHECK(KP_Menu_ClosestPreset(&prof) == KP_PRESET_EXT_FULL, "closest preset stays Full KPX after 1 tweak");
+
+    KP_Menu_ApplyFeatureToProfile(&prof, "sv_respawn_armor", "25", 1);
+    CHECK(KP_Menu_FeatureDiffersFromPreset(&prof, i_arm, KP_PRESET_EXT_FULL) == 1, "numeric sv_respawn_armor=25 differs from Full KPX");
+    CHECK(KP_Menu_CountModifiedEligible(&prof, KP_PRESET_EXT_FULL) == 2, "2 modified features after bool + numeric tweak");
+
+    KP_ProfileInitPreset(&prof, KP_PRESET_VANILLA, KP_TARGET_CLIENT);
+    CHECK(KP_Menu_CountModifiedEligible(&prof, KP_PRESET_VANILLA) == 0, "pure Vanilla has 0 modified features");
+    KP_Menu_ApplyFeatureToProfile(&prof, "ogg_enable", "1", 1);
+    CHECK(KP_Menu_FeatureDiffersFromPreset(&prof, i_ogg, KP_PRESET_VANILLA) == 1, "ogg_enable=1 differs from Vanilla");
+    CHECK(KP_Menu_CountModifiedEligible(&prof, KP_PRESET_VANILLA) == 1, "Vanilla + 1 tweak reports 1 modified feature");
+    CHECK(KP_Menu_ClosestPreset(&prof) == KP_PRESET_VANILLA, "closest preset for Vanilla + 1 tweak is Vanilla");
+}
+
 int main (void)
 {
     test_categories_and_eligibility();
@@ -449,6 +617,7 @@ int main (void)
     test_default_labels();
     test_numeric_step_and_wrap();
     test_profile_sync_roundtrip();
+    test_live_search_escape_nav_and_status();
 
     if (g_fails == 0)
     {

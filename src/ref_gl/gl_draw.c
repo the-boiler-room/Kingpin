@@ -22,6 +22,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // draw.c
 
 #include "gl_local.h"
+#include "gl_core.h"
+#include "gl_glstate.h"
+#include "gl_vr.h"
 #include "gl_kpx_logo_data.h"
 #include "gl_bot_icon_data.h"
 #include "gl_kpx_autobal_data.h"
@@ -38,10 +41,381 @@ static qboolean	draw_chars_high;
 
 extern cvar_t	*r_hires;
 static cvar_t	*r_hires_font;
+static cvar_t	*r_2dbatch;
 
 // blended drawing state, defined below
 static void Draw_BeginFade (float opacity);
 static void Draw_EndFade (void);
+
+/*
+===============================================================================
+Dynamic 2D quad/glyph batcher (coalesces consecutive 2D draws sharing state
+into a single streaming VBO + static IBO draw call, auto-flushing cleanly on
+state change or any external GL barrier via gl_glstate.c / glw_imp.c).
+===============================================================================
+*/
+#define DRAW2D_MAX_QUADS	2048
+#define DRAW2D_VBO_BYTES	(2 << 20)
+
+typedef struct
+{
+	float	x, y;
+	float	u, v;
+	float	r, g, b, a;
+} draw2d_vert_t;
+
+typedef struct
+{
+	int		texnum;
+	byte	textured;
+	byte	blend;
+	byte	alpha_test;
+	byte	use_color;
+	byte	smooth_shade;
+	GLenum	texenv;
+} draw2d_state_t;
+
+static draw2d_vert_t	draw2d_verts[DRAW2D_MAX_QUADS * 4];
+static unsigned short	draw2d_cpu_idx[DRAW2D_MAX_QUADS * 6];
+static int				draw2d_idx_init;
+static int				draw2d_count;
+static draw2d_state_t	draw2d_state;
+static glbuf_t			draw2d_vbo;
+static glbuf_t			draw2d_ibo;
+
+static void Draw_Ensure2DBuffers (void)
+{
+	if (!draw2d_idx_init)
+	{
+		int q;
+		for (q = 0; q < DRAW2D_MAX_QUADS; q++)
+		{
+			unsigned short v = (unsigned short)(q * 4);
+			draw2d_cpu_idx[q * 6 + 0] = (unsigned short)(v + 0);
+			draw2d_cpu_idx[q * 6 + 1] = (unsigned short)(v + 1);
+			draw2d_cpu_idx[q * 6 + 2] = (unsigned short)(v + 2);
+			draw2d_cpu_idx[q * 6 + 3] = (unsigned short)(v + 0);
+			draw2d_cpu_idx[q * 6 + 4] = (unsigned short)(v + 2);
+			draw2d_cpu_idx[q * 6 + 5] = (unsigned short)(v + 3);
+		}
+		draw2d_idx_init = 1;
+	}
+	if (glcaps.entry_points)
+	{
+		if (!draw2d_ibo.id)
+			GLB_CreateStatic (&draw2d_ibo, GLC_ELEMENT_ARRAY_BUFFER, draw2d_cpu_idx, (int)sizeof (draw2d_cpu_idx));
+		if (!draw2d_vbo.id)
+			GLB_CreateStream (&draw2d_vbo, GLC_ARRAY_BUFFER, DRAW2D_VBO_BYTES);
+	}
+}
+
+static void Draw_Flush2D_Internal (int external_barrier)
+{
+	int				n;
+	draw2d_state_t	st;
+	int				saved_tmu = 0, saved_tex0 = -1, saved_tex2d = 1, saved_blend = 0, saved_atest = 0;
+	GLenum			saved_texenv = GL_REPLACE, saved_shade = GL_FLAT, saved_bsrc = GL_SRC_ALPHA, saved_bdst = GL_ONE_MINUS_SRC_ALPHA;
+	int				used_vbo = 0;
+
+	if (draw2d_count <= 0)
+		return;
+
+	n = draw2d_count;
+	st = draw2d_state;
+	draw2d_count = 0;
+
+	Draw_Ensure2DBuffers ();
+
+	if (external_barrier)
+	{
+		saved_tmu = gl_state.currenttmu;
+		saved_tex0 = gl_state.currenttextures[0];
+		saved_tex2d = GLS_Tex2DOn ();
+		saved_blend = GLS_BlendOn ();
+		saved_atest = GLS_AlphaTestOn ();
+		saved_texenv = GLS_TexEnvMode ();
+		saved_shade = GLS_ShadeModel ();
+		GLS_BlendFunc (&saved_bsrc, &saved_bdst);
+		if (saved_tmu != 0 && qglSelectTextureSGIS)
+			qglSelectTextureSGIS (GL_TEXTURE0_SGIS);
+	}
+
+	if (st.textured)
+	{
+		if (external_barrier)
+		{
+			if (!saved_tex2d)
+				qglEnable (GL_TEXTURE_2D);
+			qglBindTexture (GL_TEXTURE_2D, (GLuint)st.texnum);
+			qglTexEnvf (GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, (GLfloat)st.texenv);
+		}
+		else
+		{
+			GL_Bind (st.texnum);
+			GL_TexEnv (st.texenv);
+		}
+	}
+	else
+	{
+		qglDisable (GL_TEXTURE_2D);
+	}
+
+	if (st.blend)
+	{
+		qglEnable (GL_BLEND);
+		qglBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	}
+	else if (external_barrier && saved_blend)
+	{
+		qglDisable (GL_BLEND);
+	}
+
+	if (st.alpha_test)
+	{
+		qglEnable (GL_ALPHA_TEST);
+	}
+	else if (external_barrier && saved_atest)
+	{
+		qglDisable (GL_ALPHA_TEST);
+	}
+
+	if (st.smooth_shade)
+	{
+		qglShadeModel (GL_SMOOTH);
+	}
+	else if (external_barrier && saved_shade != GL_FLAT)
+	{
+		qglShadeModel (GL_FLAT);
+	}
+
+	if (glcaps.entry_points && draw2d_vbo.id && draw2d_ibo.id)
+	{
+		int		bytes = n * 4 * (int)sizeof (draw2d_vert_t);
+		int		off = 0;
+		void	*dst = GLB_StreamAlloc (&draw2d_vbo, bytes, 16, &off);
+
+		if (dst)
+		{
+			memcpy (dst, draw2d_verts, (size_t)bytes);
+			GLB_StreamCommit (&draw2d_vbo);
+			GLV_BindBuffer (GLC_ARRAY_BUFFER, draw2d_vbo.id);
+			GLV_BindBuffer (GLC_ELEMENT_ARRAY_BUFFER, draw2d_ibo.id);
+
+			qglEnableClientState (GL_VERTEX_ARRAY);
+			qglVertexPointer (2, GL_FLOAT, (GLsizei)sizeof (draw2d_vert_t), (const void *)(size_t)(off + offsetof (draw2d_vert_t, x)));
+			if (st.textured)
+			{
+				if (qglClientActiveTextureARB)
+					qglClientActiveTextureARB (GL_TEXTURE0_SGIS);
+				qglEnableClientState (GL_TEXTURE_COORD_ARRAY);
+				qglTexCoordPointer (2, GL_FLOAT, (GLsizei)sizeof (draw2d_vert_t), (const void *)(size_t)(off + offsetof (draw2d_vert_t, u)));
+			}
+			if (st.use_color)
+			{
+				qglEnableClientState (GL_COLOR_ARRAY);
+				qglColorPointer (4, GL_FLOAT, (GLsizei)sizeof (draw2d_vert_t), (const void *)(size_t)(off + offsetof (draw2d_vert_t, r)));
+			}
+			else
+			{
+				qglColor4f (1.0f, 1.0f, 1.0f, 1.0f);
+			}
+
+			qglDrawElements (GL_TRIANGLES, n * 6, GL_UNSIGNED_SHORT, (const void *)0);
+
+			qglDisableClientState (GL_VERTEX_ARRAY);
+			if (st.textured)
+				qglDisableClientState (GL_TEXTURE_COORD_ARRAY);
+			if (st.use_color)
+				qglDisableClientState (GL_COLOR_ARRAY);
+
+			GLV_BindBuffer (GLC_ARRAY_BUFFER, 0);
+			GLV_BindBuffer (GLC_ELEMENT_ARRAY_BUFFER, 0);
+			used_vbo = 1;
+		}
+	}
+
+	if (!used_vbo)
+	{
+		if (glcaps.entry_points)
+		{
+			GLV_BindBuffer (GLC_ARRAY_BUFFER, 0);
+			GLV_BindBuffer (GLC_ELEMENT_ARRAY_BUFFER, 0);
+		}
+		qglEnableClientState (GL_VERTEX_ARRAY);
+		qglVertexPointer (2, GL_FLOAT, (GLsizei)sizeof (draw2d_vert_t), &draw2d_verts[0].x);
+		if (st.textured)
+		{
+			if (qglClientActiveTextureARB)
+				qglClientActiveTextureARB (GL_TEXTURE0_SGIS);
+			qglEnableClientState (GL_TEXTURE_COORD_ARRAY);
+			qglTexCoordPointer (2, GL_FLOAT, (GLsizei)sizeof (draw2d_vert_t), &draw2d_verts[0].u);
+		}
+		if (st.use_color)
+		{
+			qglEnableClientState (GL_COLOR_ARRAY);
+			qglColorPointer (4, GL_FLOAT, (GLsizei)sizeof (draw2d_vert_t), &draw2d_verts[0].r);
+		}
+		else
+		{
+			qglColor4f (1.0f, 1.0f, 1.0f, 1.0f);
+		}
+
+		qglDrawElements (GL_TRIANGLES, n * 6, GL_UNSIGNED_SHORT, draw2d_cpu_idx);
+
+		qglDisableClientState (GL_VERTEX_ARRAY);
+		if (st.textured)
+			qglDisableClientState (GL_TEXTURE_COORD_ARRAY);
+		if (st.use_color)
+			qglDisableClientState (GL_COLOR_ARRAY);
+	}
+
+	if (external_barrier)
+	{
+		GLenum cur_shade = st.smooth_shade ? GL_SMOOTH : GL_FLAT;
+		if (cur_shade != saved_shade)
+			qglShadeModel (saved_shade);
+		if (st.alpha_test != saved_atest)
+		{
+			if (saved_atest)
+				qglEnable (GL_ALPHA_TEST);
+			else
+				qglDisable (GL_ALPHA_TEST);
+		}
+		if (st.blend != saved_blend)
+		{
+			if (saved_blend)
+				qglEnable (GL_BLEND);
+			else
+				qglDisable (GL_BLEND);
+		}
+		if (st.blend && (saved_bsrc != GL_SRC_ALPHA || saved_bdst != GL_ONE_MINUS_SRC_ALPHA))
+			qglBlendFunc (saved_bsrc, saved_bdst);
+		if (st.textured != saved_tex2d)
+		{
+			if (saved_tex2d)
+				qglEnable (GL_TEXTURE_2D);
+			else
+				qglDisable (GL_TEXTURE_2D);
+		}
+		if (st.textured && st.texenv != saved_texenv)
+			qglTexEnvf (GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, (GLfloat)saved_texenv);
+		if (st.textured && saved_tex0 >= 0 && saved_tex0 != st.texnum)
+			qglBindTexture (GL_TEXTURE_2D, (GLuint)saved_tex0);
+		if (saved_tmu != 0 && qglSelectTextureSGIS)
+			qglSelectTextureSGIS (GL_TEXTURE1_SGIS);
+		qglColor4f (1.0f, 1.0f, 1.0f, 1.0f);
+	}
+	else
+	{
+		if (st.smooth_shade)
+			qglShadeModel (GL_FLAT);
+		if (st.alpha_test)
+			qglDisable (GL_ALPHA_TEST);
+		if (st.blend)
+		{
+			qglDisable (GL_BLEND);
+			qglBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+		}
+		if (st.textured)
+			GL_TexEnv (GL_REPLACE);
+		else
+			qglEnable (GL_TEXTURE_2D);
+		qglColor4f (1.0f, 1.0f, 1.0f, 1.0f);
+	}
+}
+
+static void Draw_Flush2D (void)
+{
+	if (draw2d_count > 0)
+		GLS_FlushPendingInternal ();
+}
+
+void Draw_Shutdown (void)
+{
+	GLS_SetPendingFlush (NULL);
+	draw2d_count = 0;
+	GLB_Free (&draw2d_vbo);
+	GLB_Free (&draw2d_ibo);
+}
+
+static qboolean Draw_BatchEnabled (void)
+{
+	if (!r_2dbatch || r_2dbatch->value == 0.0f || GL_VR_UIActive ())
+	{
+		if (draw2d_count > 0)
+			GLS_FlushPendingInternal ();
+		return false;
+	}
+	return true;
+}
+
+static void Draw_PushQuad4 (const draw2d_state_t *st, const float xy[8], const float uv[8], const float rgba[16])
+{
+	draw2d_state_t	key = *st;
+	draw2d_vert_t	*v;
+	int				i;
+
+	if (key.textured && gl_nobind && gl_nobind->value && draw_chars)
+		key.texnum = draw_chars->texnum;
+
+	if (draw2d_count > 0)
+	{
+		if (draw2d_count >= DRAW2D_MAX_QUADS
+			|| draw2d_state.texnum != key.texnum
+			|| draw2d_state.textured != key.textured
+			|| draw2d_state.blend != key.blend
+			|| draw2d_state.alpha_test != key.alpha_test
+			|| draw2d_state.use_color != key.use_color
+			|| draw2d_state.smooth_shade != key.smooth_shade
+			|| draw2d_state.texenv != key.texenv)
+		{
+			GLS_FlushPendingInternal ();
+		}
+	}
+
+	if (draw2d_count == 0)
+		draw2d_state = key;
+
+	v = &draw2d_verts[draw2d_count * 4];
+	for (i = 0; i < 4; i++)
+	{
+		v[i].x = xy[i * 2 + 0];
+		v[i].y = xy[i * 2 + 1];
+		v[i].u = uv ? uv[i * 2 + 0] : 0.0f;
+		v[i].v = uv ? uv[i * 2 + 1] : 0.0f;
+		v[i].r = rgba[i * 4 + 0];
+		v[i].g = rgba[i * 4 + 1];
+		v[i].b = rgba[i * 4 + 2];
+		v[i].a = rgba[i * 4 + 3];
+	}
+	draw2d_count++;
+	if (draw2d_count == 1)
+		GLS_SetPendingFlush (Draw_Flush2D_Internal);
+}
+
+static void Draw_PushRect (const draw2d_state_t *st, float x0, float y0, float x1, float y1,
+	float u0, float v0, float u1, float v1, float r, float g, float b, float a)
+{
+	float xy[8], uv[8], rgba[16];
+	int i;
+
+	xy[0] = x0; xy[1] = y0;
+	xy[2] = x1; xy[3] = y0;
+	xy[4] = x1; xy[5] = y1;
+	xy[6] = x0; xy[7] = y1;
+	uv[0] = u0; uv[1] = v0;
+	uv[2] = u1; uv[3] = v0;
+	uv[4] = u1; uv[5] = v1;
+	uv[6] = u0; uv[7] = v1;
+	for (i = 0; i < 4; i++)
+	{
+		rgba[i * 4 + 0] = r;
+		rgba[i * 4 + 1] = g;
+		rgba[i * 4 + 2] = b;
+		rgba[i * 4 + 3] = a;
+	}
+	Draw_PushQuad4 (st, xy, uv, rgba);
+}
 
 
 /*
@@ -120,7 +494,18 @@ static void Draw_SolidQuad (int left, int top, int width, int height)
 static void Draw_FadedPic (image_t *image, int left, int top, int width, int height, float opacity)
 {
 	if (scrap_dirty)
+	{
+		Draw_Flush2D ();
 		Scrap_Upload ();
+	}
+
+	if (Draw_BatchEnabled ())
+	{
+		draw2d_state_t st = { image->texnum, 1, 1, 0, 1, 0, GL_MODULATE };
+		Draw_PushRect (&st, (float)left, (float)top, (float)(left + width), (float)(top + height),
+			image->sl, image->tl, image->sh, image->th, 1.0f, 1.0f, 1.0f, opacity);
+		return;
+	}
 
 	Draw_BeginFade (opacity);
 	Draw_PicQuad (image, left, top, width, height);
@@ -138,7 +523,18 @@ static void Draw_PlainPic (image_t *image, int left, int top, int width, int hei
 	}
 
 	if (scrap_dirty)
+	{
+		Draw_Flush2D ();
 		Scrap_Upload ();
+	}
+
+	if (Draw_BatchEnabled ())
+	{
+		draw2d_state_t st = { image->texnum, 1, 0, 1, 0, 0, GL_REPLACE };
+		Draw_PushRect (&st, (float)left, (float)top, (float)(left + width), (float)(top + height),
+			image->sl, image->tl, image->sh, image->th, 1.0f, 1.0f, 1.0f, 1.0f);
+		return;
+	}
 
 	qglEnable (GL_ALPHA_TEST);
 	Draw_PicQuad (image, left, top, width, height);
@@ -153,6 +549,11 @@ Draw_InitLocal
 */
 void Draw_InitLocal (void)
 {
+	GLS_SetPendingFlush (NULL);
+	draw2d_count = 0;
+	memset (&draw2d_vbo, 0, sizeof (draw2d_vbo));
+	memset (&draw2d_ibo, 0, sizeof (draw2d_ibo));
+
 	// console and HUD fonts; the small ones are not filtered so they stay sharp
 	draw_chars_smooth = false;
 	draw_chars_high = false;
@@ -203,8 +604,14 @@ void Draw_InitLocal (void)
 	}
 
 	r_hires_font = ri.Cvar_Get ("r_hires_font", "1", CVAR_ARCHIVE);
+	r_2dbatch = ri.Cvar_Get ("r_2dbatch", "1", 0);
 	ri.Cvar_Get ("r_conchar_high", "0", 0);
 	ri.Cvar_Set ("r_conchar_high", (draw_chars_high && r_hires_font && r_hires_font->value != 0.0f) ? "1" : "0");
+	{
+		cvar_t *gen = ri.Cvar_Get ("_r_2d_gen", "0", 0);
+		if (gen)
+			ri.Cvar_SetValue ("_r_2d_gen", (float)((int)gen->value + 1));
+	}
 }
 
 static qboolean Draw_HiResFontEnabled (void)
@@ -213,7 +620,7 @@ static qboolean Draw_HiResFontEnabled (void)
 		(!r_hires_font || r_hires_font->value != 0.0f);
 }
 
-static void Draw_BindHiResGlyph (int base, float *u0, float *v0, float *u1, float *v1)
+static void Draw_HiResGlyphUV (int base, float *u0, float *v0, float *u1, float *v1)
 {
 	int	idx = base - 32;
 	int	row = idx / 11;
@@ -223,6 +630,11 @@ static void Draw_BindHiResGlyph (int base, float *u0, float *v0, float *u1, floa
 	*u1 = (col * 23.0f + 18.5f) * (1.0f / 256.0f);
 	*v0 = (row * 23.0f + 0.0f) * (1.0f / 256.0f);
 	*v1 = (row * 23.0f + 22.0f) * (1.0f / 256.0f);
+}
+
+static void Draw_BindHiResGlyph (int base, float *u0, float *v0, float *u1, float *v1)
+{
+	Draw_HiResGlyphUV (base, u0, v0, u1, v1);
 	GL_Bind (font_score->texnum);
 }
 
@@ -262,6 +674,74 @@ static void Draw_Char_Internal (int x, int y, int ch, const float *tint, float i
 			base = '_';
 		else if (base < 32 || base > 126)
 			use_high = false;
+	}
+
+	if (Draw_BatchEnabled ())
+	{
+		float		r = 1.0f, g = 1.0f, b = 1.0f;
+		float		xy[8], uv[8], rgba[16];
+		draw2d_state_t st;
+		int			i;
+
+		if (tint)
+		{
+			r = tint[0]; g = tint[1]; b = tint[2];
+		}
+		else if (use_high && (ch & 128) != 0)
+		{
+			r = 1.0f; g = 0.86f; b = 0.45f;
+		}
+
+		if (use_high)
+		{
+			Draw_HiResGlyphUV (base, &u0, &v0, &u1, &v1);
+			x0 = (float)x;
+			x1 = x0 + 7.2f;
+			y0 = (float)y;
+			y1 = y0 + 8.8f;
+			st.texnum = font_score->texnum;
+		}
+		else
+		{
+			if (!draw_chars)
+				return;
+			row = ch >> 4;
+			col = ch & 15;
+			u0 = col * 0.0625f;
+			v0 = row * 0.0625f;
+			u1 = u0 + 0.0625f;
+			v1 = v0 + 0.0625f;
+			x0 = (float)x;
+			x1 = x0 + 8.0f;
+			y0 = (float)y;
+			y1 = y0 + 8.0f;
+			st.texnum = draw_chars->texnum;
+		}
+
+		st.textured = 1;
+		st.blend = 1;
+		st.alpha_test = 0;
+		st.use_color = 1;
+		st.smooth_shade = 0;
+		st.texenv = GL_MODULATE;
+
+		xy[0] = x0 + italic_shear; xy[1] = y0;
+		xy[2] = x1 + italic_shear; xy[3] = y0;
+		xy[4] = x1;                xy[5] = y1;
+		xy[6] = x0;                xy[7] = y1;
+		uv[0] = u0; uv[1] = v0;
+		uv[2] = u1; uv[3] = v0;
+		uv[4] = u1; uv[5] = v1;
+		uv[6] = u0; uv[7] = v1;
+		for (i = 0; i < 4; i++)
+		{
+			rgba[i * 4 + 0] = r;
+			rgba[i * 4 + 1] = g;
+			rgba[i * 4 + 2] = b;
+			rgba[i * 4 + 3] = 1.0f;
+		}
+		Draw_PushQuad4 (&st, xy, uv, rgba);
+		return;
 	}
 
 	if (!use_high && !draw_chars_smooth && !tint && italic_shear == 0.0f)
@@ -669,6 +1149,15 @@ void Draw_AltChar (int x, int y, int ch)
 			float	u0, u1, v0, v1;
 			float	x0 = (float)x, y0 = (float)y;
 
+			if (Draw_BatchEnabled ())
+			{
+				float c = (ch & 128) ? 0.58f : 0.96f;
+				draw2d_state_t st = { font_score->texnum, 1, 1, 0, 1, 0, GL_MODULATE };
+				Draw_HiResGlyphUV (base, &u0, &v0, &u1, &v1);
+				Draw_PushRect (&st, x0, y0, x0 + 7.2f, y0 + 8.8f, u0, v0, u1, v1, c, c, c, 1.0f);
+				return;
+			}
+
 			Draw_BindHiResGlyph (base, &u0, &v0, &u1, &v1);
 			GL_TexEnv (GL_MODULATE);
 			if (ch & 128)
@@ -707,6 +1196,16 @@ void Draw_AltChar (int x, int y, int ch)
 	if (y <= -8)
 		return;
 
+	if (Draw_BatchEnabled ())
+	{
+		float cellTop = (ch >> 4) * 0.0625f;
+		float cellLeft = (ch & 15) * 0.0625f;
+		draw2d_state_t st = { font_alt->texnum, 1, 1, 0, 1, 0, GL_MODULATE };
+		Draw_PushRect (&st, (float)x, (float)y, (float)(x + 8), (float)(y + 8),
+			cellLeft, cellTop, cellLeft + 0.0625f, cellTop + 0.0625f, 1.0f, 1.0f, 1.0f, 1.0f);
+		return;
+	}
+
 	Draw_BeginFade (1);
 	Draw_FontCell (font_alt, x, y, ch);
 	Draw_EndFade ();
@@ -721,6 +1220,16 @@ void Draw_NoteChar (int x, int y, int ch)
 
 	if (y <= -8)
 		return;
+
+	if (Draw_BatchEnabled ())
+	{
+		float cellTop = (ch >> 4) * 0.0625f;
+		float cellLeft = (ch & 15) * 0.0625f;
+		draw2d_state_t st = { font_note->texnum, 1, 1, 0, 1, 0, GL_MODULATE };
+		Draw_PushRect (&st, (float)x, (float)y, (float)(x + 8), (float)(y + 8),
+			cellLeft, cellTop, cellLeft + 0.0625f, cellTop + 0.0625f, 1.0f, 1.0f, 1.0f, 1.0f);
+		return;
+	}
 
 	Draw_BeginBlend ();
 	Draw_FontCell (font_note, x, y, ch);
@@ -742,11 +1251,20 @@ void Draw_ScoreChar (int x, int y, int ch, const float *color, float scale, floa
 
 	cellRow = cell / 11;
 	cellColumn = cell % 11;
-	texTop = cellRow * 0.08984375;		// 23/256 cell pitch
-	texLeft = cellColumn * 0.08984375;
-	texSize = 0.08695652;				// 2/23 of a cell's texture extent
+	texTop = cellRow * 0.08984375f;		// 23/256 cell pitch
+	texLeft = cellColumn * 0.08984375f;
+	texSize = 0.08695652f;				// 2/23 of a cell's texture extent
 
 	quadSize = scale * 22;
+
+	if (Draw_BatchEnabled ())
+	{
+		draw2d_state_t st = { font_score->texnum, 1, 1, 0, 1, 0, GL_MODULATE };
+		Draw_PushRect (&st, (float)x, (float)y, (float)x + quadSize, (float)y + quadSize,
+			texLeft, texTop, texLeft + texSize, texTop + texSize,
+			color[0], color[1], color[2], opacity);
+		return;
+	}
 
 	Draw_BeginFade (opacity);
 	qglColor4f (color[0], color[1], color[2], opacity);
@@ -795,11 +1313,22 @@ void Draw_PicColor (int x, int y, char *name, const float *rgba)
 		return;
 
 	if (scrap_dirty)
+	{
+		Draw_Flush2D ();
 		Scrap_Upload ();
+	}
 
 	tinted = GL_TintBase (image);
 	if (!tinted)
 		tinted = image;
+
+	if (Draw_BatchEnabled ())
+	{
+		draw2d_state_t st = { tinted->texnum, 1, 1, 0, 1, 0, GL_MODULATE };
+		Draw_PushRect (&st, (float)x, (float)y, (float)(x + image->width), (float)(y + image->height),
+			tinted->sl, tinted->tl, tinted->sh, tinted->th, rgba[0], rgba[1], rgba[2], rgba[3]);
+		return;
+	}
 
 	Draw_BeginFade (rgba[3]);
 	qglColor4f (rgba[0], rgba[1], rgba[2], rgba[3]);
@@ -860,6 +1389,14 @@ void Draw_TileClear (int x, int y, int w, int h, char *pic)
 		return;
 	}
 
+	if (Draw_BatchEnabled ())
+	{
+		draw2d_state_t st = { image->texnum, 1, 0, 0, 0, 0, GL_REPLACE };
+		Draw_PushRect (&st, (float)x, (float)y, (float)(x + w), (float)(y + h),
+			x / 64.0f, y / 64.0f, (x + w) / 64.0f, (y + h) / 64.0f, 1.0f, 1.0f, 1.0f, 1.0f);
+		return;
+	}
+
 	GL_Bind (image->texnum);
 	qglBegin (GL_QUADS);
 	qglTexCoord2f (x/64.0, y/64.0);
@@ -891,9 +1428,18 @@ void Draw_Fill (int x, int y, int width, int height, int paletteIndex)
 		return;
 	}
 
+	color = (byte *)&d_8to24table[paletteIndex];
+
+	if (Draw_BatchEnabled ())
+	{
+		draw2d_state_t st = { 0, 0, 0, 0, 1, 0, GL_REPLACE };
+		Draw_PushRect (&st, (float)x, (float)y, (float)(x + width), (float)(y + height),
+			0.0f, 0.0f, 0.0f, 0.0f, color[0] / 255.0f, color[1] / 255.0f, color[2] / 255.0f, 1.0f);
+		return;
+	}
+
 	qglDisable (GL_TEXTURE_2D);
 
-	color = (byte *)&d_8to24table[paletteIndex];
 	qglColor3f (color[0]/255.0f, color[1]/255.0f, color[2]/255.0f);
 	Draw_SolidQuad (x, y, width, height);
 	qglColor3f (1, 1, 1);
@@ -905,6 +1451,14 @@ void Draw_Fill (int x, int y, int width, int height, int paletteIndex)
 
 void Draw_FillColor (int x, int y, int width, int height, float red, float green, float blue, float opacity)
 {
+	if (Draw_BatchEnabled ())
+	{
+		draw2d_state_t st = { 0, 0, 1, 0, 1, 1, GL_MODULATE };
+		Draw_PushRect (&st, (float)x, (float)y, (float)(x + width), (float)(y + height),
+			0.0f, 0.0f, 0.0f, 0.0f, red, green, blue, opacity);
+		return;
+	}
+
 	qglDisable (GL_TEXTURE_2D);
 	Draw_BeginBlend ();
 	GL_TexEnv (GL_MODULATE);
@@ -922,6 +1476,13 @@ void Draw_QuadRGBA (const float *xy, const float *rgba)
 
 	if (!xy || !rgba)
 		return;
+
+	if (Draw_BatchEnabled ())
+	{
+		draw2d_state_t st = { 0, 0, 1, 0, 1, 1, GL_MODULATE };
+		Draw_PushQuad4 (&st, xy, NULL, rgba);
+		return;
+	}
 
 	qglDisable (GL_TEXTURE_2D);
 	Draw_BeginBlend ();
@@ -945,8 +1506,27 @@ void Draw_ImageQuad (struct image_s *img, const float *xy, const float *uv, cons
 {
 	int	i;
 
-	if (!img || !img->texnum || !xy || !uv)
+	if (!img || !img->texnum || !img->registration_sequence || !xy || !uv)
 		return;
+
+	if (Draw_BatchEnabled ())
+	{
+		draw2d_state_t st = { img->texnum, 1, 1, 0, 1, 0, GL_MODULATE };
+		float c[16];
+		float r = rgba ? rgba[0] : 1.0f;
+		float g = rgba ? rgba[1] : 1.0f;
+		float b = rgba ? rgba[2] : 1.0f;
+		float a = rgba ? rgba[3] : 1.0f;
+		for (i = 0; i < 4; i++)
+		{
+			c[i * 4 + 0] = r;
+			c[i * 4 + 1] = g;
+			c[i * 4 + 2] = b;
+			c[i * 4 + 3] = a;
+		}
+		Draw_PushQuad4 (&st, xy, uv, c);
+		return;
+	}
 
 	GL_Bind (img->texnum);
 	Draw_BeginBlend ();
@@ -973,6 +1553,14 @@ void Draw_ImageQuad (struct image_s *img, const float *xy, const float *uv, cons
 
 void Draw_FadeScreen (void)
 {
+	if (Draw_BatchEnabled ())
+	{
+		draw2d_state_t st = { 0, 0, 1, 0, 1, 1, GL_MODULATE };
+		Draw_PushRect (&st, 0.0f, 0.0f, (float)vid.width, (float)vid.height,
+			0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.8f);
+		return;
+	}
+
 	Draw_BeginBlend ();
 	qglDisable (GL_TEXTURE_2D);
 	qglColor4f (0, 0, 0, 0.8f);
@@ -999,6 +1587,7 @@ void Draw_StretchRaw (int x, int y, int width, int height, int cols, int rows, b
 	float		rowScale, texBottom;
 	byte		*sourceLine;
 
+	Draw_Flush2D ();
 	GL_Bind (0);
 
 	// taller frames are squashed into 256 texture rows; columns always map to 256

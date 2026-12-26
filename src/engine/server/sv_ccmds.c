@@ -592,8 +592,8 @@ void SV_WriteServerFile (qboolean autosave)
 		}
 	}
 	else
-	{	// autosaved
-		Com_sprintf (comment, sizeof(comment), "ENTERING %s", sv.configstrings[CS_NAME]);
+	{	// autosaved (CG2-03: cap CS_NAME to 22 chars so "ENTERING " + name + NUL fits in fixed 32-byte retail header)
+		Com_sprintf (comment, sizeof(comment), "ENTERING %.22s", sv.configstrings[CS_NAME]);
 	}
 
 	fwrite (comment, 1, sizeof(comment), f);

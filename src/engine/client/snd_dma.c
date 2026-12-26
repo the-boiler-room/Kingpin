@@ -345,7 +345,7 @@ void S_Init (void)
 			s_loadas8bit = Cvar_Get ("s_loadas8bit", "0", 0);
 			s_khz = Cvar_Get ("s_khz", "22", 0);
 		}
-		s_mixahead = Cvar_Get ("s_mixahead", "0.2", CVAR_ARCHIVE);
+		s_mixahead = Cvar_Get ("s_mixahead", "0.06", CVAR_ARCHIVE);
 		s_show = Cvar_Get ("s_show", "0", 0);
 		s_testsound = Cvar_Get ("s_testsound", "0", 0);
 		s_primary = Cvar_Get ("s_primary", "0", 0);	// win32 specific
@@ -820,6 +820,27 @@ static qboolean S_FXChannelDopplerEligible (const channel_t *ch)
 	return SNDFX_IsDopplerEligibleChannel ((ch && ch->autosound) ? 1 : 0, loopstart) ? true : false;
 }
 
+#define SNDFX_MAX_BMODELS	128
+
+typedef struct
+{
+	int		entnum;
+	int		headnode;
+	vec3_t	origin;
+	vec3_t	angles;
+	vec3_t	absmin;
+	vec3_t	absmax;
+} sndfx_bmodel_t;
+
+static sndfx_bmodel_t	s_fx_bmodels[SNDFX_MAX_BMODELS];
+static int				s_fx_num_bmodels = 0;
+static unsigned			s_fx_bmodels_gen = 0;
+static int				s_fx_frame_traces = 0;
+#define SNDFX_FRAME_TRACE_BUDGET	8
+#define SNDFX_QUIET_EQ_VOL			16
+#define SNDFX_SINGLE_RAY_VOL		48
+#define SNDFX_SINGLE_RAY_DIST		768.0f
+
 void S_FXResetAll (void)
 {
 	VectorClear (s_fx_last_lis_org);
@@ -831,6 +852,64 @@ void S_FXResetAll (void)
 	s_fx_frame_dt = 0.016f;
 	s_fx_eq_enabled = false;
 	s_fx_dop_enabled = false;
+	s_fx_num_bmodels = 0;
+	s_fx_bmodels_gen = 0;
+}
+
+static void S_FXCollectBmodels (void)
+{
+	int			i;
+	unsigned	map_gen;
+
+	s_fx_num_bmodels = 0;
+	if (cls.state != ca_active || !cl.frame.valid || !cl.model_clip || !cl_parse_entities)
+		return;
+	map_gen = CM_MapGeneration ();
+	if (cl_model_clip_gen != map_gen)
+		return;
+	s_fx_bmodels_gen = map_gen;
+
+	for (i = 0; i < cl.frame.num_entities && s_fx_num_bmodels < SNDFX_MAX_BMODELS; i++)
+	{
+		int				num = (cl.frame.parse_entities + i) & cl_parse_entities_mask;
+		entity_state_t	*ent = &cl_parse_entities[num];
+		cmodel_t		*cmodel;
+		sndfx_bmodel_t	*bm;
+
+		if (ent->solid != 31)
+			continue;
+		if (ent->renderfx2 & RF2_SURF_ALPHA)
+			continue;
+		if (ent->modelindex <= 0 || ent->modelindex >= CL_MAX_MODELS ())
+			continue;
+		cmodel = cl.model_clip[ent->modelindex];
+		if (!cmodel)
+			continue;
+
+		bm = &s_fx_bmodels[s_fx_num_bmodels++];
+		bm->entnum = ent->number;
+		bm->headnode = cmodel->headnode;
+		VectorCopy (ent->origin, bm->origin);
+		VectorCopy (ent->angles, bm->angles);
+		if (ent->angles[0] == 0.0f && ent->angles[1] == 0.0f && ent->angles[2] == 0.0f)
+		{
+			VectorAdd (ent->origin, cmodel->mins, bm->absmin);
+			VectorAdd (ent->origin, cmodel->maxs, bm->absmax);
+		}
+		else
+		{
+			float mx = fabsf (cmodel->mins[0]) > fabsf (cmodel->maxs[0]) ? fabsf (cmodel->mins[0]) : fabsf (cmodel->maxs[0]);
+			float my = fabsf (cmodel->mins[1]) > fabsf (cmodel->maxs[1]) ? fabsf (cmodel->mins[1]) : fabsf (cmodel->maxs[1]);
+			float mz = fabsf (cmodel->mins[2]) > fabsf (cmodel->maxs[2]) ? fabsf (cmodel->mins[2]) : fabsf (cmodel->maxs[2]);
+			float rad = sqrtf (mx * mx + my * my + mz * mz);
+			bm->absmin[0] = ent->origin[0] - rad;
+			bm->absmin[1] = ent->origin[1] - rad;
+			bm->absmin[2] = ent->origin[2] - rad;
+			bm->absmax[0] = ent->origin[0] + rad;
+			bm->absmax[1] = ent->origin[1] + rad;
+			bm->absmax[2] = ent->origin[2] + rad;
+		}
+	}
 }
 
 static int S_FXTraceBlocked (const float start[3], const float end[3], void *ctx)
@@ -838,8 +917,8 @@ static int S_FXTraceBlocked (const float start[3], const float end[3], void *ctx
 	vec3_t	s, e, d;
 	float	seg_len;
 	trace_t	tr;
+	int		ignore_ent = ctx ? *(const int *)ctx : 0;
 
-	(void)ctx;
 	s[0] = start[0]; s[1] = start[1]; s[2] = start[2];
 	e[0] = end[0];   e[1] = end[1];   e[2] = end[2];
 
@@ -849,13 +928,52 @@ static int S_FXTraceBlocked (const float start[3], const float end[3], void *ctx
 
 	if (tr.allsolid || tr.startsolid)
 		return 1;
-	if (tr.fraction >= 1.0f)
-		return 0;
 
-	/* Ignore grazing hits right at the sound origin (e.g. bullet impacts placed on a wall face) */
 	VectorSubtract (e, s, d);
 	seg_len = VectorLength (d);
-	return ((1.0f - tr.fraction) * seg_len > 4.0f) ? 1 : 0;
+	if (tr.fraction < 1.0f)
+	{
+		/* Ignore grazing hits right at the sound origin (e.g. bullet impacts placed on a wall face) */
+		if ((1.0f - tr.fraction) * seg_len > 4.0f)
+			return 1;
+	}
+
+	/* Ablation 6c: Include SOLID_BSP brush-model doors, shutters, and movable walls
+	 * using the frame-cached bmodel AABB list so closed doors genuinely muffle audio. */
+	if (s_fx_num_bmodels > 0 && s_fx_bmodels_gen == CM_MapGeneration ())
+	{
+		float	rmin[3], rmax[3];
+		int		i;
+
+		for (i = 0; i < 3; i++)
+		{
+			rmin[i] = s[i] < e[i] ? s[i] : e[i];
+			rmax[i] = s[i] > e[i] ? s[i] : e[i];
+		}
+
+		for (i = 0; i < s_fx_num_bmodels; i++)
+		{
+			const sndfx_bmodel_t *bm = &s_fx_bmodels[i];
+			trace_t btr;
+
+			if (ignore_ent > 0 && bm->entnum == ignore_ent)
+				continue;
+			if (rmax[0] < bm->absmin[0] || rmin[0] > bm->absmax[0]
+				|| rmax[1] < bm->absmin[1] || rmin[1] > bm->absmax[1]
+				|| rmax[2] < bm->absmin[2] || rmin[2] > bm->absmax[2])
+				continue;
+
+			btr = CM_TransformedBoxTrace (s, e, vec3_origin, vec3_origin, bm->headnode, MASK_SOLID, bm->origin, bm->angles);
+			if (btr.fraction < 1.0f && btr.surface && (btr.surface->flags & SURF_ALPHA))
+				continue;
+			if (btr.allsolid || btr.startsolid)
+				return 1;
+			if (btr.fraction < 1.0f && (1.0f - btr.fraction) * seg_len > 4.0f)
+				return 1;
+		}
+	}
+
+	return 0;
 }
 
 static void S_FXUpdateListener (void)
@@ -867,14 +985,21 @@ static void S_FXUpdateListener (void)
 
 	s_fx_eq_enabled = eq_on;
 	s_fx_dop_enabled = dop_on;
+	s_fx_frame_traces = 0;
 
 	if ((!eq_on && !dop_on) || cls.state != ca_active)
 	{
 		s_fx_lis_valid = false;
 		VectorClear (s_fx_lis_vel);
 		s_fx_lis_underwater = 0;
+		s_fx_num_bmodels = 0;
 		return;
 	}
+
+	if (eq_on)
+		S_FXCollectBmodels ();
+	else
+		s_fx_num_bmodels = 0;
 
 	if (s_fx_last_update_ms > 0 && cls.realtime >= s_fx_last_update_ms)
 		dt = (float)(cls.realtime - s_fx_last_update_ms) * 0.001f;
@@ -944,17 +1069,17 @@ static void S_FXUpdateListener (void)
 
 static void S_FXUpdateChannelInternal (channel_t *ch, const vec3_t origin_override, int slot_index, qboolean snap)
 {
-	qboolean	eq_on = (s_spatial_eq && s_spatial_eq->value != 0 && KP_OptEnabled ("s_spatial_eq")) ? true : false;
-	qboolean	dop_base = (s_doppler && s_doppler->value != 0 && KP_OptEnabled ("s_doppler")) ? true : false;
+	qboolean	eq_on = s_fx_eq_enabled;
+	qboolean	dop_base = s_fx_dop_enabled;
 	qboolean	dop_on = (dop_base && S_FXChannelDopplerEligible (ch)) ? true : false;
 	vec3_t		org, d;
 	float		dist;
-
-	s_fx_eq_enabled = eq_on;
-	s_fx_dop_enabled = dop_base;
+	int			vol;
 
 	if (!ch || !ch->sfx)
 		return;
+
+	vol = ch->leftvol + ch->rightvol;
 
 	/* Strictly bypass non-positional (ATTN_NONE), UI/non-active, local player, and chased-player channels */
 	if (cls.state != ca_active || S_FXIsViewEntity (ch->entnum)
@@ -978,6 +1103,16 @@ static void S_FXUpdateChannelInternal (channel_t *ch, const vec3_t origin_overri
 		return;
 	}
 
+	/* Ablation 6c: Keep 64-channel voice pool without burning occlusion rays or
+	 * per-sample TPT-SVF on whisper-quiet distant combat channels (< -24 dB). */
+	if (vol > 0 && vol < SNDFX_QUIET_EQ_VOL && !s_fx_lis_underwater && !dop_on)
+	{
+		ch->fx_inited = 2;
+		ch->fx_pitch = 1.0f;
+		ch->fx_pitch_inited = 0;
+		return;
+	}
+
 	if (origin_override)
 		VectorCopy (origin_override, org);
 	else if (ch->fixed_origin)
@@ -993,14 +1128,34 @@ static void S_FXUpdateChannelInternal (channel_t *ch, const vec3_t origin_overri
 	if (eq_on)
 	{
 		float	cutoff_hz, gain;
-		int		do_trace = snap || !ch->fx_inited
+		int		want_trace = snap || !ch->fx_inited
 			|| cls.realtime >= ch->fx_next_trace_ms
 			|| cls.realtime < ch->fx_next_trace_ms - 500;
+		int		do_trace = 0;
 		int		rate = dma.speed > 0 ? dma.speed : 22050;
+
+		if (want_trace)
+		{
+			if (snap || !ch->fx_inited)
+				do_trace = 1;
+			else if (s_fx_frame_traces < SNDFX_FRAME_TRACE_BUDGET)
+				do_trace = 1;
+		}
 
 		if (do_trace)
 		{
-			if (!origin_override && !ch->fixed_origin && ch->entnum >= 1 && ch->entnum <= CL_MAX_CLIENTS ())
+			int ignore_ent = ch->fixed_origin ? 0 : ch->entnum;
+			int single_ray = (s_fx_frame_traces >= SNDFX_FRAME_TRACE_BUDGET)
+				|| (vol > 0 && vol < SNDFX_SINGLE_RAY_VOL)
+				|| (dist > SNDFX_SINGLE_RAY_DIST);
+
+			s_fx_frame_traces++;
+			if (single_ray)
+			{
+				/* Fast 1-ray occlusion probe for distant/quiet or over-budget combat channels */
+				ch->fx_occlusion = S_FXTraceBlocked (listener_origin, org, &ignore_ent) ? 1.0f : 0.0f;
+			}
+			else if (!origin_override && !ch->fixed_origin && ch->entnum >= 1 && ch->entnum <= CL_MAX_CLIENTS ())
 			{
 				/* Kingpin players have standing viewheight=40 (origin.z is knee/pelvis height).
 				 * Probe chest/muzzle height (+28u, ceiling-clamped) so peeking over waist-high
@@ -1013,20 +1168,36 @@ static void S_FXUpdateChannelInternal (channel_t *ch, const vec3_t origin_overri
 				VectorCopy (tr.endpos, upper_org);
 				if (tr.fraction < 1.0f && upper_org[2] > org[2] + 2.0f)
 					upper_org[2] -= 2.0f;
-				ch->fx_occlusion = SNDFX_ComputeEntityOcclusion (listener_origin, org, upper_org, S_FXTraceBlocked, NULL);
+				ch->fx_occlusion = SNDFX_ComputeEntityOcclusion (listener_origin, org, upper_org, S_FXTraceBlocked, &ignore_ent);
 			}
 			else
 			{
-				ch->fx_occlusion = SNDFX_ComputeOcclusion (listener_origin, org, S_FXTraceBlocked, NULL);
+				ch->fx_occlusion = SNDFX_ComputeOcclusion (listener_origin, org, S_FXTraceBlocked, &ignore_ent);
 			}
 			ch->fx_src_water = (CM_PointContents (org, 0) & MASK_WATER) != 0;
-			ch->fx_next_trace_ms = cls.realtime + SNDFX_TRACE_INTERVAL_MS + ((slot_index & 3) * 4);
+			/* Ablation 6c: Stagger across 16 x 6 ms buckets; refresh distant/quiet sounds less frequently */
+			{
+				int interval = (vol > 0 && vol < SNDFX_SINGLE_RAY_VOL) ? (SNDFX_TRACE_INTERVAL_MS * 2) : (SNDFX_TRACE_INTERVAL_MS + 32);
+				ch->fx_next_trace_ms = cls.realtime + interval + ((slot_index & 15) * 6);
+			}
 		}
 
-		SNDFX_ComputeSpatialEQ (dist, ch->fx_occlusion,
-			s_fx_lis_underwater, ch->fx_src_water, rate, &cutoff_hz, &gain);
-		SNDFX_LPFSetTarget (&ch->fx_lpf, rate, cutoff_hz, gain, (snap || !ch->fx_inited) ? 1 : 0);
-		ch->fx_inited = 1;
+		/* Fast-path open-air bypass: unobstructed close/medium channels in air skip TPT-SVF completely */
+		if (ch->fx_occlusion <= 0.001f && !s_fx_lis_underwater && !ch->fx_src_water && dist < 384.0f
+			&& (!ch->fx_lpf.active || ch->fx_inited == 2 || snap || !ch->fx_inited))
+		{
+			if (ch->fx_lpf.active)
+				SNDFX_LPFReset (&ch->fx_lpf);
+			ch->fx_inited = 2;
+		}
+		else
+		{
+			SNDFX_ComputeSpatialEQ (dist, ch->fx_occlusion,
+				s_fx_lis_underwater, ch->fx_src_water, rate, &cutoff_hz, &gain);
+			SNDFX_LPFSetTarget (&ch->fx_lpf, rate, cutoff_hz, gain, (snap || !ch->fx_inited) ? 1 : 0);
+			/* fx_inited: 1 = active LPF/ramping, 2 = settled open-air bypass (skips TPT-SVF in mixer) */
+			ch->fx_inited = SNDFX_LPFIsOpenBypass (&ch->fx_lpf) ? 2 : 1;
+		}
 	}
 	else if (ch->fx_lpf.active || ch->fx_inited)
 	{
@@ -1055,7 +1226,13 @@ static void S_FXUpdateChannelInternal (channel_t *ch, const vec3_t origin_overri
 				}
 				else
 				{
-					float snap_dt = (cls.frame_msec > 0) ? ((float)cls.frame_msec * 0.001f) : 0.1f;
+					int df = cl.frame.serverframe - ch->fx_last_sframe;
+					float snap_dt;
+					if (df < 1)
+						df = 1;
+					else if (df > 4)
+						df = 4;
+					snap_dt = (float)df * ((cls.frame_msec > 0) ? ((float)cls.frame_msec * 0.001f) : 0.1f);
 					if (!SNDFX_SafeDeltaVelocity (ce->prev.origin, ce->current.origin, snap_dt, raw_vel))
 					{
 						/* Entity teleported (> 256u jump) */
@@ -1073,7 +1250,8 @@ static void S_FXUpdateChannelInternal (channel_t *ch, const vec3_t origin_overri
 			}
 			else
 			{
-				VectorClear (ch->fx_vel);
+				/* Decay velocity smoothly across transient PVS dropouts instead of hard zeroing */
+				VectorScale (ch->fx_vel, 0.7f, ch->fx_vel);
 			}
 		}
 		else
@@ -1101,7 +1279,17 @@ static void S_FXUpdateChannelInternal (channel_t *ch, const vec3_t origin_overri
 
 void S_FXInitChannel (channel_t *ch, const vec3_t origin_override)
 {
-	S_FXUpdateChannelInternal (ch, origin_override, 0, true);
+	int slot_index;
+
+	/* Ablation 6c: Derive actual channel slot index instead of hardcoded 0 so raycast refreshes stagger cleanly */
+	if (ch >= channels && ch < channels + MAX_CHANNELS)
+		slot_index = (int)(ch - channels);
+	else
+	{
+		static int s_fx_ext_slot = 0;
+		slot_index = MAX_CHANNELS + (s_fx_ext_slot++ & 15);
+	}
+	S_FXUpdateChannelInternal (ch, origin_override, slot_index, true);
 }
 
 void S_FXUpdateChannel (channel_t *ch, const vec3_t origin_override, int slot_index)
@@ -1114,6 +1302,8 @@ qboolean S_FXUseSpatialEQ (const channel_t *ch)
 	if (!s_fx_eq_enabled || !s_spatial_eq || !s_spatial_eq->value)
 		return false;
 	if (!ch || !ch->sfx || !ch->fx_lpf.active)
+		return false;
+	if (ch->fx_inited == 2)
 		return false;
 	if (cls.state != ca_active)
 		return false;
@@ -2043,7 +2233,7 @@ void GetSoundtime(void)
 			buffers = 0;
 			paintedtime = fullsamples;
 			S_StopVoices ();
-			S_ClearLockedBuffer ();
+			S_ClearBuffer ();
 		}
 	}
 	oldsamplepos = samplepos;
@@ -2054,30 +2244,34 @@ void GetSoundtime(void)
 
 void S_Update_(void)
 {
-	unsigned        endtime;
+	int				endtime;
 	int				samps;
+	float			mixahead;
 
 	if (!sound_started)
 		return;
 
-	SNDDMA_BeginPainting ();
-
-	if (!dma.buffer)
-		return;
-
-// Updates DMA time
+	/* Ablation 6c: Read DMA play cursor BEFORE locking pDSBuf.
+	 * S_LoadSound (disk I/O), S_FXInitChannel (CM_BoxTrace raycasts), S_MusicFill,
+	 * channel mixing, and S_ReverbProcess all execute completely outside pDSBuf->Lock;
+	 * SNDDMA_BeginPainting()/Submit() is called inside S_PaintChannels ONLY around
+	 * S_TransferPaintBuffer(), and skipped completely when endtime <= paintedtime. */
 	GetSoundtime();
 
-// check to make sure that we haven't overshot
+	// check to make sure that we haven't overshot
 	if (paintedtime < soundtime)
 	{
 		Com_DPrintf ("S_Update_ : overflow\n");
 		paintedtime = soundtime;
 	}
 
-// mix ahead of current position
-	endtime = soundtime + s_mixahead->value * dma.speed;
-//endtime = (soundtime + 4096) & ~4095;
+	// mix ahead of current position (clamped to sane bounds)
+	mixahead = s_mixahead ? s_mixahead->value : 0.06f;
+	if (mixahead < 0.02f)
+		mixahead = 0.02f;
+	else if (mixahead > 0.50f)
+		mixahead = 0.50f;
+	endtime = soundtime + (int)(mixahead * (float)dma.speed);
 
 	// mix to an even submission block size
 	endtime = (endtime + dma.submission_chunk-1)
@@ -2086,11 +2280,13 @@ void S_Update_(void)
 	if (endtime - soundtime > samps)
 		endtime = soundtime + samps;
 
+	/* Ablation 6c: Skip Lock/Unlock and mixing completely when 0 samples need painting */
+	if (endtime <= paintedtime)
+		return;
+
 	S_MusicFill (endtime);		// Ogg music into the raw-sample stream (snd_music.c)
 
 	S_PaintChannels (endtime);
-
-	SNDDMA_Submit ();
 }
 
 /*

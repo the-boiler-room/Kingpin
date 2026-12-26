@@ -28,6 +28,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "../client/rd_engine_joy.h"
 #endif
 #include <bcrypt.h>
+#include <intrin.h>
 #include <errno.h>
 #include <float.h>
 #include <fcntl.h>
@@ -78,6 +79,76 @@ SYSTEM IO
 
 static qboolean s_timer_1ms_active = false;
 
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+
+static HANDLE	s_pace_timer = NULL;
+static qboolean	s_pace_timer_inited = false;
+static qboolean	s_pace_timer_highres = false;
+
+static void Sys_InitPaceTimer (void)
+{
+	typedef HANDLE (WINAPI *create_waitable_timer_exw_t) (
+		LPSECURITY_ATTRIBUTES, LPCWSTR, DWORD, DWORD);
+	HMODULE						k32;
+	create_waitable_timer_exw_t	pCreateEx;
+
+	if (s_pace_timer_inited)
+		return;
+	s_pace_timer_inited = true;
+
+	k32 = GetModuleHandleA ("kernel32.dll");
+	pCreateEx = k32 ? (create_waitable_timer_exw_t)GetProcAddress (k32, "CreateWaitableTimerExW") : NULL;
+	if (pCreateEx)
+	{
+		s_pace_timer = pCreateEx (NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+		if (s_pace_timer)
+		{
+			s_pace_timer_highres = true;
+			return;
+		}
+	}
+
+	s_pace_timer = CreateWaitableTimerW (NULL, FALSE, NULL);
+	s_pace_timer_highres = false;
+}
+
+static void Sys_ShutdownPaceTimer (void)
+{
+	if (s_pace_timer)
+	{
+		CloseHandle (s_pace_timer);
+		s_pace_timer = NULL;
+	}
+	s_pace_timer_inited = false;
+	s_pace_timer_highres = false;
+}
+
+static void Sys_WaitTimerUs (double wait_us)
+{
+	LARGE_INTEGER	due;
+	LONGLONG		ticks100ns;
+
+	if (wait_us <= 0.0)
+		return;
+	if (!s_pace_timer)
+	{
+		Sleep (1);
+		return;
+	}
+	if (wait_us > 16000.0)
+		wait_us = 16000.0;
+	ticks100ns = (LONGLONG)(wait_us * 10.0);
+	if (ticks100ns < 500)
+		ticks100ns = 500;
+	due.QuadPart = -ticks100ns;
+	if (SetWaitableTimer (s_pace_timer, &due, 0, NULL, NULL, FALSE))
+		WaitForSingleObject (s_pace_timer, INFINITE);
+	else
+		Sleep (1);
+}
+
 static void Sys_SetTimerResolution (qboolean high_res)
 {
 	if (high_res && !s_timer_1ms_active)
@@ -97,6 +168,7 @@ void Sys_Error (char *error, ...)
 	va_list		argptr;
 	char		text[1024];
 
+	Sys_ShutdownPaceTimer ();
 	Sys_SetTimerResolution (false);
 	CL_Shutdown ();
 	Qcommon_Shutdown ();
@@ -122,6 +194,7 @@ void Sys_Error (char *error, ...)
 
 void Sys_Quit (void)
 {
+	Sys_ShutdownPaceTimer ();
 	Sys_SetTimerResolution (false);
 
 	Qcommon_Shutdown ();
@@ -1327,6 +1400,7 @@ int WINAPI WinMain (HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLin
 		extern qboolean CL_UdpDownloadActive (void);
 		qboolean	udp_dl = (!ded_on && CL_UdpDownloadActive ()) ? true : false;
 		qboolean	in_bg = (!ded_on && (Minimized || !ActiveApp) && !timedemo_on && !udp_dl) ? true : false;
+		qboolean	fg_post_pump = false;
 
 		Sys_UpdatePriority ();
 		/* E-04: Release global 1 ms Windows timer resolution immediately on focus loss; restore on focus regain. */
@@ -1389,13 +1463,10 @@ int WINAPI WinMain (HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLin
 		}
 		else
 		{
+			/* Ablation 6a: In foreground, wait to the frame deadline FIRST and pump Win32 input events
+			 * immediately AFTER waking so mouse/key deltas have minimal input-to-photon latency. */
 			bg_next_frame_us = 0.0;
-			VID_PumpEvents ();
-			cl_lag_loop_us[0] = loop_top;
-			cl_lag_loop_us[1] = lag_t0;
-			cl_lag_loop_us[2] = Sys_MicroSeconds ();
-			perf_pump_us += cl_lag_loop_us[2] - lag_t0;
-			cl_lag_msg_ms = (cl_lag_loop_us[2] - lag_t0) * 0.001;		// wip-lag: message pump time (read by the frame trace)
+			fg_post_pump = true;
 		}
 
 #ifdef KP_TIMEDEMO_UNCAPPED
@@ -1403,6 +1474,7 @@ int WINAPI WinMain (HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLin
 		// at 1000 fps and makes the benchmark measure the wait); the engine still gets at least 1 ms per frame
 		if (timedemo_on)
 		{
+			Sys_FramePaced = 0;
 			newtime = Sys_Milliseconds ();
 			time = newtime - oldtime;
 			if (time < 1)
@@ -1424,12 +1496,13 @@ int WINAPI WinMain (HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLin
 		else
 		if (sys_precise && sys_precise->value && !ded_on && ActiveApp && !Minimized)
 		{
-			// precise pacing : wait on the performance counter until the next frame is due (cl_maxfps,
-			// 0 = no limit), sleeping for the long part and spinning only for the last ~2 ms. The engine's own time stays
-			// whole milliseconds (timeGetTime), so a frame may see 0 ms pass at more than 1000 fps; on average it is exact.
+			// Ablation 6a: sub-millisecond frame pacer using a cached high-resolution waitable timer
+			// (CreateWaitableTimerExW + CREATE_WAITABLE_TIMER_HIGH_RESOLUTION) down to <= 0.5 ms
+			// before target deadline, followed by a tiny _mm_pause() spin for the final <= 0.5 ms.
 			static double	next_due;
 			double			now, interval = 0;
 
+			Sys_InitPaceTimer ();
 			{
 				float			fps = CL_FrameRateLimit ();		// cl_maxfps, or r_maxfps with cl_async (N6)
 
@@ -1439,17 +1512,47 @@ int WINAPI WinMain (HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLin
 			now = Sys_MicroSeconds ();
 			if (interval > 0)
 			{
+				if (next_due - now > interval * 2.0)
+					next_due = now + interval;
 				cl_lag_waited = now < next_due;
 				while (now < next_due)
 				{
-					if (next_due - now > 2000 || (cpusleep && cpusleep->value) || !ActiveApp)		// cpusleep 1 or inactive: sleep
-						Sleep (1);
+					double	rem_us = next_due - now;
+
+					if ((cpusleep && cpusleep->value) || !ActiveApp)
+					{
+						if (s_pace_timer_highres)
+							Sys_WaitTimerUs (rem_us);
+						else
+							Sleep (1);
+					}
+					else if (s_pace_timer_highres && rem_us > 550.0)
+					{
+						Sys_WaitTimerUs (rem_us - 500.0);
+					}
+					else if (!s_pace_timer_highres && rem_us > 2000.0)
+					{
+						if (s_pace_timer)
+							Sys_WaitTimerUs (rem_us - 1500.0);
+						else
+							Sleep (1);
+					}
+					else
+					{
+						_mm_pause ();
+					}
 					now = Sys_MicroSeconds ();
 				}
 				cl_lag_late_ms = cl_lag_waited ? (now - next_due) * 0.001 : 0;		// wip-lag: how late the pacing wait woke up
 				next_due += interval;
 				if (now > next_due)			// fell behind (a hitch, a load): do not try to catch up
 					next_due = now + interval;
+			}
+			else
+			{
+				next_due = 0.0;
+				cl_lag_waited = 0;
+				cl_lag_late_ms = 0.0;
 			}
 			Sys_FramePaced = 1;
 			newtime = Sys_Milliseconds ();
@@ -1462,11 +1565,36 @@ int WINAPI WinMain (HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLin
 			{
 				newtime = Sys_Milliseconds ();
 				time = newtime - oldtime;
-				if (time < 1 && ((cpusleep && cpusleep->value) || Minimized || !ActiveApp))
-					Sleep (1);		// cpusleep 1 or background: wait asleep, not spinning
+				if (time < 1)
+				{
+					if ((cpusleep && cpusleep->value) || Minimized || !ActiveApp)
+						Sleep (1);		// cpusleep 1 or background: wait asleep, not spinning
+					else
+						_mm_pause ();
+				}
 			} while (time < 1);
 		}
 //			Con_Printf ("time:%5.2f - %5.2f = %5.2f\n", newtime, oldtime, time);
+
+		if (fg_post_pump)
+		{
+			double	pump_end;
+
+			lag_t0 = Sys_MicroSeconds ();
+			VID_PumpEvents ();
+			sys_frame_time = timeGetTime ();
+			pump_end = Sys_MicroSeconds ();
+			cl_lag_loop_us[0] = loop_top;
+			cl_lag_loop_us[1] = lag_t0;
+			cl_lag_loop_us[2] = pump_end;
+			perf_pump_us += pump_end - lag_t0;
+			cl_lag_msg_ms = (pump_end - lag_t0) * 0.001;		// wip-lag: message pump time (read by the frame trace)
+			if (Sys_FramePaced && !timedemo_on && !udp_dl)
+			{
+				newtime = Sys_Milliseconds ();
+				time = newtime - oldtime;
+			}
+		}
 
 		{
 			static double	old_us;

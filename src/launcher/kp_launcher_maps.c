@@ -305,14 +305,31 @@ static void LoadMapPlaysFile (lmap_play_tbl_t *t, const char *mod_full_path)
  * Per-scan deduplication index on (bsp, rel_loc)
  * ------------------------------------------------------------------------- */
 typedef struct {
-    kp_lmap_list_t  *list;
-    lmap_play_tbl_t *plays;
-    int             *buckets;
-    int              bucket_cap;
-    char           **seen_paths;
-    int              seen_count;
-    int              seen_cap;
+    kp_lmap_list_t   *list;
+    lmap_play_tbl_t  *plays;
+    int              *buckets;
+    int               bucket_cap;
+    char            **seen_paths;
+    int               seen_count;
+    int               seen_cap;
+    kp_lmap_cancel_fn should_cancel;
+    void             *cancel_ctx;
+    int               cancelled;
 } lmap_scan_ctx_t;
+
+static int ScanCtxShouldStop (lmap_scan_ctx_t *ctx)
+{
+    if (!ctx)
+        return 0;
+    if (ctx->cancelled)
+        return 1;
+    if (ctx->should_cancel && ctx->should_cancel(ctx->cancel_ctx))
+    {
+        ctx->cancelled = 1;
+        return 1;
+    }
+    return 0;
+}
 
 static int ResolveCanonicalPath (const char *path, char *out, size_t out_cap)
 {
@@ -577,6 +594,9 @@ static void ScanPakFile (lmap_scan_ctx_t *ctx, const char *pak_full_path,
         char *p;
         size_t len;
 
+        if ((i & 63u) == 0u && ScanCtxShouldStop(ctx))
+            break;
+
         memcpy(ename, rec, 56);
         ename[56] = '\0';
         for (p = ename; *p; p++)
@@ -641,6 +661,10 @@ static void ScanSingleModFolder (lmap_scan_ctx_t *ctx, const char *mod_full_path
     WIN32_FIND_DATAA fd;
     HANDLE h;
     DWORD mattr;
+    unsigned int bsp_iter = 0;
+
+    if (ScanCtxShouldStop(ctx))
+        return;
 
     snprintf(rel_maps, sizeof(rel_maps), "%s/maps", mod_rel);
     rel_maps[sizeof(rel_maps) - 1] = '\0';
@@ -659,6 +683,8 @@ static void ScanSingleModFolder (lmap_scan_ctx_t *ctx, const char *mod_full_path
         {
             do
             {
+                if (((bsp_iter++) & 15u) == 0u && ScanCtxShouldStop(ctx))
+                    break;
                 if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && LMapHasExtCI(fd.cFileName, ".bsp"))
                 {
                     char bsp[KP_LMAP_BSP_LEN];
@@ -675,6 +701,9 @@ static void ScanSingleModFolder (lmap_scan_ctx_t *ctx, const char *mod_full_path
         }
     }
 
+    if (ScanCtxShouldStop(ctx))
+        return;
+
     /* 2. *.pak archives inside mod folder */
     snprintf(pat, sizeof(pat), "%s\\*.pak", mod_full_path);
     pat[sizeof(pat) - 1] = '\0';
@@ -683,6 +712,8 @@ static void ScanSingleModFolder (lmap_scan_ctx_t *ctx, const char *mod_full_path
     {
         do
         {
+            if (ScanCtxShouldStop(ctx))
+                break;
             if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && LMapHasExtCI(fd.cFileName, ".pak"))
             {
                 char pak_path[LMAP_PATH_MAX];
@@ -698,6 +729,9 @@ static void ScanSingleModFolder (lmap_scan_ctx_t *ctx, const char *mod_full_path
     DIR *d;
     struct dirent *de;
 
+    if (ScanCtxShouldStop(ctx))
+        return;
+
     snprintf(rel_maps, sizeof(rel_maps), "%s/maps", mod_rel);
     rel_maps[sizeof(rel_maps) - 1] = '\0';
 
@@ -710,6 +744,8 @@ static void ScanSingleModFolder (lmap_scan_ctx_t *ctx, const char *mod_full_path
         char child[LMAP_PATH_MAX];
         struct stat st;
 
+        if (ScanCtxShouldStop(ctx))
+            break;
         if (de->d_name[0] == '.')
             continue;
         snprintf(child, sizeof(child), "%s/%s", mod_full_path, de->d_name);
@@ -724,10 +760,13 @@ static void ScanSingleModFolder (lmap_scan_ctx_t *ctx, const char *mod_full_path
                 if (md)
                 {
                     struct dirent *mde;
+                    unsigned int bsp_iter = 0;
                     while ((mde = readdir(md)) != NULL)
                     {
                         char bpath[LMAP_PATH_MAX];
                         struct stat bst;
+                        if (((bsp_iter++) & 15u) == 0u && ScanCtxShouldStop(ctx))
+                            break;
                         if (mde->d_name[0] == '.' || !LMapHasExtCI(mde->d_name, ".bsp"))
                             continue;
                         snprintf(bpath, sizeof(bpath), "%s/%s", child, mde->d_name);
@@ -759,7 +798,8 @@ static void ScanSingleModFolder (lmap_scan_ctx_t *ctx, const char *mod_full_path
 #endif
 }
 
-static void CollectRootPlays (lmap_play_tbl_t *plays, const char *root)
+static void CollectRootPlays (lmap_play_tbl_t *plays, const char *root,
+                              kp_lmap_cancel_fn should_cancel, void *cancel_ctx)
 {
     char sub[LMAP_PATH_MAX];
 #ifdef _WIN32
@@ -768,6 +808,8 @@ static void CollectRootPlays (lmap_play_tbl_t *plays, const char *root)
     HANDLE h;
 
     if (!root || !root[0])
+        return;
+    if (should_cancel && should_cancel(cancel_ctx))
         return;
 
     snprintf(sub, sizeof(sub), "%s\\main", root);
@@ -781,6 +823,8 @@ static void CollectRootPlays (lmap_play_tbl_t *plays, const char *root)
     {
         do
         {
+            if (should_cancel && should_cancel(cancel_ctx))
+                break;
             if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !ShouldSkipTopLevelDir(fd.cFileName))
             {
                 snprintf(sub, sizeof(sub), "%s\\%s", root, fd.cFileName);
@@ -796,6 +840,8 @@ static void CollectRootPlays (lmap_play_tbl_t *plays, const char *root)
 
     if (!root || !root[0])
         return;
+    if (should_cancel && should_cancel(cancel_ctx))
+        return;
 
     d = opendir(root);
     if (!d)
@@ -803,6 +849,8 @@ static void CollectRootPlays (lmap_play_tbl_t *plays, const char *root)
     while ((de = readdir(d)) != NULL)
     {
         struct stat st;
+        if (should_cancel && should_cancel(cancel_ctx))
+            break;
         if (de->d_name[0] == '.')
             continue;
         snprintf(sub, sizeof(sub), "%s/%s", root, de->d_name);
@@ -824,7 +872,7 @@ static void ScanRootDir (lmap_scan_ctx_t *ctx, const char *root)
     HANDLE h;
     DWORD attr;
 
-    if (!root || !root[0])
+    if (!root || !root[0] || ScanCtxShouldStop(ctx))
         return;
 
     /* 1. main */
@@ -833,6 +881,8 @@ static void ScanRootDir (lmap_scan_ctx_t *ctx, const char *root)
     attr = GetFileAttributesA(sub);
     if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY))
         ScanSingleModFolder(ctx, sub, "main");
+    if (ScanCtxShouldStop(ctx))
+        return;
 
     /* 2. Top-level mod directories */
     snprintf(pat, sizeof(pat), "%s\\*", root);
@@ -842,6 +892,8 @@ static void ScanRootDir (lmap_scan_ctx_t *ctx, const char *root)
     {
         do
         {
+            if (ScanCtxShouldStop(ctx))
+                break;
             if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !ShouldSkipTopLevelDir(fd.cFileName))
             {
                 snprintf(sub, sizeof(sub), "%s\\%s", root, fd.cFileName);
@@ -851,6 +903,8 @@ static void ScanRootDir (lmap_scan_ctx_t *ctx, const char *root)
         } while (FindNextFileA(h, &fd));
         FindClose(h);
     }
+    if (ScanCtxShouldStop(ctx))
+        return;
 
     /* 3. packs/<subpack> directories */
     snprintf(pat, sizeof(pat), "%s\\packs\\*", root);
@@ -860,6 +914,8 @@ static void ScanRootDir (lmap_scan_ctx_t *ctx, const char *root)
     {
         do
         {
+            if (ScanCtxShouldStop(ctx))
+                break;
             if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && fd.cFileName[0] != '.' && fd.cFileName[0] != '_')
             {
                 char mod_rel[KP_LMAP_MOD_LEN];
@@ -876,7 +932,7 @@ static void ScanRootDir (lmap_scan_ctx_t *ctx, const char *root)
     DIR *d;
     struct dirent *de;
 
-    if (!root || !root[0])
+    if (!root || !root[0] || ScanCtxShouldStop(ctx))
         return;
 
     /* Pass 1: always scan main/MAIN first so mod symlinks pointing to main/maps dedup to main/maps. */
@@ -886,11 +942,18 @@ static void ScanRootDir (lmap_scan_ctx_t *ctx, const char *root)
     while ((de = readdir(d)) != NULL)
     {
         struct stat st;
+        if (ScanCtxShouldStop(ctx))
+            break;
         if (de->d_name[0] == '.' || LMapStrCaseCmp(de->d_name, "main") != 0)
             continue;
         snprintf(sub, sizeof(sub), "%s/%s", root, de->d_name);
         if (stat(sub, &st) == 0 && S_ISDIR(st.st_mode))
             ScanSingleModFolder(ctx, sub, "main");
+    }
+    if (ScanCtxShouldStop(ctx))
+    {
+        closedir(d);
+        return;
     }
     rewinddir(d);
 
@@ -898,6 +961,8 @@ static void ScanRootDir (lmap_scan_ctx_t *ctx, const char *root)
     while ((de = readdir(d)) != NULL)
     {
         struct stat st;
+        if (ScanCtxShouldStop(ctx))
+            break;
         if (de->d_name[0] == '.' || LMapStrCaseCmp(de->d_name, "main") == 0)
             continue;
         snprintf(sub, sizeof(sub), "%s/%s", root, de->d_name);
@@ -914,6 +979,8 @@ static void ScanRootDir (lmap_scan_ctx_t *ctx, const char *root)
                 {
                     char psub[LMAP_PATH_MAX];
                     struct stat pst;
+                    if (ScanCtxShouldStop(ctx))
+                        break;
                     if (pde->d_name[0] == '.' || pde->d_name[0] == '_')
                         continue;
                     snprintf(psub, sizeof(psub), "%s/%s", sub, pde->d_name);
@@ -958,7 +1025,8 @@ void KP_LMaps_Free (kp_lmap_list_t *list)
     memset(list, 0, sizeof(*list));
 }
 
-int KP_LMaps_Scan (kp_lmap_list_t *list, const char *game_root, const char *extra_root)
+int KP_LMaps_ScanEx (kp_lmap_list_t *list, const char *game_root, const char *extra_root,
+                     kp_lmap_cancel_fn should_cancel, void *cancel_ctx)
 {
     lmap_play_tbl_t plays;
     lmap_scan_ctx_t ctx;
@@ -972,27 +1040,37 @@ int KP_LMaps_Scan (kp_lmap_list_t *list, const char *game_root, const char *extr
 
     if (!game_root || !game_root[0])
         return 0;
+    if (should_cancel && should_cancel(cancel_ctx))
+        return -1;
 
     if (extra_root && extra_root[0] && LMapStrCaseCmp(game_root, extra_root) == 0)
         same_roots = 1;
 
     PlayTblInit(&plays);
-    CollectRootPlays(&plays, game_root);
+    CollectRootPlays(&plays, game_root, should_cancel, cancel_ctx);
     if (extra_root && extra_root[0] && !same_roots)
-        CollectRootPlays(&plays, extra_root);
+        CollectRootPlays(&plays, extra_root, should_cancel, cancel_ctx);
 
     memset(&ctx, 0, sizeof(ctx));
     ctx.list = list;
     ctx.plays = &plays;
+    ctx.should_cancel = should_cancel;
+    ctx.cancel_ctx = cancel_ctx;
 
-    ScanRootDir(&ctx, game_root);
-    if (extra_root && extra_root[0] && !same_roots)
+    if (!ScanCtxShouldStop(&ctx))
+        ScanRootDir(&ctx, game_root);
+    if (extra_root && extra_root[0] && !same_roots && !ScanCtxShouldStop(&ctx))
         ScanRootDir(&ctx, extra_root);
 
     ScanCtxFreeSeenPaths(&ctx);
     free(ctx.buckets);
     PlayTblFree(&plays);
-    return list->count;
+    return ctx.cancelled ? -1 : list->count;
+}
+
+int KP_LMaps_Scan (kp_lmap_list_t *list, const char *game_root, const char *extra_root)
+{
+    return KP_LMaps_ScanEx(list, game_root, extra_root, NULL, NULL);
 }
 
 static const kp_lmap_list_t *s_lmap_sort_ctx = NULL;

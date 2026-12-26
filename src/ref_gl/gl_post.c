@@ -96,6 +96,7 @@ static struct
 	int		nlevels;				// levels allocated (1..POST_MAXLEVELS)
 	GLuint	rdepth, bdepth;			// the emissive source's depth: full size on rfbo, half on bfbo[1] (made when first needed)
 	int		emis_failed;
+	int		emis_blit_checked;		// 1 once the first depth blit succeeded (avoids per-frame glGetError sync)
 	int		vw, vh;					// the view size they were made for
 	// programs
 	int		prog_built, prog_ok;
@@ -269,6 +270,7 @@ static void POST_FreeScene (void)
 		pglDeleteRenderbuffers (1, &post.rdepth);
 	post.fbo = post.rfbo = post.rb_color = post.rb_depth = post.tex = post.rdepth = 0;
 	post.w = post.h = post.samples = 0;
+	post.emis_blit_checked = 0;
 }
 
 static void POST_FreeLevels (void)
@@ -289,6 +291,7 @@ static void POST_FreeLevels (void)
 	post.bdepth = 0;
 	post.nlevels = 0;
 	post.vw = post.vh = 0;
+	post.emis_blit_checked = 0;
 }
 
 static void POST_TexParams (GLenum filter)
@@ -327,11 +330,10 @@ static int POST_Fail (const char *what, GLenum err)
 // the window-sized scene frame, with the window's sample count
 static int POST_Scene (void)
 {
-	GLint	s = 0;
-	int		samples;
+	int		s, samples;
 	GLenum	err;
 
-	qglGetIntegerv (PGL_SAMPLES, &s);			// of the default framebuffer (bound): what gl_multisample really got
+	s = GLS_DefaultSamples ();		// cached once per context (zero per-frame glGetIntegerv stall)
 	samples = s > 1 ? s : 0;
 	if (samples > post.max_samples)
 		samples = post.max_samples;
@@ -716,25 +718,32 @@ static void POST_Emissive (GLuint src)
 			return;
 		}
 	}
-	while (qglGetError () != GL_NO_ERROR)
-		;
+	if (!post.emis_blit_checked)
+	{
+		while (qglGetError () != GL_NO_ERROR)
+			;
+	}
 	pglBindFramebuffer (PGL_READ_FRAMEBUFFER, src);
 	pglBindFramebuffer (PGL_DRAW_FRAMEBUFFER, post.rfbo);
 	pglBlitFramebuffer (x0, y0, x0 + post.vwid, y0 + post.vhei, x0, y0, x0 + post.vwid, y0 + post.vhei, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
 	pglBindFramebuffer (PGL_READ_FRAMEBUFFER, post.rfbo);
 	pglBindFramebuffer (PGL_DRAW_FRAMEBUFFER, post.bfbo[1]);
 	pglBlitFramebuffer (x0, y0, x0 + post.vwid, y0 + post.vhei, 0, 0, post.bw[1], post.bh[1], GL_DEPTH_BUFFER_BIT, GL_NEAREST);
-	if ((err = qglGetError ()) != GL_NO_ERROR)
+	if (!post.emis_blit_checked)
 	{
-		ri.Con_Printf (PRINT_ALL, "post effects: the scene's depth could not be copied (GL error 0x%x): bulbs glow by their display value only\n", err);
-		post.emis_failed = 1;
-		pglBindFramebuffer (PGL_FRAMEBUFFER, post.bfbo[1]);
-		return;
+		if ((err = qglGetError ()) != GL_NO_ERROR)
+		{
+			ri.Con_Printf (PRINT_ALL, "post effects: the scene's depth could not be copied (GL error 0x%x): bulbs glow by their display value only\n", err);
+			post.emis_failed = 1;
+			pglBindFramebuffer (PGL_FRAMEBUFFER, post.bfbo[1]);
+			return;
+		}
+		post.emis_blit_checked = 1;
 	}
 	pglBindFramebuffer (PGL_FRAMEBUFFER, post.bfbo[1]);
 	R_SetupGL ();							// the view's projection and modelview (R_Flash left 2D ones); its viewport is replaced
 	qglViewport (0, 0, post.bw[1], post.bh[1]);
-	qglGetBooleanv (GL_DEPTH_WRITEMASK, &dm);
+	dm = GLS_DepthMask ();
 	qglDisable (GL_CULL_FACE);
 	qglEnable (GL_DEPTH_TEST);
 	qglDepthFunc (GL_LEQUAL);
@@ -846,9 +855,8 @@ void POST_Begin (void)
 	pglBindFramebuffer (PGL_FRAMEBUFFER, post.fbo);
 	// the window got R_Clear in R_BeginFrame (gl_ztrick is off here): the same for this frame
 	{
-		GLboolean	dm = GL_TRUE;
+		GLboolean	dm = GLS_DepthMask ();
 
-		qglGetBooleanv (GL_DEPTH_WRITEMASK, &dm);
 		if (!dm)
 			qglDepthMask (GL_TRUE);
 		qglClear (gl_clear->value ? (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT) : (GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT));
@@ -1024,6 +1032,7 @@ POST_Shutdown (R_Shutdown, the context still current): the GL objects go; the pr
 */
 void POST_Shutdown (void)
 {
+	Draw_Shutdown ();
 	if (post.state > 0)
 	{
 		POST_FreeScene ();

@@ -123,6 +123,10 @@ typedef struct image_s
 	float		pbr_mean[3];			// PBR_IMG_RELIEF uploads: mean level-0 tangent-space vector (n_bar)
 	struct image_s	*tint;				// pictures: the cached brightness copy used by Draw_PicColor (freed with this image), or NULL
 	struct image_s	*tint_of;			// a brightness copy: the picture it was made from
+	float		aniso_applied;			// cached GL_TEXTURE_MAX_ANISOTROPY_EXT to avoid per-texture glGetTexParameteriv
+	byte		*rc_cpu_rgba;			// temporary level-0 RGBA staging kept during map load for zero-readback texture array packing
+	int			rc_cpu_w, rc_cpu_h;
+	qboolean	rc_evicted_2d;			// 2D GL storage shrunk to 1x1 stub while rc_tex_arrays owns all static world uses
 #ifdef KP_OPTIONAL_RAGDOLL
 	struct image_s	*pain_skins[2];		// cached p1/p2 pain textures for custom player skins
 	int				pain_probed[2];
@@ -284,6 +288,9 @@ extern  cvar_t  *r_worldshader;		// 1: world lighting per pixel (gl_rworld.c); a
 extern  cvar_t  *r_worldfast;		// 1: chunked static world renderer (gl_rchunk.c)
 extern  cvar_t  *r_worldtexarray;	// 1: diffuse + lightmap 2D texture arrays
 extern  cvar_t  *r_world_normals;	// 1: BSP .tga.props normal-map relief and water ripples (gl_wnorm.c)
+extern  cvar_t  *r_sil_opt;			// 1: scissored zero-trig team outline pass + idle FBO release (non-archived A/B diagnostic)
+extern  cvar_t  *r_watervbo;		// 1: static VBO + GPU warp shader / batched water rendering (non-archived A/B diagnostic)
+extern  cvar_t  *r_fl_opt;			// 1: unit-cone VBO, dynamic 1-light full atlas, HW PCF, BSP PVS culling (non-archived A/B diagnostic)
 extern	cvar_t	*gl_nobind;
 extern	cvar_t	*gl_round_down;
 extern	cvar_t	*gl_picmip;
@@ -421,8 +428,28 @@ void R_QueueDynamicWorldSurface (msurface_t *surf);
 void R_DrawChunkDlightOpaque (msurface_t *surf);
 void R_DrawChunkDlightAlpha (msurface_t *surf);
 void R_FlushChunkAlphaList (void);
-void R_UpdateStyleRect (msurface_t *surf);
+void	R_UpdateStyleRect (msurface_t *surf);
 const float *R_ModelOrg (void);
+const byte	*LM_GetPageCPU (int page);
+void		LM_FreeCPUStaging (void);
+void		LM_Evict2DPage (int page);
+void		LM_RestoreAllEvictedPages (void);
+void		LM_UpdatePageCPURect (int page, int x, int y, int w, int h, const byte *bgra);
+void		LM_UploadPageSubRect (int page, int x, int y, int w, int h, const byte *bgra);
+void		GL_ReleaseWallCpuStaging (void);
+void		GL_EvictWall2D (image_t *img);
+void		GL_RestoreEvictedWall_ (image_t *img);
+void		GL_RestoreAllEvictedWalls (void);
+byte		*GL_DecodeWallRGBA (image_t *image, int *out_w, int *out_h);
+byte		*GL_ReadImageRGBA_CPU (const image_t *image, int *out_w, int *out_h);
+void		GL_UploadSynthesizedSkin (GLuint texnum, const byte *rgba, int w, int h, int wrap_mode);
+int			WN_BuildStableLightPalette (const short *const *surf_light_ptrs, const unsigned int *surf_weights,
+				int num_visible_surfs, int lights_per_surf, int total_map_lights, int is_entity,
+				int *out_palette, int max_palette, signed char *out_map_to_slot);
+qboolean	WN_ResolveSurfaceSlots (const short *sl, int *out_palette, int *out_count, byte out_sidx[4]);
+const byte	*FL_CullPVS (void);
+qboolean	FL_AnyCullBox (const vec3_t mins, const vec3_t maxs);
+qboolean	FL_AnyAffectsPlane (const cplane_t *plane, qboolean planeback);
 
 // gl_rovl.c: map overlays
 void OVL_Begin (model_t *mod, const byte *bsp, int bsplen);
@@ -669,6 +696,14 @@ void R_MarkLeaves (void);
 glpoly_t *WaterWarpPolyVerts (glpoly_t *p);
 extern float	r_turbsin[256];		// the water warp table (gl_warp.c)
 void EmitWaterPolys (msurface_t *fa);
+void R_BuildWaterVBO (model_t *m);
+void R_FreeWaterVBO (void);
+void R_ShutdownWaterVBO (void);
+void R_WaterBatchBegin (void);
+qboolean R_WaterBatchAdd (msurface_t *surf, image_t *image, const float tint[4], qboolean is_translucent, const entity_t *ent);
+void R_WaterBatchFlush (void);
+qboolean R_WaterDrawSurfVBO (msurface_t *surf);
+int R_WaterSurfTris (const msurface_t *surf);
 void R_AddSkySurface (msurface_t *fa);
 void R_ClearSkyBox (void);
 void R_DrawSkyBox (void);

@@ -1203,6 +1203,9 @@ static const char rmg_pbr_fs_body[] =
 "uniform vec4 u_envp;\n"
 "uniform vec3 u_aside;\n"
 "uniform vec3 u_rot[3];\n"
+"#ifdef PBR_FLASHLIGHT\n"
+"uniform vec3 u_trans;\n"
+"#endif\n"
 "#ifdef OCC\n"
 "uniform sampler2D u_occ;\n"
 "uniform vec3 u_oxf[2];\n"
@@ -1375,6 +1378,25 @@ static const char rmg_pbr_fs_body[] =
 "	if (u_lmode.y < 0.5)\n"
 "		dif *= min (E, vec3 (1.0)) / max (E, vec3 (1e-6));\n"
 "	// ---- end of the light mapping ----\n"
+"#ifdef PBR_FLASHLIGHT\n"
+"	if (u_fl_count > 0.5)\n"
+"	{\n"
+"		vec3 fl_wpos = vec3 (dot (u_rot[0], v_pos), dot (u_rot[1], v_pos), dot (u_rot[2], v_pos)) + u_trans;\n"
+"		vec3 fl_wN0 = normalize (vec3 (dot (u_rot[0], ng), dot (u_rot[1], ng), dot (u_rot[2], ng)));\n"
+"		vec3 fl_wN  = normalize (vec3 (dot (u_rot[0], N),  dot (u_rot[1], N),  dot (u_rot[2], N)));\n"
+"		vec3 fl_wV  = normalize (vec3 (dot (u_rot[0], V),  dot (u_rot[1], V),  dot (u_rot[2], V)));\n"
+"		float fl_ts = (u_alpha < 0.99 || bc.a < 0.99 || u_ffront < 1.5) ? 1.0 : 0.0;\n"
+"		float fl_cmax = max (max (c.r, c.g), c.b);\n"
+"		float fl_f0s = mix (0.04, fl_cmax, metal);\n"
+"		vec3 fl_d, fl_s;\n"
+"		fl_eval_bump (fl_wpos, fl_wN0, fl_wN, fl_wV, a2, fl_f0s, fl_ts, fl_d, fl_s);\n"
+"		vec3 fl_dl = lin (max (fl_d, vec3 (0.0)));\n"
+"		vec3 fl_lin_scale = clamp (fl_dl / max (fl_d, vec3 (0.05)), vec3 (0.0), vec3 (1.0));\n"
+"		vec3 fl_spec_tint = mix (vec3 (1.0), c / max (fl_cmax, 0.04), metal);\n"
+"		dif += cdiff * fl_dl;\n"
+"		spe += fl_s * fl_lin_scale * fl_spec_tint;\n"
+"	}\n"
+"#endif\n"
 "	vec3 col = dif + spe;\n"
 "	vec3 emc = u_emis;\n"
 "	if (u_emuse > 0.5)\n"
@@ -1392,6 +1414,8 @@ typedef struct rmg_pbrprog_s
 	int			lmode, peak, amb, ldir0, ld, lr;
 	int			dlpos, dlcol, dldiv;
 	int			env, occ, envp, aside, rot, oxf;
+	int			trans;
+	fl_uniforms_t	fl;
 } rmg_pbrprog_t;
 
 // the pbr variants: a table of its own (the retail table's 15 key bits are full): bit 0 SKIN, 1 BLEND3, 2 NMAP, 3 OCC
@@ -1417,12 +1441,14 @@ static rmg_pbrprog_t *RMG_PbrProgram (int key)
 		return NULL;
 	if (!rmg_pbr_vs)
 	{
-		size_t	nv = strlen (glp_snip_fog_vs) + strlen (rmg_pbr_vs_body) + 1, nf = strlen (glp_snip_fog_fs) + strlen (rmg_pbr_fs_body) + 1;
+		const char	*flsnip = FL_SnipFS ();
+		size_t		nv = strlen (glp_snip_fog_vs) + strlen (rmg_pbr_vs_body) + 1;
+		size_t		nf = strlen (glp_snip_fog_fs) + strlen (flsnip) + strlen (rmg_pbr_fs_body) + 64;
 
 		rmg_pbr_vs = (char *)R_Malloc (nv, "RMG_PbrProgram");
 		rmg_pbr_fs = (char *)R_Malloc (nf, "RMG_PbrProgram");
 		sprintf (rmg_pbr_vs, "%s%s", glp_snip_fog_vs, rmg_pbr_vs_body);
-		sprintf (rmg_pbr_fs, "%s%s", glp_snip_fog_fs, rmg_pbr_fs_body);
+		sprintf (rmg_pbr_fs, "%s#ifdef PBR_FLASHLIGHT\n%s#endif\n%s", glp_snip_fog_fs, flsnip, rmg_pbr_fs_body);
 	}
 	defs[0] = 0;
 	if (key & 1)
@@ -1433,6 +1459,8 @@ static rmg_pbrprog_t *RMG_PbrProgram (int key)
 		strcat (defs, "#define NMAP\n");
 	if (key & 8)
 		strcat (defs, "#define OCC\n");
+	if (glcaps.max_texture_image_units >= 8 && glcaps.max_fragment_uniform_components >= PBR_FS_UNIFORM_COMPONENTS + 116)
+		strcat (defs, "#define PBR_FLASHLIGHT\n");
 	sprintf (name, "rm_pbr_%x", key);
 	RMG_Late ("program", name);
 	if (!GLP_Build (&p->prog, name, rmg_pbr_vs, rmg_pbr_fs, defs, glp_attrib_names, GLA_COUNT))
@@ -1479,6 +1507,8 @@ static rmg_pbrprog_t *RMG_PbrProgram (int key)
 	p->aside = GLP_Uniform (&p->prog, "u_aside");
 	p->rot = GLP_Uniform (&p->prog, "u_rot");
 	p->oxf = GLP_Uniform (&p->prog, "u_oxf");
+	p->trans = GLP_Uniform (&p->prog, "u_trans");
+	FL_QueryUniforms (&p->prog, &p->fl);
 	GLP_Set1i (&p->prog, p->env, 1);
 	GLP_Set1i (&p->prog, p->occ, 5);
 	GLP_Set1i (&p->prog, p->tex, 0);
@@ -1550,6 +1580,18 @@ static int RMG_BeginPbr (const rmg_draw_t *d)
 	GLP_Set4fv (&p->prog, p->envp, d->pbr_envp);
 	GLP_Set3fv (&p->prog, p->aside, d->pbr_aside);
 	GLP_Set3fvN (&p->prog, p->rot, 3, d->rot);
+	if (p->fl.u_count >= 0)
+	{
+		if (!d->shell && !d->no_flashlight && FL_ActiveCount () > 0)
+		{
+			GLP_Set3fv (&p->prog, p->trans, d->trans);
+			FL_ApplyUniforms (&p->prog, &p->fl, 1);
+		}
+		else
+		{
+			FL_ApplyUniforms (&p->prog, &p->fl, 0);
+		}
+	}
 	RMG_BindUnit (2, d->pbr_mr);
 	if (d->pbr_emis)
 		RMG_BindUnit (3, d->pbr_emis);

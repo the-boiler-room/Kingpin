@@ -151,7 +151,7 @@ void	SNDDMA_Submit(void);
 
 //====================================================================
 
-#define	MAX_CHANNELS			32
+#define	MAX_CHANNELS			64
 extern	channel_t   channels[MAX_CHANNELS];
 
 extern	int		paintedtime;
@@ -236,6 +236,7 @@ void		S_FXInitChannel (channel_t *ch, const vec3_t origin_override);
 void		S_FXUpdateChannel (channel_t *ch, const vec3_t origin_override, int slot_index);
 qboolean	S_FXUseSpatialEQ (const channel_t *ch);
 qboolean	S_FXUseDoppler (const channel_t *ch);
+int			SNDFX_LPFIsOpenBypass (const sndfx_lpf_t *lpf);
 
 // picks a channel based on priorities, empty slots, number of channels
 channel_t *S_PickChannel(int entnum, int entchannel);

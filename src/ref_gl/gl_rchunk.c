@@ -40,7 +40,7 @@ See the GNU General Public License for more details.
 #define GL_RGBA8						0x8058
 #endif
 
-#define RC_CELL_SIZE		4096.0f
+#define RC_CELL_SIZE		1024.0f
 #define RC_MAX_ARRAY_LAYERS	256
 #define RC_A_LAYERS			10
 #define RC_VERT_BYTES		36
@@ -178,6 +178,9 @@ static int				rc_cap_dirty_surfs;
 static const rc_chunk_t	**rc_vis_chunks;
 static int				rc_num_vis_chunks;
 static int				rc_cap_vis_chunks;
+static const rc_chunk_t	**rc_vis_fl_lit;
+static const rc_chunk_t	**rc_vis_fl_unlit;
+static int				rc_cap_vis_fl;
 
 static GLsizei			*rc_multi_counts;
 static const void		**rc_multi_offsets;
@@ -447,6 +450,11 @@ void RC_Shutdown (void)
 	free ((void *)rc_vis_chunks);
 	rc_vis_chunks = NULL;
 	rc_num_vis_chunks = rc_cap_vis_chunks = 0;
+	free ((void *)rc_vis_fl_lit);
+	free ((void *)rc_vis_fl_unlit);
+	rc_vis_fl_lit = NULL;
+	rc_vis_fl_unlit = NULL;
+	rc_cap_vis_fl = 0;
 
 	free (rc_multi_counts);
 	free ((void *)rc_multi_offsets);
@@ -588,10 +596,37 @@ typedef struct
 typedef struct
 {
 	image_t	*img;
+	byte	*cpu_rgba;
+	int		cpu_owned;
 	int		has_mips;
 	int		array_idx;
 	int		layer_idx;
 } rc_tex_entry_t;
+
+static void RC_DownsampleRGBA (const byte *src, int sw, int sh, byte *dst, int dw, int dh)
+{
+	int x, y;
+
+	for (y = 0; y < dh; y++)
+	{
+		int sy0 = y * 2;
+		int sy1 = (sy0 + 1 < sh) ? (sy0 + 1) : (sh - 1);
+		for (x = 0; x < dw; x++)
+		{
+			int sx0 = x * 2;
+			int sx1 = (sx0 + 1 < sw) ? (sx0 + 1) : (sw - 1);
+			const byte *p00 = src + ((size_t)sy0 * sw + sx0) * 4u;
+			const byte *p10 = src + ((size_t)sy0 * sw + sx1) * 4u;
+			const byte *p01 = src + ((size_t)sy1 * sw + sx0) * 4u;
+			const byte *p11 = src + ((size_t)sy1 * sw + sx1) * 4u;
+			byte *out = dst + ((size_t)y * dw + x) * 4u;
+			out[0] = (byte)(((unsigned)p00[0] + p10[0] + p01[0] + p11[0] + 2u) >> 2);
+			out[1] = (byte)(((unsigned)p00[1] + p10[1] + p01[1] + p11[1] + 2u) >> 2);
+			out[2] = (byte)(((unsigned)p00[2] + p10[2] + p01[2] + p11[2] + 2u) >> 2);
+			out[3] = (byte)(((unsigned)p00[3] + p10[3] + p01[3] + p11[3] + 2u) >> 2);
+		}
+	}
+}
 
 static int RC_FaceCmp (const void *a, const void *b)
 {
@@ -611,18 +646,24 @@ static int RC_IntCmp (const void *a, const void *b)
 	return (ia > ib) - (ia < ib);
 }
 
-static void RC_BuildLightmapArray (qboolean want_array, int *out_ok)
+static void RC_BuildLightmapArray (model_t *m, qboolean want_array, int *out_ok)
 {
 	int		bw = LM_BlockWidth (), bh = LM_BlockHeight ();
 	int		npages = LM_NumPages ();
-	byte	*scratch;
+	byte	*scratch = NULL;
 	int		p;
 
 	*out_ok = 0;
 	if (!want_array || !glcaps.texture_2d_array || !qglTexImage3D || !qglTexSubImage3D)
+	{
+		LM_FreeCPUStaging ();
 		return;
+	}
 	if (npages <= 1 || npages > glcaps.max_array_texture_layers)
+	{
+		LM_FreeCPUStaging ();
 		return;
+	}
 
 	scratch = (byte *)R_Malloc ((size_t)bw * bh * 4, "RC_LMArray");
 
@@ -640,18 +681,45 @@ static void RC_BuildLightmapArray (qboolean want_array, int *out_ok)
 	memset (scratch, 255, (size_t)bw * bh * 4);
 	qglTexSubImage3D (GL_TEXTURE_2D_ARRAY, 0, 0, 0, 0, bw, bh, 1, GL_RGBA, GL_UNSIGNED_BYTE, scratch);
 
+	/* Zero-readback upload from CPU lightmap staging pages (or rebuild directly on CPU if staging was already freed) */
 	for (p = 1; p < npages; p++)
 	{
-		GL_Bind (LM_TexNum (p));
-		qglGetTexImage (GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, scratch);
-		qglBindTexture (GL_TEXTURE_2D_ARRAY, rc_lm_array);
-		qglTexSubImage3D (GL_TEXTURE_2D_ARRAY, 0, 0, 0, p, bw, bh, 1, GL_RGBA, GL_UNSIGNED_BYTE, scratch);
+		const byte *cpu = LM_GetPageCPU (p);
+
+		if (cpu)
+		{
+			qglTexSubImage3D (GL_TEXTURE_2D_ARRAY, 0, 0, 0, p, bw, bh, 1, GL_LIGHTMAP_FORMAT, GL_LIGHTMAP_TYPE, cpu);
+		}
+		else
+		{
+			int i;
+
+			memset (scratch, 0, (size_t)bw * bh * 4);
+			for (i = 0; i < m->numsurfaces; i++)
+			{
+				msurface_t	*s = &m->surfaces[i];
+				int			saved_dl;
+				byte		*dst;
+
+				if (s->lightmaptexturenum != p || (s->flags & (SURF_DRAWSKY | SURF_DRAWTURB)))
+					continue;
+				saved_dl = s->dlightframe;
+				if (saved_dl == r_framecount)
+					s->dlightframe = 0;
+				dst = scratch + ((size_t)s->light_t * bw + s->light_s) * 4;
+				R_BuildLightMap (s, dst, bw * 4);
+				s->dlightframe = saved_dl;
+				R_SetCacheState (s);
+			}
+			qglTexSubImage3D (GL_TEXTURE_2D_ARRAY, 0, 0, 0, p, bw, bh, 1, GL_LIGHTMAP_FORMAT, GL_LIGHTMAP_TYPE, scratch);
+		}
 	}
 
 	qglBindTexture (GL_TEXTURE_2D_ARRAY, 0);
 	gl_state.currenttextures[1] = -1;
 	GL_SelectTexture (GL_TEXTURE0_SGIS);
 	free (scratch);
+	LM_FreeCPUStaging ();
 
 	rc_lm_pages = npages;
 	rc_lm_bw = bw;
@@ -694,19 +762,11 @@ static void RC_PackDiffuseArrays (model_t *m, qboolean want_array, int *surf_tex
 			}
 			img_map[slot] = num_entries;
 			entries[num_entries].img = img;
-			entries[num_entries].has_mips = 0;
+			entries[num_entries].cpu_rgba = NULL;
+			entries[num_entries].cpu_owned = 0;
+			entries[num_entries].has_mips = img->single_level ? 0 : 1;
 			entries[num_entries].array_idx = -1;
 			entries[num_entries].layer_idx = 0;
-			if (want_array && glcaps.texture_2d_array && !img->scrap && img->texnum > 0 &&
-				img->upload_width > 0 && img->upload_height > 0 &&
-				img->upload_width <= 1024 && img->upload_height <= 1024)
-			{
-				GLint w1 = 0;
-				GL_SelectTexture (GL_TEXTURE0_SGIS);
-				GL_Bind (img->texnum);
-				qglGetTexLevelParameteriv (GL_TEXTURE_2D, 1, GL_TEXTURE_WIDTH, &w1);
-				entries[num_entries].has_mips = (w1 > 0) ? 1 : 0;
-			}
 			num_entries++;
 		}
 		surf_tex_idx[i] = img_map[slot];
@@ -716,8 +776,8 @@ static void RC_PackDiffuseArrays (model_t *m, qboolean want_array, int *surf_tex
 	{
 		int		max_layers = glcaps.max_array_texture_layers < RC_MAX_ARRAY_LAYERS ? glcaps.max_array_texture_layers : RC_MAX_ARRAY_LAYERS;
 		int		arr_cap = 32;
-		byte	*scratch = NULL;
-		size_t	scratch_cap = 0;
+		byte	*mip_a = NULL, *mip_b = NULL;
+		size_t	mip_cap = 0;
 
 		rc_tex_arrays = (rc_tex_array_t *)R_Calloc ((size_t)arr_cap, sizeof(*rc_tex_arrays), "RC_TexArrays");
 		rc_num_tex_arrays = 0;
@@ -729,8 +789,28 @@ static void RC_PackDiffuseArrays (model_t *m, qboolean want_array, int *surf_tex
 			int		a;
 
 			if (img->scrap || img->texnum <= 0 || img->upload_width <= 0 || img->upload_height <= 0 ||
-				img->upload_width > 1024 || img->upload_height > 1024)
+				img->upload_width > 1024 || img->upload_height > 1024 || img == r_notexture)
 				continue;
+
+			/* Acquire CPU RGBA without any GPU readback (fast path: load-time staging; fallback: VFS decode) */
+			if (img->rc_cpu_rgba && img->rc_cpu_w == img->upload_width && img->rc_cpu_h == img->upload_height)
+			{
+				e->cpu_rgba = img->rc_cpu_rgba;
+				e->cpu_owned = 0;
+			}
+			else
+			{
+				int dw = 0, dh = 0;
+				byte *decoded = GL_DecodeWallRGBA (img, &dw, &dh);
+
+				if (!decoded || dw != img->upload_width || dh != img->upload_height)
+				{
+					free (decoded);
+					continue;
+				}
+				e->cpu_rgba = decoded;
+				e->cpu_owned = 1;
+			}
 
 			for (a = 0; a < rc_num_tex_arrays; a++)
 			{
@@ -744,8 +824,6 @@ static void RC_PackDiffuseArrays (model_t *m, qboolean want_array, int *surf_tex
 			}
 			if (a == rc_num_tex_arrays)
 			{
-				int		lvl = 0, lw = 0;
-
 				if (rc_num_tex_arrays == arr_cap)
 				{
 					arr_cap *= 2;
@@ -759,15 +837,14 @@ static void RC_PackDiffuseArrays (model_t *m, qboolean want_array, int *surf_tex
 				rc_tex_arrays[a].has_mips = (e->has_mips != 0);
 				if (e->has_mips)
 				{
-					GL_Bind (img->texnum);
-					for (lvl = 0; lvl < 14; lvl++)
+					int mw = img->upload_width, mh = img->upload_height, lvl = 1;
+					while (mw > 1 || mh > 1)
 					{
-						lw = 0;
-						qglGetTexLevelParameteriv (GL_TEXTURE_2D, lvl, GL_TEXTURE_WIDTH, &lw);
-						if (lw <= 0)
-							break;
+						mw = mw > 1 ? mw >> 1 : 1;
+						mh = mh > 1 ? mh >> 1 : 1;
+						lvl++;
 					}
-					rc_tex_arrays[a].nlevels = lvl > 0 ? lvl : 1;
+					rc_tex_arrays[a].nlevels = lvl;
 				}
 				else
 					rc_tex_arrays[a].nlevels = 1;
@@ -782,13 +859,7 @@ static void RC_PackDiffuseArrays (model_t *m, qboolean want_array, int *surf_tex
 		{
 			rc_tex_array_t	*arr = &rc_tex_arrays[i];
 			int				lvl, mw = arr->width, mh = arr->height;
-			size_t			need = (size_t)arr->width * arr->height * 4;
 
-			if (need > scratch_cap)
-			{
-				scratch_cap = need;
-				scratch = (byte *)R_Realloc (scratch, scratch_cap, "RC_ArrayUpload");
-			}
 			qglGenTextures (1, &arr->gltex);
 			RC_ApplyArrayTexParams (arr);
 			qglTexParameteri (GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, arr->nlevels - 1);
@@ -802,29 +873,46 @@ static void RC_PackDiffuseArrays (model_t *m, qboolean want_array, int *surf_tex
 
 		for (i = 0; i < num_entries; i++)
 		{
-			const rc_tex_entry_t *e = &entries[i];
+			rc_tex_entry_t *e = &entries[i];
 			const rc_tex_array_t *arr;
-			int		lvl, lvl_end, mw, mh;
 
-			if (e->array_idx < 0)
+			if (e->array_idx < 0 || !e->cpu_rgba)
 				continue;
 			arr = &rc_tex_arrays[e->array_idx];
-			mw = arr->width;
-			mh = arr->height;
-			lvl_end = (arr->has_mips && qglGenerateMipmap) ? 1 : arr->nlevels;
-			for (lvl = 0; lvl < lvl_end; lvl++)
+			qglBindTexture (GL_TEXTURE_2D_ARRAY, arr->gltex);
+			qglTexSubImage3D (GL_TEXTURE_2D_ARRAY, 0, 0, 0, e->layer_idx, arr->width, arr->height, 1, GL_RGBA, GL_UNSIGNED_BYTE, e->cpu_rgba);
+			if (arr->has_mips && !qglGenerateMipmap && arr->nlevels > 1)
 			{
-				GLint lw = 0, lh = 0;
-				GL_Bind (e->img->texnum);
-				qglGetTexLevelParameteriv (GL_TEXTURE_2D, lvl, GL_TEXTURE_WIDTH, &lw);
-				qglGetTexLevelParameteriv (GL_TEXTURE_2D, lvl, GL_TEXTURE_HEIGHT, &lh);
-				if (lw != mw || lh != mh)
-					break;
-				qglGetTexImage (GL_TEXTURE_2D, lvl, GL_RGBA, GL_UNSIGNED_BYTE, scratch);
-				qglBindTexture (GL_TEXTURE_2D_ARRAY, arr->gltex);
-				qglTexSubImage3D (GL_TEXTURE_2D_ARRAY, lvl, 0, 0, e->layer_idx, mw, mh, 1, GL_RGBA, GL_UNSIGNED_BYTE, scratch);
-				mw = mw > 1 ? mw >> 1 : 1;
-				mh = mh > 1 ? mh >> 1 : 1;
+				int mw = arr->width, mh = arr->height, lvl;
+				size_t need = (size_t)((mw > 1 ? mw >> 1 : 1) * (mh > 1 ? mh >> 1 : 1)) * 4u;
+				const byte *src_p = e->cpu_rgba;
+				byte *dst_p;
+
+				if (need > mip_cap)
+				{
+					mip_cap = need;
+					mip_a = (byte *)R_Realloc (mip_a, mip_cap, "RC_MipA");
+					mip_b = (byte *)R_Realloc (mip_b, mip_cap, "RC_MipB");
+				}
+				dst_p = mip_a;
+				for (lvl = 1; lvl < arr->nlevels; lvl++)
+				{
+					int nw = mw > 1 ? mw >> 1 : 1;
+					int nh = mh > 1 ? mh >> 1 : 1;
+
+					RC_DownsampleRGBA (src_p, mw, mh, dst_p, nw, nh);
+					qglTexSubImage3D (GL_TEXTURE_2D_ARRAY, lvl, 0, 0, e->layer_idx, nw, nh, 1, GL_RGBA, GL_UNSIGNED_BYTE, dst_p);
+					src_p = dst_p;
+					dst_p = (dst_p == mip_a) ? mip_b : mip_a;
+					mw = nw;
+					mh = nh;
+				}
+			}
+			if (e->cpu_owned)
+			{
+				free (e->cpu_rgba);
+				e->cpu_rgba = NULL;
+				e->cpu_owned = 0;
 			}
 		}
 		if (qglGenerateMipmap)
@@ -840,9 +928,20 @@ static void RC_PackDiffuseArrays (model_t *m, qboolean want_array, int *surf_tex
 		}
 		qglBindTexture (GL_TEXTURE_2D_ARRAY, 0);
 		gl_state.currenttextures[0] = -1;
-		free (scratch);
+		free (mip_a);
+		free (mip_b);
 	}
 
+	for (i = 0; i < num_entries; i++)
+	{
+		if (entries[i].cpu_owned && entries[i].cpu_rgba)
+		{
+			free (entries[i].cpu_rgba);
+			entries[i].cpu_rgba = NULL;
+			entries[i].cpu_owned = 0;
+		}
+	}
+	GL_ReleaseWallCpuStaging ();
 	free (img_map);
 	*out_tex_count = num_entries;
 	*out_entries = entries;
@@ -870,13 +969,25 @@ static void RC_BuildChunksAndBuffers (model_t *m, qboolean want_array)
 	int				*surf_vbase;
 
 	if (!m || !m->numsurfaces || !glcaps.gpu_ok)
+	{
+		LM_FreeCPUStaging ();
+		GL_ReleaseWallCpuStaging ();
 		return;
+	}
 	if (m->numovlsurfaces > 0)
+	{
+		LM_FreeCPUStaging ();
+		GL_ReleaseWallCpuStaging ();
 		return;
+	}
 	if (!RC_EnsureShader (&rc_sh_2d_opaque, "rc_2d_opaque", "") ||
 		!RC_EnsureShader (&rc_sh_2d_alpha, "rc_2d_alpha", "#define ALPHA_MASK\n") ||
 		!RC_EnsureShader (&rc_sh_2d_trans, "rc_2d_trans", "#define TRANS_BLEND\n"))
+	{
+		LM_FreeCPUStaging ();
+		GL_ReleaseWallCpuStaging ();
 		return;
+	}
 	if (want_array && glcaps.texture_2d_array)
 	{
 		if (!RC_EnsureShader (&rc_sh_arr_opaque, "rc_arr_opaque", "#extension GL_EXT_texture_array : enable\n#define TEX_ARRAY\n") ||
@@ -898,7 +1009,7 @@ static void RC_BuildChunksAndBuffers (model_t *m, qboolean want_array)
 		}
 	}
 
-	RC_BuildLightmapArray (want_array, &lm_arr_ok);
+	RC_BuildLightmapArray (m, want_array, &lm_arr_ok);
 	if (want_array && !lm_arr_ok)
 		want_array = false;
 
@@ -1355,6 +1466,65 @@ static void RC_BuildChunksAndBuffers (model_t *m, qboolean want_array)
 	rc_built = (rc_vbo.id != 0 && rc_ibo.id != 0);
 	rc_built_texarray = want_array;
 
+	/* Evict duplicate 2D world textures and 2D lightmap pages that are exclusively owned by our 2D texture arrays */
+	if (rc_built && want_array && lm_arr_ok)
+	{
+		int		npages = LM_NumPages ();
+		byte	*tex_keep_2d = (byte *)R_Calloc ((size_t)(num_tex_entries > 0 ? num_tex_entries : 1), 1, "RC_TexKeep2D");
+		byte	*lm_keep_2d = (byte *)R_Calloc ((size_t)(npages > 0 ? npages : 1), 1, "RC_LMKeep2D");
+		int		ev_tex = 0, ev_lm = 0;
+		qboolean has_props = RW_MapHasProps ();
+
+		for (i = 0; i < m->numsurfaces; i++)
+		{
+			const msurface_t *s = &m->surfaces[i];
+			int tidx = surf_tex_idx[i];
+			int pg = s->lightmaptexturenum;
+			qboolean keep = false;
+
+			if (surf_sub[i] != 0 || surf_pass[i] < 0)
+				keep = true;
+			else if (s->texinfo && s->texinfo->wmat && s->texinfo->wmat->refl_strength > 0)
+				keep = true;
+			else if (has_props && s->texinfo && (s->texinfo->flags & SURF_ALPHA))
+				keep = true;
+			else if (tidx < 0 || tex_entries[tidx].array_idx < 0)
+				keep = true;
+
+			if (keep)
+			{
+				if (tidx >= 0 && tidx < num_tex_entries)
+					tex_keep_2d[tidx] = 1;
+				if (pg > 0 && pg < npages)
+					lm_keep_2d[pg] = 1;
+			}
+		}
+
+		for (i = 0; i < num_tex_entries; i++)
+		{
+			image_t *img = tex_entries[i].img;
+
+			if (!tex_keep_2d[i] && tex_entries[i].array_idx >= 0 && img && !img->scrap
+				&& img->name[0] != '*' && img->type == it_wall)
+			{
+				GL_EvictWall2D (img);
+				ev_tex++;
+			}
+		}
+		for (i = 1; i < npages; i++)
+		{
+			if (!lm_keep_2d[i])
+			{
+				LM_Evict2DPage (i);
+				ev_lm++;
+			}
+		}
+		free (tex_keep_2d);
+		free (lm_keep_2d);
+		R_Printf (PRINT_DEVELOPER, "chunked world VRAM: evicted %d/%d duplicate 2D wall textures, %d/%d duplicate 2D lightmap pages\n",
+			ev_tex, num_tex_entries, ev_lm, npages > 1 ? npages - 1 : 0);
+	}
+
 	R_Printf (PRINT_DEVELOPER, "chunked world: %d chunks (%d submodels), %d tex arrays, %d buckets, lm_pages=%d lm_arr=%u multi=%d, %d verts, %d tris (%s)\n",
 		rc_num_chunks, rc_num_submodels, rc_num_tex_arrays, rc_num_buckets, LM_NumPages(), (unsigned)rc_lm_array, (int)glcaps.multi_draw_elements,
 		total_verts, total_idx / 3, want_array ? "texture arrays" : "2D batches");
@@ -1379,12 +1549,36 @@ void RC_Build (model_t *m)
 }
 
 /* ---- Per-frame Lightmap Sync ---- */
+static void RC_SyncOneSurfaceLM (msurface_t *s, byte *tmp, qboolean *bound_lm_array)
+{
+	int w = (s->extents[0] >> 4) + 1;
+	int h = (s->extents[1] >> 4) + 1;
+	int saved_dl;
+
+	if (w <= 0 || h <= 0 || w > 128 || h > 128)
+		return;
+	saved_dl = s->dlightframe;
+	if (saved_dl == r_framecount)
+		s->dlightframe = 0;
+	R_BuildLightMap (s, tmp, w * 4);
+	s->dlightframe = saved_dl;
+	R_SetCacheState (s);
+
+	if (rc_lm_array && s->lightmaptexturenum < rc_lm_pages)
+	{
+		GL_SelectTexture (GL_TEXTURE1_SGIS);
+		qglBindTexture (GL_TEXTURE_2D_ARRAY, rc_lm_array);
+		qglTexSubImage3D (GL_TEXTURE_2D_ARRAY, 0, s->light_s, s->light_t, s->lightmaptexturenum, w, h, 1, GL_LIGHTMAP_FORMAT, GL_LIGHTMAP_TYPE, tmp);
+		*bound_lm_array = true;
+	}
+	LM_UploadPageSubRect (s->lightmaptexturenum, s->light_s, s->light_t, w, h, tmp);
+}
+
 static void RC_SyncLightmaps (void)
 {
 	int			i, any_style = 0, k;
 	qboolean	bound_lm_array = false;
-	int			bw = LM_BlockWidth (), bh = LM_BlockHeight ();
-	byte		tmp[128 * 128 * 4];
+	static byte	tmp[128 * 128 * 4];
 	const lightstyle_t *ls = r_newrefdef.lightstyles;
 
 	if (ls)
@@ -1421,24 +1615,7 @@ static void RC_SyncLightmaps (void)
 			}
 			if (!changed)
 				continue;
-			R_UpdateStyleRect (s);
-			if (rc_lm_array && s->lightmaptexturenum < rc_lm_pages)
-			{
-				int w = (s->extents[0] >> 4) + 1;
-				int h = (s->extents[1] >> 4) + 1;
-				if (w <= 128 && h <= 128)
-				{
-					int saved_dl = s->dlightframe;
-					if (saved_dl == r_framecount)
-						s->dlightframe = 0;
-					R_BuildLightMap (s, tmp, w * 4);
-					s->dlightframe = saved_dl;
-					GL_SelectTexture (GL_TEXTURE1_SGIS);
-					qglBindTexture (GL_TEXTURE_2D_ARRAY, rc_lm_array);
-					qglTexSubImage3D (GL_TEXTURE_2D_ARRAY, 0, s->light_s, s->light_t, s->lightmaptexturenum, w, h, 1, GL_LIGHTMAP_FORMAT, GL_LIGHTMAP_TYPE, tmp);
-					bound_lm_array = true;
-				}
-			}
+			RC_SyncOneSurfaceLM (s, tmp, &bound_lm_array);
 		}
 	}
 
@@ -1450,25 +1627,8 @@ static void RC_SyncLightmaps (void)
 
 			if (!s || !(s->flags & 0x100) || !s->samples || s->lightmaptexturenum <= 0)
 				continue;
-			R_UpdateStyleRect (s);
 			s->flags &= ~0x100;
-			if (rc_lm_array && s->lightmaptexturenum < rc_lm_pages)
-			{
-				int w = (s->extents[0] >> 4) + 1;
-				int h = (s->extents[1] >> 4) + 1;
-				if (w <= 128 && h <= 128)
-				{
-					int saved_dl = s->dlightframe;
-					if (saved_dl == r_framecount)
-						s->dlightframe = 0;
-					R_BuildLightMap (s, tmp, w * 4);
-					s->dlightframe = saved_dl;
-					GL_SelectTexture (GL_TEXTURE1_SGIS);
-					qglBindTexture (GL_TEXTURE_2D_ARRAY, rc_lm_array);
-					qglTexSubImage3D (GL_TEXTURE_2D_ARRAY, 0, s->light_s, s->light_t, s->lightmaptexturenum, w, h, 1, GL_LIGHTMAP_FORMAT, GL_LIGHTMAP_TYPE, tmp);
-					bound_lm_array = true;
-				}
-			}
+			RC_SyncOneSurfaceLM (s, tmp, &bound_lm_array);
 		}
 		rc_num_dirty_surfs = 0;
 	}
@@ -1479,8 +1639,6 @@ static void RC_SyncLightmaps (void)
 		gl_state.currenttextures[1] = -1;
 		GL_SelectTexture (GL_TEXTURE0_SGIS);
 	}
-	(void)bw;
-	(void)bh;
 }
 
 /* ---- Visibility & Batch Submission ---- */
@@ -1541,7 +1699,7 @@ static qboolean RC_BoxOverlapsDlight (const vec3_t mins, const vec3_t maxs)
 	return false;
 }
 
-static void RC_DrawPass (int pass)
+static void RC_DrawPassSubset (int pass, const rc_chunk_t *const *chunks, int nchunks, int allow_fl)
 {
 	rc_shader_t	*sh_arr = (pass == RC_PASS_ALPHA) ? &rc_sh_arr_alpha : &rc_sh_arr_opaque;
 	rc_shader_t	*sh_2d = (pass == RC_PASS_ALPHA) ? &rc_sh_2d_alpha : &rc_sh_2d_opaque;
@@ -1549,14 +1707,14 @@ static void RC_DrawPass (int pass)
 	qboolean	using_arr = rc_built_texarray && rc_lm_array && sh_arr->ready;
 	rc_shader_t	*active_sh = NULL;
 
-	if (!rc_num_vis_chunks || !rc_num_buckets)
+	if (!nchunks || !rc_num_buckets)
 		return;
 
 	memset (rc_bucket_run_counts, 0, (size_t)rc_num_buckets * sizeof(int));
 	memset (rc_bucket_tris, 0, (size_t)rc_num_buckets * sizeof(int));
-	for (i = 0; i < rc_num_vis_chunks; i++)
+	for (i = 0; i < nchunks; i++)
 	{
-		const rc_chunk_t *ch = rc_vis_chunks[i];
+		const rc_chunk_t *ch = chunks[i];
 		for (j = 0; j < ch->num_runs[pass]; j++)
 		{
 			const rc_run_t *run = &ch->runs[pass][j];
@@ -1582,9 +1740,9 @@ static void RC_DrawPass (int pass)
 		cur_pos += rc_bucket_run_counts[b];
 	}
 
-	for (i = 0; i < rc_num_vis_chunks; i++)
+	for (i = 0; i < nchunks; i++)
 	{
-		const rc_chunk_t *ch = rc_vis_chunks[i];
+		const rc_chunk_t *ch = chunks[i];
 		for (j = 0; j < ch->num_runs[pass]; j++)
 		{
 			const rc_run_t *run = &ch->runs[pass][j];
@@ -1627,7 +1785,7 @@ static void RC_DrawPass (int pass)
 			GLP_Set1i (&active_sh->prog, active_sh->u_lm, 1);
 			GLP_Set1f (&active_sh->prog, active_sh->u_fogon, R_FogOn () ? 1.0f : 0.0f);
 			GLP_Set1f (&active_sh->prog, active_sh->u_inv_intensity, gl_state.inverse_intensity);
-			FL_ApplyUniforms (&active_sh->prog, &active_sh->fl, 1);
+			FL_ApplyUniforms (&active_sh->prog, &active_sh->fl, allow_fl);
 
 			if (active_sh == sh_arr)
 			{
@@ -1690,6 +1848,40 @@ static void RC_DrawPass (int pass)
 	GLV_Invalidate ();
 }
 
+static void RC_DrawPass (int pass)
+{
+	if (!rc_num_vis_chunks || !rc_num_buckets)
+		return;
+
+	/* When projected flashlights are active, partition visible chunks so chunks outside all flashlight cones skip shadow/cookie math */
+	if (FL_ActiveCount () > 0 && (!r_fl_opt || r_fl_opt->value != 0.0f))
+	{
+		int i, n_lit = 0, n_unlit = 0;
+
+		if (rc_num_vis_chunks > rc_cap_vis_fl)
+		{
+			rc_cap_vis_fl = rc_num_vis_chunks;
+			rc_vis_fl_lit = (const rc_chunk_t **)R_Realloc ((void *)rc_vis_fl_lit, (size_t)rc_cap_vis_fl * sizeof(*rc_vis_fl_lit), "RC_VisFlLit");
+			rc_vis_fl_unlit = (const rc_chunk_t **)R_Realloc ((void *)rc_vis_fl_unlit, (size_t)rc_cap_vis_fl * sizeof(*rc_vis_fl_unlit), "RC_VisFlUnlit");
+		}
+		for (i = 0; i < rc_num_vis_chunks; i++)
+		{
+			const rc_chunk_t *ch = rc_vis_chunks[i];
+			if (FL_AnyCullBox (ch->mins, ch->maxs))
+				rc_vis_fl_unlit[n_unlit++] = ch;
+			else
+				rc_vis_fl_lit[n_lit++] = ch;
+		}
+		if (n_unlit > 0)
+			RC_DrawPassSubset (pass, rc_vis_fl_unlit, n_unlit, 0);
+		if (n_lit > 0)
+			RC_DrawPassSubset (pass, rc_vis_fl_lit, n_lit, 1);
+		return;
+	}
+
+	RC_DrawPassSubset (pass, rc_vis_chunks, rc_num_vis_chunks, 1);
+}
+
 static void RC_QueueChunkExtras (const rc_chunk_t *ch, qboolean check_dlights)
 {
 	int	j;
@@ -1749,23 +1941,32 @@ qboolean RC_DrawWorld (void)
 	const byte	*pvs = NULL;
 	int			i, k, nsubs;
 
-	if (!r_worldfast || !r_worldfast->value)
+	if (!r_worldfast || !r_worldfast->value
+		|| !glcaps.gpu_ok || !qglMTexCoord2fSGIS || !qglClientActiveTextureARB
+		|| gl_lightmap->value || gl_saturatelighting->value || gl_monolightmap->string[0] != '0'
+		|| (r_worldshader && r_worldshader->value) || RW_OverlayPathOn () || R_HideFacesActive ()
+		|| !r_worldmodel || r_worldmodel->numovlsurfaces > 0)
+	{
+		GL_RestoreAllEvictedWalls ();
+		LM_RestoreAllEvictedPages ();
 		return false;
-	if (!glcaps.gpu_ok || !qglMTexCoord2fSGIS || !qglClientActiveTextureARB)
-		return false;
-	if (gl_lightmap->value || gl_saturatelighting->value || gl_monolightmap->string[0] != '0')
-		return false;
-	if ((r_worldshader && r_worldshader->value) || RW_OverlayPathOn () || R_HideFacesActive ())
-		return false;
-	if (!r_worldmodel || r_worldmodel->numovlsurfaces > 0)
-		return false;
+	}
 
 	if (!rc_built || rc_surfaces != r_worldmodel->surfaces || rc_built_texarray != want_texarray)
 	{
+		if (rc_built && rc_surfaces == r_worldmodel->surfaces && rc_built_texarray && !want_texarray)
+		{
+			GL_RestoreAllEvictedWalls ();
+			LM_RestoreAllEvictedPages ();
+		}
 		RC_Free ();
 		RC_BuildChunksAndBuffers (r_worldmodel, want_texarray);
 		if (!rc_built)
+		{
+			GL_RestoreAllEvictedWalls ();
+			LM_RestoreAllEvictedPages ();
 			return false;
+		}
 	}
 
 	RC_SyncLightmaps ();
@@ -1803,9 +2004,17 @@ qboolean RC_DrawWorld (void)
 
 	/* Ensure the opaque world shader is ready before claiming ownership of world drawing */
 	if (!RC_EnsureShader (&rc_sh_2d_opaque, "rc_2d_opaque", ""))
+	{
+		GL_RestoreAllEvictedWalls ();
+		LM_RestoreAllEvictedPages ();
 		return false;
+	}
 	if (rc_built_texarray && !RC_EnsureShader (&rc_sh_arr_opaque, "rc_arr_opaque", "#extension GL_EXT_texture_array : enable\n#define TEX_ARRAY\n"))
+	{
+		GL_RestoreAllEvictedWalls ();
+		LM_RestoreAllEvictedPages ();
 		return false;
+	}
 
 	/* Collect visible world chunks (*0). When the map has .tga.props shader/normal materials,
 	 * open RW_Begin so special_surfs queue cleanly into the world PROPS/NORMAL shader batches. */
@@ -1974,6 +2183,9 @@ void RC_FlushTrans (void)
 	qboolean	using_arr = rc_built_texarray && rc_lm_array && rc_sh_arr_trans.ready;
 	rc_shader_t	*active_sh = NULL;
 	float		active_alpha = -1.0f;
+	int			active_fl = -1;
+	int			fl_has = FL_ActiveCount () > 0 ? 1 : 0;
+	int			fl_cull_en = (fl_has && (!r_fl_opt || r_fl_opt->value != 0.0f)) ? 1 : 0;
 
 	if (!rc_num_vis_chunks || !rc_num_buckets || !rc_sh_2d_trans.ready)
 		return;
@@ -2021,6 +2233,7 @@ void RC_FlushTrans (void)
 	for (i = 0; i < k; i++)
 	{
 		const rc_chunk_t *ch = rc_trans_order[i].ch;
+		int want_fl = fl_has ? (fl_cull_en ? (!FL_AnyCullBox (ch->mins, ch->maxs) ? 1 : 0) : 1) : 0;
 		for (p = RC_PASS_TRANS33; p <= RC_PASS_TRANS66; p++)
 		{
 			float a = (p == RC_PASS_TRANS33) ? 0.33f : 0.66f;
@@ -2038,13 +2251,19 @@ void RC_FlushTrans (void)
 					GLP_Set1i (&active_sh->prog, active_sh->u_lm, 1);
 					GLP_Set1f (&active_sh->prog, active_sh->u_fogon, R_FogOn () ? 1.0f : 0.0f);
 					GLP_Set1f (&active_sh->prog, active_sh->u_inv_intensity, gl_state.inverse_intensity);
-					FL_ApplyUniforms (&active_sh->prog, &active_sh->fl, 1);
+					FL_ApplyUniforms (&active_sh->prog, &active_sh->fl, want_fl);
+					active_fl = want_fl;
 					active_alpha = -1.0f;
 					if (active_sh == &rc_sh_arr_trans)
 					{
 						GL_SelectTexture (GL_TEXTURE1_SGIS);
 						qglBindTexture (GL_TEXTURE_2D_ARRAY, rc_lm_array);
 					}
+				}
+				else if (want_fl != active_fl)
+				{
+					FL_ApplyUniforms (&active_sh->prog, &active_sh->fl, want_fl);
+					active_fl = want_fl;
 				}
 				if (a != active_alpha)
 				{
@@ -2123,6 +2342,7 @@ qboolean RC_DrawShadowDepth (void)
 	int			i, j, b, nsubs, total_op = 0, total_al = 0;
 	int			saved_vis = rc_num_vis_chunks;
 	qboolean	using_arr = rc_built_texarray && RC_EnsureArrDepthShader ();
+	const byte	*fl_pvs = (!r_fl_opt || r_fl_opt->value != 0.0f) ? FL_CullPVS () : NULL;
 
 	if (!rc_built || !r_worldmodel || rc_surfaces != r_worldmodel->surfaces || !rc_vbo.id || !rc_ibo.id)
 		return false;
@@ -2142,6 +2362,8 @@ qboolean RC_DrawShadowDepth (void)
 		for (i = 0; i < cn; i++)
 		{
 			rc_chunk_t *ch = &rc_chunks[c0 + i];
+			if (fl_pvs && !RC_ChunkPVSVisible (ch, fl_pvs))
+				continue;
 			if (FL_CullBox (ch->mins, ch->maxs))
 				continue;
 			RC_PushVisChunk (ch);

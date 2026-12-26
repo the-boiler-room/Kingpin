@@ -443,6 +443,7 @@ extern	cvar_t	*cl_interp_auto;		// cl_main.c (Step 5a 1.3)
 extern	cvar_t	*cl_kpxnet;				// cl_main.c (Wave 2 wire negotiation)
 extern	cvar_t	*cl_interp_ring;		// cl_ents.c (Wave 2 B1 4-slot entity interp ring)
 extern	cvar_t	*cl_pred_movers;		// cl_pred.c (Wave 2 B6 P32 SOLID_BSP door/lift prediction)
+extern	cvar_t	*cl_phys_smooth;		// cl_main.c / cl_pred.c (Ablation 6b: smooth 12ms physics interpolation)
 extern	cvar_t	*cl_hitconfirm_hud;		// cl_kpx_fx.c (Wave 2 B5 crosshair hit confirm flash)
 extern	cvar_t	*cl_hitconfirm_sound;	// cl_kpx_fx.c (Wave 2 B5 optional hit confirm tick sound)
 extern	cvar_t	*cl_autoreconnect;		// cl_main.c (Step 6.2)
@@ -496,6 +497,7 @@ extern	float		cl_clock_err;		// ms the clock is ahead of the newest snapshot's i
 extern	int			cl_lag_clamp;		// cl.time was clamped to the snapshot this frame (-1 low, 1 high)
 extern	int			cl_async_on;		// this frame took the cl_async path
 extern	int			cl_pending_msec;	// the time the pending command covers; 0 = none
+extern	double		cl_predicted_step_exact_ms;	// Ablation 6b: sub-ms stair smooth timestamp (keeps client_state_t ABI intact)
 extern	entity_t	*cl_player_entity_ptr;	// entity_t built for the local player in CL_AddPacketEntities (view code reads it)
 
 void		CL_InterpAuto_Reset (void);
@@ -506,6 +508,10 @@ unsigned int CL_KpxNetSupportedMask (void);
 void		CL_SyncKPXUserinfo (void);
 qboolean	CL_IsConnectedForSleep (void);
 float		CL_PhysSched_StepFrac (void);
+double		CL_PhysSched_VisualBankedMs (void);
+int			CL_PhysSched_VisualStepMsec (void);
+qboolean	CL_PhysSmoothActive (void);
+void		CL_PredictReset (void);
 int			CL_CurrentRenderOffsetMs (void);
 void		CL_SyncPmoveRules (void);
 void		CL_AutoReconnect_Start (const char *server, qboolean immediate_probe);

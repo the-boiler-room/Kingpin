@@ -101,19 +101,8 @@ void S_TransferPaintBuffer(int endtime)
 	uint32_t	*pbuf;
 
 	pbuf = (uint32_t *)dma.buffer;
-
-	if (s_testsound->value)
-	{
-		int		i;
-		int		count;
-
-		// write a fixed sine wave
-		count = (endtime - paintedtime);
-		for (i=0 ; i<count ; i++)
-			paintbuffer[i].left = paintbuffer[i].right = sin((paintedtime+i)*0.1)*20000*256;
-	}
-
-	S_ReverbProcess (paintbuffer, endtime - paintedtime);
+	if (!pbuf)
+		return;
 
 	if (dma.samplebits == 16 && dma.channels == 2)
 	{	// optimized case
@@ -396,11 +385,24 @@ void S_PaintChannels(int endtime)
 
 		S_SetPaint (end);		// the set voices (their own pool, after the stock channels)
 
-	// transfer out according to DMA format
+	// transfer out according to DMA format: keep pDSBuf->Lock strictly scoped to pure in-memory copy
 		if (s_capturing)
 			S_CaptureWrite (paintbuffer, end - paintedtime);
-		S_TransferPaintBuffer(end);
+		if (s_testsound->value)
+		{
+			int tc = end - paintedtime;
+			for (i = 0; i < tc; i++)
+				paintbuffer[i].left = paintbuffer[i].right = (int)(sin((paintedtime + i) * 0.1) * 20000 * 256);
+		}
+		S_ReverbProcess (paintbuffer, end - paintedtime);
+
+		SNDDMA_BeginPainting ();
+		if (dma.buffer)
+			S_TransferPaintBuffer (end);
 		paintedtime = end;
+		SNDDMA_Submit ();
+		if (!sound_started)
+			break;
 	}
 }
 

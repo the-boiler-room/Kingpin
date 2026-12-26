@@ -616,6 +616,17 @@ qboolean IN_ReadMouse (int *mx, int *my)
 
 	if (raw_registered)
 	{
+		/* Ablation 6a: Drain any fresh WM_INPUT packets queued right before building the frame
+		 * so raw mouse deltas reflect the absolute latest post-sleep hardware state. */
+		if (cl_hwnd)
+		{
+			MSG	msg;
+			while (PeekMessage (&msg, cl_hwnd, WM_INPUT, WM_INPUT, PM_REMOVE))
+			{
+				DispatchMessage (&msg);
+				perf_msgs++;
+			}
+		}
 		// raw counts since the last command; the cursor is not moved (it is clipped to the window and hidden)
 		*mx = raw_dx;
 		*my = raw_dy;

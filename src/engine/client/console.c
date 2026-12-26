@@ -1722,13 +1722,20 @@ static struct image_s *Con_GetChatGlowImage (void)
 	static byte				s_glow_rgba[CON_CHAT_GLOW_SZ * CON_CHAT_GLOW_SZ * 4];
 	static qboolean			s_glow_built = false;
 	static struct image_s	*s_glow_img = NULL;
-	static int				s_glow_frame = -1;
+	static cvar_t			*s_glow_gen_cvar = NULL;
+	static int				s_glow_gen = -1;
+	static char				s_glow_gamedir[MAX_OSPATH];
+	static qboolean			s_glow_was_prepped = false;
 	static struct image_s	*(*s_glow_reg_fn) (const char *, int, int, const byte *, qboolean) = NULL;
+	int						cur_gen;
+	const char				*cur_gd;
 
 	if (!re.RegisterRawRGBA || !re.DrawImageQuad)
 	{
 		s_glow_img = NULL;
-		s_glow_frame = -1;
+		s_glow_gen = -1;
+		s_glow_gamedir[0] = 0;
+		s_glow_was_prepped = false;
 		s_glow_reg_fn = NULL;
 		return NULL;
 	}
@@ -1766,12 +1773,26 @@ static struct image_s *Con_GetChatGlowImage (void)
 		s_glow_built = true;
 	}
 
-	if (s_glow_frame != cls.framecount || s_glow_reg_fn != re.RegisterRawRGBA)
+	if (!s_glow_gen_cvar)
+		s_glow_gen_cvar = Cvar_Get ("_r_2d_gen", "0", 0);
+	cur_gen = s_glow_gen_cvar ? (int)s_glow_gen_cvar->value : 0;
+	cur_gd = FS_Gamedir ();
+	if (!cur_gd)
+		cur_gd = "";
+
+	/* Cache across frames without per-frame RegisterRawRGBA linear scans;
+	   re-register cleanly after vid_restart (_r_2d_gen bump), gamedir change,
+	   GL_FreeImages (refresh_prepped drop), or ref DLL address change. */
+	if (!s_glow_img || s_glow_gen != cur_gen || s_glow_reg_fn != re.RegisterRawRGBA
+		|| strcmp (s_glow_gamedir, cur_gd) != 0
+		|| (s_glow_was_prepped && !cl.refresh_prepped))
 	{
 		s_glow_img = re.RegisterRawRGBA ("kpx/chat_glow", CON_CHAT_GLOW_SZ, CON_CHAT_GLOW_SZ, s_glow_rgba, false);
-		s_glow_frame = cls.framecount;
+		s_glow_gen = cur_gen;
 		s_glow_reg_fn = re.RegisterRawRGBA;
+		Com_sprintf (s_glow_gamedir, sizeof(s_glow_gamedir), "%s", cur_gd);
 	}
+	s_glow_was_prepped = cl.refresh_prepped;
 	return s_glow_img;
 }
 
@@ -1848,26 +1869,31 @@ static void Con_DrawChatGlowBacking (float x, float y, float w, float glyph_scal
 	}
 }
 
+static void Con_DrawChatGlyphHalo (int x, int y, int c, float scale, float alpha)
+{
+	static const float halo_col[3] = { 0.0f, 0.0f, 0.0f };
+	int ch = c & 127;
+	float halo_a;
+	int d;
+
+	if (ch <= ' ')
+		return;
+	halo_a = 0.36f * alpha;
+	if (halo_a <= 0.002f)
+		return;
+	d = (int)(1.2f * scale + 0.5f);
+	if (d < 1)
+		d = 1;
+	Con_DrawGlyph (x - d, y - d, ch, halo_col, scale, halo_a);
+	Con_DrawGlyph (x + d, y - d, ch, halo_col, scale, halo_a);
+	Con_DrawGlyph (x - d, y + d, ch, halo_col, scale, halo_a);
+	Con_DrawGlyph (x + d, y + d, ch, halo_col, scale, halo_a);
+}
+
 static void Con_DrawChatGlyph (int x, int y, int c, const float *color, float scale, float alpha, qboolean glow_on)
 {
-	int ch = c & 127;
-
-	if (glow_on && ch > ' ')
-	{
-		static const float halo_col[3] = { 0.0f, 0.0f, 0.0f };
-		float halo_a = 0.36f * alpha;
-		int d = (int)(1.2f * scale + 0.5f);
-
-		if (d < 1)
-			d = 1;
-		if (halo_a > 0.002f)
-		{
-			Con_DrawGlyph (x - d, y - d, ch, halo_col, scale, halo_a);
-			Con_DrawGlyph (x + d, y - d, ch, halo_col, scale, halo_a);
-			Con_DrawGlyph (x - d, y + d, ch, halo_col, scale, halo_a);
-			Con_DrawGlyph (x + d, y + d, ch, halo_col, scale, halo_a);
-		}
-	}
+	if (glow_on)
+		Con_DrawChatGlyphHalo (x, y, c, scale, alpha);
 	Con_DrawGlyph (x, y, c, color, scale, alpha);
 }
 
@@ -1926,18 +1952,40 @@ static void Con_ClassicRowSpan (const char *text, int start_x, int trim_len, int
 	}
 }
 
-static qboolean Con_DrawChat (void)
+#define CHAT_DRAW_MAX_MSGS	64
+#define CHAT_DRAW_MAX_ICONS	64
+
+typedef struct
 {
 	char		text[CHAT_MAXTEXT + 1];
 	chatrow_t	rows[CHAT_MAXROWS];
 	const float	*color;
-	float		k, vh, age, fade, alpha, notifytime;
-	int			j, i, r, x0, len, skip, nrows, cols, left, base, orig_base;
-	qboolean	bot_icon_on;
-	qboolean	glow_on;
-	int			ico_xo = 0, ico_yo = 0, ico_sz = 0, ico_adv_px = 0;
+	float		fade;
+	float		alpha;
+	int			len;
+	int			skip;
+	int			nrows;
+	int			base_y;
+} chat_draw_msg_t;
 
-	int			vr_ix_px = 0, vr_iy_px = 0;
+typedef struct
+{
+	int			x, y;
+	float		alpha;
+} chat_bot_icon_t;
+
+static qboolean Con_DrawChat (void)
+{
+	static chat_draw_msg_t	msgs[CHAT_DRAW_MAX_MSGS];
+	chat_bot_icon_t			icons[CHAT_DRAW_MAX_ICONS];
+	int						nmsgs = 0, nicons = 0, m;
+	float					k, vh, age, fade, alpha, notifytime;
+	int						j, i, r, x0, cols, left, base, orig_base, adv_px;
+	qboolean				bot_icon_on;
+	qboolean				glow_on;
+	int						ico_xo = 0, ico_yo = 0, ico_sz = 0, ico_adv_px = 0;
+
+	int						vr_ix_px = 0, vr_iy_px = 0;
 
 	notifytime = con_notifytime->value * 1000;
 	if (notifytime <= 0)
@@ -1958,6 +2006,7 @@ static qboolean Con_DrawChat (void)
 	}
 	base = (int)(vh * 31 / 40) - (int)((float)vr_iy_px / k);		// the bottom of the lowest row, 0.775 of the way down
 	orig_base = base;
+	adv_px = (int)(k * CHAT_ADVANCE);
 
 	bot_icon_on = CL_KPX_BotIconEnabled ();
 	glow_on = Con_ChatGlowEnabled ();
@@ -1967,8 +2016,10 @@ static qboolean Con_DrawChat (void)
 		Con_BotIconMetrics (k, &ico_xo, &ico_yo, &ico_sz, &ico_adv_px);
 	}
 
-	for (j = con.current ; j >= 0 && j > con.current - con.totallines && left > 0 ; j--)	// newest first
+	for (j = con.current ; j >= 0 && j > con.current - con.totallines && left > 0 && nmsgs < CHAT_DRAW_MAX_MSGS ; j--)	// newest first
 	{
+		chat_draw_msg_t *msg;
+
 		if (CON_TIME (j) == 0)
 			continue;
 		age = cls.realtime - CON_TIME (j);
@@ -1977,69 +2028,135 @@ static qboolean Con_DrawChat (void)
 		if (CON_CONT (j) || (unsigned char)con.text[(j % con.totallines)*con.linewidth] < 0x80)
 			continue;				// the rest of a message, or not chat
 
-		len = Con_JoinChat (j, text);
-		color = con_colors[CON_COLOR (j)];
-		skip = text[0] == ':';		// the marker of a player's message is not drawn
-		nrows = Con_WrapChat (text + skip, len - skip, cols, rows);
+		msg = &msgs[nmsgs];
+		msg->len = Con_JoinChat (j, msg->text);
+		msg->color = con_colors[CON_COLOR (j)];
+		msg->skip = msg->text[0] == ':';		// the marker of a player's message is not drawn
+		msg->nrows = Con_WrapChat (msg->text + msg->skip, msg->len - msg->skip, cols, msg->rows);
 		fade = 2 - age / notifytime;
 		if (fade > 1.0f)
 			fade = 1.0f;
 		else if (fade < 0.0f)
 			fade = 0.0f;
 		alpha = fade * 0.75f;
+		msg->fade = fade;
+		msg->alpha = alpha;
 
-		base -= CHAT_ROW * nrows;
-		for (r = 0 ; r < nrows ; r++)
+		base -= CHAT_ROW * msg->nrows;
+		msg->base_y = base;
+		left -= msg->nrows;
+		nmsgs++;
+	}
+
+	/* Pass 1: emit all glow backdrop quads together under one texture/state (1 batched draw call) */
+	if (glow_on && nmsgs > 0)
+	{
+		for (m = 0; m < nmsgs; m++)
 		{
-			int cx_px;
-			int cy_px = (int)(k * (base + CHAT_ROW * r));
-
-			x0 = r ? 2 * CHAT_ADVANCE : CHAT_ADVANCE;
-			cx_px = vr_ix_px + (int)(k * x0);
-			if (glow_on)
+			const chat_draw_msg_t *msg = &msgs[m];
+			for (r = 0; r < msg->nrows; r++)
 			{
+				int cx_px;
+				int cy_px = (int)(k * (msg->base_y + CHAT_ROW * r));
 				int row_w = 0, vis_w = 0;
-				for (i = 0 ; i < rows[r].len ; i++)
+
+				x0 = r ? 2 * CHAT_ADVANCE : CHAT_ADVANCE;
+				cx_px = vr_ix_px + (int)(k * x0);
+				for (i = 0; i < msg->rows[r].len; i++)
 				{
-					int pos = rows[r].start + i;
-					int ch = text[skip + pos];
-					if (bot_icon_on && ch == '+' && CL_KPX_IsBotPlusInText (text + skip, pos, len - skip))
+					int pos = msg->rows[r].start + i;
+					int ch = msg->text[msg->skip + pos];
+					if (bot_icon_on && ch == '+' && CL_KPX_IsBotPlusInText (msg->text + msg->skip, pos, msg->len - msg->skip))
 					{
 						row_w += ico_adv_px;
 						vis_w = row_w;
 					}
 					else
 					{
-						row_w += (int)(k * CHAT_ADVANCE);
+						row_w += adv_px;
 						if ((ch & 127) > ' ')
 							vis_w = row_w;
 					}
 				}
 				if (vis_w > 0)
-					Con_DrawChatGlowBacking ((float)cx_px, (float)cy_px, (float)vis_w, k, fade);
+					Con_DrawChatGlowBacking ((float)cx_px, (float)cy_px, (float)vis_w, k, msg->fade);
 			}
-			for (i = 0 ; i < rows[r].len ; i++)
-			{
-				int pos = rows[r].start + i;
-				int ch = text[skip + pos];
+		}
+	}
 
-				if (bot_icon_on && ch == '+' && CL_KPX_IsBotPlusInText (text + skip, pos, len - skip))
+	/* Pass 2a: emit all glyph halos first, then Pass 2b: all foreground glyphs (both share font_score -> 1 batched draw call) */
+	if (glow_on && nmsgs > 0)
+	{
+		for (m = 0; m < nmsgs; m++)
+		{
+			const chat_draw_msg_t *msg = &msgs[m];
+			for (r = 0; r < msg->nrows; r++)
+			{
+				int cx_px;
+				int cy_px = (int)(k * (msg->base_y + CHAT_ROW * r));
+
+				x0 = r ? 2 * CHAT_ADVANCE : CHAT_ADVANCE;
+				cx_px = vr_ix_px + (int)(k * x0);
+				for (i = 0; i < msg->rows[r].len; i++)
 				{
-					float icon_a = alpha * 1.35f;
-					if (icon_a > 1.0f)
-						icon_a = 1.0f;
-					CL_KPX_DrawBotIcon (cx_px + ico_xo, cy_px + ico_yo, ico_sz, icon_a);
+					int pos = msg->rows[r].start + i;
+					int ch = msg->text[msg->skip + pos];
+
+					if (bot_icon_on && ch == '+' && CL_KPX_IsBotPlusInText (msg->text + msg->skip, pos, msg->len - msg->skip))
+					{
+						cx_px += ico_adv_px;
+					}
+					else
+					{
+						Con_DrawChatGlyphHalo (cx_px, cy_px, ch, k, msg->alpha);
+						cx_px += adv_px;
+					}
+				}
+			}
+		}
+	}
+
+	for (m = 0; m < nmsgs; m++)
+	{
+		const chat_draw_msg_t *msg = &msgs[m];
+		for (r = 0; r < msg->nrows; r++)
+		{
+			int cx_px;
+			int cy_px = (int)(k * (msg->base_y + CHAT_ROW * r));
+
+			x0 = r ? 2 * CHAT_ADVANCE : CHAT_ADVANCE;
+			cx_px = vr_ix_px + (int)(k * x0);
+			for (i = 0; i < msg->rows[r].len; i++)
+			{
+				int pos = msg->rows[r].start + i;
+				int ch = msg->text[msg->skip + pos];
+
+				if (bot_icon_on && ch == '+' && CL_KPX_IsBotPlusInText (msg->text + msg->skip, pos, msg->len - msg->skip))
+				{
+					if (nicons < CHAT_DRAW_MAX_ICONS)
+					{
+						float icon_a = msg->alpha * 1.35f;
+						if (icon_a > 1.0f)
+							icon_a = 1.0f;
+						icons[nicons].x = cx_px + ico_xo;
+						icons[nicons].y = cy_px + ico_yo;
+						icons[nicons].alpha = icon_a;
+						nicons++;
+					}
 					cx_px += ico_adv_px;
 				}
 				else
 				{
-					Con_DrawChatGlyph (cx_px, cy_px, ch, color, k, alpha, glow_on);
-					cx_px += (int)(k * CHAT_ADVANCE);
+					Con_DrawGlyph (cx_px, cy_px, ch, msg->color, k, msg->alpha);
+					cx_px += adv_px;
 				}
 			}
 		}
-		left -= nrows;
 	}
+
+	/* Pass 3: emit any bot icons together after glyphs so they never split the font_score batch */
+	for (i = 0; i < nicons; i++)
+		CL_KPX_DrawBotIcon (icons[i].x, icons[i].y, ico_sz, icons[i].alpha);
 
 	con_chat_top_y = (int)(k * base);
 	return base < orig_base;
@@ -2114,6 +2231,11 @@ static qboolean Con_DrawClassicChat (void)
 		int			chat_icon_yoff = (int)(scale * 1.0f + 0.5f);
 		int			chat_icon_adv = chat_icon_xoff + chat_icon_sz + (int)(scale * 1.5f + 0.5f);
 
+		int				base_y = y;
+		int				pass;
+		chat_bot_icon_t	icons[CHAT_DRAW_MAX_ICONS];
+		int				nicons = 0;
+
 		if (chat_pitch < 1)
 			chat_pitch = 1;
 		if (chat_icon_sz < 6)
@@ -2121,97 +2243,113 @@ static qboolean Con_DrawClassicChat (void)
 		if (bot_icon_on)
 			CL_KPX_RefreshClientCache ();
 
-		for (i = first ; i <= con.current ; i++)
+		/* Pass 0 (when glow_on): all glow backing quads together -> 1 batched draw call.
+		   Pass 1 (when glow_on): all glyph halos, then Pass 2: all foreground glyphs ->
+		   1 batched draw call; bot icons emitted last. */
+		for (pass = (glow_on ? 0 : 2); pass <= 2; pass++)
 		{
-			int			trim_len;
-			int			cx;
-			qboolean	row_glow_drawn = false;
-
-			if (i < 0)
-				continue;
-			time = (int)CON_TIME(i);
-			if (time == 0)
-				continue;
-			time = cls.realtime - time;
-			age = time;
-			text = con.text + (i % con.totallines)*con.linewidth;
-			if (age > con_notifytime->value * 2000)
-				continue;
-			if ((unsigned char)text[0] < 0x80)
-				continue;
-
-			con_notify_color[0] = 1;
-			con_notify_color[1] = 1;
-			con_notify_color[2] = 1;
-			cnt = 0;
-			alpha1 = 0.5f;
-			if ((text[0] & 0x7f) == '>')
+			y = base_y;
+			for (i = first ; i <= con.current ; i++)
 			{
+				int			trim_len;
+				int			cx;
+				qboolean	row_glow_drawn = false;
+
+				if (i < 0)
+					continue;
+				time = (int)CON_TIME(i);
+				if (time == 0)
+					continue;
+				time = cls.realtime - time;
+				age = time;
+				text = con.text + (i % con.totallines)*con.linewidth;
+				if (age > con_notifytime->value * 2000)
+					continue;
+				if ((unsigned char)text[0] < 0x80)
+					continue;
+
 				con_notify_color[0] = 1;
 				con_notify_color[1] = 1;
-				con_notify_color[2] = 0.5f;
-				alpha1 = 1.0f;
-			}
-
-			trim_len = con.linewidth;
-			while (trim_len > 0 && (text[trim_len - 1] & 0x7f) == ' ')
-				trim_len--;
-			cx = vr_ix_px + chat_pitch;
-
-			for (x = 0 ; x < trim_len ; x++)
-			{
-				float	calpha;
-
-				cnt++;
-				if (x < trim_len - 1)
+				con_notify_color[2] = 1;
+				cnt = 0;
+				alpha1 = 0.5f;
+				if ((text[0] & 0x7f) == '>')
 				{
-					if (((text[x+1] & 0x7f) != ' ' && cnt > lim2)
-						|| (cnt > lim1 && (text[x] & 0x7f) == ' ' && (text[x+1] & 0x7f) != ' '))
+					con_notify_color[0] = 1;
+					con_notify_color[1] = 1;
+					con_notify_color[2] = 0.5f;
+					alpha1 = 1.0f;
+				}
+
+				trim_len = con.linewidth;
+				while (trim_len > 0 && (text[trim_len - 1] & 0x7f) == ' ')
+					trim_len--;
+				cx = vr_ix_px + chat_pitch;
+
+				for (x = 0 ; x < trim_len ; x++)
+				{
+					float	calpha;
+
+					cnt++;
+					if (x < trim_len - 1)
 					{
-						y += (int)(scale * 9.0);
-						cnt = 1;
-						cx = vr_ix_px + chat_pitch;
-						row_glow_drawn = false;
+						if (((text[x+1] & 0x7f) != ' ' && cnt > lim2)
+							|| (cnt > lim1 && (text[x] & 0x7f) == ' ' && (text[x+1] & 0x7f) != ' '))
+						{
+							y += (int)(scale * 9.0);
+							cnt = 1;
+							cx = vr_ix_px + chat_pitch;
+							row_glow_drawn = false;
+						}
+					}
+					if ((text[x] & 0x7f) == ':' && x == 0)
+					{
+						cnt--;
+						continue;
+					}
+					calpha = (con_notifytime->value * 1000 > age)
+						? alpha1
+						: (float)((1.0 - (time / (con_notifytime->value * 2000.0) - 0.5) * 2.0) * alpha1);
+					if (pass == 0 && !row_glow_drawn)
+					{
+						int start_ofs = 0, vis_w = 0;
+						float fade_a = (alpha1 > 0.001f) ? (calpha / alpha1) : 0.0f;
+						Con_ClassicRowSpan (text, x, trim_len, cnt, lim1, lim2,
+							bot_icon_on, chat_pitch, chat_icon_adv, &start_ofs, &vis_w);
+						if (vis_w > 0)
+							Con_DrawChatGlowBacking ((float)(cx + start_ofs), (float)y, (float)vis_w, scale * 0.5f, fade_a);
+						row_glow_drawn = true;
+					}
+					if (bot_icon_on && (text[x] & 0x7f) == '+'
+						&& CL_KPX_IsBotPlusInText (text, x, trim_len))
+					{
+						if (pass == 2 && nicons < CHAT_DRAW_MAX_ICONS)
+						{
+							float icon_a = calpha * 1.35f;
+							if (icon_a > 1.0f)
+								icon_a = 1.0f;
+							icons[nicons].x = cx + chat_icon_xoff;
+							icons[nicons].y = y + chat_icon_yoff;
+							icons[nicons].alpha = icon_a;
+							nicons++;
+						}
+						cx += chat_icon_adv;
+					}
+					else
+					{
+						if (pass == 1)
+							Con_DrawChatGlyphHalo (cx, y, (unsigned char)text[x], scale * 0.5f, calpha);
+						else if (pass == 2)
+							re.DrawCharScoreboard (cx, y, (unsigned char)text[x], con_notify_color, scale * 0.5f, calpha);
+						cx += chat_pitch;
 					}
 				}
-				if ((text[x] & 0x7f) == ':' && x == 0)
-				{
-					cnt--;
-					continue;
-				}
-				calpha = (con_notifytime->value * 1000 > age)
-					? alpha1
-					: (float)((1.0 - (time / (con_notifytime->value * 2000.0) - 0.5) * 2.0) * alpha1);
-				if (glow_on && !row_glow_drawn)
-				{
-					int start_ofs = 0, vis_w = 0;
-					float fade_a = (alpha1 > 0.001f) ? (calpha / alpha1) : 0.0f;
-					Con_ClassicRowSpan (text, x, trim_len, cnt, lim1, lim2,
-						bot_icon_on, chat_pitch, chat_icon_adv, &start_ofs, &vis_w);
-					if (vis_w > 0)
-						Con_DrawChatGlowBacking ((float)(cx + start_ofs), (float)y, (float)vis_w, scale * 0.5f, fade_a);
-					row_glow_drawn = true;
-				}
-				if (bot_icon_on && (text[x] & 0x7f) == '+'
-					&& CL_KPX_IsBotPlusInText (text, x, trim_len))
-				{
-					float icon_a = calpha * 1.35f;
-					if (icon_a > 1.0f)
-						icon_a = 1.0f;
-					CL_KPX_DrawBotIcon (cx + chat_icon_xoff, y + chat_icon_yoff, chat_icon_sz, icon_a);
-					cx += chat_icon_adv;
-				}
-				else
-				{
-					if (glow_on)
-						Con_DrawChatGlyph (cx, y, (unsigned char)text[x], con_notify_color, scale * 0.5f, calpha, true);
-					else
-						re.DrawCharScoreboard (cx, y, (unsigned char)text[x], con_notify_color, scale * 0.5f, calpha);
-					cx += chat_pitch;
-				}
+				y += (int)(scale * 9.0);
 			}
-			y += (int)(scale * 9.0);
 		}
+
+		for (i = 0; i < nicons; i++)
+			CL_KPX_DrawBotIcon (icons[i].x, icons[i].y, chat_icon_sz, icons[i].alpha);
 	}
 	return lines > 0;
 }

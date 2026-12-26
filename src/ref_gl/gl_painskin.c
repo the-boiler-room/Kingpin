@@ -386,38 +386,6 @@ typedef struct
 static ps_entry_t	ps_cache[PS_CACHE];
 static int			ps_next_slot;
 
-static byte *PS_ReadTexRGBA (GLuint texnum, int *out_w, int *out_h)
-{
-	GLint	w = 0, h = 0;
-	byte	*buf;
-
-	if (!texnum)
-		return NULL;
-
-	GL_SelectTexture (GL_TEXTURE0_SGIS);
-	qglBindTexture (GL_TEXTURE_2D, texnum);
-	gl_state.currenttextures[0] = -1;
-	qglGetTexLevelParameteriv (GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &w);
-	qglGetTexLevelParameteriv (GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &h);
-	if (w <= 0 || h <= 0 || w > 4096 || h > 4096)
-		return NULL;
-
-	buf = (byte *)malloc ((size_t)w * (size_t)h * 4u);
-	if (!buf)
-		return NULL;
-	while (qglGetError () != GL_NO_ERROR)
-		;
-	qglGetTexImage (GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, buf);
-	if (qglGetError () != GL_NO_ERROR)
-	{
-		free (buf);
-		return NULL;
-	}
-	*out_w = (int)w;
-	*out_h = (int)h;
-	return buf;
-}
-
 image_t *R_BuildPainSkinOverlay (image_t *base_skin, int level)
 {
 	int			i, slot = -1;
@@ -454,7 +422,7 @@ image_t *R_BuildPainSkinOverlay (image_t *base_skin, int level)
 	if (!R_PainSkinClassify (base_skin->name, &arch, &part))
 		return NULL;
 
-	pix = PS_ReadTexRGBA ((GLuint)base_skin->texnum, &sw, &sh);
+	pix = GL_ReadImageRGBA_CPU (base_skin, &sw, &sh);
 	if (!pix)
 		return NULL;
 
@@ -502,14 +470,7 @@ image_t *R_BuildPainSkinOverlay (image_t *base_skin, int level)
 	ent->img.th = base_skin->th;
 	ent->img.registration_sequence = registration_sequence;
 
-	GL_SelectTexture (GL_TEXTURE0_SGIS);
-	qglBindTexture (GL_TEXTURE_2D, (GLuint)ent->img.texnum);
-	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-	qglTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA, sw, sh, 0, GL_RGBA, GL_UNSIGNED_BYTE, pix);
-	gl_state.currenttextures[0] = -1;
+	GL_UploadSynthesizedSkin ((GLuint)ent->img.texnum, pix, sw, sh, GL_REPEAT);
 
 	free (pix);
 

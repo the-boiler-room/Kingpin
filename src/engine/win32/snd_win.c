@@ -691,8 +691,20 @@ int SNDDMA_GetDMAPos(void)
 	int		s = 0;
 	DWORD	dwWrite;
 
-	if (dsound_init)
+	if (dsound_init && pDSBuf)
 	{
+		DWORD dwStatus = 0;
+
+		/* Ablation 6c: Keep lost/stopped DirectSound buffers recovered even on 0-sample frames
+		 * where SNDDMA_BeginPainting() / pDSBuf->Lock is skipped. */
+		if (pDSBuf->lpVtbl->GetStatus (pDSBuf, &dwStatus) == DS_OK)
+		{
+			if (dwStatus & DSBSTATUS_BUFFERLOST)
+				pDSBuf->lpVtbl->Restore (pDSBuf);
+			if (!(dwStatus & DSBSTATUS_PLAYING))
+				pDSBuf->lpVtbl->Play (pDSBuf, 0, 0, DSBPLAY_LOOPING);
+		}
+
 		mmtime.wType = TIME_SAMPLES;
 		pDSBuf->lpVtbl->GetCurrentPosition(pDSBuf, &mmtime.u.sample, &dwWrite);
 		s = mmtime.u.sample - mmstarttime.u.sample;
@@ -784,7 +796,10 @@ void SNDDMA_Submit(void)
 
 	// unlock the dsound buffer
 	if (pDSBuf)
+	{
 		pDSBuf->lpVtbl->Unlock(pDSBuf, dma.buffer, locksize, NULL, 0);
+		dma.buffer = NULL;
+	}
 
 	if (!wav_init)
 		return;

@@ -112,7 +112,170 @@ static lightclass_t GL_LightClass (const image_t *image)
 static int gl_upload_clarity_scope;
 static float gl_upload_clarity, gl_upload_clarity_sharpen, gl_upload_clarity_radius;
 static int GL_DecodedCap (void);
+static image_t *gl_upload_target;
+static int gl_evicted_wall_count;
 cvar_t	*gl_pow2;
+
+/* Bounded CPU RGBA LRU cache for player/armor/hand skins & pics to eliminate mid-combat glGetTexImage stalls */
+#define GL_CPUCACHE_SLOTS		32
+#define GL_CPUCACHE_MAX_BYTES	(12u * 1024u * 1024u)
+#define GL_CPUCACHE_MAX_SINGLE	(1024u * 1024u)
+
+typedef struct
+{
+	int				used;
+	int				texnum;
+	int				regseq;
+	int				w, h;
+	unsigned int	stamp;
+	size_t			bytes;
+	byte			*rgba;
+} gl_cpucache_entry_t;
+
+static gl_cpucache_entry_t	gl_cpucache[GL_CPUCACHE_SLOTS];
+static size_t				gl_cpucache_total;
+static unsigned int			gl_cpucache_clock;
+
+static void GL_CpuCacheEvictSlot (int idx)
+{
+	if (!gl_cpucache[idx].used)
+		return;
+	if (gl_cpucache[idx].rgba)
+		free (gl_cpucache[idx].rgba);
+	if (gl_cpucache_total >= gl_cpucache[idx].bytes)
+		gl_cpucache_total -= gl_cpucache[idx].bytes;
+	else
+		gl_cpucache_total = 0;
+	memset (&gl_cpucache[idx], 0, sizeof(gl_cpucache[idx]));
+}
+
+static void GL_CpuCacheClear (void)
+{
+	int i;
+	for (i = 0; i < GL_CPUCACHE_SLOTS; i++)
+		GL_CpuCacheEvictSlot (i);
+	gl_cpucache_total = 0;
+	gl_cpucache_clock = 0;
+}
+
+static void GL_CpuCachePrune (void)
+{
+	int i;
+	for (i = 0; i < GL_CPUCACHE_SLOTS; i++)
+	{
+		if (gl_cpucache[i].used && gl_cpucache[i].regseq != registration_sequence)
+			GL_CpuCacheEvictSlot (i);
+	}
+}
+
+static void GL_CpuCacheDropTex (int texnum)
+{
+	int i;
+	if (texnum <= 0)
+		return;
+	for (i = 0; i < GL_CPUCACHE_SLOTS; i++)
+	{
+		if (gl_cpucache[i].used && gl_cpucache[i].texnum == texnum)
+			GL_CpuCacheEvictSlot (i);
+	}
+}
+
+static void GL_CpuCachePut (int texnum, int regseq, const byte *rgba, int w, int h)
+{
+	size_t	bytes;
+	int		i, slot = -1;
+	byte	*copy;
+
+	if (texnum <= 0 || !rgba || w <= 0 || h <= 0)
+		return;
+	bytes = (size_t)w * (size_t)h * 4u;
+	if (bytes == 0 || bytes > GL_CPUCACHE_MAX_SINGLE)
+		return;
+
+	for (i = 0; i < GL_CPUCACHE_SLOTS; i++)
+	{
+		if (gl_cpucache[i].used && gl_cpucache[i].texnum == texnum)
+		{
+			GL_CpuCacheEvictSlot (i);
+			slot = i;
+			break;
+		}
+	}
+
+	while (gl_cpucache_total + bytes > GL_CPUCACHE_MAX_BYTES)
+	{
+		int oldest = -1;
+		for (i = 0; i < GL_CPUCACHE_SLOTS; i++)
+		{
+			if (!gl_cpucache[i].used)
+				continue;
+			if (oldest < 0 || gl_cpucache[i].stamp < gl_cpucache[oldest].stamp)
+				oldest = i;
+		}
+		if (oldest < 0)
+			break;
+		GL_CpuCacheEvictSlot (oldest);
+	}
+
+	if (slot < 0)
+	{
+		for (i = 0; i < GL_CPUCACHE_SLOTS; i++)
+		{
+			if (!gl_cpucache[i].used)
+			{
+				slot = i;
+				break;
+			}
+		}
+	}
+	if (slot < 0)
+	{
+		int oldest = 0;
+		for (i = 1; i < GL_CPUCACHE_SLOTS; i++)
+			if (gl_cpucache[i].stamp < gl_cpucache[oldest].stamp)
+				oldest = i;
+		GL_CpuCacheEvictSlot (oldest);
+		slot = oldest;
+	}
+
+	copy = (byte *)malloc (bytes);
+	if (!copy)
+		return;
+	memcpy (copy, rgba, bytes);
+	gl_cpucache[slot].used = 1;
+	gl_cpucache[slot].texnum = texnum;
+	gl_cpucache[slot].regseq = regseq;
+	gl_cpucache[slot].w = w;
+	gl_cpucache[slot].h = h;
+	gl_cpucache[slot].stamp = ++gl_cpucache_clock;
+	gl_cpucache[slot].bytes = bytes;
+	gl_cpucache[slot].rgba = copy;
+	gl_cpucache_total += bytes;
+}
+
+static byte *GL_CpuCacheGet (int texnum, int regseq, int *out_w, int *out_h)
+{
+	int		i;
+	byte	*copy;
+
+	if (texnum <= 0)
+		return NULL;
+	for (i = 0; i < GL_CPUCACHE_SLOTS; i++)
+	{
+		if (gl_cpucache[i].used && gl_cpucache[i].texnum == texnum && gl_cpucache[i].regseq == regseq)
+		{
+			copy = (byte *)malloc (gl_cpucache[i].bytes);
+			if (!copy)
+				return NULL;
+			memcpy (copy, gl_cpucache[i].rgba, gl_cpucache[i].bytes);
+			gl_cpucache[i].stamp = ++gl_cpucache_clock;
+			*out_w = gl_cpucache[i].w;
+			*out_h = gl_cpucache[i].h;
+			return copy;
+		}
+	}
+	return NULL;
+}
 
 // in place, to max(1, w/2) x max(1, h/2), a 2x2 box with the last row / column repeated (GL_MipMap needs even sizes)
 static void GL_MipMapNPOT (byte *in, int w, int h)
@@ -141,6 +304,7 @@ static int GL_BeginUpload (image_t *image, int width, int height)
 	int		oldcap = gl_upload_cap;
 	imagetype_t	type = image->type;
 
+	gl_upload_target = image;
 	gl_upload_lightclass = GL_LightClass (image);
 	gl_upload_modern = gl_upload_decoded || gl_upload_hires || type != it_pic
 		|| (image && (Q_strncasecmp (image->name, "pics/kpx_autobal_", 17) == 0
@@ -157,6 +321,7 @@ static void GL_EndUpload (int oldcap)
 	gl_upload_cap = oldcap;
 	gl_upload_modern = gl_upload_npot = 0;
 	gl_upload_lightclass = LIGHT_CLASS_DEFAULT;
+	gl_upload_target = NULL;
 }
 
 
@@ -280,25 +445,35 @@ both blend texels, off when either takes the nearest texel (with anisotropy abov
 of its own instead of a nearest one).
 ===============
 */
-static void GL_SetAnisotropy (void)
+static float GL_AnisoForFilter (int min, int mag)
 {
-	GLint	min, mag;
-	float	a;
+	float a = 1.0f;
 
 	if (!glcaps.max_anisotropy)
-		return;
-	qglGetTexParameteriv (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, &min);
-	qglGetTexParameteriv (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, &mag);
-	a = 1;
+		return 1.0f;
 	if (mag == GL_LINEAR && (min == GL_LINEAR || min == GL_LINEAR_MIPMAP_NEAREST || min == GL_LINEAR_MIPMAP_LINEAR))
 	{
 		a = gl_anisotropy->value;
-		if (a < 1)
-			a = 1;
+		if (a < 1.0f)
+			a = 1.0f;
 		if (a > glcaps.max_anisotropy)
 			a = glcaps.max_anisotropy;
 	}
+	return a;
+}
+
+static void GL_SetAnisotropyForFilter (int min, int mag, image_t *image)
+{
+	float a;
+
+	if (!glcaps.max_anisotropy)
+		return;
+	a = GL_AnisoForFilter (min, mag);
+	if (image && image->aniso_applied == a)
+		return;
 	qglTexParameterf (GL_TEXTURE_2D, 0x84FE /* GL_TEXTURE_MAX_ANISOTROPY_EXT */, a);
+	if (image)
+		image->aniso_applied = a;
 }
 
 // the bound texture's filters and the anisotropy they allow
@@ -306,19 +481,30 @@ static void GL_SetFilter (int min, int mag)
 {
 	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, min);
 	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, mag);
-	GL_SetAnisotropy ();
+	GL_SetAnisotropyForFilter (min, mag, gl_upload_target);
 }
 
 // the bound image's filters: its own fixed ones, else gl_texturemode; an image with one level only gets no mipmap filter
 // (a fixed one is of the NEAREST family, so GL_NEAREST; gl_texturemode's is its magnification filter without mipmaps)
-static void GL_SetImageFilter (const image_t *image)
+static void GL_ImageFilters (const image_t *image, int *out_min, int *out_mag)
 {
 	int		min = image->filter_min ? image->filter_min : gl_filter_min;
 	int		mag = image->filter_mag ? image->filter_mag : gl_filter_max;
 
 	if (image->single_level)
 		min = image->filter_min ? GL_NEAREST : gl_filter_max;
-	GL_SetFilter (min, mag);
+	*out_min = min;
+	*out_mag = mag;
+}
+
+static void GL_SetImageFilter (image_t *image)
+{
+	int		min, mag;
+
+	GL_ImageFilters (image, &min, &mag);
+	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, min);
+	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, mag);
+	GL_SetAnisotropyForFilter (min, mag, image);
 }
 
 void GL_UpdateAnisotropy (void)
@@ -331,10 +517,19 @@ void GL_UpdateAnisotropy (void)
 		return;
 	for (i=0, glt=gltextures ; i<numgltextures ; i++, glt++)
 	{
-		if (glt->type != it_pic && glt->type != it_sky)
+		if (glt->texnum > 0 && glt->type != it_pic && glt->type != it_sky && !glt->rc_evicted_2d)
 		{
-			GL_Bind (glt->texnum);
-			GL_SetAnisotropy ();
+			int		min, mag;
+			float	want;
+
+			GL_ImageFilters (glt, &min, &mag);
+			want = GL_AnisoForFilter (min, mag);
+			if (glt->aniso_applied != want)
+			{
+				GL_Bind (glt->texnum);
+				qglTexParameterf (GL_TEXTURE_2D, 0x84FE /* GL_TEXTURE_MAX_ANISOTROPY_EXT */, want);
+				glt->aniso_applied = want;
+			}
 		}
 	}
 	RC_UpdateTexParams ();
@@ -366,7 +561,7 @@ void GL_TextureMode (char *modename)
 	// re-filter every mipmapped texture; an image with its own fixed filter keeps it
 	for (index = 0, image = gltextures ; index < numgltextures ; index++, image++)
 	{
-		if (image->type == it_pic || image->type == it_sky)
+		if (image->texnum <= 0 || image->type == it_pic || image->type == it_sky || image->rc_evicted_2d)
 			continue;
 		GL_Bind (image->texnum);
 		GL_SetImageFilter (image);
@@ -1294,6 +1489,19 @@ qboolean GL_UploadAlphaWall (unsigned *data, int width, int height, image_t *ima
 		GL_ResampleTexture (data, width, height, scaled, scaled_width, scaled_height);
 
 	GL_LightScaleTexture (scaled, scaled_width, scaled_height, false);
+	if (image && !image->pbr && !image->scrap
+		&& r_worldfast && r_worldfast->value && r_worldtexarray && r_worldtexarray->value
+		&& scaled_width <= 1024 && scaled_height <= 1024)
+	{
+		free (image->rc_cpu_rgba);
+		image->rc_cpu_rgba = (byte *)malloc ((size_t)scaled_width * (size_t)scaled_height * 4u);
+		if (image->rc_cpu_rgba)
+		{
+			memcpy (image->rc_cpu_rgba, scaled, (size_t)scaled_width * (size_t)scaled_height * 4u);
+			image->rc_cpu_w = scaled_width;
+			image->rc_cpu_h = scaled_height;
+		}
+	}
 	GL_UploadLevel (0, scaled, scaled_width, scaled_height, samples);
 
 	if (heap)
@@ -1377,6 +1585,28 @@ static qboolean GL_Upload32 (unsigned *data, int width, int height, qboolean mip
 		GL_UploadClarity (scaled, scaled_width, scaled_height);
 
 	GL_LightScaleTexture (scaled, scaled_width, scaled_height, !mipmap);
+
+	if (gl_upload_target && !gl_upload_target->pbr && !gl_upload_target->scrap)
+	{
+		if ((gl_upload_target->type == it_wall || (int)gl_upload_target->type == IT_ALPHA_WALL)
+			&& r_worldfast && r_worldfast->value && r_worldtexarray && r_worldtexarray->value
+			&& scaled_width <= 1024 && scaled_height <= 1024)
+		{
+			free (gl_upload_target->rc_cpu_rgba);
+			gl_upload_target->rc_cpu_rgba = (byte *)malloc ((size_t)scaled_width * (size_t)scaled_height * 4u);
+			if (gl_upload_target->rc_cpu_rgba)
+			{
+				memcpy (gl_upload_target->rc_cpu_rgba, scaled, (size_t)scaled_width * (size_t)scaled_height * 4u);
+				gl_upload_target->rc_cpu_w = scaled_width;
+				gl_upload_target->rc_cpu_h = scaled_height;
+			}
+		}
+		else if (gl_upload_target->type == it_skin || gl_upload_target->type == it_sprite)
+		{
+			GL_CpuCachePut (gl_upload_target->texnum, gl_upload_target->registration_sequence,
+				(const byte *)scaled, scaled_width, scaled_height);
+		}
+	}
 
 	if (samples == gl_alpha_format && mipmap && qglMTexCoord2fSGIS && width > 8 && height > 8)
 	{
@@ -1566,6 +1796,10 @@ static image_t *GL_NewImage (char *caller, char *name, int width, int height, im
 	image->hires = false;
 	image->levels = 0;
 	image->lin_mean = 0;
+	image->aniso_applied = 0.0f;
+	image->rc_cpu_rgba = NULL;
+	image->rc_cpu_w = image->rc_cpu_h = 0;
+	image->rc_evicted_2d = false;
 	image->width = width;
 	image->height = height;
 	image->type = type;
@@ -2435,7 +2669,9 @@ image_t *GL_LoadPbr (char *name, const byte *rgba, int w, int h, int kind, const
 	image->levels = level + 1;
 	free (a);
 	free (b);
+	gl_upload_target = image;
 	GL_SetFilter (gl_filter_min, gl_filter_max);
+	gl_upload_target = NULL;
 	if (opt)
 		GL_SetSampler (image, opt);
 	R_Printf (PRINT_DEVELOPER, "GL_LoadPbr: %s uploaded as a pbr %s image at %ix%i, %i mip levels%s\n", name,
@@ -2711,6 +2947,11 @@ static image_t *GL_FindImage_ (char *name, imagetype_t type, int spec)
 		if (!image->pbr && !Q_stricmp (name, image->name))
 		{
 			image->registration_sequence = registration_sequence;
+			if (image->rc_evicted_2d)
+			{
+				extern void GL_RestoreEvictedWall_ (image_t *img);
+				GL_RestoreEvictedWall_ (image);
+			}
 			return image;
 		}
 	}
@@ -2790,13 +3031,517 @@ struct image_s *R_RegisterSkin (char *name)
 
 /*
 ================
+GL_DecodeImageCPU_
+
+Decodes an image's file from VFS (matching GL_FindImage_'s replacement -> hires -> original
+precedence) and applies the exact same resize, alpha-bleed, clarity, and light-scaling
+transforms as GL_Upload32 / GL_UploadAlphaWall without touching OpenGL.
+================
+*/
+static byte *GL_DecodeImageCPU_ (const image_t *image, int target_w, int target_h, qboolean is_wall_spec, int *out_w, int *out_h)
+{
+	char		name[MAX_QPATH];
+	int			namelen, w = 0, h = 0, lw = 0, lh = 0, k;
+	byte		*raw_rgba = NULL;
+	byte		*pic8 = NULL, *pal = NULL;
+	int			from_decoded = 0, from_hires = 0;
+	int			sw, sh, samples;
+	unsigned	*scaled = NULL;
+	int			saved_scale = gl_upload_scale, saved_max = gl_upload_maxsize, saved_cap = gl_upload_cap;
+	int			saved_cscope = gl_upload_clarity_scope, saved_spec = gl_upload_spec;
+	int			saved_dec = gl_upload_decoded, saved_hires = gl_upload_hires, saved_raw = gl_upload_raw;
+	int			saved_mod = gl_upload_modern, saved_npot = gl_upload_npot;
+	lightclass_t saved_lc = gl_upload_lightclass;
+	float		saved_cv = gl_upload_clarity, saved_cr = gl_upload_clarity_radius, saved_cs = gl_upload_clarity_sharpen;
+	qboolean	mipmap;
+
+	if (!image || !image->name[0] || image->name[0] == '*')
+		return NULL;
+	namelen = (int)strlen (image->name);
+	if (namelen < 5 || namelen >= MAX_QPATH)
+		return NULL;
+	strcpy (name, image->name);
+	kp_strlwr (name);
+
+	{
+		const char *ext = name + namelen - 4;
+		if (!strcmp (ext, ".pcx") || !strcmp (ext, ".tga"))
+		{
+			raw_rgba = GL_FindReplacement (name, namelen, &w, &h, &lw, &lh);
+			if (raw_rgba)
+				from_decoded = 1;
+		}
+		if (!raw_rgba && (!strcmp (ext, ".pcx") || !strcmp (ext, ".tga"))
+			&& r_hires && r_hires->value && namelen + 6 < MAX_QPATH + 16 && strncmp (name, "hires/", 6))
+		{
+			static const char *const hexts[3] = { ".tga", ".png", ".jpg" };
+			char alt[MAX_QPATH + 16];
+			int orank = ri.FS_FileGamedir (name);
+
+			for (k = 0; k < 3; k++)
+			{
+				int rrank;
+				strcpy (alt, "hires/");
+				memcpy (alt + 6, name, namelen - 4);
+				strcpy (alt + 6 + namelen - 4, hexts[k]);
+				if (ri.FS_LoadFile (alt, NULL) <= 0)
+					continue;
+				rrank = ri.FS_FileGamedir (alt);
+				if (orank >= 0 && rrank < orank)
+					continue;
+				if (k == 0)
+					LoadTGA (alt, &raw_rgba, &w, &h);
+				else
+					raw_rgba = GL_DecodeFile (alt, &w, &h);
+				if (raw_rgba)
+				{
+					from_hires = 1;
+					if (k > 0)
+						from_decoded = 1;
+					break;
+				}
+			}
+		}
+		if (!raw_rgba && (!strcmp (ext, ".png") || !strcmp (ext, ".jpg")))
+		{
+			raw_rgba = GL_DecodeFile (name, &w, &h);
+			if (raw_rgba)
+				from_decoded = 1;
+		}
+		else if (!raw_rgba && !strcmp (ext, ".tga"))
+		{
+			LoadTGA (name, &raw_rgba, &w, &h);
+		}
+		else if (!raw_rgba && !strcmp (ext, ".pcx"))
+		{
+			LoadPCX (name, &pic8, &pal, &w, &h);
+			if (pic8 && w > 0 && h > 0)
+			{
+				unsigned own_pal[256];
+				int e;
+				if (image->type == it_skin)
+					R_FloodFillSkin (pic8, w, h);
+				raw_rgba = (byte *)malloc ((size_t)w * (size_t)h * 4u);
+				if (raw_rgba)
+				{
+					if (pal)
+					{
+						for (e = 0; e < 256; e++)
+							own_pal[e] = (255u << 24) | pal[e * 3 + 0] | (pal[e * 3 + 1] << 8) | (pal[e * 3 + 2] << 16);
+						own_pal[255] &= 0xffffff;
+						GL_Convert8 (pic8, w, h, own_pal, (unsigned *)raw_rgba);
+					}
+					else
+					{
+						GL_Convert8 (pic8, w, h, d_8to24table, (unsigned *)raw_rgba);
+					}
+				}
+			}
+			free (pic8);
+			free (pal);
+		}
+		else if (!raw_rgba && !strcmp (ext, ".wal"))
+		{
+			miptex_t *mt = NULL;
+			int len = ri.FS_LoadFile (name, (void **)&mt);
+			if (mt && len >= (int)sizeof(*mt))
+			{
+				int ww = LittleLong (mt->width);
+				int hh = LittleLong (mt->height);
+				int ofs = LittleLong (mt->offsets[0]);
+				if (ww > 0 && hh > 0 && ofs >= 0 && ofs <= len && (long long)ww * hh <= len - ofs)
+				{
+					raw_rgba = (byte *)malloc ((size_t)ww * (size_t)hh * 4u);
+					if (raw_rgba)
+					{
+						GL_Convert8 ((const byte *)mt + ofs, ww, hh, d_8to24table, (unsigned *)raw_rgba);
+						w = ww;
+						h = hh;
+					}
+				}
+			}
+			if (mt)
+				ri.FS_FreeFile (mt);
+		}
+	}
+
+	if (!raw_rgba || w <= 0 || h <= 0)
+	{
+		free (raw_rgba);
+		return NULL;
+	}
+
+	GL_UploadSetup ((rm_propset_t *)image->props, image->type, is_wall_spec ? 1 : 0);
+	gl_upload_decoded = from_decoded;
+	gl_upload_hires = from_hires;
+	gl_upload_lightclass = GL_LightClass (image);
+	mipmap = (image->type != it_pic && image->type != it_sky);
+
+	if (target_w > 0 && target_h > 0)
+	{
+		sw = target_w;
+		sh = target_h;
+	}
+	else
+	{
+		sw = w;
+		sh = h;
+	}
+
+	samples = GL_UploadSamples ((const unsigned *)raw_rgba, w * h);
+	scaled = (unsigned *)malloc ((size_t)sw * (size_t)sh * 4u);
+	if (!scaled)
+	{
+		free (raw_rgba);
+		goto restore_globals;
+	}
+
+	if (sw == w && sh == h)
+	{
+		memcpy (scaled, raw_rgba, (size_t)w * (size_t)h * 4u);
+		GL_BleedAlpha (scaled, sw, sh, samples);
+	}
+	else
+	{
+		if (samples == gl_alpha_format)
+			GL_BleedAlpha ((unsigned *)raw_rgba, w, h, samples);
+		GL_ResampleTexture ((unsigned *)raw_rgba, w, h, scaled, sw, sh);
+	}
+	free (raw_rgba);
+	raw_rgba = NULL;
+
+	if (gl_test_specular && gl_test_specular->value && gl_upload_spec && samples == gl_solid_format)
+	{
+		int texelcount = sw * sh, ti;
+		byte *texel = (byte *)scaled;
+		for (ti = 0; ti < texelcount; ti++, texel += 4)
+		{
+			int br = texel[0];
+			if (texel[1] > br) br = texel[1];
+			if (texel[2] > br) br = texel[2];
+			br = (int)(br * br * 0.0625f);
+			texel[3] = (byte)(br > 255 ? 255 : br);
+		}
+	}
+
+	if (gl_upload_clarity_scope)
+		GL_UploadClarity (scaled, sw, sh);
+	GL_LightScaleTexture (scaled, sw, sh, !mipmap);
+
+	*out_w = sw;
+	*out_h = sh;
+
+restore_globals:
+	gl_upload_scale = saved_scale;
+	gl_upload_maxsize = saved_max;
+	gl_upload_cap = saved_cap;
+	gl_upload_clarity_scope = saved_cscope;
+	gl_upload_spec = saved_spec;
+	gl_upload_decoded = saved_dec;
+	gl_upload_hires = saved_hires;
+	gl_upload_raw = saved_raw;
+	gl_upload_modern = saved_mod;
+	gl_upload_npot = saved_npot;
+	gl_upload_lightclass = saved_lc;
+	gl_upload_clarity = saved_cv;
+	gl_upload_clarity_radius = saved_cr;
+	gl_upload_clarity_sharpen = saved_cs;
+	return (byte *)scaled;
+}
+
+void GL_ReleaseWallCpuStaging (void)
+{
+	int i;
+
+	if (!gltextures)
+		return;
+	for (i = 0; i < numgltextures; i++)
+	{
+		if (gltextures[i].rc_cpu_rgba)
+		{
+			free (gltextures[i].rc_cpu_rgba);
+			gltextures[i].rc_cpu_rgba = NULL;
+			gltextures[i].rc_cpu_w = 0;
+			gltextures[i].rc_cpu_h = 0;
+		}
+	}
+}
+
+void GL_EvictWall2D (image_t *img)
+{
+	static const byte stub[4] = { 128, 128, 128, 255 };
+
+	if (!img || !img->texnum || img->scrap || img->rc_evicted_2d || img == r_notexture)
+		return;
+	GL_SelectTexture (GL_TEXTURE0_SGIS);
+	qglBindTexture (GL_TEXTURE_2D, (GLuint)img->texnum);
+	gl_state.currenttextures[0] = -1;
+	qglTexParameteri (GL_TEXTURE_2D, 0x813D /* GL_TEXTURE_MAX_LEVEL */, 0);
+	qglTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, stub);
+	img->rc_evicted_2d = true;
+	gl_evicted_wall_count++;
+}
+
+byte *GL_DecodeWallRGBA (image_t *image, int *out_w, int *out_h)
+{
+	if (!image)
+		return NULL;
+	if (image->rc_cpu_rgba && image->rc_cpu_w > 0 && image->rc_cpu_h > 0)
+	{
+		size_t sz = (size_t)image->rc_cpu_w * (size_t)image->rc_cpu_h * 4u;
+		byte *copy = (byte *)malloc (sz);
+		if (!copy)
+			return NULL;
+		memcpy (copy, image->rc_cpu_rgba, sz);
+		*out_w = image->rc_cpu_w;
+		*out_h = image->rc_cpu_h;
+		return copy;
+	}
+	return GL_DecodeImageCPU_ (image, image->upload_width, image->upload_height,
+		image->type == it_wall ? true : false, out_w, out_h);
+}
+
+void GL_RestoreEvictedWall_ (image_t *img)
+{
+	byte	*rgba;
+	int		w = 0, h = 0;
+	int		samples, saved_tmu = gl_state.currenttmu;
+
+	if (!img || !img->rc_evicted_2d || !img->texnum)
+		return;
+	rgba = GL_DecodeImageCPU_ (img, img->upload_width, img->upload_height,
+		img->type == it_wall ? true : false, &w, &h);
+	if (!rgba || w <= 0 || h <= 0)
+	{
+		free (rgba);
+		img->rc_evicted_2d = false;
+		if (gl_evicted_wall_count > 0)
+			gl_evicted_wall_count--;
+		return;
+	}
+
+	samples = img->has_alpha ? gl_alpha_format : gl_solid_format;
+	GL_SelectTexture (GL_TEXTURE0_SGIS);
+	qglBindTexture (GL_TEXTURE_2D, (GLuint)img->texnum);
+	gl_state.currenttextures[0] = -1;
+	qglTexParameteri (GL_TEXTURE_2D, 0x813D /* GL_TEXTURE_MAX_LEVEL */, img->single_level ? 0 : 1000);
+	qglTexImage2D (GL_TEXTURE_2D, 0, img->single_level && img->has_alpha ? GL_RGBA8 : samples,
+		w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+	if (!img->single_level)
+	{
+		if (qglGenerateMipmap)
+			qglGenerateMipmap (GL_TEXTURE_2D);
+		else
+		{
+			int mw = w, mh = h, level = 0;
+			while (mw > 1 || mh > 1)
+			{
+				if ((mw & (mw - 1)) || (mh & (mh - 1)))
+					GL_MipMapNPOT (rgba, mw, mh);
+				else
+					GL_MipMap (rgba, mw, mh);
+				mw = mw > 1 ? mw >> 1 : 1;
+				mh = mh > 1 ? mh >> 1 : 1;
+				level++;
+				qglTexImage2D (GL_TEXTURE_2D, level, samples, mw, mh, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+			}
+		}
+	}
+	img->aniso_applied = 0.0f;
+	GL_SetImageFilter (img);
+	if (img->props && RM_ImagePropsWrap ((rm_propset_t *)img->props))
+	{
+		qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, 0x812F);
+		qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F);
+	}
+	if (saved_tmu)
+		GL_SelectTexture (GL_TEXTURE1_SGIS);
+	free (rgba);
+	img->rc_evicted_2d = false;
+	if (gl_evicted_wall_count > 0)
+		gl_evicted_wall_count--;
+}
+
+void GL_RestoreAllEvictedWalls (void)
+{
+	int i;
+
+	if (gl_evicted_wall_count <= 0 || !gltextures)
+		return;
+	for (i = 0; i < numgltextures; i++)
+	{
+		if (gltextures[i].texnum > 0 && gltextures[i].rc_evicted_2d)
+			GL_RestoreEvictedWall_ (&gltextures[i]);
+	}
+	gl_evicted_wall_count = 0;
+}
+
+/*
+================
+GL_ReadImageRGBA_CPU
+
+Returns malloc'd RGBA texels for an image WITHOUT issuing a mid-frame glGetTexImage
+GPU->CPU pipeline stall:
+  1. Scrap pics are extracted directly from CPU scrap_texels + d_8to24table + gammatable.
+  2. Recent skins/pics are served directly from the bounded CPU LRU cache.
+  3. File-backed images are decoded from VFS on CPU with exact light-scale parity and cached.
+  4. Only synthetic/embedded '*' textures evicted from the LRU fall back to glGetTexImage.
+================
+*/
+byte *GL_ReadImageRGBA_CPU (const image_t *image, int *out_w, int *out_h)
+{
+	byte	*buf;
+	int		w = 0, h = 0;
+
+	if (!image || !image->texnum)
+		return NULL;
+
+	/* 1. Scrap pictures: read directly from CPU scrap_texels */
+	if (image->scrap)
+	{
+		int x0 = (int)(image->sl * BLOCK_WIDTH);
+		int y0 = (int)(image->tl * BLOCK_HEIGHT);
+		int x1 = (int)ceil (image->sh * BLOCK_WIDTH);
+		int y1 = (int)ceil (image->th * BLOCK_HEIGHT);
+		int row, col;
+
+		w = x1 - x0;
+		h = y1 - y0;
+		if (w < 1 || h < 1 || x0 < 0 || y0 < 0 || x0 + w > BLOCK_WIDTH || y0 + h > BLOCK_HEIGHT)
+			return NULL;
+		buf = (byte *)malloc ((size_t)w * (size_t)h * 4u);
+		if (!buf)
+			return NULL;
+		for (row = 0; row < h; row++)
+		{
+			const byte *srow = &scrap_texels[0][(y0 + row) * BLOCK_WIDTH + x0];
+			byte *drow = buf + (size_t)row * (size_t)w * 4u;
+			for (col = 0; col < w; col++)
+			{
+				unsigned px = d_8to24table[srow[col]];
+				drow[col * 4 + 0] = gammatable[(px >> 0) & 0xff];
+				drow[col * 4 + 1] = gammatable[(px >> 8) & 0xff];
+				drow[col * 4 + 2] = gammatable[(px >> 16) & 0xff];
+				drow[col * 4 + 3] = (byte)((px >> 24) & 0xff);
+			}
+		}
+		*out_w = w;
+		*out_h = h;
+		return buf;
+	}
+
+	/* 2. CPU skin LRU cache hit */
+	buf = GL_CpuCacheGet (image->texnum, image->registration_sequence, &w, &h);
+	if (buf)
+	{
+		*out_w = w;
+		*out_h = h;
+		return buf;
+	}
+
+	/* 3. CPU decode from VFS with exact light-scale parity */
+	if (image->name[0] && image->name[0] != '*')
+	{
+		int tw = image->upload_width > 0 ? image->upload_width : image->width;
+		int th = image->upload_height > 0 ? image->upload_height : image->height;
+		buf = GL_DecodeImageCPU_ (image, tw, th, false, &w, &h);
+		if (buf)
+		{
+			GL_CpuCachePut (image->texnum, image->registration_sequence, buf, w, h);
+			*out_w = w;
+			*out_h = h;
+			return buf;
+		}
+	}
+
+	/* 4. Last-resort fallback for synthetic / embedded '*' textures */
+	{
+		GLint gw = 0, gh = 0;
+		GL_SelectTexture (GL_TEXTURE0_SGIS);
+		qglBindTexture (GL_TEXTURE_2D, (GLuint)image->texnum);
+		gl_state.currenttextures[0] = -1;
+		qglGetTexLevelParameteriv (GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &gw);
+		qglGetTexLevelParameteriv (GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &gh);
+		if (gw <= 0 || gh <= 0 || gw > 4096 || gh > 4096)
+			return NULL;
+		buf = (byte *)malloc ((size_t)gw * (size_t)gh * 4u);
+		if (!buf)
+			return NULL;
+		while (qglGetError () != GL_NO_ERROR)
+			;
+		qglGetTexImage (GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, buf);
+		if (qglGetError () != GL_NO_ERROR)
+		{
+			free (buf);
+			return NULL;
+		}
+		GL_CpuCachePut (image->texnum, image->registration_sequence, buf, (int)gw, (int)gh);
+		*out_w = (int)gw;
+		*out_h = (int)gh;
+		return buf;
+	}
+}
+
+/*
+================
+GL_UploadSynthesizedSkin
+
+Uploads a runtime-synthesized RGBA skin (pain, armor wear, first-person hand)
+with full mipmap chain and anisotropic filtering so distant players never shimmer.
+================
+*/
+void GL_UploadSynthesizedSkin (GLuint texnum, const byte *rgba, int w, int h, int wrap_mode)
+{
+	if (!texnum || !rgba || w <= 0 || h <= 0)
+		return;
+
+	GL_SelectTexture (GL_TEXTURE0_SGIS);
+	qglBindTexture (GL_TEXTURE_2D, texnum);
+	gl_state.currenttextures[0] = -1;
+	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap_mode);
+	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap_mode);
+	qglTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+
+	if (qglGenerateMipmap)
+	{
+		qglGenerateMipmap (GL_TEXTURE_2D);
+		GL_SetFilter (gl_filter_min, gl_filter_max);
+	}
+	else
+	{
+		byte *mip = (byte *)malloc ((size_t)w * (size_t)h * 4u);
+		if (mip)
+		{
+			int mw = w, mh = h, level = 0;
+			memcpy (mip, rgba, (size_t)w * (size_t)h * 4u);
+			while (mw > 1 || mh > 1)
+			{
+				if ((mw & (mw - 1)) || (mh & (mh - 1)))
+					GL_MipMapNPOT (mip, mw, mh);
+				else
+					GL_MipMap (mip, mw, mh);
+				mw = mw > 1 ? mw >> 1 : 1;
+				mh = mh > 1 ? mh >> 1 : 1;
+				level++;
+				qglTexImage2D (GL_TEXTURE_2D, level, GL_RGBA8, mw, mh, 0, GL_RGBA, GL_UNSIGNED_BYTE, mip);
+			}
+			free (mip);
+			GL_SetFilter (gl_filter_min, gl_filter_max);
+		}
+		else
+		{
+			GL_SetFilter (GL_LINEAR, GL_LINEAR);
+		}
+	}
+}
+
+/*
+================
 GL_TintBase
 
 The picture's brightness copy: grey texels equal to the largest of the original's
 red, green and blue, with the original's alpha. Drawn modulated by a colour it
-recolours the picture by brightness. Read back from the texture the picture is
-drawn from (a scrap picture is cut out of its block), so every source of picture
-works. Made on first use, freed with the picture.
+recolours the picture by brightness. Built on CPU without glGetTexImage readbacks.
 ================
 */
 image_t *GL_TintBase (image_t *image)
@@ -2804,7 +3549,7 @@ image_t *GL_TintBase (image_t *image)
 	image_t	*copy;
 	byte	*all, *out, *src, *dst;
 	char	name[MAX_QPATH];
-	int		texw, texh, x0, y0, w, h, row, column, m;
+	int		w = 0, h = 0, row, column, m;
 
 	if (image->tint && image->tint->texnum)
 	{
@@ -2814,45 +3559,14 @@ image_t *GL_TintBase (image_t *image)
 	if (strlen (image->name) + 6 >= sizeof(name))
 		return NULL;
 
-	GL_Bind (image->texnum);
-	texw = texh = 0;
-	qglGetTexLevelParameteriv (GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &texw);
-	qglGetTexLevelParameteriv (GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &texh);
-	if (texw < 1 || texh < 1 || texw > 8192 || texh > 8192)
-		return NULL;
-
-	all = (byte *) malloc ((size_t)texw * texh * 4);
-	if (!all)
-		return NULL;
-	while (qglGetError () != GL_NO_ERROR)
-		;
-	qglGetTexImage (GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, all);
-	if (qglGetError () != GL_NO_ERROR)
+	all = GL_ReadImageRGBA_CPU (image, &w, &h);
+	if (!all || w < 1 || h < 1)
 	{
 		free (all);
 		return NULL;
 	}
 
-	if (image->scrap)
-	{
-		x0 = (int)(image->sl * texw);
-		y0 = (int)(image->tl * texh);
-		w = (int)ceil (image->sh * texw) - x0;
-		h = (int)ceil (image->th * texh) - y0;
-	}
-	else
-	{
-		x0 = y0 = 0;
-		w = texw;
-		h = texh;
-	}
-	if (w < 1 || h < 1 || x0 + w > texw || y0 + h > texh)
-	{
-		free (all);
-		return NULL;
-	}
-
-	out = (byte *) malloc ((size_t)w * h * 4);
+	out = (byte *) malloc ((size_t)w * (size_t)h * 4u);
 	if (!out)
 	{
 		free (all);
@@ -2860,8 +3574,8 @@ image_t *GL_TintBase (image_t *image)
 	}
 	for (row = 0; row < h; row++)
 	{
-		src = all + ((size_t)(y0 + row) * texw + x0) * 4;
-		dst = out + (size_t)row * w * 4;
+		src = all + (size_t)row * (size_t)w * 4u;
+		dst = out + (size_t)row * (size_t)w * 4u;
 		for (column = 0; column < w; column++, src += 4, dst += 4)
 		{
 			m = src[0] > src[1] ? src[0] : src[1];
@@ -2904,9 +3618,17 @@ static void GL_FreeImage (image_t *image)
 		GL_FreeImage (image->tint);
 		image->tint = NULL;
 	}
+	if (image->rc_cpu_rgba)
+	{
+		free (image->rc_cpu_rgba);
+		image->rc_cpu_rgba = NULL;
+	}
+	if (image->rc_evicted_2d && gl_evicted_wall_count > 0)
+		gl_evicted_wall_count--;
 	if (!image->scrap && image->texnum > 0)
 	{
 		GLuint	tid = (GLuint)image->texnum;
+		GL_CpuCacheDropTex (image->texnum);
 		qglDeleteTextures (1, &tid);
 	}
 	if (image->props)
@@ -3030,6 +3752,7 @@ void GL_FreeUnusedImages (void)
 	R_PruneUnusedPainSkins ();
 	R_PruneUnusedArmorSkins ();
 	R_PruneUnusedHandSkins ();
+	GL_CpuCachePrune ();
 }
 
 
@@ -3047,6 +3770,7 @@ void GL_FreeImages (void)
 	image_t	*image;
 
 	GL_ClearImageNegCache ();
+	GL_CpuCacheClear ();
 	R_FlushPainSkinCache ();
 	R_FlushArmorSkinCache ();
 	R_FlushHandSkinCache ();
@@ -3140,6 +3864,8 @@ void	GL_InitImages (void)
 	float	g;
 
 	GL_ClearImageNegCache ();
+	GL_CpuCacheClear ();
+	gl_evicted_wall_count = 0;
 	registration_sequence = 1;
 	free (gltextures);
 	max_gltextures = (kp_extlimits_world && kp_extlimits_world->value != 0) ? 32768 : MAX_GLTEXTURES;
@@ -3196,6 +3922,8 @@ void	GL_ShutdownImages (void)
 
 	GL_LoadRelease ();
 	GL_ClearImageNegCache ();
+	GL_CpuCacheClear ();
+	gl_evicted_wall_count = 0;
 	if (gltextures)
 	{
 		for (i = 0, image = gltextures; i < numgltextures; i++, image++)

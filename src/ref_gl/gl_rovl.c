@@ -5118,9 +5118,9 @@ void OVL_DrawRelief (void)
 	GLB_StreamCommit (&ovl.ribo);
 
 	// state: the frame is multiplied (dst x (rgb + a)), depth equal, no depth or alpha writes, no alpha test
-	qglGetIntegerv (GL_DEPTH_FUNC, &depthfunc);
-	atest = qglIsEnabled (GL_ALPHA_TEST);
-	blend = qglIsEnabled (GL_BLEND);
+	depthfunc = GLS_DepthFunc ();
+	atest = GLS_AlphaTestOn ();
+	blend = GLS_BlendOn ();
 	GLS_BlendFunc (&bsrc, &bdst);
 	qglDisable (GL_ALPHA_TEST);
 	qglDepthFunc (GL_EQUAL);

@@ -2061,6 +2061,80 @@ static int                  g_upd_applied = 0;
 static char                 g_upd_status[256] = "";
 static int                  g_upd_dirty = 0;
 
+/* Self-pipe used by background worker threads (maps scan / updater) to wake X11 select() immediately. */
+static pthread_mutex_t      g_wake_mu = PTHREAD_MUTEX_INITIALIZER;
+static int                  g_wake_pipe[2] = { -1, -1 };
+
+static void InitWakePipe (void)
+{
+    int fds[2];
+    pthread_mutex_lock(&g_wake_mu);
+    if (g_wake_pipe[0] >= 0)
+    {
+        pthread_mutex_unlock(&g_wake_mu);
+        return;
+    }
+    if (pipe(fds) == 0)
+    {
+        int i;
+        for (i = 0; i < 2; i++)
+        {
+            int fl = fcntl(fds[i], F_GETFL, 0);
+            if (fl >= 0) fcntl(fds[i], F_SETFL, fl | O_NONBLOCK);
+            fl = fcntl(fds[i], F_GETFD, 0);
+            if (fl >= 0) fcntl(fds[i], F_SETFD, fl | FD_CLOEXEC);
+        }
+        g_wake_pipe[0] = fds[0];
+        g_wake_pipe[1] = fds[1];
+    }
+    pthread_mutex_unlock(&g_wake_mu);
+}
+
+static void CloseWakePipe (void)
+{
+    pthread_mutex_lock(&g_wake_mu);
+    if (g_wake_pipe[0] >= 0) { close(g_wake_pipe[0]); g_wake_pipe[0] = -1; }
+    if (g_wake_pipe[1] >= 0) { close(g_wake_pipe[1]); g_wake_pipe[1] = -1; }
+    pthread_mutex_unlock(&g_wake_mu);
+}
+
+static void WakeGuiLoop (void)
+{
+    pthread_mutex_lock(&g_wake_mu);
+    if (g_wake_pipe[1] >= 0)
+    {
+        char b = 'W';
+        ssize_t wr = write(g_wake_pipe[1], &b, 1);
+        (void)wr;
+    }
+    pthread_mutex_unlock(&g_wake_mu);
+}
+
+static int DrainWakePipe (void)
+{
+    int got = 0;
+    char buf[64];
+    int rfd;
+
+    pthread_mutex_lock(&g_wake_mu);
+    rfd = g_wake_pipe[0];
+    pthread_mutex_unlock(&g_wake_mu);
+    if (rfd < 0)
+        return 0;
+
+    for (;;)
+    {
+        ssize_t n = read(rfd, buf, sizeof(buf));
+        if (n > 0)
+            got = 1;
+        else if (n < 0 && errno == EINTR)
+            continue;
+        else
+            break;
+    }
+    return got;
+}
+
 static int RunExecWait (char *const argv[])
 {
     pid_t pid = fork();
@@ -2603,6 +2677,8 @@ static int RunExecCaptureLines (char *const argv[], char *out, size_t out_sz)
     ssize_t n;
     size_t total = 0;
     int status = 0;
+    int truncated = 0;
+    int read_err = 0;
 
     if (!out || out_sz == 0)
         return -1;
@@ -2627,33 +2703,75 @@ static int RunExecCaptureLines (char *const argv[], char *out, size_t out_sz)
         _exit(127);
     }
     close(pfd[1]);
-    while (total + 1 < out_sz && (n = read(pfd[0], out + total, out_sz - 1 - total)) > 0)
-        total += (size_t)n;
-    /* Drain any excess so child cannot hang on SIGPIPE */
+    while (total + 1 < out_sz)
     {
-        char drain[256];
-        while (read(pfd[0], drain, sizeof(drain)) > 0) {}
+        n = read(pfd[0], out + total, out_sz - 1 - total);
+        if (n > 0)
+            total += (size_t)n;
+        else if (n < 0 && errno == EINTR)
+            continue;
+        else
+        {
+            if (n < 0)
+                read_err = 1;
+            break;
+        }
+    }
+    /* Drain any excess so child cannot hang on SIGPIPE; fail closed if stdout exceeded out_sz - 1! */
+    if (!read_err)
+    {
+        char drain[512];
+        for (;;)
+        {
+            n = read(pfd[0], drain, sizeof(drain));
+            if (n > 0)
+                truncated = 1;
+            else if (n < 0 && errno == EINTR)
+                continue;
+            else
+            {
+                if (n < 0)
+                    read_err = 1;
+                break;
+            }
+        }
     }
     close(pfd[0]);
     out[total] = '\0';
-    if (waitpid(pid, &status, 0) < 0)
+    while (waitpid(pid, &status, 0) < 0)
+    {
+        if (errno != EINTR)
+            return -1;
+    }
+    if (truncated || read_err)
         return -1;
     return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : -1;
 }
 
+#define KPX_TAR_LIST_CAPTURE_MAX (256u * 1024u)
+
 static int ValidateTarArchiveBeforeExtract (const char *archive, char *err, size_t err_sz)
 {
-    char vbuf[32768], lbuf[16384];
+    char *vbuf = NULL, *lbuf = NULL;
     char *tv_argv[] = { "tar", "-tvzf", (char *)archive, NULL };
     char *tz_argv[] = { "tar", "-tzf", (char *)archive, NULL };
     char *line, *sp = NULL;
     int file_count = 0;
+    int ok = 0;
+
+    vbuf = (char *)malloc(KPX_TAR_LIST_CAPTURE_MAX);
+    lbuf = (char *)malloc(KPX_TAR_LIST_CAPTURE_MAX);
+    if (!vbuf || !lbuf)
+    {
+        snprintf(err, err_sz, "Out of memory inspecting Linux update archive");
+        goto done;
+    }
 
     /* 1. Verify every tar entry is strictly a regular file ('-') or directory ('d') - reject symlinks/hardlinks/devices. */
-    if (RunExecCaptureLines(tv_argv, vbuf, sizeof(vbuf)) != 0)
+    if (RunExecCaptureLines(tv_argv, vbuf, KPX_TAR_LIST_CAPTURE_MAX) != 0)
     {
-        snprintf(err, err_sz, "Failed inspecting Linux update archive");
-        return 0;
+        snprintf(err, err_sz, "Failed inspecting Linux update archive (corrupt or listing exceeds safety limit)");
+        goto done;
     }
     line = strtok_r(vbuf, "\n", &sp);
     while (line)
@@ -2661,16 +2779,16 @@ static int ValidateTarArchiveBeforeExtract (const char *archive, char *err, size
         if (line[0] && line[0] != '-' && line[0] != 'd')
         {
             snprintf(err, err_sz, "Update archive contains disallowed non-regular entry (symlink/special file)");
-            return 0;
+            goto done;
         }
         line = strtok_r(NULL, "\n", &sp);
     }
 
     /* 2. Verify every member path against strict path-traversal rejection and KPX allowlist before extracting. */
-    if (RunExecCaptureLines(tz_argv, lbuf, sizeof(lbuf)) != 0)
+    if (RunExecCaptureLines(tz_argv, lbuf, KPX_TAR_LIST_CAPTURE_MAX) != 0)
     {
-        snprintf(err, err_sz, "Failed listing Linux update archive");
-        return 0;
+        snprintf(err, err_sz, "Failed listing Linux update archive (corrupt or listing exceeds safety limit)");
+        goto done;
     }
     sp = NULL;
     line = strtok_r(lbuf, "\n", &sp);
@@ -2684,14 +2802,14 @@ static int ValidateTarArchiveBeforeExtract (const char *archive, char *err, size
             if (!NormalizeSafeLinuxUpdateRelPath(line, norm, sizeof(norm), &is_dir))
             {
                 snprintf(err, err_sz, "Unsafe or path-traversal entry in update archive: %s", line);
-                return 0;
+                goto done;
             }
             if (is_dir)
             {
                 if (!IsAllowedLinuxUpdateDir(norm))
                 {
                     snprintf(err, err_sz, "Update archive contains disallowed directory: %s", norm);
-                    return 0;
+                    goto done;
                 }
             }
             else
@@ -2699,7 +2817,7 @@ static int ValidateTarArchiveBeforeExtract (const char *archive, char *err, size
                 if (!IsAllowedLinuxUpdateRelPath(norm))
                 {
                     snprintf(err, err_sz, "Update archive contains disallowed file: %s", norm);
-                    return 0;
+                    goto done;
                 }
                 file_count++;
             }
@@ -2710,9 +2828,14 @@ static int ValidateTarArchiveBeforeExtract (const char *archive, char *err, size
     if (file_count == 0)
     {
         snprintf(err, err_sz, "Update archive contains no installable KPX files");
-        return 0;
+        goto done;
     }
-    return 1;
+    ok = 1;
+
+done:
+    free(vbuf);
+    free(lbuf);
+    return ok;
 }
 
 typedef struct {
@@ -2893,7 +3016,10 @@ static int ApplyLinuxUpdate (const kpx_linux_manifest_t *man, char *err, size_t 
         goto cleanup;
 
     {
-        char *tar_argv[] = { "tar", "-xzf", archive, "-C", stage, NULL };
+        char *tar_argv[] = {
+            "tar", "--no-same-owner", "--no-same-permissions",
+            "-xzf", archive, "-C", stage, NULL
+        };
         if (RunExecWait(tar_argv) != 0)
         {
             snprintf(err, err_sz, "Failed extracting Linux update archive");
@@ -3087,6 +3213,7 @@ static void *UpdateCheckThread (void *arg)
         g_upd_busy = 0;
         g_upd_dirty = 1;
         pthread_mutex_unlock(&g_upd_mu);
+        WakeGuiLoop();
     }
     else
     {
@@ -3095,6 +3222,7 @@ static void *UpdateCheckThread (void *arg)
         g_upd_busy = 0;
         g_upd_dirty = 1;
         pthread_mutex_unlock(&g_upd_mu);
+        WakeGuiLoop();
     }
     return NULL;
 }
@@ -3109,6 +3237,7 @@ static void *UpdateApplyThread (void *arg)
     snprintf(g_upd_status, sizeof(g_upd_status), "Downloading %sv%s...", man.is_beta ? "Beta " : "", man.version);
     g_upd_dirty = 1;
     pthread_mutex_unlock(&g_upd_mu);
+    WakeGuiLoop();
 
     if (ApplyLinuxUpdate(&man, err, sizeof(err)))
     {
@@ -3131,6 +3260,7 @@ static void *UpdateApplyThread (void *arg)
     g_upd_busy = 0;
     g_upd_dirty = 1;
     pthread_mutex_unlock(&g_upd_mu);
+    WakeGuiLoop();
     return NULL;
 }
 
@@ -3771,6 +3901,24 @@ static long long NowMonotonicMs (void)
 static kp_lmap_list_t g_maps;
 static int g_maps_inited = 0;
 static int g_maps_scanned = 0;
+static int g_maps_scanning = 0;
+
+static pthread_mutex_t g_maps_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_maps_cond = PTHREAD_COND_INITIALIZER;
+static unsigned int    g_maps_scan_gen = 0;
+static unsigned int    g_maps_committed_gen = 0;
+static int             g_maps_closing = 0;
+static int             g_maps_active_workers = 0;
+static int             g_maps_ready = 0;
+static unsigned int    g_maps_pending_gen = 0;
+static kp_lmap_list_t  g_maps_pending;
+static int             g_maps_pending_valid = 0;
+
+typedef struct {
+    unsigned int gen;
+    char game_root[PATH_MAX];
+    char extra_root[PATH_MAX];
+} linux_maps_req_t;
 
 /* -------------------------------------------------------------------------
  * UI State & Layout
@@ -3933,22 +4081,253 @@ static void RefreshLinuxMapView (void)
         g_ui.map_sel = 0;
 }
 
-static void ScanLauncherMaps (void)
+static int LinuxMapsScanCancel (void *ctx)
 {
+    unsigned int my_gen = *(const unsigned int *)ctx;
+    int cancel;
+    pthread_mutex_lock(&g_maps_mu);
+    cancel = (g_maps_closing || g_maps_scan_gen != my_gen);
+    pthread_mutex_unlock(&g_maps_mu);
+    return cancel;
+}
+
+static void *MapsScanWorkerLinux (void *arg)
+{
+    linux_maps_req_t *req = (linux_maps_req_t *)arg;
+    kp_lmap_list_t local;
+    int rc;
+
+    if (!req)
+        return NULL;
+
+    KP_LMaps_Init(&local);
+    rc = KP_LMaps_ScanEx(&local, req->game_root,
+                         req->extra_root[0] ? req->extra_root : NULL,
+                         LinuxMapsScanCancel, &req->gen);
+
+    pthread_mutex_lock(&g_maps_mu);
+    if (rc >= 0 && !g_maps_closing && g_maps_scan_gen == req->gen)
+    {
+        if (g_maps_pending_valid)
+            KP_LMaps_Free(&g_maps_pending);
+        g_maps_pending = local;
+        g_maps_pending_gen = req->gen;
+        g_maps_pending_valid = 1;
+        g_maps_ready = 1;
+        g_maps_active_workers--;
+        pthread_cond_broadcast(&g_maps_cond);
+        pthread_mutex_unlock(&g_maps_mu);
+        WakeGuiLoop();
+    }
+    else
+    {
+        g_maps_active_workers--;
+        pthread_cond_broadcast(&g_maps_cond);
+        pthread_mutex_unlock(&g_maps_mu);
+        KP_LMaps_Free(&local);
+    }
+
+    free(req);
+    return NULL;
+}
+
+static void InvalidateLinuxMapsCache (void)
+{
+    pthread_mutex_lock(&g_maps_mu);
+    g_maps_scan_gen++;
+    g_maps_ready = 0;
+    if (g_maps_pending_valid)
+    {
+        KP_LMaps_Free(&g_maps_pending);
+        g_maps_pending_valid = 0;
+    }
+    pthread_mutex_unlock(&g_maps_mu);
+
+    g_maps_scanning = 0;
+    g_maps_scanned = 0;
+    if (g_maps_inited)
+    {
+        int sc = g_maps.sort_col, sd = g_maps.sort_desc;
+        KP_LMaps_Free(&g_maps);
+        KP_LMaps_Init(&g_maps);
+        g_maps.sort_col = sc;
+        g_maps.sort_desc = sd;
+    }
+    g_ui.map_scroll = 0;
+    g_ui.map_sel = -1;
+    g_ui.last_map_click_idx = -1;
+}
+
+static void StartAsyncMapsScanLinux (void)
+{
+    linux_maps_req_t *req;
     char extra_root[PATH_MAX];
-    const char *extra = NULL;
+    pthread_t th;
+
     if (!g_maps_inited)
     {
         KP_LMaps_Init(&g_maps);
         g_maps_inited = 1;
         g_ui.last_map_click_idx = -1;
     }
+
+    req = (linux_maps_req_t *)calloc(1, sizeof(linux_maps_req_t));
+    if (!req)
+        return;
+    CopyStr(req->game_root, g_game_root, sizeof(req->game_root));
     if (ResolveEffectiveWriteDirLinux(extra_root, sizeof(extra_root), 0) &&
         extra_root[0] && strcmp(extra_root, g_game_root) != 0)
-        extra = extra_root;
-    KP_LMaps_Scan(&g_maps, g_game_root, extra);
+        CopyStr(req->extra_root, extra_root, sizeof(req->extra_root));
+
+    {
+        int sc = g_maps.sort_col, sd = g_maps.sort_desc;
+        KP_LMaps_Free(&g_maps);
+        KP_LMaps_Init(&g_maps);
+        g_maps.sort_col = sc;
+        g_maps.sort_desc = sd;
+    }
+    g_ui.map_scroll = 0;
+    g_ui.map_sel = -1;
+    g_ui.last_map_click_idx = -1;
+
+    pthread_mutex_lock(&g_maps_mu);
+    g_maps_closing = 0;
+    req->gen = ++g_maps_scan_gen;
+    g_maps_ready = 0;
+    if (g_maps_pending_valid)
+    {
+        KP_LMaps_Free(&g_maps_pending);
+        g_maps_pending_valid = 0;
+    }
+    g_maps_active_workers++;
+    pthread_mutex_unlock(&g_maps_mu);
+
+    g_maps_scanning = 1;
+    g_maps_scanned = 0;
+
+    if (pthread_create(&th, NULL, MapsScanWorkerLinux, req) == 0)
+    {
+        pthread_detach(th);
+        return;
+    }
+
+    /* Fallback to synchronous scan only if pthread_create fails. */
+    pthread_mutex_lock(&g_maps_mu);
+    g_maps_active_workers--;
+    pthread_cond_broadcast(&g_maps_cond);
+    pthread_mutex_unlock(&g_maps_mu);
+    KP_LMaps_Scan(&g_maps, req->game_root, req->extra_root[0] ? req->extra_root : NULL);
+    free(req);
+    g_maps_scanning = 0;
     g_maps_scanned = 1;
     RefreshLinuxMapView();
+}
+
+static int PollAsyncMapsReady (void)
+{
+    kp_lmap_list_t ready_list;
+    unsigned int ready_gen = 0;
+    int got = 0;
+
+    pthread_mutex_lock(&g_maps_mu);
+    if (g_maps_ready && g_maps_pending_valid && g_maps_pending_gen == g_maps_scan_gen)
+    {
+        ready_list = g_maps_pending;
+        ready_gen = g_maps_pending_gen;
+        memset(&g_maps_pending, 0, sizeof(g_maps_pending));
+        g_maps_pending_valid = 0;
+        g_maps_ready = 0;
+        got = 1;
+    }
+    pthread_mutex_unlock(&g_maps_mu);
+
+    if (!got)
+        return 0;
+
+    if (!g_maps_inited)
+    {
+        KP_LMaps_Init(&g_maps);
+        g_maps_inited = 1;
+    }
+    {
+        int prev_col = g_maps.sort_col;
+        int prev_desc = g_maps.sort_desc;
+        KP_LMaps_Free(&g_maps);
+        g_maps = ready_list;
+        g_maps.sort_col = prev_col;
+        g_maps.sort_desc = prev_desc;
+    }
+    g_maps_committed_gen = ready_gen;
+    g_maps_scanning = 0;
+    g_maps_scanned = 1;
+    RefreshLinuxMapView();
+    return 1;
+}
+
+static int WaitAsyncMapsLinux (int timeout_ms)
+{
+    struct timespec ts;
+    int ready = 0;
+
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_sec += timeout_ms / 1000;
+    ts.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
+    if (ts.tv_nsec >= 1000000000L)
+    {
+        ts.tv_sec += 1;
+        ts.tv_nsec -= 1000000000L;
+    }
+
+    pthread_mutex_lock(&g_maps_mu);
+    while (!g_maps_ready && g_maps_active_workers > 0)
+    {
+        if (pthread_cond_timedwait(&g_maps_cond, &g_maps_mu, &ts) == ETIMEDOUT)
+            break;
+    }
+    ready = g_maps_ready;
+    pthread_mutex_unlock(&g_maps_mu);
+    return ready;
+}
+
+static int ShutdownAsyncMapsLinux (int timeout_ms)
+{
+    struct timespec ts;
+    int clean;
+
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_sec += timeout_ms / 1000;
+    ts.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
+    if (ts.tv_nsec >= 1000000000L)
+    {
+        ts.tv_sec += 1;
+        ts.tv_nsec -= 1000000000L;
+    }
+
+    pthread_mutex_lock(&g_maps_mu);
+    g_maps_closing = 1;
+    g_maps_scan_gen++;
+    g_maps_ready = 0;
+    while (g_maps_active_workers > 0)
+    {
+        if (pthread_cond_timedwait(&g_maps_cond, &g_maps_mu, &ts) == ETIMEDOUT)
+            break;
+    }
+    if (g_maps_pending_valid)
+    {
+        KP_LMaps_Free(&g_maps_pending);
+        g_maps_pending_valid = 0;
+    }
+    clean = (g_maps_active_workers == 0);
+    pthread_mutex_unlock(&g_maps_mu);
+
+    g_maps_scanning = 0;
+    if (g_maps_inited)
+    {
+        KP_LMaps_Free(&g_maps);
+        g_maps_inited = 0;
+        g_maps_scanned = 0;
+    }
+    return clean;
 }
 
 static void ApplySelectedLinuxMap (int view_idx)
@@ -4013,6 +4392,9 @@ static void ApplyDropdownSelection (int dd, int idx)
         CopyStr(g_prof.gamedir, g_bases[idx], sizeof(g_prof.gamedir));
         KP_ProfileNormalize(&g_prof);
         g_prof_dirty = 1;
+        InvalidateLinuxMapsCache();
+        if (g_ui.active_tab == 2)
+            StartAsyncMapsScanLinux();
     }
     else if (dd == DD_PRESET && idx >= 0 && idx < 4)
     {
@@ -4305,7 +4687,9 @@ static void RenderUI (canvas_t *c)
         char t1[48], t2[48], t3[48];
         snprintf(t1, sizeof(t1), "Features (%d)", KP_FeatureCount());
         snprintf(t2, sizeof(t2), "Mod / Asset Packs (%d)", g_pack_count);
-        if (g_maps_scanned)
+        if (g_maps_scanning)
+            CopyStr(t3, "Maps (...)", sizeof(t3));
+        else if (g_maps_scanned)
             snprintf(t3, sizeof(t3), "Maps (%d)", g_maps.count);
         else
             CopyStr(t3, "Maps", sizeof(t3));
@@ -4527,13 +4911,16 @@ static void RenderUI (canvas_t *c)
                     }
                 }
 
-                if (g_maps.view_count == 0)
+                if (g_maps_scanning)
+                    DrawTextClip(c, "Scanning maps...",
+                                 pad + 16, body_y + 16, content_w - 24, 24, 12.5, 1, 0, 0xd8ae60, 0);
+                else if (g_maps.view_count == 0)
                     DrawTextClip(c, g_maps.count == 0
                                     ? "No maps found in main or mod folders."
                                     : "No maps match the current filter.",
                                  pad + 16, body_y + 16, content_w - 24, 24, 12.0, 0, 0, 0x8a928c, 0);
 
-                for (r = 0; r < vis_rows && (*pscroll + r) < g_maps.view_count; r++)
+                for (r = 0; !g_maps_scanning && r < vis_rows && (*pscroll + r) < g_maps.view_count; r++)
                 {
                     int idx = *pscroll + r;
                     const kp_lmap_entry_t *me = &g_maps.items[g_maps.view[idx]];
@@ -4601,7 +4988,12 @@ static void RenderUI (canvas_t *c)
         }
         else if (g_ui.active_tab == 2)
         {
-            if (g_ui.map_sel >= 0 && g_ui.map_sel < g_maps.view_count)
+            if (g_maps_scanning)
+            {
+                DrawWrappedText(c, "Scanning maps in background...",
+                                (rect_t){ desc_box.x + 10, desc_box.y + 10, desc_box.w - 20, desc_box.h - 14 }, 11.5, 0xd8ae60);
+            }
+            else if (g_ui.map_sel >= 0 && g_ui.map_sel < g_maps.view_count)
             {
                 char full[600];
                 KP_LMaps_FormatDetail(&g_maps.items[g_maps.view[g_ui.map_sel]], full, sizeof(full));
@@ -4872,9 +5264,9 @@ static int HandleClick (int x, int y, int *should_quit)
             ScanBasesAndPacks();
             SyncEditsFromProfile();
             RebuildFilteredFeatures();
-            g_maps_scanned = 0;
+            InvalidateLinuxMapsCache();
             if (g_ui.active_tab == 2)
-                ScanLauncherMaps();
+                StartAsyncMapsScanLinux();
             SetToast(HasKingpinData(g_game_root) ? "Kingpin folder updated." : "Warning: main/pak0.pak not found in folder.", !HasKingpinData(g_game_root));
         }
         else
@@ -4896,14 +5288,14 @@ static int HandleClick (int x, int y, int *should_quit)
     if (PtInRect(x, y, g_ui.r_tab_maps))
     {
         g_ui.active_tab = 2;
-        if (!g_maps_scanned)
-            ScanLauncherMaps();
+        if (!g_maps_scanned && !g_maps_scanning)
+            StartAsyncMapsScanLinux();
         return 1;
     }
     if (g_ui.r_map_ref.w > 0 && PtInRect(x, y, g_ui.r_map_ref))
     {
-        ScanLauncherMaps();
-        SetToast("Refreshed map list.", 0);
+        StartAsyncMapsScanLinux();
+        SetToast("Scanning maps...", 0);
         return 1;
     }
     if (g_ui.r_search.w > 0 && PtInRect(x, y, g_ui.r_search))
@@ -4981,7 +5373,7 @@ static int HandleClick (int x, int y, int *should_quit)
                 return 1;
             }
         }
-        else
+        else if (!g_maps_scanning)
         {
             int idx = g_ui.map_scroll + row;
             if (idx >= 0 && idx < g_maps.view_count)
@@ -5048,7 +5440,7 @@ static int HandleClick (int x, int y, int *should_quit)
         if (PtInRect(x, y, g_ui.r_pack_ref))
         {
             ScanBasesAndPacks();
-            g_maps_scanned = 0;
+            InvalidateLinuxMapsCache();
             SetToast("Refreshed mod and pack lists.", 0);
             return 1;
         }
@@ -5229,6 +5621,7 @@ static int RunGuiLoop (void)
     XMapWindow(dpy, win);
     XFlush(dpy);
 
+    InitWakePipe();
     CanvasResize(&canvas, g_ui.w, g_ui.h);
     if (g_auto_update)
         StartUpdateAction(0);
@@ -5239,6 +5632,9 @@ static int RunGuiLoop (void)
         pthread_mutex_lock(&g_upd_mu);
         if (g_upd_dirty) { g_upd_dirty = 0; need_redraw = 1; }
         pthread_mutex_unlock(&g_upd_mu);
+
+        if (PollAsyncMapsReady())
+            need_redraw = 1;
 
         if (need_redraw)
         {
@@ -5260,9 +5656,23 @@ static int RunGuiLoop (void)
         {
             fd_set rfds;
             struct timeval tv = { 0, 100000 };
+            int wfd;
+            int maxfd = xfd;
+
+            pthread_mutex_lock(&g_wake_mu);
+            wfd = g_wake_pipe[0];
+            pthread_mutex_unlock(&g_wake_mu);
+
             FD_ZERO(&rfds);
             FD_SET(xfd, &rfds);
-            select(xfd + 1, &rfds, NULL, NULL, &tv);
+            if (wfd >= 0)
+            {
+                FD_SET(wfd, &rfds);
+                if (wfd > maxfd)
+                    maxfd = wfd;
+            }
+            if (select(maxfd + 1, &rfds, NULL, NULL, &tv) > 0 && wfd >= 0 && FD_ISSET(wfd, &rfds))
+                DrainWakePipe();
             continue;
         }
 
@@ -5392,9 +5802,9 @@ static int RunGuiLoop (void)
                                 ScanBasesAndPacks();
                                 SyncEditsFromProfile();
                                 RebuildFilteredFeatures();
-                                g_maps_scanned = 0;
+                                InvalidateLinuxMapsCache();
                                 if (g_ui.active_tab == 2)
-                                    ScanLauncherMaps();
+                                    StartAsyncMapsScanLinux();
                             }
                             else if (g_ui.active_edit == EDIT_RUNNER_CUSTOM)
                                 SaveLauncherIni();
@@ -5442,7 +5852,7 @@ static int RunGuiLoop (void)
                         need_redraw = 1;
                     }
                 }
-                else if (g_ui.active_tab == 2 && (ks == XK_Return || ks == XK_KP_Enter) && g_ui.map_sel >= 0 && g_ui.map_sel < g_maps.view_count)
+                else if (g_ui.active_tab == 2 && !g_maps_scanning && (ks == XK_Return || ks == XK_KP_Enter) && g_ui.map_sel >= 0 && g_ui.map_sel < g_maps.view_count)
                 {
                     ApplySelectedLinuxMap(g_ui.map_sel);
                     need_redraw = 1;
@@ -5451,6 +5861,8 @@ static int RunGuiLoop (void)
         }
     }
 
+    ShutdownAsyncMapsLinux(1500);
+    CloseWakePipe();
     OnGuiClose();
     CanvasDestroy(&canvas);
     XFreeGC(dpy, gc);
@@ -5489,7 +5901,7 @@ int main (int argc, char **argv)
 {
     int i;
     int do_launch = 0, dry_run = 0, do_list_runners = 0, do_list_packs = 0;
-    int do_check_upd = 0, do_apply_upd = 0, do_test_close_save = 0;
+    int do_check_upd = 0, do_apply_upd = 0, do_test_close_save = 0, do_test_async_maps = 0;
     int init_tab = 0;
     const char *dump_ppm = NULL;
     const char *add_pack_dir = NULL;
@@ -5549,6 +5961,8 @@ int main (int argc, char **argv)
             dump_ppm = argv[++i];
         else if (strcmp(argv[i], "--test-close-save") == 0)
             do_test_close_save = 1;
+        else if (strcmp(argv[i], "--test-async-maps") == 0)
+            do_test_async_maps = 1;
     }
 
     GetLauncherDir();
@@ -5667,25 +6081,118 @@ int main (int argc, char **argv)
         return 0;
     }
 
+    if (do_test_async_maps)
+    {
+        canvas_t c;
+        long long t0, switch_ms;
+        unsigned int target_gen;
+        int wake_ok = 0, gen_cancel_ok = 0, shutdown_ok = 0;
+        long long deadline;
+
+        InitWakePipe();
+        InitCairo();
+        memset(&c, 0, sizeof(c));
+        g_ui.w = 1020;
+        g_ui.h = 710;
+        g_ui.active_tab = 2;
+        CanvasResize(&c, g_ui.w, g_ui.h);
+
+        /* 1. Measure non-blocking Maps tab switch latency and render placeholder state. */
+        t0 = NowMonotonicMs();
+        StartAsyncMapsScanLinux();
+        switch_ms = NowMonotonicMs() - t0;
+        RenderUI(&c);
+
+        /* 2. Immediately supersede gen 1 with gen 2 to verify cooperative cancellation + generation guard. */
+        StartAsyncMapsScanLinux();
+        pthread_mutex_lock(&g_maps_mu);
+        target_gen = g_maps_scan_gen;
+        pthread_mutex_unlock(&g_maps_mu);
+
+        /* 3. Wait via wake-pipe select() until latest generation finishes, wakes pipe, and commits. */
+        deadline = NowMonotonicMs() + 5000;
+        {
+            int committed = 0;
+            while (NowMonotonicMs() < deadline && (!committed || !wake_ok))
+            {
+                fd_set rfds;
+                struct timeval tv = { 0, 100000 };
+                int wfd;
+                if (!committed && PollAsyncMapsReady())
+                    committed = 1;
+                if (!wake_ok && DrainWakePipe())
+                    wake_ok = 1;
+                if (committed && wake_ok)
+                    break;
+                pthread_mutex_lock(&g_wake_mu);
+                wfd = g_wake_pipe[0];
+                pthread_mutex_unlock(&g_wake_mu);
+                if (wfd >= 0)
+                {
+                    FD_ZERO(&rfds);
+                    FD_SET(wfd, &rfds);
+                    if (select(wfd + 1, &rfds, NULL, NULL, &tv) > 0 && FD_ISSET(wfd, &rfds))
+                    {
+                        if (DrainWakePipe())
+                            wake_ok = 1;
+                    }
+                }
+                else
+                {
+                    WaitAsyncMapsLinux(100);
+                }
+                if (!committed && PollAsyncMapsReady())
+                    committed = 1;
+            }
+        }
+
+        gen_cancel_ok = (g_maps_scanned && !g_maps_scanning && g_maps_committed_gen == target_gen && target_gen >= 2) ? 1 : 0;
+        RenderUI(&c);
+
+        printf("ASYNC_SWITCH_MS=%lld\n", switch_ms);
+        printf("ASYNC_GEN_CANCEL_OK=%d\n", gen_cancel_ok);
+        printf("ASYNC_WAKE_PIPE_OK=%d\n", wake_ok);
+        printf("ASYNC_MAPS_COUNT=%d\n", g_maps.count);
+        printf("ASYNC_VIEW_COUNT=%d\n", g_maps.view_count);
+        printf("ASYNC_FIRST_MAP=%s\n", (g_maps.view_count > 0) ? g_maps.items[g_maps.view[0]].bsp : "");
+        printf("ASYNC_LAST_MAP=%s\n", (g_maps.view_count > 0) ? g_maps.items[g_maps.view[g_maps.view_count - 1]].bsp : "");
+
+        /* 4. Start another scan and immediately shut down to verify clean cancellation & teardown. */
+        StartAsyncMapsScanLinux();
+        shutdown_ok = ShutdownAsyncMapsLinux(2000);
+        printf("ASYNC_SHUTDOWN_OK=%d\n", shutdown_ok);
+
+        CanvasDestroy(&c);
+        CloseWakePipe();
+        return (gen_cancel_ok && wake_ok && shutdown_ok) ? 0 : 1;
+    }
+
     if (dump_ppm)
     {
         canvas_t c;
+        int ok_dump;
         memset(&c, 0, sizeof(c));
         InitCairo();
         g_ui.w = 1020;
         g_ui.h = 710;
         g_ui.active_tab = init_tab;
         if (init_tab == 2 && !g_maps_scanned)
-            ScanLauncherMaps();
+        {
+            StartAsyncMapsScanLinux();
+            WaitAsyncMapsLinux(5000);
+            PollAsyncMapsReady();
+        }
         CanvasResize(&c, g_ui.w, g_ui.h);
         RenderUI(&c);
-        if (!DumpCanvasPPM(&c, dump_ppm))
+        ok_dump = DumpCanvasPPM(&c, dump_ppm);
+        if (init_tab == 2)
+            ShutdownAsyncMapsLinux(1500);
+        CanvasDestroy(&c);
+        if (!ok_dump)
         {
             fprintf(stderr, "Failed writing %s\n", dump_ppm);
-            CanvasDestroy(&c);
             return 1;
         }
-        CanvasDestroy(&c);
         return 0;
     }
 

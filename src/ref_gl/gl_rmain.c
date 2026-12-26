@@ -210,6 +210,17 @@ int		refclock_game;		// refclock is the game time
 float	framerate;			// frames per second
 image_t		*fire_overlay_image;						// screen fire overlay (sprites/firescreen.tga)
 
+static float	r_clear_color[4] = { 1.0f, 0.0f, 0.5f, 0.5f };
+
+static void R_SetClearColor (float r, float g, float b, float a)
+{
+	r_clear_color[0] = r;
+	r_clear_color[1] = g;
+	r_clear_color[2] = b;
+	r_clear_color[3] = a;
+	qglClearColor (r, g, b, a);
+}
+
 // gl_fog (the user's switch) and the map overlay's fog key ("off" turns the fog off while that map is loaded)
 qboolean R_FogOn (void)
 {
@@ -252,7 +263,7 @@ void R_SetupFog (void)
 	qglFogf (GL_FOG_START, 1);
 	qglFogf (GL_FOG_END, 5);
 
-	qglClearColor (color[0], color[1], color[2], 1);
+	R_SetClearColor (color[0], color[1], color[2], 1);
 }
 
 /*
@@ -764,10 +775,16 @@ static struct
 	GLuint		depth_rb;
 	int			w, h;
 	int			blit_checked;
-	glprog_t	prog;
-	int			u_mask;
-	int			u_inv;
-	int			u_rad;
+	int			idle_frames;
+	int			reg_seq;
+	glprog_t	prog_opt;
+	int			u_opt_mask;
+	int			u_opt_inv;
+	int			u_opt_rad;
+	glprog_t	prog_legacy;
+	int			u_leg_mask;
+	int			u_leg_inv;
+	int			u_leg_rad;
 } r_sil;
 
 static const char r_sil_vs[] =
@@ -778,7 +795,69 @@ static const char r_sil_vs[] =
 	"\tv_uv = gl_MultiTexCoord0.xy;\n"
 	"}\n";
 
-static const char r_sil_fs[] =
+/* Optimized zero-trig, interior-early-out 12-tap staggered outline shader (r_sil_opt 1) */
+static const char r_sil_fs_opt[] =
+	"uniform sampler2D u_mask;\n"
+	"uniform float u_inv[2];\n"
+	"uniform float u_rad;\n"
+	"varying vec2 v_uv;\n"
+	"void main ()\n"
+	"{\n"
+	"\tvec2 px = vec2 (u_inv[0], u_inv[1]);\n"
+	"\tvec4 c = texture2D (u_mask, v_uv);\n"
+	"\tfloat outer_only = 1.0;\n"
+	"\tif (c.a > 0.004)\n"
+	"\t{\n"
+	"\t\tfloat c4 = texture2D (u_mask, v_uv + vec2 ( px.x, 0.0)).a\n"
+	"\t\t         + texture2D (u_mask, v_uv + vec2 (-px.x, 0.0)).a\n"
+	"\t\t         + texture2D (u_mask, v_uv + vec2 (0.0,  px.y)).a\n"
+	"\t\t         + texture2D (u_mask, v_uv + vec2 (0.0, -px.y)).a;\n"
+	"\t\tfloat c_aa = c.a * 0.55 + c4 * 0.1125;\n"
+	"\t\touter_only = 1.0 - smoothstep (0.32, 0.86, c_aa);\n"
+	"\t\tif (outer_only <= 0.004)\n"
+	"\t\t\tdiscard;\n"
+	"\t}\n"
+	"\tfloat core_max = c.a;\n"
+	"\tvec3 col_acc = c.rgb * c.a;\n"
+	"\tfloat col_w = c.a;\n"
+	"\tvec2 d1 = px * (u_rad * 0.48);\n"
+	"\tvec4 s0 = texture2D (u_mask, v_uv + vec2 ( d1.x, 0.0));\n"
+	"\tvec4 s1 = texture2D (u_mask, v_uv + vec2 (-d1.x, 0.0));\n"
+	"\tvec4 s2 = texture2D (u_mask, v_uv + vec2 (0.0,  d1.y));\n"
+	"\tvec4 s3 = texture2D (u_mask, v_uv + vec2 (0.0, -d1.y));\n"
+	"\tcore_max = max (core_max, max (max (s0.a, s1.a), max (s2.a, s3.a)));\n"
+	"\tcol_acc += s0.rgb * s0.a + s1.rgb * s1.a + s2.rgb * s2.a + s3.rgb * s3.a;\n"
+	"\tcol_w += s0.a + s1.a + s2.a + s3.a;\n"
+	"\tvec2 d2 = px * (u_rad * 0.94);\n"
+	"\tvec2 oA = vec2 (0.92387953, 0.38268343) * d2;\n"
+	"\tvec2 oB = vec2 (0.38268343, 0.92387953) * d2;\n"
+	"\tvec4 r0 = texture2D (u_mask, v_uv + vec2 ( oA.x,  oA.y));\n"
+	"\tvec4 r1 = texture2D (u_mask, v_uv + vec2 (-oA.x,  oA.y));\n"
+	"\tvec4 r2 = texture2D (u_mask, v_uv + vec2 ( oA.x, -oA.y));\n"
+	"\tvec4 r3 = texture2D (u_mask, v_uv + vec2 (-oA.x, -oA.y));\n"
+	"\tvec4 r4 = texture2D (u_mask, v_uv + vec2 ( oB.x,  oB.y));\n"
+	"\tvec4 r5 = texture2D (u_mask, v_uv + vec2 (-oB.x,  oB.y));\n"
+	"\tvec4 r6 = texture2D (u_mask, v_uv + vec2 ( oB.x, -oB.y));\n"
+	"\tvec4 r7 = texture2D (u_mask, v_uv + vec2 (-oB.x, -oB.y));\n"
+	"\tfloat ring_sum = r0.a + r1.a + r2.a + r3.a + r4.a + r5.a + r6.a + r7.a;\n"
+	"\tfloat ring_max = max (max (max (r0.a, r1.a), max (r2.a, r3.a)), max (max (r4.a, r5.a), max (r6.a, r7.a)));\n"
+	"\tif (core_max <= 0.004 && ring_max <= 0.004)\n"
+	"\t\tdiscard;\n"
+	"\tcol_acc += (r0.rgb * r0.a + r1.rgb * r1.a + r2.rgb * r2.a + r3.rgb * r3.a\n"
+	"\t          + r4.rgb * r4.a + r5.rgb * r5.a + r6.rgb * r6.a + r7.rgb * r7.a) * 0.5;\n"
+	"\tcol_w += ring_sum * 0.5;\n"
+	"\tfloat outer_soft = smoothstep (0.04, 0.30, ring_sum * 0.125);\n"
+	"\tfloat contour = max (smoothstep (0.14, 0.84, core_max), outer_soft * 0.94);\n"
+	"\tfloat alpha = contour * outer_only * 0.92;\n"
+	"\tif (alpha <= 0.004)\n"
+	"\t\tdiscard;\n"
+	"\tvec3 base_col = (col_w > 0.001) ? (col_acc / col_w) : vec3 (1.0);\n"
+	"\tvec3 final_col = mix (base_col, min (base_col * 1.18 + vec3 (0.14), vec3 (1.0)), contour * 0.65);\n"
+	"\tgl_FragColor = vec4 (final_col, alpha);\n"
+	"}\n";
+
+/* Legacy 29-tap polar shader preserved for r_sil_opt 0 A/B benchmarking */
+static const char r_sil_fs_legacy[] =
 	"uniform sampler2D u_mask;\n"
 	"uniform float u_inv[2];\n"
 	"uniform float u_rad;\n"
@@ -844,17 +923,31 @@ static void R_SilFreeTarget (void)
 	r_sil.tex = 0;
 	r_sil.w = 0;
 	r_sil.h = 0;
+	r_sil.idle_frames = 0;
+}
+
+static void R_SilCheckIdle (void)
+{
+	if (!r_sil.fbo)
+		return;
+	if (!r_sil_opt || r_sil_opt->value != 0.0f)
+	{
+		if (r_sil.reg_seq != registration_sequence || r_sil.idle_frames > 120)
+			R_SilFreeTarget ();
+	}
 }
 
 static void R_ShutdownTeamOutlines (void)
 {
 	if (r_sil.state > 0)
 		R_SilFreeTarget ();
+	GLP_Free (&r_sil.prog_opt);
+	GLP_Free (&r_sil.prog_legacy);
 	memset (&r_sil, 0, sizeof(r_sil));
 	r_outline_mask_mode = 0;
 }
 
-static int R_SilEnsure (int vw, int vh, GLuint scene_fbo)
+static int R_SilEnsure (int vw, int vh, GLuint scene_fbo, int use_opt)
 {
 	if (r_sil.state < 0)
 		return 0;
@@ -885,12 +978,21 @@ static int R_SilEnsure (int vw, int vh, GLuint scene_fbo)
 		{
 			return 0;
 		}
-		if (!GLP_Build (&r_sil.prog, "kpx_team_silhouette", r_sil_vs, r_sil_fs, NULL, NULL, 0))
+		if (!GLP_Build (&r_sil.prog_opt, "kpx_team_silhouette_opt", r_sil_vs, r_sil_fs_opt, NULL, NULL, 0))
 			return 0;
-		r_sil.u_mask = GLP_Uniform (&r_sil.prog, "u_mask");
-		r_sil.u_inv = GLP_Uniform (&r_sil.prog, "u_inv");
-		r_sil.u_rad = GLP_Uniform (&r_sil.prog, "u_rad");
+		r_sil.u_opt_mask = GLP_Uniform (&r_sil.prog_opt, "u_mask");
+		r_sil.u_opt_inv = GLP_Uniform (&r_sil.prog_opt, "u_inv");
+		r_sil.u_opt_rad = GLP_Uniform (&r_sil.prog_opt, "u_rad");
 		r_sil.state = 1;
+	}
+
+	if (!use_opt && !r_sil.prog_legacy.id)
+	{
+		if (!GLP_Build (&r_sil.prog_legacy, "kpx_team_silhouette", r_sil_vs, r_sil_fs_legacy, NULL, NULL, 0))
+			return 0;
+		r_sil.u_leg_mask = GLP_Uniform (&r_sil.prog_legacy, "u_mask");
+		r_sil.u_leg_inv = GLP_Uniform (&r_sil.prog_legacy, "u_inv");
+		r_sil.u_leg_rad = GLP_Uniform (&r_sil.prog_legacy, "u_rad");
 	}
 
 	if (r_sil.w != vw || r_sil.h != vh || !r_sil.fbo)
@@ -934,6 +1036,113 @@ static int R_SilEnsure (int vw, int vh, GLuint scene_fbo)
 		r_sil.blit_checked = 0;
 	}
 
+	r_sil.idle_frames = 0;
+	r_sil.reg_seq = registration_sequence;
+	return 1;
+}
+
+typedef struct
+{
+	int	x0, y0, x1, y1;
+} sil_rect_t;
+
+static int R_SilProjectEntityRect (const entity_t *ent, const float mvp[16], int vw, int vh, int pad, sil_rect_t *out)
+{
+	static const int edges[12][2] = {
+		{0,1}, {2,3}, {4,5}, {6,7},
+		{0,2}, {1,3}, {4,6}, {5,7},
+		{0,4}, {1,5}, {2,6}, {3,7}
+	};
+	const model_t	*m = (const model_t *)ent->model;
+	float			grow = (ent->scale != 0.0f) ? (ent->scale + 1.0f) : 1.0f;
+	float			rad = (m && m->radius > 1.0f) ? (m->radius * 1.35f) : 56.0f;
+	float			clip[8][4];
+	float			minx = 1e9f, miny = 1e9f, maxx = -1e9f, maxy = -1e9f;
+	int				i, any_front = 0, any_ndc = 0;
+	int				out_l = 1, out_r = 1, out_b = 1, out_t = 1, out_f = 1;
+	int				x0, y0, x1, y1;
+
+	if (grow < 0.01f)
+		grow = 0.01f;
+	rad *= grow;
+	if (rad < 56.0f)
+		rad = 56.0f;
+	rad += 16.0f;
+
+	for (i = 0; i < 8; i++)
+	{
+		float wx = ent->origin[0] + ((i & 1) ? rad : -rad);
+		float wy = ent->origin[1] + ((i & 2) ? rad : -rad);
+		float wz = ent->origin[2] + ((i & 4) ? rad : -rad);
+		float cx = mvp[0] * wx + mvp[4] * wy + mvp[8]  * wz + mvp[12];
+		float cy = mvp[1] * wx + mvp[5] * wy + mvp[9]  * wz + mvp[13];
+		float cz = mvp[2] * wx + mvp[6] * wy + mvp[10] * wz + mvp[14];
+		float cw = mvp[3] * wx + mvp[7] * wy + mvp[11] * wz + mvp[15];
+
+		clip[i][0] = cx;
+		clip[i][1] = cy;
+		clip[i][2] = cz;
+		clip[i][3] = cw;
+		if (cw > 0.001f)
+		{
+			float nx = cx / cw;
+			float ny = cy / cw;
+			any_front = 1;
+			any_ndc = 1;
+			if (nx < minx) minx = nx;
+			if (nx > maxx) maxx = nx;
+			if (ny < miny) miny = ny;
+			if (ny > maxy) maxy = ny;
+		}
+		if (cx >= -cw) out_l = 0;
+		if (cx <=  cw) out_r = 0;
+		if (cy >= -cw) out_b = 0;
+		if (cy <=  cw) out_t = 0;
+		if (cz <=  cw) out_f = 0;
+	}
+
+	if (!any_front || out_l || out_r || out_b || out_t || out_f)
+		return 0;
+
+	/* Clip cube edges crossing near plane w = 0.001 so teammates standing close by keep exact tight bounds */
+	for (i = 0; i < 12; i++)
+	{
+		const float *a = clip[edges[i][0]];
+		const float *b = clip[edges[i][1]];
+		int fa = (a[3] > 0.001f);
+		int fb = (b[3] > 0.001f);
+		if (fa != fb)
+		{
+			float t = (0.001f - a[3]) / (b[3] - a[3]);
+			float nx = (a[0] + t * (b[0] - a[0])) / 0.001f;
+			float ny = (a[1] + t * (b[1] - a[1])) / 0.001f;
+			any_ndc = 1;
+			if (nx < minx) minx = nx;
+			if (nx > maxx) maxx = nx;
+			if (ny < miny) miny = ny;
+			if (ny > maxy) maxy = ny;
+		}
+	}
+
+	if (!any_ndc)
+		return 0;
+
+	x0 = (int)floorf ((minx * 0.5f + 0.5f) * (float)vw) - pad;
+	y0 = (int)floorf ((miny * 0.5f + 0.5f) * (float)vh) - pad;
+	x1 = (int)ceilf  ((maxx * 0.5f + 0.5f) * (float)vw) + pad;
+	y1 = (int)ceilf  ((maxy * 0.5f + 0.5f) * (float)vh) + pad;
+
+	if (x0 < 0) x0 = 0;
+	if (y0 < 0) y0 = 0;
+	if (x1 > vw) x1 = vw;
+	if (y1 > vh) y1 = vh;
+	if (x0 >= x1 || y0 >= y1)
+		return 0;
+
+	out->x0 = x0;
+	out->y0 = y0;
+	out->x1 = x1;
+	out->y1 = y1;
 	return 1;
 }
 
@@ -945,6 +1154,7 @@ static void R_DrawTeamOutlines (void)
 	qboolean	reversed_z = (gldepthmin > gldepthmax) ? true : false;
 	int			vx, vy, vw, vh;
 	GLuint		scene_fbo;
+	int			use_opt = (!r_sil_opt || r_sil_opt->value != 0.0f) ? 1 : 0;
 
 	for (index = 0; index < r_newrefdef.num_entities; index++)
 	{
@@ -958,7 +1168,10 @@ static void R_DrawTeamOutlines (void)
 		}
 	}
 	if (!any_outline)
+	{
+		R_SilCheckIdle ();
 		return;
+	}
 
 	vx = GL_VR_EyeActive () ? 0 : r_newrefdef.x;
 	vw = r_newrefdef.width;
@@ -966,21 +1179,136 @@ static void R_DrawTeamOutlines (void)
 	vy = GL_VR_EyeActive () ? 0 : (vid.height - r_newrefdef.y - vh);
 	scene_fbo = (GLuint)POST_SceneFramebuffer ();
 
-	if (!gl_ztrick->value && !gl_state.stereo_enabled && vw > 0 && vh > 0
-		&& R_SilEnsure (vw, vh, scene_fbo))
+	if (!gl_ztrick->value && !gl_state.stereo_enabled && vw > 0 && vh > 0)
 	{
-		GLfloat	saved_clear[4];
-		GLenum	saved_sb, saved_db;
-		float	inv[2];
-		float	rad_px;
+		GLenum		saved_sb, saved_db;
+		float		inv[2];
+		float		rad_px;
+		int			pad_px;
+		sil_rect_t	rects[64];
+		int			nrects = 0;
+		int			r, merged;
+		glprog_t	*prog;
+		int			u_mask, u_inv, u_rad;
 
-		/* 1. Copy current world+brush depth into our silhouette mask FBO */
+		rad_px = 2.6f * ((float)vh / 720.0f);
+		if (rad_px < 2.0f)
+			rad_px = 2.0f;
+		if (rad_px > 5.0f)
+			rad_px = 5.0f;
+		pad_px = (int)ceilf (rad_px) + 4;
+
+		if (use_opt)
+		{
+			const float *proj = GLS_Matrix (GL_PROJECTION);
+			float mvp[16];
+			int col, row, k;
+
+			for (col = 0; col < 4; col++)
+			{
+				for (row = 0; row < 4; row++)
+				{
+					float s = 0.0f;
+					for (k = 0; k < 4; k++)
+						s += proj[k * 4 + row] * r_world_matrix[col * 4 + k];
+					mvp[col * 4 + row] = s;
+				}
+			}
+
+			for (index = 0; index < r_newrefdef.num_entities; index++)
+			{
+				sil_rect_t rc;
+				ent = &r_newrefdef.entities[index];
+				if ((ent->renderfx2 & (RF2_KPX_OUTLINE_RED | RF2_KPX_OUTLINE_BLUE))
+					&& !(ent->flags & (RF_WEAPONMODEL | RF_DEPTHHACK))
+					&& ent->model && ((model_t *)ent->model)->type == mod_alias)
+				{
+					if (R_SilProjectEntityRect (ent, mvp, vw, vh, pad_px, &rc))
+					{
+						if (nrects < 64)
+							rects[nrects++] = rc;
+						else
+						{
+							rects[0].x0 = 0; rects[0].y0 = 0;
+							rects[0].x1 = vw; rects[0].y1 = vh;
+							nrects = 1;
+							break;
+						}
+					}
+				}
+			}
+
+			if (nrects == 0)
+			{
+				R_SilCheckIdle ();
+				return;
+			}
+		}
+		else
+		{
+			rects[0].x0 = 0; rects[0].y0 = 0;
+			rects[0].x1 = vw; rects[0].y1 = vh;
+			nrects = 1;
+		}
+
+		if (!R_SilEnsure (vw, vh, scene_fbo, use_opt))
+			goto sil_fallback;
+
+		if (use_opt)
+		{
+			/* Merge overlapping or near-touching rects so composite quads are strictly disjoint (zero double-blend) */
+			do
+			{
+				int a, b;
+				merged = 0;
+				for (a = 0; a < nrects; a++)
+				{
+					for (b = a + 1; b < nrects; b++)
+					{
+						if (rects[a].x0 - pad_px <= rects[b].x1 && rects[b].x0 - pad_px <= rects[a].x1
+							&& rects[a].y0 - pad_px <= rects[b].y1 && rects[b].y0 - pad_px <= rects[a].y1)
+						{
+							if (rects[b].x0 < rects[a].x0) rects[a].x0 = rects[b].x0;
+							if (rects[b].y0 < rects[a].y0) rects[a].y0 = rects[b].y0;
+							if (rects[b].x1 > rects[a].x1) rects[a].x1 = rects[b].x1;
+							if (rects[b].y1 > rects[a].y1) rects[a].y1 = rects[b].y1;
+							rects[b] = rects[--nrects];
+							merged = 1;
+							break;
+						}
+					}
+					if (merged)
+						break;
+				}
+			} while (merged);
+		}
+
+		/* 1. Copy current world+brush depth into our silhouette mask FBO (scissored to disjoint rects when r_sil_opt 1) */
 		if (!r_sil.blit_checked)
 			while (qglGetError () != GL_NO_ERROR)
 				;
 		sglBindFramebuffer (SILGL_READ_FRAMEBUFFER, scene_fbo);
 		sglBindFramebuffer (SILGL_DRAW_FRAMEBUFFER, r_sil.fbo);
-		sglBlitFramebuffer (vx, vy, vx + vw, vy + vh, 0, 0, vw, vh, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+		if (use_opt)
+		{
+			for (r = 0; r < nrects; r++)
+			{
+				int bx0 = rects[r].x0 - pad_px;
+				int by0 = rects[r].y0 - pad_px;
+				int bx1 = rects[r].x1 + pad_px;
+				int by1 = rects[r].y1 + pad_px;
+				if (bx0 < 0) bx0 = 0;
+				if (by0 < 0) by0 = 0;
+				if (bx1 > vw) bx1 = vw;
+				if (by1 > vh) by1 = vh;
+				sglBlitFramebuffer (vx + bx0, vy + by0, vx + bx1, vy + by1,
+					bx0, by0, bx1, by1, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+			}
+		}
+		else
+		{
+			sglBlitFramebuffer (vx, vy, vx + vw, vy + vh, 0, 0, vw, vh, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+		}
 		if (!r_sil.blit_checked)
 		{
 			r_sil.blit_checked = 1;
@@ -993,13 +1321,33 @@ static void R_DrawTeamOutlines (void)
 			}
 		}
 
-		/* 2. Render all behind-wall teammate meshes as a unified flat silhouette mask */
+		/* 2. Render all behind-wall teammate meshes as a unified flat silhouette mask (zero glGetFloatv!) */
 		sglBindFramebuffer (SILGL_FRAMEBUFFER, r_sil.fbo);
 		qglViewport (0, 0, vw, vh);
-		qglGetFloatv (GL_COLOR_CLEAR_VALUE, saved_clear);
 		qglClearColor (0.0f, 0.0f, 0.0f, 0.0f);
-		qglClear (GL_COLOR_BUFFER_BIT);
-		qglClearColor (saved_clear[0], saved_clear[1], saved_clear[2], saved_clear[3]);
+		if (use_opt)
+		{
+			qglEnable (GL_SCISSOR_TEST);
+			for (r = 0; r < nrects; r++)
+			{
+				int cx0 = rects[r].x0 - pad_px;
+				int cy0 = rects[r].y0 - pad_px;
+				int cx1 = rects[r].x1 + pad_px;
+				int cy1 = rects[r].y1 + pad_px;
+				if (cx0 < 0) cx0 = 0;
+				if (cy0 < 0) cy0 = 0;
+				if (cx1 > vw) cx1 = vw;
+				if (cy1 > vh) cy1 = vh;
+				qglScissor (cx0, cy0, cx1 - cx0, cy1 - cy0);
+				qglClear (GL_COLOR_BUFFER_BIT);
+			}
+			qglDisable (GL_SCISSOR_TEST);
+		}
+		else
+		{
+			qglClear (GL_COLOR_BUFFER_BIT);
+		}
+		qglClearColor (r_clear_color[0], r_clear_color[1], r_clear_color[2], r_clear_color[3]);
 
 		qglDepthFunc (reversed_z ? GL_LESS : GL_GREATER);
 		qglDepthMask (0);
@@ -1045,22 +1393,44 @@ static void R_DrawTeamOutlines (void)
 
 		inv[0] = 1.0f / (float)vw;
 		inv[1] = 1.0f / (float)vh;
-		rad_px = 2.6f * ((float)vh / 720.0f);
-		if (rad_px < 2.0f)
-			rad_px = 2.0f;
-		if (rad_px > 5.0f)
-			rad_px = 5.0f;
 
-		GLP_Use (&r_sil.prog);
-		GLP_Set1i (&r_sil.prog, r_sil.u_mask, 2);
-		GLP_Set1fv (&r_sil.prog, r_sil.u_inv, 2, inv);
-		GLP_Set1f (&r_sil.prog, r_sil.u_rad, rad_px);
+		if (use_opt)
+		{
+			prog = &r_sil.prog_opt;
+			u_mask = r_sil.u_opt_mask;
+			u_inv = r_sil.u_opt_inv;
+			u_rad = r_sil.u_opt_rad;
+		}
+		else
+		{
+			prog = &r_sil.prog_legacy;
+			u_mask = r_sil.u_leg_mask;
+			u_inv = r_sil.u_leg_inv;
+			u_rad = r_sil.u_leg_rad;
+		}
+
+		GLP_Use (prog);
+		GLP_Set1i (prog, u_mask, 2);
+		GLP_Set1fv (prog, u_inv, 2, inv);
+		GLP_Set1f (prog, u_rad, rad_px);
 
 		qglBegin (GL_QUADS);
-		qglTexCoord2f (0.0f, 0.0f); qglVertex2f (-1.0f, -1.0f);
-		qglTexCoord2f (1.0f, 0.0f); qglVertex2f ( 1.0f, -1.0f);
-		qglTexCoord2f (1.0f, 1.0f); qglVertex2f ( 1.0f,  1.0f);
-		qglTexCoord2f (0.0f, 1.0f); qglVertex2f (-1.0f,  1.0f);
+		for (r = 0; r < nrects; r++)
+		{
+			float u0 = (float)rects[r].x0 * inv[0];
+			float v0 = (float)rects[r].y0 * inv[1];
+			float u1 = (float)rects[r].x1 * inv[0];
+			float v1 = (float)rects[r].y1 * inv[1];
+			float nx0 = u0 * 2.0f - 1.0f;
+			float ny0 = v0 * 2.0f - 1.0f;
+			float nx1 = u1 * 2.0f - 1.0f;
+			float ny1 = v1 * 2.0f - 1.0f;
+
+			qglTexCoord2f (u0, v0); qglVertex2f (nx0, ny0);
+			qglTexCoord2f (u1, v0); qglVertex2f (nx1, ny0);
+			qglTexCoord2f (u1, v1); qglVertex2f (nx1, ny1);
+			qglTexCoord2f (u0, v1); qglVertex2f (nx0, ny1);
+		}
 		qglEnd ();
 
 		GLP_Use (NULL);
@@ -1501,10 +1871,10 @@ void R_SetupFrame (void)
 			sh = (int)((double)sh * uh / vid.height + 0.5);
 		}
 		qglEnable( GL_SCISSOR_TEST );
-		qglClearColor( 0.3, 0.3, 0.3, 1 );
+		R_SetClearColor( 0.3f, 0.3f, 0.3f, 1.0f );
 		qglScissor( sx, sy, sw, sh );
 		qglClear( GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT );
-		qglClearColor( 1, 0, 0.5, 0.5 );
+		R_SetClearColor( 1.0f, 0.0f, 0.5f, 0.5f );
 		qglDisable( GL_SCISSOR_TEST );
 	}
 }
@@ -2107,6 +2477,9 @@ void R_RenderFrame (refdef_t *refdef)
 cvar_t	*r_worldshader;		// 1: the world lighting shader (gl_rworld.c)
 cvar_t	*r_worldfast;		// 1: chunked static world renderer (gl_rchunk.c)
 cvar_t	*r_worldtexarray;	// 1: pack world textures & lightmaps into 2D texture arrays
+cvar_t	*r_sil_opt;			// 1: scissored zero-trig team outline pass + idle FBO release (diagnostic)
+cvar_t	*r_watervbo;		// 1: static VBO + GPU warp shader / batched water rendering (diagnostic)
+cvar_t	*r_fl_opt;			// 1: unit-cone VBO, dynamic 1-light full atlas, HW PCF, BSP PVS culling (diagnostic)
 
 // every cvar R_Register creates, in the order they are created
 static const struct
@@ -2214,6 +2587,9 @@ static const struct
 	{ &r_worldfast,					"r_worldfast",				"1",		CVAR_ARCHIVE },	// 1: chunked static world renderer (gl_rchunk.c)
 	{ &r_worldtexarray,				"r_worldtexarray",			"1",		CVAR_ARCHIVE },	// 1: diffuse + lightmap 2D texture arrays
 	{ &r_world_normals,				"r_world_normals",			"1",		CVAR_ARCHIVE },	// 1: BSP .tga.props normal maps & water ripples
+	{ &r_sil_opt,					"r_sil_opt",				"1",		0 },			// diagnostic A/B: team outline pass optimization
+	{ &r_watervbo,					"r_watervbo",				"1",		0 },			// diagnostic A/B: static VBO water rendering
+	{ &r_fl_opt,					"r_fl_opt",					"1",		0 },			// diagnostic A/B: flashlight VBO/atlas/PCF/PVS optimizations
 	{ &r_debug_lighting,			"r_debug_lighting",			"0",		0 },
 	{ &r_painskins,					"r_painskins",				"1",		CVAR_ARCHIVE },
 	{ &r_painskins_fallback,		"r_painskins_fallback",		"1",		CVAR_ARCHIVE },
@@ -2399,12 +2775,17 @@ R_Init
 */
 qboolean R_Init (void *hinstance, void *hWnd)
 {
+	static int	r_turbsin_scaled;
 	int			gl_error;
 	int			index;
 
-	for ( index = 0; index < 256; index++ )
+	if (!r_turbsin_scaled)
 	{
-		r_turbsin[index] *= 0.5;
+		for ( index = 0; index < 256; index++ )
+		{
+			r_turbsin[index] *= 0.5;
+		}
+		r_turbsin_scaled = 1;
 	}
 
 	// the problem reports first, so a failure further on is recorded
@@ -2576,6 +2957,7 @@ void R_Shutdown (void)
 	Mod_Shutdown ();			// calls Mod_FreeAll (releases vertex buffers before the GL layer goes)
 	RMG_Shutdown ();
 	RM_DrawShutdown ();
+	R_ShutdownWaterVBO ();
 	RW_Shutdown ();
 	SPR_Shutdown ();
 	RM_FreePoseScratch ();
@@ -2618,6 +3000,11 @@ void R_BeginFrame (float camera_separation)
 
 	GL_ClarityCheckCvars ();
 	glimp->CheckResize ();
+	if (r_sil.fbo)
+	{
+		r_sil.idle_frames++;
+		R_SilCheckIdle ();
+	}
 
 	/*
 	** change modes if necessary
@@ -2730,9 +3117,9 @@ void R_SetPalette ( const unsigned char *palette)
 		}
 	}
 
-	qglClearColor (0,0,0,0);
+	R_SetClearColor (0.0f, 0.0f, 0.0f, 0.0f);
 	qglClear (GL_COLOR_BUFFER_BIT);
-	qglClearColor (1,0, 0.5 , 0.5);
+	R_SetClearColor (1.0f, 0.0f, 0.5f, 0.5f);
 }
 
 /*

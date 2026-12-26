@@ -61,8 +61,31 @@ typedef struct
 } httpdl_parsed_url_t;
 
 #ifdef _WIN32
+/* Ablation 7c: Refcounted persistent WinHTTP session + per-origin keep-alive connection pool.
+ * Pooled hSession and append-only hConnect slots stay alive across consecutive FastDL files
+ * (avoiding WinHttpOpen/TCP/TLS handshakes per asset) while preserving E-03's strict lock
+ * hierarchy (workers never acquire g_httpdl.cs; pool_cs & job_cs are independent leaf locks). */
+#define HTTPDL_POOL_MAX_ORIGINS 4
+
+typedef struct
+{
+	int         in_use;
+	int         is_https;
+	uint16_t    port;
+	char        host_winhttp[260];
+	HINTERNET   hConnect;
+} httpdl_pool_conn_t;
+
+typedef struct httpdl_pool_s
+{
+	volatile LONG       refcount;       /* 1 owned by g_httpdl.pool + 1 per job holding a ref */
+	CRITICAL_SECTION    pool_cs;        /* leaf lock */
+	HINTERNET           hSession;       /* persistent WinHTTP session */
+	httpdl_pool_conn_t  conns[HTTPDL_POOL_MAX_ORIGINS];
+} httpdl_pool_t;
+
 /* E-03: Per-worker refcounted job state completely decoupled from g_httpdl.
- * The worker thread ONLY accesses its own httpdl_job_t (never g_httpdl.cs or globals),
+ * The worker thread ONLY accesses its own httpdl_job_t and refcounted job->pool (never g_httpdl.cs),
  * so CL_HttpDL_Cancel() and CL_HttpDL_Shutdown() return immediately without blocking 5s
  * on getaddrinfo(), without UAF on g_httpdl.cs, and without dual-worker races. */
 typedef struct httpdl_job_s
@@ -71,6 +94,7 @@ typedef struct httpdl_job_s
 	volatile LONG       cancel_flag;
 	CRITICAL_SECTION    job_cs;
 	HANDLE              thread;         /* owned exclusively by main thread */
+	httpdl_pool_t       *pool;          /* refcounted shared session/connection pool */
 
 	char                url[HTTPDL_MAX_URL_LEN];
 	char                relpath[HTTPDL_MAX_RELPATH_LEN];
@@ -80,9 +104,9 @@ typedef struct httpdl_job_s
 	unsigned long long  expected_size;
 	int                 allow_private;
 
-	HINTERNET           active_session;
-	HINTERNET           active_connect;
-	HINTERNET           active_request;
+	HINTERNET           active_session; /* non-pooled fallback only */
+	HINTERNET           active_connect; /* non-pooled overflow origin only */
+	HINTERNET           active_request; /* per-request handle closed immediately on Cancel */
 
 	httpdl_poll_t       poll_state;
 	unsigned long long  bytes_downloaded;
@@ -102,6 +126,7 @@ typedef struct
 #ifdef _WIN32
 	CRITICAL_SECTION    cs;
 	httpdl_job_t        *active_job;
+	httpdl_pool_t       *pool;
 	volatile LONG       job_seq;
 #endif
 	char                base_url[HTTPDL_MAX_URL_LEN];
@@ -1448,12 +1473,151 @@ httpdl_cmd_t CL_HttpDL_HandlePatchArgs (const char *args, int server_is_private,
 
 #ifdef _WIN32
 
+static void HttpDL_PoolRelease (httpdl_pool_t *pool)
+{
+	int i;
+
+	if (!pool)
+		return;
+	if (InterlockedDecrement (&pool->refcount) == 0)
+	{
+		for (i = 0; i < HTTPDL_POOL_MAX_ORIGINS; i++)
+		{
+			if (pool->conns[i].in_use && pool->conns[i].hConnect)
+			{
+				WinHttpCloseHandle (pool->conns[i].hConnect);
+				pool->conns[i].hConnect = NULL;
+				pool->conns[i].in_use = 0;
+			}
+		}
+		if (pool->hSession)
+		{
+			WinHttpCloseHandle (pool->hSession);
+			pool->hSession = NULL;
+		}
+		DeleteCriticalSection (&pool->pool_cs);
+		free (pool);
+	}
+}
+
+/* Main thread (under g_httpdl.cs): acquire a refcounted pool handle without doing WinHTTP I/O on main thread */
+static httpdl_pool_t *HttpDL_PoolAcquireLocked (void)
+{
+	if (!g_httpdl.pool)
+	{
+		httpdl_pool_t *pool = (httpdl_pool_t *)calloc (1, sizeof(*pool));
+		if (!pool)
+			return NULL;
+		pool->refcount = 1; /* owned by g_httpdl.pool */
+		InitializeCriticalSection (&pool->pool_cs);
+		g_httpdl.pool = pool;
+	}
+	InterlockedIncrement (&g_httpdl.pool->refcount);
+	return g_httpdl.pool;
+}
+
+/* Worker thread: lazily open persistent hSession and reuse/cache keep-alive hConnect per (scheme, host, port) */
+static int HttpDL_PoolGetConnect (httpdl_pool_t *pool, const httpdl_parsed_url_t *parsed,
+	const wchar_t *whost, HINTERNET *out_connect, int *out_pooled, char *err, int err_sz)
+{
+	HINTERNET hSession = NULL;
+	HINTERNET hConn = NULL;
+	int i, free_idx = -1;
+
+	*out_connect = NULL;
+	*out_pooled = 0;
+	if (!pool)
+		return 0;
+
+	EnterCriticalSection (&pool->pool_cs);
+	if (!pool->hSession)
+	{
+		/* Use NO_PROXY so outbound connections honor our post-DNS SSRF validation directly */
+		HINTERNET s = WinHttpOpen (L"KPX-FastDL/1.0", WINHTTP_ACCESS_TYPE_NO_PROXY,
+			WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+		if (!s)
+		{
+			DWORD gle = GetLastError ();
+			LeaveCriticalSection (&pool->pool_cs);
+			FormatErr (err, err_sz, "WinHttpOpen failed (%lu)", gle);
+			return 0;
+		}
+		WinHttpSetTimeouts (s,
+			HTTPDL_CONNECT_TIMEOUT_MS,
+			HTTPDL_CONNECT_TIMEOUT_MS,
+			HTTPDL_CONNECT_TIMEOUT_MS,
+			HTTPDL_RECV_TIMEOUT_MS);
+		pool->hSession = s;
+	}
+	for (i = 0; i < HTTPDL_POOL_MAX_ORIGINS; i++)
+	{
+		if (pool->conns[i].in_use
+			&& pool->conns[i].is_https == parsed->is_https
+			&& pool->conns[i].port == parsed->port
+			&& AsciiStrEqCI (pool->conns[i].host_winhttp, parsed->host_winhttp))
+		{
+			*out_connect = pool->conns[i].hConnect;
+			*out_pooled = 1;
+			LeaveCriticalSection (&pool->pool_cs);
+			return 1;
+		}
+	}
+	hSession = pool->hSession;
+	LeaveCriticalSection (&pool->pool_cs);
+
+	hConn = WinHttpConnect (hSession, whost, (INTERNET_PORT)parsed->port, 0);
+	if (!hConn)
+	{
+		FormatErr (err, err_sz, "HTTP connect failed (%lu)", GetLastError ());
+		return 0;
+	}
+
+	EnterCriticalSection (&pool->pool_cs);
+	for (i = 0; i < HTTPDL_POOL_MAX_ORIGINS; i++)
+	{
+		if (pool->conns[i].in_use
+			&& pool->conns[i].is_https == parsed->is_https
+			&& pool->conns[i].port == parsed->port
+			&& AsciiStrEqCI (pool->conns[i].host_winhttp, parsed->host_winhttp))
+		{
+			*out_connect = pool->conns[i].hConnect;
+			*out_pooled = 1;
+			LeaveCriticalSection (&pool->pool_cs);
+			WinHttpCloseHandle (hConn);
+			return 1;
+		}
+		if (!pool->conns[i].in_use && free_idx < 0)
+			free_idx = i;
+	}
+	if (free_idx >= 0)
+	{
+		pool->conns[free_idx].in_use = 1;
+		pool->conns[free_idx].is_https = parsed->is_https;
+		pool->conns[free_idx].port = parsed->port;
+		CopyStrSafe (pool->conns[free_idx].host_winhttp,
+			sizeof(pool->conns[free_idx].host_winhttp), parsed->host_winhttp);
+		pool->conns[free_idx].hConnect = hConn;
+		*out_connect = hConn;
+		*out_pooled = 1;
+	}
+	else
+	{
+		/* Rare >4 distinct origins in one session: caller owns & closes this non-pooled hConnect */
+		*out_connect = hConn;
+		*out_pooled = 0;
+	}
+	LeaveCriticalSection (&pool->pool_cs);
+	return 1;
+}
+
 static void HttpDL_JobRelease (httpdl_job_t *job)
 {
 	if (!job)
 		return;
 	if (InterlockedDecrement (&job->refcount) == 0)
 	{
+		HttpDL_PoolRelease (job->pool);
+		job->pool = NULL;
 		DeleteCriticalSection (&job->job_cs);
 		free (job);
 	}
@@ -1606,51 +1770,75 @@ static unsigned __stdcall HttpDL_WorkerThread (void *arg)
 			goto finish;
 		}
 
-		/* Use NO_PROXY so outbound connections honor our post-DNS SSRF validation directly */
-		hSession = WinHttpOpen (L"KPX-FastDL/1.0", WINHTTP_ACCESS_TYPE_NO_PROXY,
-			WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-		if (!hSession)
+		/* Ablation 7c: Reuse persistent refcounted WinHTTP session + per-origin keep-alive connection */
+		if (job->pool)
 		{
-			FormatErr (err, sizeof(err), "WinHttpOpen failed (%lu)", GetLastError ());
-			goto finish;
+			int connect_is_pooled = 0;
+			if (!HttpDL_PoolGetConnect (job->pool, &parsed, whost, &hConnect, &connect_is_pooled, err, sizeof(err)))
+				goto finish;
+
+			if (!connect_is_pooled)
+			{
+				EnterCriticalSection (&job->job_cs);
+				if (InterlockedCompareExchange (&job->cancel_flag, 0, 0) != 0)
+				{
+					LeaveCriticalSection (&job->job_cs);
+					WinHttpCloseHandle (hConnect);
+					cancelled = 1;
+					FormatErr (err, sizeof(err), "HTTP download cancelled");
+					goto finish;
+				}
+				job->active_connect = hConnect;
+				LeaveCriticalSection (&job->job_cs);
+			}
 		}
-
-		WinHttpSetTimeouts (hSession,
-			HTTPDL_CONNECT_TIMEOUT_MS,
-			HTTPDL_CONNECT_TIMEOUT_MS,
-			HTTPDL_CONNECT_TIMEOUT_MS,
-			HTTPDL_RECV_TIMEOUT_MS);
-
-		EnterCriticalSection (&job->job_cs);
-		if (InterlockedCompareExchange (&job->cancel_flag, 0, 0) != 0)
+		else
 		{
+			/* Fallback if pool allocation was unavailable */
+			hSession = WinHttpOpen (L"KPX-FastDL/1.0", WINHTTP_ACCESS_TYPE_NO_PROXY,
+				WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+			if (!hSession)
+			{
+				FormatErr (err, sizeof(err), "WinHttpOpen failed (%lu)", GetLastError ());
+				goto finish;
+			}
+			WinHttpSetTimeouts (hSession,
+				HTTPDL_CONNECT_TIMEOUT_MS,
+				HTTPDL_CONNECT_TIMEOUT_MS,
+				HTTPDL_CONNECT_TIMEOUT_MS,
+				HTTPDL_RECV_TIMEOUT_MS);
+
+			EnterCriticalSection (&job->job_cs);
+			if (InterlockedCompareExchange (&job->cancel_flag, 0, 0) != 0)
+			{
+				LeaveCriticalSection (&job->job_cs);
+				WinHttpCloseHandle (hSession);
+				cancelled = 1;
+				FormatErr (err, sizeof(err), "HTTP download cancelled");
+				goto finish;
+			}
+			job->active_session = hSession;
 			LeaveCriticalSection (&job->job_cs);
-			WinHttpCloseHandle (hSession);
-			cancelled = 1;
-			FormatErr (err, sizeof(err), "HTTP download cancelled");
-			goto finish;
-		}
-		job->active_session = hSession;
-		LeaveCriticalSection (&job->job_cs);
 
-		hConnect = WinHttpConnect (hSession, whost, (INTERNET_PORT)parsed.port, 0);
-		if (!hConnect)
-		{
-			FormatErr (err, sizeof(err), "HTTP connect failed (%lu)", GetLastError ());
-			goto finish;
-		}
+			hConnect = WinHttpConnect (hSession, whost, (INTERNET_PORT)parsed.port, 0);
+			if (!hConnect)
+			{
+				FormatErr (err, sizeof(err), "HTTP connect failed (%lu)", GetLastError ());
+				goto finish;
+			}
 
-		EnterCriticalSection (&job->job_cs);
-		if (InterlockedCompareExchange (&job->cancel_flag, 0, 0) != 0)
-		{
+			EnterCriticalSection (&job->job_cs);
+			if (InterlockedCompareExchange (&job->cancel_flag, 0, 0) != 0)
+			{
+				LeaveCriticalSection (&job->job_cs);
+				WinHttpCloseHandle (hConnect);
+				cancelled = 1;
+				FormatErr (err, sizeof(err), "HTTP download cancelled");
+				goto finish;
+			}
+			job->active_connect = hConnect;
 			LeaveCriticalSection (&job->job_cs);
-			WinHttpCloseHandle (hConnect);
-			cancelled = 1;
-			FormatErr (err, sizeof(err), "HTTP download cancelled");
-			goto finish;
 		}
-		job->active_connect = hConnect;
-		LeaveCriticalSection (&job->job_cs);
 
 		if (parsed.is_https)
 			flags |= WINHTTP_FLAG_SECURE;
@@ -2084,12 +2272,16 @@ int CL_HttpDL_Start (const char *rel_path, const char *dest_path,
 		FormatErr (out_err, err_sz, "HTTP download already active");
 		return 0;
 	}
+	job->pool = HttpDL_PoolAcquireLocked ();
 	InterlockedIncrement (&g_httpdl_live_workers);
 	th = _beginthreadex (NULL, 0, HttpDL_WorkerThread, job, 0, NULL);
 	if (th == 0)
 	{
+		httpdl_pool_t *rel_pool = job->pool;
+		job->pool = NULL;
 		InterlockedDecrement (&g_httpdl_live_workers);
 		LeaveCriticalSection (&g_httpdl.cs);
+		HttpDL_PoolRelease (rel_pool);
 		DeleteCriticalSection (&job->job_cs);
 		free (job);
 		FormatErr (out_err, err_sz, "Failed to start HTTP worker thread");
@@ -2142,11 +2334,16 @@ void CL_HttpDL_Cancel (void)
 
 void CL_HttpDL_Reset (void)
 {
+#ifdef _WIN32
+	httpdl_pool_t *old_pool = NULL;
+#endif
 	if (!g_httpdl.inited)
 		return;
 	CL_HttpDL_Cancel ();
 #ifdef _WIN32
 	EnterCriticalSection (&g_httpdl.cs);
+	old_pool = g_httpdl.pool;
+	g_httpdl.pool = NULL;
 #endif
 	g_httpdl.base_url[0] = '\0';
 	g_httpdl.has_base_url = 0;
@@ -2154,6 +2351,7 @@ void CL_HttpDL_Reset (void)
 	g_httpdl.failed_count = 0;
 #ifdef _WIN32
 	LeaveCriticalSection (&g_httpdl.cs);
+	HttpDL_PoolRelease (old_pool);
 #endif
 }
 

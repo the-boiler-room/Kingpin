@@ -25,6 +25,27 @@ of the License, or (at your option) any later version.
 #include <math.h>
 #include <sys/stat.h>
 
+/* Extended pure-C search, navigation & status helpers implemented in cl_kpxmenucore.c */
+extern int         KP_Menu_SearchHandleChar (char *buf, int buf_cap, int *io_len, int *io_focused, int ch);
+extern int         KP_Menu_SearchBackspace (char *buf, int *io_len, int *io_focused);
+extern int         KP_Menu_SearchClear (char *buf, int *io_len, int *io_focused);
+extern int         KP_Menu_HandleEscape (char *buf, int *io_len, int *io_focused);
+extern void        KP_Menu_NavMove (int *io_sel, int *io_scroll, int total_items, int visible_rows, int action);
+extern int         KP_Menu_FeatureDiffersFromPreset (const kp_profile_t *prof, int fidx, kp_preset_t base_preset);
+extern int         KP_Menu_CountModifiedEligible (const kp_profile_t *prof, kp_preset_t base_preset);
+extern kp_preset_t KP_Menu_ClosestPreset (const kp_profile_t *prof);
+extern void        KP_Menu_FormatMatchCount (int shown, int total, int is_filtering, char *out, int out_size);
+
+enum {
+	KPXM_NAV_UP    = 0,
+	KPXM_NAV_DOWN  = 1,
+	KPXM_NAV_PGUP  = 2,
+	KPXM_NAV_PGDN  = 3,
+	KPXM_NAV_HOME  = 4,
+	KPXM_NAV_END   = 5,
+	KPXM_NAV_CLAMP = 6
+};
+
 #define KPXMENU_CLICK_DEBOUNCE_MS	120
 #define KPXMENU_TOAST_MS			3500
 
@@ -67,6 +88,7 @@ typedef struct
 {
 	qboolean			open;
 	kp_profile_t		prof;
+	kp_preset_t			base_preset;
 	kp_menu_category_t	cats[KP_MENU_MAX_CATEGORIES];
 	int					cat_count;
 	int					cat_idx;
@@ -382,6 +404,7 @@ static void KPXM_LoadAndReconcileProfile (void)
 		}
 	}
 	s_kpxm.prof.preset = KP_ProfileDetectPreset (&s_kpxm.prof);
+	s_kpxm.base_preset = KP_Menu_ClosestPreset (&s_kpxm.prof);
 }
 
 static qboolean KPXM_IsStartupPendingDiff (int fidx)
@@ -544,6 +567,7 @@ static void KPXM_ApplyPreset (kp_preset_t preset)
 	KPXM_EnsureProfileDirs (main_path, mod_path);
 
 	KP_Menu_ApplyPresetToProfile (&s_kpxm.prof, preset);
+	s_kpxm.base_preset = preset;
 	KP_Menu_SyncActiveProfile (main_path, mod_path, &s_kpxm.prof);
 	KPXM_ApplyNonStartupCvarsFromProfile (&prev_prof, &s_kpxm.prof);
 	s_kpxm.dirty_in_session = true;
@@ -692,10 +716,19 @@ static void CL_KPXMenu_GetLayout (kpxmenu_layout_t *L)
 
 	/* Header center-right: Compact Preset Bar ([Full KPX] [Patched] [Vanilla] [Custom]) */
 	{
-		int custom_w = 6 * step + 10;
+		kp_preset_t act_p = KP_ProfileDetectPreset (&s_kpxm.prof);
+		int mod_cnt = (act_p == KP_PRESET_CUSTOM) ? KP_Menu_CountModifiedEligible (&s_kpxm.prof, s_kpxm.base_preset) : 0;
+		char clbl[32];
+		int custom_w;
 		int px = L->close_btn.x - 10;
 		int min_title_end = L->mx + 12 + 12 * step + 12;
 
+		if (act_p == KP_PRESET_CUSTOM && mod_cnt > 0)
+			Com_sprintf (clbl, sizeof(clbl), "Custom (%d)", mod_cnt);
+		else
+			Com_sprintf (clbl, sizeof(clbl), "Custom");
+
+		custom_w = (int)strlen (clbl) * step + 10;
 		L->custom_badge.w = custom_w;
 		L->custom_badge.h = 16;
 		L->custom_badge.x = px - custom_w;
@@ -927,11 +960,12 @@ static void CL_KPXMenu_HandleClick (void)
 	{
 		if (s_kpxm.search_len > 0 && KPXM_PtInRect (s_kpxm.cursor_x, s_kpxm.cursor_y, L.clear_btn))
 		{
-			s_kpxm.search[0] = 0;
-			s_kpxm.search_len = 0;
+			int focused = 1;
+			KP_Menu_SearchClear (s_kpxm.search, &s_kpxm.search_len, &focused);
 			s_kpxm.sel = 0;
 			s_kpxm.scroll = 0;
 			KPXM_RebuildFiltered ();
+			S_StartLocalSound ("misc/menu1.wav");
 		}
 		s_kpxm.search_focused = true;
 		return;
@@ -1118,10 +1152,48 @@ qboolean CL_KPXMenu_KeyEvent (int key, qboolean down)
 	if (key == K_F11)
 		return false;
 
-	if (key == K_ESCAPE || key == K_MOUSE2)
+	/* Escape clears active search filter first before exiting the menu */
+	if (key == K_ESCAPE)
+	{
+		int focused = s_kpxm.search_focused ? 1 : 0;
+		if (KP_Menu_HandleEscape (s_kpxm.search, &s_kpxm.search_len, &focused))
+		{
+			s_kpxm.search_focused = focused ? true : false;
+			s_kpxm.sel = 0;
+			s_kpxm.scroll = 0;
+			KPXM_RebuildFiltered ();
+			S_StartLocalSound ("misc/menu1.wav");
+			return true;
+		}
+		CL_KPXMenu_Close ();
+		return true;
+	}
+
+	if (key == K_MOUSE2)
 	{
 		CL_KPXMenu_Close ();
 		return true;
+	}
+
+	if (keydown[K_CTRL])
+	{
+		if (key == 'f' || key == 'F')
+		{
+			s_kpxm.search_focused = true;
+			return true;
+		}
+		if (key == 'u' || key == 'U')
+		{
+			int focused = s_kpxm.search_focused ? 1 : 0;
+			if (KP_Menu_SearchClear (s_kpxm.search, &s_kpxm.search_len, &focused))
+			{
+				s_kpxm.search_focused = true;
+				s_kpxm.sel = 0;
+				s_kpxm.scroll = 0;
+				KPXM_RebuildFiltered ();
+			}
+			return true;
+		}
 	}
 
 	CL_KPXMenu_GetLayout (&L);
@@ -1131,65 +1203,37 @@ qboolean CL_KPXMenu_KeyEvent (int key, qboolean down)
 	case K_UPARROW:
 	case K_KP_UPARROW:
 		s_kpxm.search_focused = false;
-		if (s_kpxm.filtered_count > 0)
-		{
-			s_kpxm.sel = (s_kpxm.sel - 1 + s_kpxm.filtered_count) % s_kpxm.filtered_count;
-			s_kpxm.scroll = KP_Menu_EnsureSelVisible (s_kpxm.sel, s_kpxm.scroll, s_kpxm.filtered_count, L.vis_rows);
-		}
+		KP_Menu_NavMove (&s_kpxm.sel, &s_kpxm.scroll, s_kpxm.filtered_count, L.vis_rows, KPXM_NAV_UP);
 		return true;
 
 	case K_DOWNARROW:
 	case K_KP_DOWNARROW:
 		s_kpxm.search_focused = false;
-		if (s_kpxm.filtered_count > 0)
-		{
-			s_kpxm.sel = (s_kpxm.sel + 1) % s_kpxm.filtered_count;
-			s_kpxm.scroll = KP_Menu_EnsureSelVisible (s_kpxm.sel, s_kpxm.scroll, s_kpxm.filtered_count, L.vis_rows);
-		}
+		KP_Menu_NavMove (&s_kpxm.sel, &s_kpxm.scroll, s_kpxm.filtered_count, L.vis_rows, KPXM_NAV_DOWN);
 		return true;
 
 	case K_PGUP:
 	case K_KP_PGUP:
 		s_kpxm.search_focused = false;
-		if (s_kpxm.filtered_count > 0)
-		{
-			s_kpxm.sel -= L.vis_rows;
-			if (s_kpxm.sel < 0)
-				s_kpxm.sel = 0;
-			s_kpxm.scroll = KP_Menu_EnsureSelVisible (s_kpxm.sel, s_kpxm.scroll, s_kpxm.filtered_count, L.vis_rows);
-		}
+		KP_Menu_NavMove (&s_kpxm.sel, &s_kpxm.scroll, s_kpxm.filtered_count, L.vis_rows, KPXM_NAV_PGUP);
 		return true;
 
 	case K_PGDN:
 	case K_KP_PGDN:
 		s_kpxm.search_focused = false;
-		if (s_kpxm.filtered_count > 0)
-		{
-			s_kpxm.sel += L.vis_rows;
-			if (s_kpxm.sel >= s_kpxm.filtered_count)
-				s_kpxm.sel = s_kpxm.filtered_count - 1;
-			s_kpxm.scroll = KP_Menu_EnsureSelVisible (s_kpxm.sel, s_kpxm.scroll, s_kpxm.filtered_count, L.vis_rows);
-		}
+		KP_Menu_NavMove (&s_kpxm.sel, &s_kpxm.scroll, s_kpxm.filtered_count, L.vis_rows, KPXM_NAV_PGDN);
 		return true;
 
 	case K_HOME:
 	case K_KP_HOME:
 		s_kpxm.search_focused = false;
-		if (s_kpxm.filtered_count > 0)
-		{
-			s_kpxm.sel = 0;
-			s_kpxm.scroll = KP_Menu_EnsureSelVisible (s_kpxm.sel, s_kpxm.scroll, s_kpxm.filtered_count, L.vis_rows);
-		}
+		KP_Menu_NavMove (&s_kpxm.sel, &s_kpxm.scroll, s_kpxm.filtered_count, L.vis_rows, KPXM_NAV_HOME);
 		return true;
 
 	case K_END:
 	case K_KP_END:
 		s_kpxm.search_focused = false;
-		if (s_kpxm.filtered_count > 0)
-		{
-			s_kpxm.sel = s_kpxm.filtered_count - 1;
-			s_kpxm.scroll = KP_Menu_EnsureSelVisible (s_kpxm.sel, s_kpxm.scroll, s_kpxm.filtered_count, L.vis_rows);
-		}
+		KP_Menu_NavMove (&s_kpxm.sel, &s_kpxm.scroll, s_kpxm.filtered_count, L.vis_rows, KPXM_NAV_END);
 		return true;
 
 	case K_LEFTARROW:
@@ -1295,26 +1339,31 @@ qboolean CL_KPXMenu_KeyEvent (int key, qboolean down)
 		return true;
 
 	case K_BACKSPACE:
-		if (s_kpxm.search_len > 0)
+	{
+		int focused = s_kpxm.search_focused ? 1 : 0;
+		if (KP_Menu_SearchBackspace (s_kpxm.search, &s_kpxm.search_len, &focused))
 		{
-			s_kpxm.search[--s_kpxm.search_len] = 0;
+			s_kpxm.search_focused = focused ? true : false;
 			s_kpxm.sel = 0;
 			s_kpxm.scroll = 0;
 			KPXM_RebuildFiltered ();
 		}
 		return true;
+	}
 
 	case K_DEL:
 	case K_KP_DEL:
-		if (s_kpxm.search_len > 0)
+	{
+		int focused = s_kpxm.search_focused ? 1 : 0;
+		if (KP_Menu_SearchClear (s_kpxm.search, &s_kpxm.search_len, &focused))
 		{
-			s_kpxm.search[0] = 0;
-			s_kpxm.search_len = 0;
+			s_kpxm.search_focused = focused ? true : false;
 			s_kpxm.sel = 0;
 			s_kpxm.scroll = 0;
 			KPXM_RebuildFiltered ();
 		}
 		return true;
+	}
 	}
 
 	/* Swallow all other keys so gameplay binds do not fire while typing in search */
@@ -1323,21 +1372,17 @@ qboolean CL_KPXMenu_KeyEvent (int key, qboolean down)
 
 qboolean CL_KPXMenu_CharEvent (int ch)
 {
+	int focused, rc;
+
 	if (!s_kpxm.open)
 		return false;
 
-	if (ch < 32 || ch >= 127 || ch == '`' || ch == '~')
-		return true;
-
-	/* Leading space toggles the selected feature in KeyEvent rather than entering whitespace */
-	if (ch == ' ' && (!s_kpxm.search_focused || s_kpxm.search_len == 0))
-		return true;
-
-	if (s_kpxm.search_len + 1 < (int)sizeof(s_kpxm.search))
+	focused = s_kpxm.search_focused ? 1 : 0;
+	rc = KP_Menu_SearchHandleChar (s_kpxm.search, (int)sizeof(s_kpxm.search),
+		&s_kpxm.search_len, &focused, ch);
+	s_kpxm.search_focused = focused ? true : false;
+	if (rc == 2)
 	{
-		s_kpxm.search[s_kpxm.search_len++] = (char)ch;
-		s_kpxm.search[s_kpxm.search_len] = 0;
-		s_kpxm.search_focused = true;
 		s_kpxm.sel = 0;
 		s_kpxm.scroll = 0;
 		KPXM_RebuildFiltered ();
@@ -1363,7 +1408,8 @@ void CL_KPXMenu_Draw (void)
 	kpxmenu_layout_t L;
 	float ui_s;
 	int step, i;
-	kp_preset_t active_preset;
+	kp_preset_t active_preset, disp_preset;
+	int mod_count, total_elig;
 	qboolean remote_kpx;
 	qboolean remote_non_kpx;
 
@@ -1384,6 +1430,9 @@ void CL_KPXMenu_Draw (void)
 	CL_KPXMenu_GetLayout (&L);
 	step = KPXM_CharStep ();
 	active_preset = KP_ProfileDetectPreset (&s_kpxm.prof);
+	disp_preset = (active_preset == KP_PRESET_CUSTOM) ? s_kpxm.base_preset : active_preset;
+	mod_count = (active_preset == KP_PRESET_CUSTOM) ? KP_Menu_CountModifiedEligible (&s_kpxm.prof, disp_preset) : 0;
+	total_elig = (s_kpxm.cat_count > 0) ? s_kpxm.cats[0].count : s_kpxm.filtered_count;
 	remote_kpx = KP_OptIsRemoteKPX () ? true : false;
 	remote_non_kpx = (!remote_kpx && cls.state > ca_disconnected && !Com_ServerState ()) ? true : false;
 
@@ -1443,18 +1492,25 @@ void CL_KPXMenu_Draw (void)
 			is_cur ? col_gold : (is_hov ? col_white : col_muted));
 	}
 
-	/* Custom preset indicator badge */
+	/* Custom preset indicator badge (with concise modified count when customized) */
 	{
 		kpxrect_t cb = L.custom_badge;
 		qboolean is_custom = (active_preset == KP_PRESET_CUSTOM);
-		int tx = cb.x + (cb.w - 6 * step) / 2;
+		char clbl[32];
+		int tx;
+
+		if (is_custom && mod_count > 0)
+			Com_sprintf (clbl, sizeof(clbl), "Custom (%d)", mod_count);
+		else
+			Com_sprintf (clbl, sizeof(clbl), "Custom");
+		tx = cb.x + (cb.w - (int)strlen (clbl) * step) / 2;
 
 		if (is_custom)
 			KPXM_DrawBox (cb.x, cb.y, cb.w, cb.h, 0.30f, 0.17f, 0.07f, 0.95f, 0.92f, 0.64f, 0.24f, 0.96f);
 		else
 			KPXM_DrawBox (cb.x, cb.y, cb.w, cb.h, 0.085f, 0.072f, 0.060f, 0.72f, 0.26f, 0.21f, 0.14f, 0.65f);
 
-		KPXM_DrawText (tx, cb.y + 4, "Custom", 0, is_custom ? col_gold : col_dim);
+		KPXM_DrawText (tx, cb.y + 4, clbl, 0, is_custom ? col_gold : col_dim);
 	}
 
 	/* Close button */
@@ -1493,48 +1549,80 @@ void CL_KPXMenu_Draw (void)
 
 	/* Live Search / Filter box */
 	{
-		qboolean blink = ((cls.realtime / 450) & 1) != 0;
+		qboolean blink = s_kpxm.search_focused && (((cls.realtime / 450) & 1) != 0);
 		int fx = L.search_box.x + 8 + 8 * step;
-		int right_lim = (s_kpxm.search_len > 0) ? (L.clear_btn.x - 6) : (L.search_box.x + L.search_box.w - 8);
-		int avail = (right_lim - fx) / step;
+		int right_lim = L.search_box.x + L.search_box.w - 8;
+		int avail;
 
 		KPXM_DrawBox (L.search_box.x, L.search_box.y, L.search_box.w, L.search_box.h,
 			0.042f, 0.035f, 0.028f, 0.96f,
-			s_kpxm.search_focused ? 0.92f : 0.72f,
-			s_kpxm.search_focused ? 0.70f : 0.52f,
-			0.24f, 0.94f);
+			s_kpxm.search_focused ? 0.95f : 0.68f,
+			s_kpxm.search_focused ? 0.74f : 0.50f,
+			s_kpxm.search_focused ? 0.28f : 0.22f, 0.94f);
 		KPXM_DrawText (L.search_box.x + 6, L.search_box.y + 5, "Search:", 0, col_amber);
 
 		if (s_kpxm.search_len > 0)
 		{
-			char shown[80];
+			char shown[80], mcnt[32];
+			int mcnt_w, mcnt_x;
+			qboolean clr_hov = s_kpxm.cursor_valid && KPXM_PtInRect (s_kpxm.cursor_x, s_kpxm.cursor_y, L.clear_btn);
+
+			KP_Menu_FormatMatchCount (s_kpxm.filtered_count, total_elig, 1, mcnt, sizeof(mcnt));
+			mcnt_w = (int)strlen (mcnt) * step;
+			mcnt_x = L.clear_btn.x - mcnt_w - 8;
+			right_lim = mcnt_x - 8;
+			avail = (right_lim - fx) / step;
+			if (avail < 4)
+				avail = 4;
+
 			Com_sprintf (shown, sizeof(shown), "%s%s", s_kpxm.search, blink ? "_" : "");
 			KPXM_DrawTextEllipsis (fx, L.search_box.y + 5, shown, avail, col_white);
 
+			KPXM_DrawText (mcnt_x, L.search_box.y + 5, mcnt, 0,
+				s_kpxm.filtered_count > 0 ? col_gold : col_red);
+
 			KPXM_DrawBox (L.clear_btn.x, L.clear_btn.y, L.clear_btn.w, L.clear_btn.h,
-				0.28f, 0.11f, 0.10f, 0.92f, 0.78f, 0.30f, 0.24f, 0.88f);
+				clr_hov ? 0.40f : 0.28f, clr_hov ? 0.14f : 0.11f, clr_hov ? 0.12f : 0.10f, 0.94f,
+				clr_hov ? 0.94f : 0.78f, clr_hov ? 0.40f : 0.30f, clr_hov ? 0.30f : 0.24f, 0.92f);
 			KPXM_DrawText (L.clear_btn.x + 5, L.clear_btn.y + 3, "Clear", 0, col_white);
 		}
 		else
 		{
-			KPXM_DrawTextEllipsis (fx, L.search_box.y + 5,
-				blink ? "_ Type to filter by name, cvar, or description...  (Tab: category)"
-					  : "  Type to filter by name, cvar, or description...  (Tab: category)",
-				avail, col_dim);
+			avail = (right_lim - fx) / step;
+			if (s_kpxm.search_focused)
+				KPXM_DrawTextEllipsis (fx, L.search_box.y + 5,
+					blink ? "_ Type to filter by name, cvar, or description..."
+						  : "  Type to filter by name, cvar, or description...",
+					avail, col_muted);
+			else
+				KPXM_DrawTextEllipsis (fx, L.search_box.y + 5,
+					"Type or press / to filter by name, cvar, or description...",
+					avail, col_dim);
 		}
 	}
 
 	/* Column headers & match count */
 	{
 		char cnt_str[64];
-		int total_elig = (s_kpxm.cat_count > 0) ? s_kpxm.cats[0].count : s_kpxm.filtered_count;
 		int ctrl_col_x = L.list_x + L.list_inner_w - ((step > 5) ? 58 : 48) - 6;
+		int def_hdr_x = ctrl_col_x - 11 - 7 * step;
+		int cnt_x = L.list_x + 11 + 8 * step;
+		int after_cnt_x;
 
-		KPXM_DrawText (L.list_x + 8, L.col_hdr_y, "FEATURE", 0, col_muted);
-		Com_sprintf (cnt_str, sizeof(cnt_str), "%d / %d shown", s_kpxm.filtered_count, total_elig);
-		KPXM_DrawText (L.list_x + 8 + 9 * step, L.col_hdr_y, cnt_str, 0, col_gold);
+		KPXM_DrawText (L.list_x + 11, L.col_hdr_y, "FEATURE", 0, col_muted);
+		KP_Menu_FormatMatchCount (s_kpxm.filtered_count, total_elig,
+			(s_kpxm.search_len > 0 || s_kpxm.cat_idx > 0) ? 1 : 0, cnt_str, sizeof(cnt_str));
+		KPXM_DrawText (cnt_x, L.col_hdr_y, cnt_str, 0, s_kpxm.filtered_count > 0 ? col_gold : col_red);
+		after_cnt_x = cnt_x + (int)strlen (cnt_str) * step + 12;
 
-		KPXM_DrawText (ctrl_col_x - 11 - 7 * step, L.col_hdr_y, "DEFAULT", 0, col_dim);
+		if (mod_count > 0 && after_cnt_x + 12 * step < def_hdr_x)
+		{
+			char mod_str[32];
+			Com_sprintf (mod_str, sizeof(mod_str), "%d modified", mod_count);
+			KPXM_DrawText (after_cnt_x, L.col_hdr_y, mod_str, 0, col_amber);
+		}
+
+		KPXM_DrawText (def_hdr_x, L.col_hdr_y, "DEFAULT", 0, col_dim);
 		KPXM_DrawText (ctrl_col_x + 4, L.col_hdr_y, "STATE", 0, col_muted);
 	}
 
@@ -1562,9 +1650,10 @@ void CL_KPXMenu_Draw (void)
 			char def_lbl[40];
 			char srv_badge[48];
 			int def_w, def_x, badge_w = 0, badge_x = 0;
-			int label_x = L.list_x + 8;
+			int label_x = L.list_x + 11;
 			int max_lbl_chars;
 			int text_y = ry + (L.row_h - 8) / 2;
+			qboolean row_mod;
 
 			if (idx >= s_kpxm.filtered_count)
 				break;
@@ -1601,8 +1690,15 @@ void CL_KPXMenu_Draw (void)
 			KPXM_GetRowControlRects (&L, ry, KP_FeatureIsNumeric (f), step,
 				&r_pill, &r_minus, &r_val, &r_plus, &ctrl_left);
 
+			row_mod = (active_preset == KP_PRESET_CUSTOM
+				&& KP_Menu_FeatureDiffersFromPreset (&s_kpxm.prof, fidx, disp_preset)) ? true : false;
+
+			/* Crisp brass pip in left gutter when this feature differs from the base preset */
+			if (row_mod)
+				re.DrawFillRGBAlpha (L.list_x + 5, text_y + 2, 3, 3, 0.96f, 0.76f, 0.30f, 0.96f);
+
 			/* Italic default indicator right beside the control (with 3px extra right slant clearance) */
-			KP_Menu_FormatDefaultLabel (f, active_preset, def_lbl, sizeof(def_lbl));
+			KP_Menu_FormatDefaultLabel (f, disp_preset, def_lbl, sizeof(def_lbl));
 			def_w = (int)strlen (def_lbl) * step;
 			def_x = ctrl_left - def_w - 11;
 
@@ -1641,9 +1737,9 @@ void CL_KPXMenu_Draw (void)
 					selected ? col_gold : col_white);
 			}
 
-			/* Draw real italic darker muted default label */
+			/* Draw real italic darker muted default label (warm amber tint if modified from preset) */
 			KPXM_DrawTextItalic (def_x, text_y, def_lbl, 0,
-				selected ? col_def_sel : col_def_norm);
+				row_mod ? col_amber : (selected ? col_def_sel : col_def_norm));
 
 			/* Draw right-aligned control: numeric stepper or bool ON/OFF pill */
 			if (KP_FeatureIsNumeric (f))
@@ -1795,9 +1891,13 @@ void CL_KPXMenu_Draw (void)
 			{
 				if (s_kpxm.toast[0] && cls.realtime < s_kpxm.toast_until_ms)
 					KPXM_DrawTextEllipsis (fx, fy + 44, s_kpxm.toast, hint_chars, col_gold);
+				else if (s_kpxm.search_len > 0)
+					KPXM_DrawTextEllipsis (fx, fy + 44,
+						"Up/Down: Navigate   Enter: Toggle   Backspace: Edit   Esc: Clear Filter",
+						hint_chars, col_dim);
 				else
 					KPXM_DrawTextEllipsis (fx, fy + 44,
-						"Up/Down/Wheel: Scroll   Left/Right/Enter/Space: Toggle   Tab: Category   Esc: Close",
+						"/: Search   Up/Down: Scroll   Enter/Space: Toggle   Tab: Category   Esc: Close",
 						hint_chars, col_dim);
 			}
 

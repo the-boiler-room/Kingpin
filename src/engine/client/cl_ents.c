@@ -21,6 +21,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #define KPLOG_AREA	LA_CLIENT		// this file's prints are in this log area (qcommon.h, kplog.h)
 #include "client.h"
+#include "cl_sys.h"
 #include <ctype.h>
 #include "cl_hudcore.h"
 #include "cl_hudfx.h"
@@ -6039,13 +6040,17 @@ void CL_CalcViewValues (void)
 	vec3_t		fwd, up, angs, dir, diff, tmp, endpt, target;
 	trace_t		trace;
 
-	/* Step 5a 1.3: exponential per-render-frame prediction-error decay (once per frame, VR/stereo safe) */
+	/* Step 5a 1.3 + Ablation 6b: exponential per-render-frame prediction-error decay (once per frame, VR/stereo safe).
+	 * Use sub-ms sys_frame_exact_ms when cl_phys_smooth is active so 144/240+ Hz error decay never quantizes to integer ms. */
 	{
 		static int	last_pred_decay_frame = -1;
 		if (!cl_paused->value && last_pred_decay_frame != cls.framecount)
 		{
+			float decay_dt = cls.frametime;
+			if (CL_PhysSmoothActive () && sys_frame_exact_ms > 0.0 && sys_frame_exact_ms < 250.0)
+				decay_dt = (float)(sys_frame_exact_ms * 0.001);
 			last_pred_decay_frame = cls.framecount;
-			CL_DecayPredictionError (cl.prediction_error, cls.frametime);
+			CL_DecayPredictionError (cl.prediction_error, decay_dt);
 		}
 	}
 
@@ -6058,8 +6063,6 @@ void CL_CalcViewValues (void)
 	// calculate the origin
 	if ((cl_predict->value) && !(ps->pmove.pm_flags & (PMF_NO_PREDICTION|PMF_CHASECAM)))
 	{	// use predicted values
-		unsigned	delta;
-
 		for (i=0 ; i<3 ; i++)
 		{
 			cl.refdef.vieworg[i] = cl.predicted_origin[i] + ops->viewoffset[i] 
@@ -6067,10 +6070,19 @@ void CL_CalcViewValues (void)
 				- cl.prediction_error[i];
 		}
 
-		// smooth out stair climbing
-		delta = cls.realtime - cl.predicted_step_time;
-		if (delta < 100)
-			cl.refdef.vieworg[2] -= cl.predicted_step * (100 - delta) * 0.01;
+		// smooth out stair climbing (sub-ms exact clock when cl_phys_smooth is active)
+		if (CL_PhysSmoothActive () && cl_predicted_step_exact_ms > 0.0)
+		{
+			double delta_ms = Sys_MicroSeconds () * 0.001 - cl_predicted_step_exact_ms;
+			if (delta_ms >= 0.0 && delta_ms < 100.0)
+				cl.refdef.vieworg[2] -= (float)(cl.predicted_step * (100.0 - delta_ms) * 0.01);
+		}
+		else
+		{
+			unsigned delta = cls.realtime - cl.predicted_step_time;
+			if (delta < 100)
+				cl.refdef.vieworg[2] -= cl.predicted_step * (100 - delta) * 0.01f;
+		}
 	}
 	else
 	{	// just use interpolated values

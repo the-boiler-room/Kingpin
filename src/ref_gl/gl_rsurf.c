@@ -73,9 +73,22 @@ typedef struct
 
 	GLuint		*texnums;
 	int			texnums_cap;
+
+	byte		**cpu_pages;
+	int			cpu_pages_cap;
+	int			cpu_pages_w, cpu_pages_h;
+
+	byte		*page_evicted;
+	int			page_evicted_cap;
+	int			evicted_count;
 } gllightmapstate_t;
 
 static gllightmapstate_t gl_lms;
+static byte	*r_merged_bmodels;
+static int	r_merged_bmodels_cap;
+static int	r_merged_bmodels_count;
+static byte	*r_markleaves_fatvis;
+static int	r_markleaves_fatvis_cap;
 
 int LM_BlockWidth (void)
 {
@@ -117,6 +130,193 @@ static void LM_EnsurePageCapacity (int needed_pages)
 		gl_lms.texnums = t;
 		gl_lms.texnums_cap = newcap;
 	}
+	if (needed_pages > gl_lms.cpu_pages_cap)
+	{
+		int		newcap = gl_lms.cpu_pages_cap ? gl_lms.cpu_pages_cap : 128;
+		byte	**cp;
+
+		while (newcap < needed_pages)
+			newcap *= 2;
+		cp = (byte **)realloc (gl_lms.cpu_pages, (size_t)newcap * sizeof(byte *));
+		if (!cp)
+			ri.Sys_Error (ERR_FATAL, "LM_EnsurePageCapacity: out of memory");
+		memset (cp + gl_lms.cpu_pages_cap, 0, (size_t)(newcap - gl_lms.cpu_pages_cap) * sizeof(byte *));
+		gl_lms.cpu_pages = cp;
+		gl_lms.cpu_pages_cap = newcap;
+	}
+	if (needed_pages > gl_lms.page_evicted_cap)
+	{
+		int		newcap = gl_lms.page_evicted_cap ? gl_lms.page_evicted_cap : 128;
+		byte	*ev;
+
+		while (newcap < needed_pages)
+			newcap *= 2;
+		ev = (byte *)realloc (gl_lms.page_evicted, (size_t)newcap * sizeof(byte));
+		if (!ev)
+			ri.Sys_Error (ERR_FATAL, "LM_EnsurePageCapacity: out of memory");
+		memset (ev + gl_lms.page_evicted_cap, 0, (size_t)(newcap - gl_lms.page_evicted_cap) * sizeof(byte));
+		gl_lms.page_evicted = ev;
+		gl_lms.page_evicted_cap = newcap;
+	}
+}
+
+lightstyle_t *GL_NeutralStyles (void);
+
+void LM_FreeCPUStaging (void)
+{
+	int	i;
+
+	if (!gl_lms.cpu_pages)
+		return;
+	for (i = 0; i < gl_lms.cpu_pages_cap; i++)
+	{
+		if (gl_lms.cpu_pages[i])
+		{
+			free (gl_lms.cpu_pages[i]);
+			gl_lms.cpu_pages[i] = NULL;
+		}
+	}
+	gl_lms.cpu_pages_w = 0;
+	gl_lms.cpu_pages_h = 0;
+}
+
+const byte *LM_GetPageCPU (int page)
+{
+	if (page <= 0 || !gl_lms.cpu_pages || page >= gl_lms.cpu_pages_cap)
+		return NULL;
+	if (gl_lms.cpu_pages_w != lm_block_w || gl_lms.cpu_pages_h != lm_block_h)
+		return NULL;
+	return gl_lms.cpu_pages[page];
+}
+
+void LM_UpdatePageCPURect (int page, int x, int y, int w, int h, const byte *bgra)
+{
+	byte	*dst;
+	int		row;
+
+	if (!bgra || page <= 0 || !gl_lms.cpu_pages || page >= gl_lms.cpu_pages_cap)
+		return;
+	if (gl_lms.cpu_pages_w != lm_block_w || gl_lms.cpu_pages_h != lm_block_h)
+		return;
+	dst = gl_lms.cpu_pages[page];
+	if (!dst || x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > lm_block_w || y + h > lm_block_h)
+		return;
+	for (row = 0; row < h; row++)
+		memcpy (dst + ((size_t)(y + row) * lm_block_w + x) * LIGHTMAP_BYTES,
+			bgra + (size_t)row * w * LIGHTMAP_BYTES, (size_t)w * LIGHTMAP_BYTES);
+}
+
+void LM_UploadPageSubRect (int page, int x, int y, int w, int h, const byte *bgra)
+{
+	if (!bgra || page <= 0)
+		return;
+	LM_UpdatePageCPURect (page, x, y, w, h, bgra);
+	if (gl_lms.page_evicted && page < gl_lms.page_evicted_cap && gl_lms.page_evicted[page])
+		return;
+	GL_MBind (GL_TEXTURE1_SGIS, LM_TexNum (page));
+	qglTexSubImage2D (GL_TEXTURE_2D, 0, x, y, w, h, GL_LIGHTMAP_FORMAT, GL_LIGHTMAP_TYPE, bgra);
+}
+
+static void LM_RestorePage_ (int page)
+{
+	byte			*buf;
+	qboolean		temp_buf = false;
+	size_t			bytes = (size_t)lm_block_w * lm_block_h * LIGHTMAP_BYTES;
+	int				i, saved_tmu = gl_state.currenttmu;
+	lightstyle_t	*saved_styles = r_newrefdef.lightstyles;
+
+	if (page <= 0 || page >= gl_lms.current_lightmap_texture)
+		return;
+	if (gl_lms.page_evicted && page < gl_lms.page_evicted_cap && gl_lms.page_evicted[page])
+	{
+		gl_lms.page_evicted[page] = 0;
+		if (gl_lms.evicted_count > 0)
+			gl_lms.evicted_count--;
+	}
+	LM_EnsurePageCapacity (page + 1);
+	if (!gl_lms.texnums[page])
+		qglGenTextures (1, &gl_lms.texnums[page]);
+
+	if (gl_lms.lightmap_buffer && (size_t)gl_lms.lightmap_buffer_cap >= bytes)
+	{
+		buf = gl_lms.lightmap_buffer;
+		memset (buf, 0, bytes);
+	}
+	else
+	{
+		buf = (byte *)R_Calloc (bytes, 1, "LM_RestorePage");
+		temp_buf = true;
+	}
+
+	if (!r_newrefdef.lightstyles)
+		r_newrefdef.lightstyles = GL_NeutralStyles ();
+
+	if (r_worldmodel && r_worldmodel->surfaces)
+	{
+		for (i = 0; i < r_worldmodel->numsurfaces; i++)
+		{
+			msurface_t	*s = &r_worldmodel->surfaces[i];
+			int			saved_dl;
+			byte		*dst;
+
+			if (s->lightmaptexturenum != page || (s->flags & (SURF_DRAWSKY | SURF_DRAWTURB)))
+				continue;
+			saved_dl = s->dlightframe;
+			if (saved_dl == r_framecount)
+				s->dlightframe = 0;
+			dst = buf + ((size_t)s->light_t * lm_block_w + s->light_s) * LIGHTMAP_BYTES;
+			R_BuildLightMap (s, dst, lm_block_w * LIGHTMAP_BYTES);
+			s->dlightframe = saved_dl;
+			R_SetCacheState (s);
+		}
+	}
+	r_newrefdef.lightstyles = saved_styles;
+
+	qglBindTexture (GL_TEXTURE_2D, gl_lms.texnums[page]);
+	qglTexParameterf (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	qglTexParameterf (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	qglTexImage2D (GL_TEXTURE_2D, 0, gl_lms.internal_format, lm_block_w, lm_block_h, 0, GL_LIGHTMAP_FORMAT, GL_LIGHTMAP_TYPE, buf);
+	if (saved_tmu >= 0 && saved_tmu < 2)
+		gl_state.currenttextures[saved_tmu] = -1;
+
+	if (temp_buf)
+		free (buf);
+}
+
+void LM_Evict2DPage (int page)
+{
+	GLuint	tex;
+
+	if (page <= 0 || page >= gl_lms.current_lightmap_texture)
+		return;
+	LM_EnsurePageCapacity (page + 1);
+	if (gl_lms.page_evicted[page])
+		return;
+	tex = gl_lms.texnums[page];
+	if (tex)
+	{
+		if (gl_state.currenttextures[0] == (int)tex)
+			gl_state.currenttextures[0] = -1;
+		if (gl_state.currenttextures[1] == (int)tex)
+			gl_state.currenttextures[1] = -1;
+		qglDeleteTextures (1, &gl_lms.texnums[page]);
+		gl_lms.texnums[page] = 0;
+	}
+	gl_lms.page_evicted[page] = 1;
+	gl_lms.evicted_count++;
+}
+
+void LM_RestoreAllEvictedPages (void)
+{
+	int	page;
+
+	if (gl_lms.evicted_count <= 0 || !gl_lms.page_evicted)
+		return;
+	for (page = 1; page < gl_lms.current_lightmap_texture && page < gl_lms.page_evicted_cap; page++)
+	{
+		if (gl_lms.page_evicted[page])
+			LM_RestorePage_ (page);
+	}
 }
 
 GLuint LM_TexNum (int page)
@@ -124,6 +324,8 @@ GLuint LM_TexNum (int page)
 	if (page < 0)
 		return 0;
 	LM_EnsurePageCapacity (page + 1);
+	if (page > 0 && gl_lms.evicted_count > 0 && gl_lms.page_evicted && page < gl_lms.page_evicted_cap && gl_lms.page_evicted[page])
+		LM_RestorePage_ (page);
 	if (!gl_lms.texnums[page])
 		qglGenTextures (1, &gl_lms.texnums[page]);
 	return gl_lms.texnums[page];
@@ -152,6 +354,14 @@ void LM_Shutdown (void)
 		gl_lms.texnums = NULL;
 		gl_lms.texnums_cap = 0;
 	}
+	LM_FreeCPUStaging ();
+	free (gl_lms.cpu_pages);
+	gl_lms.cpu_pages = NULL;
+	gl_lms.cpu_pages_cap = 0;
+	free (gl_lms.page_evicted);
+	gl_lms.page_evicted = NULL;
+	gl_lms.page_evicted_cap = 0;
+	gl_lms.evicted_count = 0;
 	free (gl_lms.lightmap_surfaces);
 	gl_lms.lightmap_surfaces = NULL;
 	gl_lms.lightmap_surfaces_cap = 0;
@@ -163,6 +373,13 @@ void LM_Shutdown (void)
 	gl_lms.lightmap_buffer_cap = 0;
 	gl_lms.current_lightmap_texture = 0;
 	gl_state.lightmap_textures = 0;
+	free (r_merged_bmodels);
+	r_merged_bmodels = NULL;
+	r_merged_bmodels_cap = 0;
+	r_merged_bmodels_count = 0;
+	free (r_markleaves_fatvis);
+	r_markleaves_fatvis = NULL;
+	r_markleaves_fatvis_cap = 0;
 
 	REFL_Shutdown ();
 }
@@ -559,17 +776,16 @@ void R_RenderBrushPoly (msurface_t *surf)
 	c_brush_polys++;
 
 	image = R_TextureAnimation (surf->texinfo);
-	GL_Bind (image->texnum);
+	if (image->rc_evicted_2d)
+		GL_RestoreEvictedWall_ (image);
 
 	if (surf->flags & SURF_DRAWTURB)
 	{
-		glpoly_t *tp;
-		int tris = 0;
 		qboolean fl_sh = false;
 		float tint[4];
+		const entity_t *went = (currentmodel != r_worldmodel) ? currententity : NULL;
 
 		// warped: no lightmap, tinted by the texture's lighting colour if it has one
-		GL_TexEnv (GL_MODULATE);
 		if (mat->differs & RMW_D_RGB)
 		{
 			tint[0] = inv_intensity * mat->rgb[0];
@@ -588,11 +804,21 @@ void R_RenderBrushPoly (msurface_t *surf)
 			tint[1] *= r_bmodel_tint[1];
 			tint[2] *= r_bmodel_tint[2];
 		}
+
+		if (!mat->normal_image && !(surf->flags & SURF_CLAMP_T)
+			&& R_WaterBatchAdd (surf, image, tint, false, went))
+		{
+			if (went)
+				R_WaterBatchFlush ();
+			return;
+		}
+
+		R_WaterBatchFlush ();
+		GL_Bind (image->texnum);
+		GL_TexEnv (GL_MODULATE);
 		qglColor4f (tint[0], tint[1], tint[2], 1.0F);
-		for (tp = surf->polys; tp; tp = tp->next)
-			if (tp->numverts >= 3) tris += tp->numverts - 2;
-		PROF_COUNT (PROFC_WORLD_TRIS, tris);
-		if (mat->normal_image && WN_DrawWater (surf, image, tint, false, (currentmodel != r_worldmodel) ? currententity : NULL))
+		PROF_COUNT (PROFC_WORLD_TRIS, R_WaterSurfTris (surf));
+		if (mat->normal_image && WN_DrawWater (surf, image, tint, false, went))
 		{
 			GL_TexEnv (GL_REPLACE);
 			if (r_bmodel_tinted)
@@ -600,7 +826,7 @@ void R_RenderBrushPoly (msurface_t *surf)
 			return;
 		}
 		if (!gl_lightmap->value && FL_ActiveCount () > 0)
-			fl_sh = FL_BeginSurfShader (0, 0.0f, 0, 1.0f, tint, (currentmodel != r_worldmodel) ? currententity : NULL);
+			fl_sh = FL_BeginSurfShader (0, 0.0f, 0, 1.0f, tint, went);
 		EmitWaterPolys (surf);
 		if (fl_sh)
 			FL_EndSurfShader ();
@@ -609,6 +835,8 @@ void R_RenderBrushPoly (msurface_t *surf)
 			qglColor4f (1, 1, 1, 1);
 		return;
 	}
+
+	GL_Bind (image->texnum);
 
 	if (r_bmodel_tinted)
 	{
@@ -1015,6 +1243,7 @@ static void R_AlphaSpace (entity_t *ent)
 {
 	if (ent == alpha_space)
 		return;
+	R_WaterBatchFlush ();
 	qglLoadMatrixf (r_world_matrix);
 	if (ent)
 		R_RotateForBrushEntity (ent);
@@ -1039,6 +1268,7 @@ static void R_DrawAlphaEntity (r_transent_t *te, int depthmask, float intensity)
 {
 	msurface_t	*chained = r_alpha_surfaces, *s;
 
+	R_WaterBatchFlush ();
 	R_AlphaSpace (NULL);
 	R_AlphaMultitexture (false);
 	qglDepthMask (0);
@@ -1115,11 +1345,13 @@ void R_DrawAlphaSurfaces (void)
 
 	RC_FlushTrans ();
 
+	R_WaterBatchBegin ();
 	for (s=r_alpha_surfaces ; s ; s=s->texturechain)
 	{
 		R_DrawEntitiesBehind (s, 1, intens);
 		R_DrawAlphaSurfaceInSpace (s, intens);
 	}
+	R_WaterBatchFlush ();
 
 	// the entities no face hides from the eye
 	for (i = 0; alpha_ents_left && i < r_num_transents; i++)
@@ -1149,15 +1381,58 @@ static void R_DrawAlphaSurface (msurface_t *surf, float intensity)
 	int				cutoff_gequal = 0;
 
 	// the map overlay draws its own water, lit
-	if ((surf->flags & SURF_OVERLAY) && OVL_DrawAlpha (surf))
+	if (surf->flags & SURF_OVERLAY)
 	{
-		c_brush_polys++;
-		PROF_COUNT (PROFC_ALPHA_SURFS, 1);
-		return;
+		R_WaterBatchFlush ();
+		if (OVL_DrawAlpha (surf))
+		{
+			c_brush_polys++;
+			PROF_COUNT (PROFC_ALPHA_SURFS, 1);
+			return;
+		}
 	}
 
 	image = R_TextureAnimation (surf->texinfo);
+	if (image->rc_evicted_2d)
+		GL_RestoreEvictedWall_ (image);
 	lit = R_AlphaSurfaceIsLit (surf) && surf->lightmaptexturenum > 0 && surf->polys;
+
+	/* Fast batched GPU VBO path for translucent warped water surfaces (preserves strict draw order) */
+	if ((surf->flags & SURF_DRAWTURB) && !lit && !mat->normal_image
+		&& mat->alpha != RMW_ALPHA_MASK && !(surf->flags & SURF_CLAMP_T))
+	{
+		red = green = blue = intensity;
+		if (mat->differs & RMW_D_RGB)
+		{
+			red *= mat->rgb[0];
+			green *= mat->rgb[1];
+			blue *= mat->rgb[2];
+		}
+		if (surf->alpha_entity)
+		{
+			vec3_t	btint;
+
+			if (R_EntColor_ForBrush (surf->alpha_entity->model, btint))
+			{
+				red *= btint[0];
+				green *= btint[1];
+				blue *= btint[2];
+			}
+		}
+		tint[0] = red;
+		tint[1] = green;
+		tint[2] = blue;
+		tint[3] = mat->alpha_value;
+		R_AlphaMultitexture (false);
+		if (R_WaterBatchAdd (surf, image, tint, true, surf->alpha_entity))
+		{
+			c_brush_polys++;
+			PROF_COUNT (PROFC_ALPHA_SURFS, 1);
+			return;
+		}
+	}
+
+	R_WaterBatchFlush ();
 	R_AlphaMultitexture (lit);
 	if (lit)
 	{
@@ -1221,11 +1496,18 @@ static void R_DrawAlphaSurface (msurface_t *surf, float intensity)
 
 	if (!lit)
 	{
-		glpoly_t *tp;
-		int tris = 0;
-		for (tp = surf->polys; tp; tp = (surf->flags & SURF_DRAWTURB) ? tp->next : tp->chain)
-			if (tp->numverts >= 3) tris += tp->numverts - 2;
-		PROF_COUNT (PROFC_WORLD_TRIS, tris);
+		if (surf->flags & SURF_DRAWTURB)
+		{
+			PROF_COUNT (PROFC_WORLD_TRIS, R_WaterSurfTris (surf));
+		}
+		else if (prof_enabled)
+		{
+			glpoly_t *tp;
+			int tris = 0;
+			for (tp = surf->polys; tp; tp = tp->chain)
+				if (tp->numverts >= 3) tris += tp->numverts - 2;
+			PROF_COUNT (PROFC_WORLD_TRIS, tris);
+		}
 	}
 
 	tint[0] = red;
@@ -1286,6 +1568,7 @@ void DrawTextureChains (void)
 
 	if (!qglMTexCoord2fSGIS)
 	{
+		R_WaterBatchBegin ();
 		for (texnum = 0, image = gltextures; texnum < numgltextures; texnum++, image++)
 		{
 			if (!image->registration_sequence || !image->texturechain)
@@ -1297,6 +1580,7 @@ void DrawTextureChains (void)
 
 			image->texturechain = NULL;
 		}
+		R_WaterBatchFlush ();
 	}
 	else
 	{
@@ -1314,6 +1598,7 @@ void DrawTextureChains (void)
 
 		GL_EnableMultitexture (false);
 
+		R_WaterBatchBegin ();
 		for (texnum = 0, image = gltextures; texnum < numgltextures; texnum++, image++)
 		{
 			if (!image->registration_sequence || !image->texturechain)
@@ -1325,6 +1610,7 @@ void DrawTextureChains (void)
 
 			image->texturechain = NULL;
 		}
+		R_WaterBatchFlush ();
 	}
 
 	GL_TexEnv (GL_REPLACE);
@@ -1391,10 +1677,6 @@ static void R_SubmitAlphaMaskSurface (msurface_t *surf)
 	surf->texturechain = r_alpha_surfaces;
 	r_alpha_surfaces = surf;
 }
-
-static byte	*r_merged_bmodels;
-static int	r_merged_bmodels_cap;
-static int	r_merged_bmodels_count;
 
 qboolean R_WasEntityMergedInWorld (int entity_index)
 {
@@ -1699,6 +1981,8 @@ static void GL_DrawMultitexturedPolys (msurface_t *surf, image_t *image, int lm_
 	glpoly_t	*poly;
 	qboolean	fl_sh = false;
 
+	if (image->rc_evicted_2d)
+		GL_RestoreEvictedWall_ (image);
 	GL_MBind (GL_TEXTURE0_SGIS, image->texnum);
 	if (surf->flags & SURF_CLAMP_T)
 		qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F /* GL_CLAMP_TO_EDGE */);
@@ -2166,19 +2450,25 @@ void R_FlushChunkAlphaList (void)
 
 void R_UpdateStyleRect (msurface_t *surf)
 {
-	unsigned	block[128 * 128];
-	int			lm_width, lm_height, saved_dlightframe;
+	static unsigned	block[128 * 128];
+	int				lm_width, lm_height, saved_dlightframe;
 
 	if (!surf->samples || surf->lightmaptexturenum <= 0)
 		return;
 	lm_width = (surf->extents[0] >> 4) + 1;
 	lm_height = (surf->extents[1] >> 4) + 1;
+	if (lm_width > 128 || lm_height > 128)
+		return;
 	saved_dlightframe = surf->dlightframe;
 	if (saved_dlightframe == r_framecount)
 		surf->dlightframe = 0;
 	R_BuildLightMap (surf, (void *)block, lm_width * 4);
 	surf->dlightframe = saved_dlightframe;
 	R_SetCacheState (surf);
+	LM_UpdatePageCPURect (surf->lightmaptexturenum, surf->light_s, surf->light_t, lm_width, lm_height, (const byte *)block);
+	if (gl_lms.page_evicted && surf->lightmaptexturenum < gl_lms.page_evicted_cap
+		&& gl_lms.page_evicted[surf->lightmaptexturenum])
+		return;
 	GL_MBind (GL_TEXTURE1_SGIS, LM_TexNum (surf->lightmaptexturenum));
 	qglTexSubImage2D (GL_TEXTURE_2D, 0, surf->light_s, surf->light_t, lm_width, lm_height, GL_LIGHTMAP_FORMAT, GL_LIGHTMAP_TYPE, block);
 }
@@ -2347,8 +2637,6 @@ cluster
 */
 void R_MarkLeaves (void)
 {
-	static byte	*fatvis;
-	static int	fatvis_cap;
 	byte	*pvs;
 	mnode_t	*node;
 	int		i, numlongs, cluster;
@@ -2384,20 +2672,20 @@ void R_MarkLeaves (void)
 
 		if (need < 4)
 			need = 4;
-		if (need > fatvis_cap)
+		if (need > r_markleaves_fatvis_cap)
 		{
-			byte *p = (byte *)realloc (fatvis, (size_t)need);
+			byte *p = (byte *)realloc (r_markleaves_fatvis, (size_t)need);
 			if (!p)
 				ri.Sys_Error (ERR_FATAL, "R_MarkLeaves: out of memory");
-			fatvis = p;
-			fatvis_cap = need;
+			r_markleaves_fatvis = p;
+			r_markleaves_fatvis_cap = need;
 		}
-		memcpy (fatvis, pvs, (r_worldmodel->numleafs + 7) / 8);
+		memcpy (r_markleaves_fatvis, pvs, (r_worldmodel->numleafs + 7) / 8);
 		pvs = Mod_ClusterPVS (r_viewcluster2, r_worldmodel);
 		numlongs = (r_worldmodel->numleafs + 31) / 32;
 		for (i = 0; i < numlongs; i++)
-			((int *)fatvis)[i] |= ((int *)pvs)[i];
-		pvs = fatvis;
+			((int *)r_markleaves_fatvis)[i] |= ((int *)pvs)[i];
+		pvs = r_markleaves_fatvis;
 	}
 
 	if (r_worldmodel->cluster_leaf_offsets && r_worldmodel->cluster_leafs && r_worldmodel->num_vis_clusters > 0)
@@ -2510,6 +2798,21 @@ static void LM_UploadBlock( qboolean dynamic )
 					   GL_LIGHTMAP_FORMAT, 
 					   GL_LIGHTMAP_TYPE, 
 					   gl_lms.lightmap_buffer );
+		if (r_worldfast && r_worldfast->value && (!r_worldtexarray || r_worldtexarray->value != 0)
+			&& glcaps.texture_2d_array && texture > 0)
+		{
+			size_t pbytes = (size_t)lm_block_w * lm_block_h * LIGHTMAP_BYTES;
+
+			LM_EnsurePageCapacity (texture + 1);
+			if (!gl_lms.cpu_pages[texture] || gl_lms.cpu_pages_w != lm_block_w || gl_lms.cpu_pages_h != lm_block_h)
+			{
+				free (gl_lms.cpu_pages[texture]);
+				gl_lms.cpu_pages[texture] = (byte *)R_Malloc (pbytes, "LM_CpuPage");
+			}
+			memcpy (gl_lms.cpu_pages[texture], gl_lms.lightmap_buffer, pbytes);
+			gl_lms.cpu_pages_w = lm_block_w;
+			gl_lms.cpu_pages_h = lm_block_h;
+		}
 		++gl_lms.current_lightmap_texture;
 		LM_EnsurePageCapacity (gl_lms.current_lightmap_texture + 1);
 	}
@@ -2725,7 +3028,11 @@ void GL_BeginBuildingLightmaps (model_t *model)
 		if (!gl_lms.lightmap_buffer)
 			ri.Sys_Error (ERR_FATAL, "GL_BeginBuildingLightmaps: out of memory");
 	}
+	LM_FreeCPUStaging ();
 	LM_EnsurePageCapacity (STOCK_MAX_LIGHTMAPS);
+	if (gl_lms.page_evicted)
+		memset (gl_lms.page_evicted, 0, (size_t)gl_lms.page_evicted_cap * sizeof(byte));
+	gl_lms.evicted_count = 0;
 
 	dummy = (unsigned *)calloc ((size_t)lm_block_w * lm_block_h, sizeof(unsigned));
 	if (!dummy)

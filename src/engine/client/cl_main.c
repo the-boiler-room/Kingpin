@@ -99,6 +99,7 @@ cvar_t	*cl_async;		// as the community patch
 cvar_t	*cl_async_smooth;	// 0 = with cl_async the view moves only when a command is sent, as before (for comparison)
 cvar_t	*r_maxfps;
 cvar_t	*cl_fps_physics;	// KPX: fixed 12ms physics command cadence & zero-drop jump input latch
+cvar_t	*cl_phys_smooth;	// KPX Ablation 6b: smooth committed 12ms physics interpolation & live aim angles
 cvar_t	*cl_interp_auto;	// KPX Step 5a 1.3: adaptive snapshot interpolation smoothing
 cvar_t	*cl_autoreconnect;	// KPX Step 6.2: automatic reconnect on svc_reconnect / live-match timeout
 cvar_t	*cl_autoreconnect_max;	// KPX Step 6.2: maximum auto-reconnect retries (2s, 4s, 6s)
@@ -1608,6 +1609,7 @@ void CL_ClearState (void)
 	CL_EntColor_Clear ();
 	CL_KPX_FX_Clear ();		// item timers, Protocol 32 entity scales, dollar bills, Bagman banner: per map and connection
 	CL_JumpPredictReset ();	// KPX s_jump_timing: reset predicted jump audio & server-echo dedup queue
+	CL_PredictReset ();		// KPX Ablation 6b: reset committed origin sequence ring & step smoothing statics
 	CL_Input_ResetPhysics ();	// KPX cl_fps_physics: reset jump input latch across map/disconnect transitions
 	CL_Input_ClearActivate ();	// KPX: never carry held +activate across map/disconnect transitions
 	CL_PhysSched_Clear ();	// KPX cl_fps_physics: reset fixed-timestep physics accumulator
@@ -3683,6 +3685,7 @@ void CL_InitLocal (void)
 	cl_async_smooth = Cvar_Get ("cl_async_smooth", "1", 0);
 	r_maxfps = Cvar_Get ("r_maxfps", "120", CVAR_ARCHIVE);		// frame rate limit with cl_async 1; 0 = none (vertical sync still applies). 120 as the community patch (retail.cfg: 0)
 	cl_fps_physics = Cvar_Get ("cl_fps_physics", "1", CVAR_ARCHIVE);	// KPX: framerate-independent 12 ms physics step & zero-drop jump inputs
+	cl_phys_smooth = Cvar_Get ("cl_phys_smooth", "1", 0);				// KPX Ablation 6b: diagnostic toggle (1=smooth fixed-step interp, 0=legacy pending PmoveEx)
 	cl_interp_auto = Cvar_Get ("cl_interp_auto", "1", CVAR_ARCHIVE);	// KPX Step 5a 1.3: adaptive snapshot interpolation smoothing
 	cl_kpxnet = Cvar_Get ("cl_kpxnet", "1", CVAR_ARCHIVE);				// KPX Wave 2: opt-in negotiated netcode extensions (kpxnet=<hex>)
 	cl_interp_ring = Cvar_Get ("cl_interp_ring", "1", CVAR_ARCHIVE);	// KPX Wave 2 B1: 4-slot entity interpolation ring with reset_gen
@@ -4992,6 +4995,26 @@ float CL_PhysSched_StepFrac (void)
 	return (float)(cl_phys_sched.accum_ms / (double)step);
 }
 
+double CL_PhysSched_VisualBankedMs (void)
+{
+	return CL_PhysSched_BankedMs (&cl_phys_sched);
+}
+
+int CL_PhysSched_VisualStepMsec (void)
+{
+	int step = CL_PhysStepMsec (cl_maxfps ? cl_maxfps->value : 0.0f);
+	return (step > 0) ? step : CL_PHYS_STEP_MSEC;
+}
+
+static qboolean CL_FpsPhysicsActive (void);
+
+qboolean CL_PhysSmoothActive (void)
+{
+	return (cl_phys_smooth && cl_phys_smooth->value != 0.0f
+		&& cl_async_smooth && cl_async_smooth->value != 0.0f
+		&& CL_FpsPhysicsActive ()) ? true : false;
+}
+
 int CL_CurrentRenderOffsetMs (void)
 {
 	double render_ms;
@@ -5448,6 +5471,12 @@ void CL_Frame (int msec)
 		cl_pending_msec = 0;
 		async_ms = 0;
 		async_credit = 0;
+		if (!cl_timedemo->value)
+		{
+			Sys_SendKeyEvents ();
+			IN_Commands ();
+			CL_ExecuteCbuf ();
+		}
 		CL_SendCommand ();
 		if (rate_live)
 			perf_cmd_ms += cl.cmd.msec;

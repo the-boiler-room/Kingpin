@@ -90,46 +90,14 @@ static void HS_SampleBilinear (const byte *rgba, int w, int h, float u, float v,
 	}
 }
 
-static byte *HS_ReadTexRGBA (GLuint texnum, int *out_w, int *out_h)
-{
-	GLint	w = 0, h = 0;
-	byte	*buf;
-
-	if (!texnum)
-		return NULL;
-
-	GL_SelectTexture (GL_TEXTURE0_SGIS);
-	qglBindTexture (GL_TEXTURE_2D, texnum);
-	gl_state.currenttextures[0] = -1;
-	qglGetTexLevelParameteriv (GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &w);
-	qglGetTexLevelParameteriv (GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &h);
-	if (w <= 0 || h <= 0 || w > 4096 || h > 4096)
-		return NULL;
-
-	buf = (byte *)malloc ((size_t)w * (size_t)h * 4u);
-	if (!buf)
-		return NULL;
-	while (qglGetError () != GL_NO_ERROR)
-		;
-	qglGetTexImage (GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, buf);
-	if (qglGetError () != GL_NO_ERROR)
-	{
-		free (buf);
-		return NULL;
-	}
-	*out_w = (int)w;
-	*out_h = (int)h;
-	return buf;
-}
-
 static void HS_EnsureDetailMap (void)
 {
-	image_t	*ref;
-	byte	*src;
-	int		sw = 0, sh = 0;
-	int		x, y;
-	float	hand_sum = 0.0f, hand_n = 0.0f;
-	float	wrist_sum = 0.0f, wrist_n = 0.0f;
+	const char	*reason = NULL;
+	byte		*src;
+	int			sw = 0, sh = 0;
+	int			x, y;
+	float		hand_sum = 0.0f, hand_n = 0.0f;
+	float		wrist_sum = 0.0f, wrist_n = 0.0f;
 
 	if (hs_detail_ready)
 		return;
@@ -137,16 +105,10 @@ static void HS_EnsureDetailMap (void)
 	for (x = 0; x < HS_W * HS_H; x++)
 		hs_detail[x] = 1.0f;
 
-	ref = GL_FindImage ("models/weapons/v_colt/handskin.tga", it_skin);
-	if (!ref || !ref->texnum)
+	src = GL_DecodePath ("models/weapons/v_colt/handskin.tga", &sw, &sh, &reason);
+	if (!src || sw <= 0 || sh <= 0)
 	{
-		hs_detail_ready = 1;
-		return;
-	}
-
-	src = HS_ReadTexRGBA ((GLuint)ref->texnum, &sw, &sh);
-	if (!src)
-	{
+		free (src);
 		hs_detail_ready = 1;
 		return;
 	}
@@ -311,7 +273,7 @@ image_t *R_BuildHandSkin (struct model_s *body_model, struct image_s *body_skin,
 
 	HS_EnsureDetailMap ();
 
-	src = HS_ReadTexRGBA ((GLuint)body_skin->texnum, &sw, &sh);
+	src = GL_ReadImageRGBA_CPU (body_skin, &sw, &sh);
 	if (!src)
 		return NULL;
 
@@ -471,14 +433,7 @@ image_t *R_BuildHandSkin (struct model_s *body_model, struct image_s *body_skin,
 	ent->img.sh = ent->img.th = 1.0f;
 	ent->img.registration_sequence = registration_sequence;
 
-	GL_SelectTexture (GL_TEXTURE0_SGIS);
-	qglBindTexture (GL_TEXTURE_2D, (GLuint)ent->img.texnum);
-	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-	qglTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA, HS_W, HS_H, 0, GL_RGBA, GL_UNSIGNED_BYTE, dst);
-	gl_state.currenttextures[0] = -1;
+	GL_UploadSynthesizedSkin ((GLuint)ent->img.texnum, dst, HS_W, HS_H, GL_CLAMP_TO_EDGE);
 
 	ent->used = 1;
 	ent->src_texnum = body_skin->texnum;

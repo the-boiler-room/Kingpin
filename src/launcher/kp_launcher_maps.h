@@ -45,11 +45,19 @@ typedef struct {
 void KP_LMaps_Init (kp_lmap_list_t *list);
 void KP_LMaps_Free (kp_lmap_list_t *list);
 
+/* Optional cooperative-cancellation callback. Returning non-zero aborts KP_LMaps_ScanEx early. */
+typedef int (*kp_lmap_cancel_fn) (void *ctx);
+
 /* Scans game_root (and optional extra_root when launcher uses a separate write dir)
  * for maps in main, top-level mod folders, and packs/<pack> folders, covering both
  * loose BSP files under maps/ and BSP entries inside .pak archives.
  * Returns total number of discovered map entries. */
 int  KP_LMaps_Scan (kp_lmap_list_t *list, const char *game_root, const char *extra_root);
+
+/* Cooperative-cancel variant of KP_LMaps_Scan for background worker threads.
+ * Returns -1 if aborted early via should_cancel(cancel_ctx), else discovered map count (>= 0). */
+int  KP_LMaps_ScanEx (kp_lmap_list_t *list, const char *game_root, const char *extra_root,
+                      kp_lmap_cancel_fn should_cancel, void *cancel_ctx);
 
 /* Rebuilds list->view matching filter (case-insensitive substring of bsp, title, or rel_loc)
  * and sorts list->view using list->sort_col / list->sort_desc. Returns list->view_count. */

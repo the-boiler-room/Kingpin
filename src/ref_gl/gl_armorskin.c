@@ -90,38 +90,6 @@ static float AS_ValueNoise (float fx, float fy, unsigned int seed)
 	return ab + (cd - ab) * ty;
 }
 
-static byte *AS_ReadTexRGBA (GLuint texnum, int *out_w, int *out_h)
-{
-	GLint	w = 0, h = 0;
-	byte	*buf;
-
-	if (!texnum)
-		return NULL;
-
-	GL_SelectTexture (GL_TEXTURE0_SGIS);
-	qglBindTexture (GL_TEXTURE_2D, texnum);
-	gl_state.currenttextures[0] = -1;
-	qglGetTexLevelParameteriv (GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &w);
-	qglGetTexLevelParameteriv (GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &h);
-	if (w <= 0 || h <= 0 || w > 4096 || h > 4096)
-		return NULL;
-
-	buf = (byte *)malloc ((size_t)w * (size_t)h * 4u);
-	if (!buf)
-		return NULL;
-	while (qglGetError () != GL_NO_ERROR)
-		;
-	qglGetTexImage (GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, buf);
-	if (qglGetError () != GL_NO_ERROR)
-	{
-		free (buf);
-		return NULL;
-	}
-	*out_w = (int)w;
-	*out_h = (int)h;
-	return buf;
-}
-
 /* Try optional <base>_w1.tga / <base>_w2.tga asset override on disk */
 static image_t *AS_FindWearOverride (const char *base_name, int wear_state)
 {
@@ -559,9 +527,9 @@ struct image_s *R_BuildArmorWearSkin (struct image_s *base_skin, int packed_key)
 		return ovr;
 	}
 
-	/* 2. Read base (or disk wear override) texture and synthesize team plating + wear */
+	/* 2. Read base (or disk wear override) texture on CPU (zero glGetTexImage) and synthesize team plating + wear */
 	src_img = ovr ? ovr : base_skin;
-	pix = AS_ReadTexRGBA ((GLuint)src_img->texnum, &sw, &sh);
+	pix = GL_ReadImageRGBA_CPU (src_img, &sw, &sh);
 	if (!pix)
 		return ovr ? ovr : base_skin;
 
@@ -591,14 +559,7 @@ struct image_s *R_BuildArmorWearSkin (struct image_s *base_skin, int packed_key)
 	ent->img.sh = ent->img.th = 1.0f;
 	ent->img.registration_sequence = registration_sequence;
 
-	GL_SelectTexture (GL_TEXTURE0_SGIS);
-	qglBindTexture (GL_TEXTURE_2D, (GLuint)ent->img.texnum);
-	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-	qglTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA, sw, sh, 0, GL_RGBA, GL_UNSIGNED_BYTE, pix);
-	gl_state.currenttextures[0] = -1;
+	GL_UploadSynthesizedSkin ((GLuint)ent->img.texnum, pix, sw, sh, GL_REPEAT);
 
 	free (pix);
 

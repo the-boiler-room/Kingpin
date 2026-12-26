@@ -20,6 +20,10 @@
 #include "kp_launcher_maps.h"
 #include "kp_launcher_res.h"
 
+#if defined(_MSC_VER)
+#pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
+#endif
+
 #define KPX_PATH_MAX 1024
 
 #ifndef LVS_EX_DOUBLEBUFFER
@@ -28,6 +32,12 @@
 #ifndef EM_SETCUEBANNER
 #define EM_SETCUEBANNER 0x1501
 #endif
+#ifndef WM_DPICHANGED
+#define WM_DPICHANGED 0x02E0
+#endif
+
+#define KPX_BASE_CLIENT_W   1026
+#define KPX_BASE_CLIENT_H   572
 
 #define ID_EDIT_GAMEDIR     101
 #define ID_BTN_BROWSE       102
@@ -75,15 +85,21 @@
 #define ID_BTN_MAP_REFRESH  145
 #define ID_STC_FEAT_FILTER  146
 #define ID_EDIT_FEAT_FILTER 147
+#define ID_STC_MODE         148
+#define ID_STC_PRESET       149
+#define ID_STC_BASE         150
+#define ID_STC_GAMEDIR      151
 
 #define WM_KPX_UPDATE_CHECK_DONE (WM_APP + 10)
 #define WM_KPX_UPDATE_PROGRESS   (WM_APP + 11)
 #define WM_KPX_UPDATE_DONE       (WM_APP + 12)
 #define WM_KPX_GAME_EXITED       (WM_APP + 13)
+#define WM_APP_MAPS_READY        (WM_APP + 14)
 
 #define KPX_EVENT_CHECK_COOLDOWN_MS (5ul * 60ul * 1000ul)
 
 static HWND g_hwnd;
+static UINT g_dpi = 96;
 static HFONT g_font;
 static HFONT g_font_bold;
 static HFONT g_font_italic;
@@ -103,6 +119,127 @@ static int g_feat_sel_idx = -1;
 static kp_lmap_list_t g_maps;
 static int g_maps_inited = 0;
 static int g_maps_scanned = 0;
+static int g_maps_scanning = 0;
+static volatile LONG g_maps_scan_gen = 0;
+static volatile LONG g_maps_closing = 0;
+static char g_upd_btn_txt[64] = "Check Updates";
+static int g_upd_btn_bold = 0;
+
+typedef BOOL    (WINAPI *pfnSetProcessDpiAwarenessContext_t)(HANDLE);
+typedef HRESULT (WINAPI *pfnSetProcessDpiAwareness_t)(int);
+typedef BOOL    (WINAPI *pfnSetProcessDPIAware_t)(void);
+typedef UINT    (WINAPI *pfnGetDpiForWindow_t)(HWND);
+typedef UINT    (WINAPI *pfnGetDpiForSystem_t)(void);
+typedef BOOL    (WINAPI *pfnAdjustWindowRectExForDpi_t)(LPRECT, DWORD, BOOL, DWORD, UINT);
+
+static int S (int px96)
+{
+    return MulDiv(px96, (int)g_dpi, 96);
+}
+
+static void InitProcessDpiAwareness (void)
+{
+    HMODULE hUser32 = GetModuleHandleA("user32.dll");
+    if (hUser32)
+    {
+        pfnSetProcessDpiAwarenessContext_t pSetCtx =
+            (pfnSetProcessDpiAwarenessContext_t)(void *)GetProcAddress(hUser32, "SetProcessDpiAwarenessContext");
+        if (pSetCtx)
+        {
+            if (pSetCtx((HANDLE)(INT_PTR)-4)) /* DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 */
+                return;
+            if (pSetCtx((HANDLE)(INT_PTR)-3)) /* DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE */
+                return;
+        }
+    }
+    {
+        HMODULE hShcore = LoadLibraryA("shcore.dll");
+        if (hShcore)
+        {
+            pfnSetProcessDpiAwareness_t pSetAware =
+                (pfnSetProcessDpiAwareness_t)(void *)GetProcAddress(hShcore, "SetProcessDpiAwareness");
+            if (pSetAware && SUCCEEDED(pSetAware(2 /* PROCESS_PER_MONITOR_DPI_AWARE */)))
+            {
+                FreeLibrary(hShcore);
+                return;
+            }
+            FreeLibrary(hShcore);
+        }
+    }
+    if (hUser32)
+    {
+        pfnSetProcessDPIAware_t pLegacy =
+            (pfnSetProcessDPIAware_t)(void *)GetProcAddress(hUser32, "SetProcessDPIAware");
+        if (pLegacy)
+            pLegacy();
+    }
+}
+
+static UINT QueryWindowDpi (HWND hwnd)
+{
+    HMODULE hUser32 = GetModuleHandleA("user32.dll");
+    if (hUser32)
+    {
+        if (hwnd)
+        {
+            pfnGetDpiForWindow_t pGetWin =
+                (pfnGetDpiForWindow_t)(void *)GetProcAddress(hUser32, "GetDpiForWindow");
+            if (pGetWin)
+            {
+                UINT d = pGetWin(hwnd);
+                if (d >= 72 && d <= 480)
+                    return d;
+            }
+        }
+        {
+            pfnGetDpiForSystem_t pGetSys =
+                (pfnGetDpiForSystem_t)(void *)GetProcAddress(hUser32, "GetDpiForSystem");
+            if (pGetSys)
+            {
+                UINT d = pGetSys();
+                if (d >= 72 && d <= 480)
+                    return d;
+            }
+        }
+    }
+    {
+        HDC hdc = GetDC(hwnd);
+        if (hdc)
+        {
+            int d = GetDeviceCaps(hdc, LOGPIXELSX);
+            ReleaseDC(hwnd, hdc);
+            if (d >= 72 && d <= 480)
+                return (UINT)d;
+        }
+    }
+    return 96;
+}
+
+static void CalcWindowSizeForDpi (UINT dpi, int cw96, int ch96, DWORD style, DWORD ex_style,
+                                  int *out_w, int *out_h)
+{
+    RECT rc;
+    BOOL ok = FALSE;
+    HMODULE hUser32 = GetModuleHandleA("user32.dll");
+
+    rc.left = 0;
+    rc.top = 0;
+    rc.right = MulDiv(cw96, (int)dpi, 96);
+    rc.bottom = MulDiv(ch96, (int)dpi, 96);
+
+    if (hUser32)
+    {
+        pfnAdjustWindowRectExForDpi_t pAdj =
+            (pfnAdjustWindowRectExForDpi_t)(void *)GetProcAddress(hUser32, "AdjustWindowRectExForDpi");
+        if (pAdj)
+            ok = pAdj(&rc, style, FALSE, ex_style, dpi);
+    }
+    if (!ok)
+        AdjustWindowRectEx(&rc, style, FALSE, ex_style);
+
+    if (out_w) *out_w = rc.right - rc.left;
+    if (out_h) *out_h = rc.bottom - rc.top;
+}
 static char g_game_root[KPX_PATH_MAX];
 static char g_saved_linux_game_root[KPX_PATH_MAX];
 static char g_saved_linux_runner[KPX_PATH_MAX];
@@ -2009,16 +2146,16 @@ static void InitFeatureListView (HWND lv)
 {
     LVCOLUMNA col;
 
-    ListView_SetExtendedListViewStyle(lv, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES);
+    ListView_SetExtendedListViewStyle(lv, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES | LVS_EX_DOUBLEBUFFER);
     memset(&col, 0, sizeof(col));
     col.mask = LVCF_TEXT | LVCF_WIDTH;
 
-    col.pszText = "Feature";     col.cx = 212; ListView_InsertColumn(lv, 0, &col);
-    col.pszText = "Value";       col.cx = 76;  ListView_InsertColumn(lv, 1, &col);
-    col.pszText = "Category";    col.cx = 78;  ListView_InsertColumn(lv, 2, &col);
-    col.pszText = "Applies";     col.cx = 84;  ListView_InsertColumn(lv, 3, &col);
-    col.pszText = "Scope";       col.cx = 48;  ListView_InsertColumn(lv, 4, &col);
-    col.pszText = "Contributor"; col.cx = 145; ListView_InsertColumn(lv, 5, &col);
+    col.pszText = "Feature";     col.cx = S(212); ListView_InsertColumn(lv, 0, &col);
+    col.pszText = "Value";       col.cx = S(76);  ListView_InsertColumn(lv, 1, &col);
+    col.pszText = "Category";    col.cx = S(78);  ListView_InsertColumn(lv, 2, &col);
+    col.pszText = "Applies";     col.cx = S(84);  ListView_InsertColumn(lv, 3, &col);
+    col.pszText = "Scope";       col.cx = S(48);  ListView_InsertColumn(lv, 4, &col);
+    col.pszText = "Contributor"; col.cx = S(145); ListView_InsertColumn(lv, 5, &col);
 
     RebuildFeatureListView();
 }
@@ -2091,20 +2228,20 @@ static void InitPackListView (HWND lv)
 {
     LVCOLUMNA col;
 
-    ListView_SetExtendedListViewStyle(lv, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES);
+    ListView_SetExtendedListViewStyle(lv, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES | LVS_EX_DOUBLEBUFFER);
     memset(&col, 0, sizeof(col));
     col.mask = LVCF_TEXT | LVCF_WIDTH;
     col.pszText = "Mod / Asset Layer (Bottom Wins)";
-    col.cx = 222;
+    col.cx = S(222);
     ListView_InsertColumn(lv, 0, &col);
     col.pszText = "Type";
-    col.cx = 100;
+    col.cx = S(100);
     ListView_InsertColumn(lv, 1, &col);
     col.pszText = "KPX";
-    col.cx = 104;
+    col.cx = S(104);
     ListView_InsertColumn(lv, 2, &col);
     col.pszText = "Contributor";
-    col.cx = 217;
+    col.cx = S(217);
     ListView_InsertColumn(lv, 3, &col);
 }
 
@@ -2139,10 +2276,10 @@ static void InitMapsListView (HWND lv)
     memset(&col, 0, sizeof(col));
     col.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_FMT;
 
-    col.fmt = LVCFMT_LEFT;  col.pszText = "Map ^";      col.cx = 216; ListView_InsertColumn(lv, 0, &col);
-    col.fmt = LVCFMT_LEFT;  col.pszText = "Location";   col.cx = 236; ListView_InsertColumn(lv, 1, &col);
-    col.fmt = LVCFMT_RIGHT; col.pszText = "Popularity"; col.cx = 86;  ListView_InsertColumn(lv, 2, &col);
-    col.fmt = LVCFMT_LEFT;  col.pszText = "Date Added"; col.cx = 102; ListView_InsertColumn(lv, 3, &col);
+    col.fmt = LVCFMT_LEFT;  col.pszText = "Map ^";      col.cx = S(216); ListView_InsertColumn(lv, 0, &col);
+    col.fmt = LVCFMT_LEFT;  col.pszText = "Location";   col.cx = S(236); ListView_InsertColumn(lv, 1, &col);
+    col.fmt = LVCFMT_RIGHT; col.pszText = "Popularity"; col.cx = S(86);  ListView_InsertColumn(lv, 2, &col);
+    col.fmt = LVCFMT_LEFT;  col.pszText = "Date Added"; col.cx = S(102); ListView_InsertColumn(lv, 3, &col);
 }
 
 static void RefreshMapsListView (void)
@@ -2152,6 +2289,14 @@ static void RefreshMapsListView (void)
 
     if (!lv)
         return;
+    if (g_maps_scanning)
+    {
+        UpdateMapsColumnHeaders(lv);
+        ListView_SetItemCountEx(lv, 1, LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL);
+        InvalidateRect(lv, NULL, TRUE);
+        SetDlgItemTextA(g_hwnd, ID_STC_MAP_COUNT, "Scanning maps...");
+        return;
+    }
     filter[0] = 0;
     GetDlgItemTextA(g_hwnd, ID_EDIT_MAP_FILTER, filter, sizeof(filter));
     KP_LMaps_ApplyFilterAndSort(&g_maps, filter);
@@ -2167,21 +2312,136 @@ static void RefreshMapsListView (void)
     SetDlgItemTextA(g_hwnd, ID_STC_MAP_COUNT, count_txt);
 }
 
-static void ScanLauncherMaps (void)
-{
+typedef struct {
+    LONG gen;
+    HWND hwnd;
+    char game_root[KPX_PATH_MAX];
     char extra_root[KPX_PATH_MAX];
-    const char *extra = NULL;
+} maps_scan_req_t;
 
+typedef struct {
+    LONG gen;
+    kp_lmap_list_t list;
+} maps_scan_res_t;
+
+static int Win32MapsScanCancel (void *ctx)
+{
+    LONG my_gen = *(const LONG *)ctx;
+    if (InterlockedCompareExchange(&g_maps_closing, 0, 0) != 0)
+        return 1;
+    if (InterlockedCompareExchange(&g_maps_scan_gen, 0, 0) != my_gen)
+        return 1;
+    return 0;
+}
+
+static DWORD WINAPI MapsScanThreadProc (LPVOID param)
+{
+    maps_scan_req_t *req = (maps_scan_req_t *)param;
+    maps_scan_res_t *res;
+    int rc;
+
+    if (!req)
+        return 0;
+
+    res = (maps_scan_res_t *)calloc(1, sizeof(maps_scan_res_t));
+    if (!res)
+    {
+        free(req);
+        return 1;
+    }
+    res->gen = req->gen;
+    KP_LMaps_Init(&res->list);
+
+    rc = KP_LMaps_ScanEx(&res->list, req->game_root,
+                         req->extra_root[0] ? req->extra_root : NULL,
+                         Win32MapsScanCancel, &req->gen);
+    if (rc < 0 || Win32MapsScanCancel(&req->gen))
+    {
+        KP_LMaps_Free(&res->list);
+        free(res);
+        free(req);
+        return 0;
+    }
+
+    if (!PostMessageA(req->hwnd, WM_APP_MAPS_READY, (WPARAM)req->gen, (LPARAM)res))
+    {
+        KP_LMaps_Free(&res->list);
+        free(res);
+    }
+    free(req);
+    return 0;
+}
+
+static void StartAsyncMapsScan (void)
+{
+    maps_scan_req_t *req;
+    char extra_root[KPX_PATH_MAX];
+    HANDLE th;
+    LONG gen;
+
+    if (!g_hwnd)
+        return;
     if (!g_maps_inited)
     {
         KP_LMaps_Init(&g_maps);
         g_maps_inited = 1;
     }
+
+    req = (maps_scan_req_t *)calloc(1, sizeof(maps_scan_req_t));
+    if (!req)
+        return;
+
+    gen = InterlockedIncrement(&g_maps_scan_gen);
+    req->gen = gen;
+    req->hwnd = g_hwnd;
+    lstrcpynA(req->game_root, g_game_root, sizeof(req->game_root));
     if (ResolveEffectiveWriteDir(extra_root, sizeof(extra_root), 0))
-        extra = extra_root;
-    KP_LMaps_Scan(&g_maps, g_game_root, extra);
+        lstrcpynA(req->extra_root, extra_root, sizeof(req->extra_root));
+
+    {
+        int prev_col = g_maps.sort_col;
+        int prev_desc = g_maps.sort_desc;
+        KP_LMaps_Free(&g_maps);
+        KP_LMaps_Init(&g_maps);
+        g_maps.sort_col = prev_col;
+        g_maps.sort_desc = prev_desc;
+    }
+
+    g_maps_scanning = 1;
+    g_maps_scanned = 0;
+    RefreshMapsListView();
+
+    th = CreateThread(NULL, 0, MapsScanThreadProc, req, 0, NULL);
+    if (th)
+    {
+        CloseHandle(th);
+        return;
+    }
+
+    /* Fallback to synchronous scan only if thread creation fails. */
+    KP_LMaps_Scan(&g_maps, req->game_root, req->extra_root[0] ? req->extra_root : NULL);
+    free(req);
+    g_maps_scanning = 0;
     g_maps_scanned = 1;
     RefreshMapsListView();
+}
+
+static void InvalidateMapsCache (void)
+{
+    InterlockedIncrement(&g_maps_scan_gen);
+    g_maps_scanned = 0;
+    g_maps_scanning = 0;
+    if (g_maps_inited)
+    {
+        int prev_col = g_maps.sort_col;
+        int prev_desc = g_maps.sort_desc;
+        KP_LMaps_Free(&g_maps);
+        KP_LMaps_Init(&g_maps);
+        g_maps.sort_col = prev_col;
+        g_maps.sort_desc = prev_desc;
+    }
+    if (g_hwnd && g_active_tab == 2)
+        StartAsyncMapsScan();
 }
 
 static void SelectMapIntoField (int view_idx)
@@ -2274,8 +2534,8 @@ static void SwitchListTab (int tab)
     }
     else
     {
-        if (!g_maps_scanned)
-            ScanLauncherMaps();
+        if (!g_maps_scanned && !g_maps_scanning)
+            StartAsyncMapsScan();
         SetWindowPos(lv_m, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         SetWindowPos(ms, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         SetWindowPos(me, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -2328,9 +2588,7 @@ static void BrowseGameDir (void)
             LoadStartupProfile();
             PopulateGameplayBases();
             ScanPackFolder();
-            g_maps_scanned = 0;
-            if (g_active_tab == 2)
-                ScanLauncherMaps();
+            InvalidateMapsCache();
             RefreshControlsFromProfile();
         }
         CoTaskMemFree(pidl);
@@ -2580,37 +2838,47 @@ static void SetUpdateButtonLabel (const char *txt, int bold)
     HWND btn = g_hwnd ? GetDlgItem(g_hwnd, ID_BTN_UPDATE) : NULL;
     HFONT font = bold ? g_font_bold : g_font;
     HDC hdc;
-    int w = UPD_BTN_MIN_W;
+    int min_w = S(UPD_BTN_MIN_W);
+    int max_w = S(UPD_BTN_MAX_W);
+    int right_x = S(UPD_BTN_RIGHT_X);
+    int w = min_w;
     RECT rc_old, rc_banner;
 
-    if (!btn || !txt)
+    if (!txt)
+        return;
+    if (txt != g_upd_btn_txt)
+        lstrcpynA(g_upd_btn_txt, txt, sizeof(g_upd_btn_txt));
+    g_upd_btn_bold = bold ? 1 : 0;
+    if (!btn)
         return;
     SendMessageA(btn, WM_SETFONT, (WPARAM)font, FALSE);
-    SetWindowTextA(btn, txt);
+    SetWindowTextA(btn, g_upd_btn_txt);
 
     hdc = GetDC(btn);
     if (hdc)
     {
         HFONT oldf = (HFONT)SelectObject(hdc, font);
         SIZE sz;
-        if (GetTextExtentPoint32A(hdc, txt, (int)strlen(txt), &sz))
-            w = sz.cx + 26;
+        if (GetTextExtentPoint32A(hdc, g_upd_btn_txt, (int)strlen(g_upd_btn_txt), &sz))
+            w = sz.cx + S(26);
         SelectObject(hdc, oldf);
         ReleaseDC(btn, hdc);
     }
-    if (w < UPD_BTN_MIN_W)
-        w = UPD_BTN_MIN_W;
-    if (w > UPD_BTN_MAX_W)
-        w = UPD_BTN_MAX_W;
+    if (w < min_w)
+        w = min_w;
+    if (w > max_w)
+        w = max_w;
 
     GetWindowRect(btn, &rc_old);
-    if ((rc_old.right - rc_old.left) != w)
+    MapWindowPoints(HWND_DESKTOP, g_hwnd, (LPPOINT)&rc_old, 2);
+    if (rc_old.left != (right_x - w) || rc_old.top != S(19) ||
+        (rc_old.right - rc_old.left) != w || (rc_old.bottom - rc_old.top) != S(26))
     {
-        MoveWindow(btn, UPD_BTN_RIGHT_X - w, 19, w, 26, TRUE);
-        rc_banner.left   = UPD_BTN_RIGHT_X - UPD_BTN_MAX_W - 2;
-        rc_banner.top    = 17;
-        rc_banner.right  = UPD_BTN_RIGHT_X;
-        rc_banner.bottom = 47;
+        MoveWindow(btn, right_x - w, S(19), w, S(26), TRUE);
+        rc_banner.left   = right_x - max_w - S(2);
+        rc_banner.top    = S(17);
+        rc_banner.right  = right_x;
+        rc_banner.bottom = S(47);
         InvalidateRect(g_hwnd, &rc_banner, TRUE);
     }
     else
@@ -2996,9 +3264,176 @@ static HWND MakeCtrl (const char *cls, const char *txt, DWORD style, DWORD ex_st
                       int x, int y, int w, int h, int id)
 {
     HWND hw = CreateWindowExA(ex_style, cls, txt, WS_CHILD | WS_VISIBLE | style,
-                              x, y, w, h, g_hwnd, (HMENU)(INT_PTR)id, GetModuleHandle(NULL), NULL);
+                              S(x), S(y), S(w), S(h), g_hwnd, (HMENU)(INT_PTR)id, GetModuleHandle(NULL), NULL);
     SendMessageA(hw, WM_SETFONT, (WPARAM)g_font, TRUE);
     return hw;
+}
+
+static void CreateLauncherFonts (UINT dpi, HFONT old_fonts[9])
+{
+    int i;
+    old_fonts[0] = g_font;
+    old_fonts[1] = g_font_bold;
+    old_fonts[2] = g_font_italic;
+    old_fonts[3] = g_font_header;
+    old_fonts[4] = g_font_byline;
+    old_fonts[5] = g_font_sub;
+    old_fonts[6] = g_font_btn;
+    old_fonts[7] = g_font_arrow;
+    old_fonts[8] = g_font_info;
+
+    g_font        = CreateFontA(-MulDiv(13, (int)dpi, 96), 0, 0, 0, FW_NORMAL,   0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
+    g_font_bold   = CreateFontA(-MulDiv(13, (int)dpi, 96), 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
+    g_font_italic = CreateFontA(-MulDiv(13, (int)dpi, 96), 0, 0, 0, FW_NORMAL, TRUE, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
+    g_font_header = CreateFontA(-MulDiv(17, (int)dpi, 96), 0, 0, 0, FW_BOLD,     0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
+    g_font_byline = CreateFontA(-MulDiv(11, (int)dpi, 96), 0, 0, 0, FW_NORMAL, TRUE, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
+    g_font_sub    = CreateFontA(-MulDiv(12, (int)dpi, 96), 0, 0, 0, FW_NORMAL,   0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
+    g_font_btn    = CreateFontA(-MulDiv(15, (int)dpi, 96), 0, 0, 0, FW_BOLD,     0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
+    g_font_arrow  = CreateFontA(-MulDiv(12, (int)dpi, 96), 0, 0, 0, FW_NORMAL,   0, 0, 0, SYMBOL_CHARSET,  0, 0, DEFAULT_QUALITY,   0, "Marlett");
+    g_font_info   = CreateFontA(-MulDiv(15, (int)dpi, 96), 0, 0, 0, FW_BOLD,   TRUE, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Georgia");
+
+    for (i = 0; i < 9; i++)
+        (void)old_fonts[i];
+}
+
+static void DestroyOldFonts (HFONT old_fonts[9])
+{
+    int i;
+    for (i = 0; i < 9; i++)
+    {
+        if (old_fonts[i])
+        {
+            DeleteObject(old_fonts[i]);
+            old_fonts[i] = NULL;
+        }
+    }
+}
+
+static void MoveAndFontCtrl (HWND hwnd, int id, int x, int y, int w, int h, HFONT font)
+{
+    HWND hw = GetDlgItem(hwnd, id);
+    if (!hw)
+        return;
+    if (font)
+        SendMessageA(hw, WM_SETFONT, (WPARAM)font, FALSE);
+    MoveWindow(hw, S(x), S(y), S(w), S(h), TRUE);
+}
+
+static void SetEditMarginsDpi (HWND hwnd, int id, int lm96, int rm96)
+{
+    HWND hw = GetDlgItem(hwnd, id);
+    if (hw)
+        SendMessageA(hw, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(S(lm96), S(rm96)));
+}
+
+static void LayoutControlsForDpi (HWND hwnd)
+{
+    HWND hw;
+
+    /* Header buttons */
+    MoveAndFontCtrl(hwnd, ID_BTN_UPDATE_MENU, 754, 19, 20, 26, g_font_arrow);
+    MoveAndFontCtrl(hwnd, ID_BTN_LOAD_PROF,   780, 19, 98, 26, g_font);
+    MoveAndFontCtrl(hwnd, ID_BTN_SAVE_PROF,   884, 19, 98, 26, g_font);
+    MoveAndFontCtrl(hwnd, ID_BTN_INFO,        986, 19, 26, 26, g_font);
+    SetUpdateButtonLabel(g_upd_btn_txt, g_upd_btn_bold);
+
+    /* Left column */
+    MoveAndFontCtrl(hwnd, ID_STC_MODE,        14, 80,  294, 18,  g_font);
+    MoveAndFontCtrl(hwnd, ID_CMB_TARGET,      14, 99,  294, 120, g_font);
+    MoveAndFontCtrl(hwnd, ID_STC_PRESET,      14, 132, 294, 18,  g_font);
+    MoveAndFontCtrl(hwnd, ID_CMB_PRESET,      14, 151, 294, 180, g_font);
+    hw = GetDlgItem(hwnd, ID_CMB_PRESET);
+    if (hw)
+    {
+        SendMessageA(hw, CB_SETDROPPEDWIDTH, (WPARAM)S(450), 0);
+        SendMessageA(hw, CB_SETITEMHEIGHT, (WPARAM)-1, (LPARAM)S(18));
+        SendMessageA(hw, CB_SETITEMHEIGHT, 0, (LPARAM)S(20));
+    }
+    MoveAndFontCtrl(hwnd, ID_STC_BASE,        14, 184, 294, 18,  g_font);
+    MoveAndFontCtrl(hwnd, ID_CMB_BASE,        14, 203, 294, 320, g_font);
+    MoveAndFontCtrl(hwnd, ID_STC_GAMEDIR,     14, 236, 294, 18,  g_font);
+    MoveAndFontCtrl(hwnd, ID_EDIT_GAMEDIR,    14, 255, 212, 22,  g_font);
+    SetEditMarginsDpi(hwnd, ID_EDIT_GAMEDIR, 1, 3);
+    MoveAndFontCtrl(hwnd, ID_BTN_BROWSE,      232, 254, 76, 24,  g_font);
+
+    MoveAndFontCtrl(hwnd, ID_STC_OPT_TITLE,   18, 294, 286, 18, g_font_bold);
+    MoveAndFontCtrl(hwnd, ID_STC_OPT_MAP,     18, 320, 76,  18, g_font);
+    MoveAndFontCtrl(hwnd, ID_EDIT_MAP,        98, 317, 206, 22, g_font);
+    SetEditMarginsDpi(hwnd, ID_EDIT_MAP, 3, 3);
+    MoveAndFontCtrl(hwnd, ID_STC_OPT_MAXC,    18, 350, 78,  18, g_font);
+    MoveAndFontCtrl(hwnd, ID_EDIT_MAXCLIENTS, 98, 347, 56,  22, g_font);
+    SetEditMarginsDpi(hwnd, ID_EDIT_MAXCLIENTS, 3, 3);
+    MoveAndFontCtrl(hwnd, ID_STC_OPT_PORT,    164, 350, 34,  18, g_font);
+    MoveAndFontCtrl(hwnd, ID_EDIT_PORT,       200, 347, 104, 22, g_font);
+    SetEditMarginsDpi(hwnd, ID_EDIT_PORT, 3, 3);
+    MoveAndFontCtrl(hwnd, ID_STC_OPT_EXTRA,   18, 380, 76,  18, g_font);
+    MoveAndFontCtrl(hwnd, ID_EDIT_EXTRA,      98, 377, 206, 22, g_font);
+    SetEditMarginsDpi(hwnd, ID_EDIT_EXTRA, 3, 3);
+    MoveAndFontCtrl(hwnd, ID_STC_OPT_HINT,    18, 412, 286, 40, g_font);
+
+    /* Right column: tabbed lists */
+    MoveAndFontCtrl(hwnd, ID_TAB_LISTS,        324, 80,  688, 382, g_font);
+    MoveAndFontCtrl(hwnd, ID_LV_PACKS,         336, 114, 664, 304, g_font);
+    MoveAndFontCtrl(hwnd, ID_BTN_PACK_UP,      336, 424, 162, 26,  g_font);
+    MoveAndFontCtrl(hwnd, ID_BTN_PACK_DOWN,    504, 424, 161, 26,  g_font);
+    MoveAndFontCtrl(hwnd, ID_BTN_PACK_ADD,     671, 424, 161, 26,  g_font);
+    MoveAndFontCtrl(hwnd, ID_BTN_PACK_REFRESH, 838, 424, 162, 26,  g_font);
+
+    MoveAndFontCtrl(hwnd, ID_LV_FEATURES,      336, 114, 664, 304, g_font);
+    MoveAndFontCtrl(hwnd, ID_STC_FEAT_FILTER,  738, 77,  42,  20,  g_font);
+    MoveAndFontCtrl(hwnd, ID_EDIT_FEAT_FILTER, 784, 76,  228, 22,  g_font);
+    SetEditMarginsDpi(hwnd, ID_EDIT_FEAT_FILTER, 3, 3);
+    MoveAndFontCtrl(hwnd, ID_STC_FEAT_VAL,     336, 428, 344, 20,  g_font);
+    MoveAndFontCtrl(hwnd, ID_EDIT_FEAT_VAL,    686, 425, 110, 24,  g_font);
+    SetEditMarginsDpi(hwnd, ID_EDIT_FEAT_VAL, 3, 3);
+    MoveAndFontCtrl(hwnd, ID_BTN_FEAT_SET,     804, 424, 92,  26,  g_font);
+    MoveAndFontCtrl(hwnd, ID_BTN_FEAT_DEFAULT, 902, 424, 98,  26,  g_font);
+
+    MoveAndFontCtrl(hwnd, ID_LV_MAPS,          336, 114, 664, 304, g_font);
+    MoveAndFontCtrl(hwnd, ID_STC_MAP_FILTER,   336, 428, 40,  20,  g_font);
+    MoveAndFontCtrl(hwnd, ID_EDIT_MAP_FILTER,  378, 425, 244, 24,  g_font);
+    SetEditMarginsDpi(hwnd, ID_EDIT_MAP_FILTER, 3, 3);
+    MoveAndFontCtrl(hwnd, ID_STC_MAP_COUNT,    630, 428, 264, 20,  g_font);
+    MoveAndFontCtrl(hwnd, ID_BTN_MAP_REFRESH,  902, 424, 98,  26,  g_font);
+
+    /* Rescale ListView column widths crisply for new DPI */
+    hw = GetDlgItem(hwnd, ID_LV_FEATURES);
+    if (hw)
+    {
+        ListView_SetColumnWidth(hw, 0, S(212));
+        ListView_SetColumnWidth(hw, 1, S(76));
+        ListView_SetColumnWidth(hw, 2, S(78));
+        ListView_SetColumnWidth(hw, 3, S(84));
+        ListView_SetColumnWidth(hw, 4, S(48));
+        ListView_SetColumnWidth(hw, 5, S(145));
+    }
+    hw = GetDlgItem(hwnd, ID_LV_PACKS);
+    if (hw)
+    {
+        ListView_SetColumnWidth(hw, 0, S(222));
+        ListView_SetColumnWidth(hw, 1, S(100));
+        ListView_SetColumnWidth(hw, 2, S(104));
+        ListView_SetColumnWidth(hw, 3, S(217));
+    }
+    hw = GetDlgItem(hwnd, ID_LV_MAPS);
+    if (hw)
+    {
+        ListView_SetColumnWidth(hw, 0, S(216));
+        ListView_SetColumnWidth(hw, 1, S(236));
+        ListView_SetColumnWidth(hw, 2, S(86));
+        ListView_SetColumnWidth(hw, 3, S(102));
+    }
+
+    /* Bottom bar */
+    MoveAndFontCtrl(hwnd, ID_EDIT_DESC,        14,  472, 998, 44, g_font);
+    SetEditMarginsDpi(hwnd, ID_EDIT_DESC, 3, 3);
+    MoveAndFontCtrl(hwnd, ID_EDIT_PREVIEW,     14,  524, 576, 34, g_font);
+    SetEditMarginsDpi(hwnd, ID_EDIT_PREVIEW, 3, 3);
+    MoveAndFontCtrl(hwnd, ID_CHK_VR_MODE,      598, 529, 82,  24, g_font);
+    MoveAndFontCtrl(hwnd, ID_CHK_CLOSE_LAUNCH, 686, 529, 134, 24, g_font);
+    MoveAndFontCtrl(hwnd, ID_BTN_LAUNCH,       826, 520, 186, 40, g_font_btn);
+
+    SwitchListTab(g_active_tab);
 }
 
 static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
@@ -3010,17 +3445,13 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
         HWND cmb, tab_hw;
         TCITEMA tie;
         HICON hico;
+        HFONT old_fonts[9];
         int i;
         g_hwnd = hwnd;
-        g_font = CreateFontA(-13, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
-        g_font_bold = CreateFontA(-13, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
-        g_font_italic = CreateFontA(-13, 0, 0, 0, FW_NORMAL, TRUE, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
-        g_font_header = CreateFontA(-17, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
-        g_font_byline = CreateFontA(-11, 0, 0, 0, FW_NORMAL, TRUE, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
-        g_font_sub = CreateFontA(-12, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
-        g_font_btn = CreateFontA(-15, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
-        g_font_arrow = CreateFontA(-12, 0, 0, 0, FW_NORMAL, 0, 0, 0, SYMBOL_CHARSET, 0, 0, DEFAULT_QUALITY, 0, "Marlett");
-        g_font_info = CreateFontA(-15, 0, 0, 0, FW_BOLD, TRUE, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Georgia");
+        InterlockedExchange(&g_maps_closing, 0);
+        g_dpi = QueryWindowDpi(hwnd);
+        CreateLauncherFonts(g_dpi, old_fonts);
+        DestroyOldFonts(old_fonts);
 
         hico = LoadIconA(GetModuleHandle(NULL), MAKEINTRESOURCEA(IDI_KPX_ICON));
         if (hico)
@@ -3057,41 +3488,41 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
         }
 
         /* Left column: essentials */
-        MakeCtrl("STATIC", "Mode:", 0, 0, 14, 80, 294, 18, 0);
+        MakeCtrl("STATIC", "Mode:", 0, 0, 14, 80, 294, 18, ID_STC_MODE);
         cmb = MakeCtrl("COMBOBOX", "", CBS_DROPDOWNLIST | WS_TABSTOP, 0, 14, 99, 294, 120, ID_CMB_TARGET);
         SendMessageA(cmb, CB_ADDSTRING, 0, (LPARAM)"Play Game");
         SendMessageA(cmb, CB_ADDSTRING, 0, (LPARAM)"Host Dedicated Server");
 
-        MakeCtrl("STATIC", "Preset:", 0, 0, 14, 132, 294, 18, 0);
+        MakeCtrl("STATIC", "Preset:", 0, 0, 14, 132, 294, 18, ID_STC_PRESET);
         cmb = MakeCtrl("COMBOBOX", "", CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_TABSTOP, 0, 14, 151, 294, 180, ID_CMB_PRESET);
-        SendMessageA(cmb, CB_SETDROPPEDWIDTH, 450, 0);
-        SendMessageA(cmb, CB_SETITEMHEIGHT, (WPARAM)-1, 18);
-        SendMessageA(cmb, CB_SETITEMHEIGHT, 0, 20);
+        SendMessageA(cmb, CB_SETDROPPEDWIDTH, (WPARAM)S(450), 0);
+        SendMessageA(cmb, CB_SETITEMHEIGHT, (WPARAM)-1, (LPARAM)S(18));
+        SendMessageA(cmb, CB_SETITEMHEIGHT, 0, (LPARAM)S(20));
         for (i = 0; i <= KP_PRESET_CUSTOM; i++)
             SendMessageA(cmb, CB_ADDSTRING, 0, (LPARAM)KP_PresetName((kp_preset_t)i));
 
-        MakeCtrl("STATIC", "Base Mod (Game Rules):", 0, 0, 14, 184, 294, 18, 0);
+        MakeCtrl("STATIC", "Base Mod (Game Rules):", 0, 0, 14, 184, 294, 18, ID_STC_BASE);
         MakeCtrl("COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, 14, 203, 294, 320, ID_CMB_BASE);
 
-        MakeCtrl("STATIC", "Kingpin Folder:", 0, 0, 14, 236, 294, 18, 0);
+        MakeCtrl("STATIC", "Kingpin Folder:", 0, 0, 14, 236, 294, 18, ID_STC_GAMEDIR);
         SendMessageA(MakeCtrl("EDIT", g_game_root, ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 14, 255, 212, 22, ID_EDIT_GAMEDIR),
-                     EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(1, 3));
+                     EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(S(1), S(3)));
         MakeCtrl("BUTTON", "Browse...", BS_PUSHBUTTON | WS_TABSTOP, 0, 232, 254, 76, 24, ID_BTN_BROWSE);
 
         SendMessageA(MakeCtrl("STATIC", "Match / Server Options", 0, 0, 18, 294, 286, 18, ID_STC_OPT_TITLE),
                      WM_SETFONT, (WPARAM)g_font_bold, TRUE);
         MakeCtrl("STATIC", "Map:", 0, 0, 18, 320, 76, 18, ID_STC_OPT_MAP);
         SendMessageA(MakeCtrl("EDIT", "", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 98, 317, 206, 22, ID_EDIT_MAP),
-                     EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(3, 3));
+                     EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(S(3), S(3)));
         MakeCtrl("STATIC", "Max Players:", SS_LEFTNOWORDWRAP, 0, 18, 350, 78, 18, ID_STC_OPT_MAXC);
         SendMessageA(MakeCtrl("EDIT", "32", ES_NUMBER | WS_TABSTOP, WS_EX_CLIENTEDGE, 98, 347, 56, 22, ID_EDIT_MAXCLIENTS),
-                     EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(3, 3));
+                     EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(S(3), S(3)));
         MakeCtrl("STATIC", "Port:", 0, 0, 164, 350, 34, 18, ID_STC_OPT_PORT);
         SendMessageA(MakeCtrl("EDIT", "31510", ES_NUMBER | WS_TABSTOP, WS_EX_CLIENTEDGE, 200, 347, 104, 22, ID_EDIT_PORT),
-                     EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(3, 3));
+                     EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(S(3), S(3)));
         MakeCtrl("STATIC", "Extra Args:", 0, 0, 18, 380, 76, 18, ID_STC_OPT_EXTRA);
         SendMessageA(MakeCtrl("EDIT", "", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 98, 377, 206, 22, ID_EDIT_EXTRA),
-                     EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(3, 3));
+                     EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(S(3), S(3)));
         MakeCtrl("STATIC", "Leave Map blank to open the main menu. Pick a Map to jump right in or host.", 0, 0, 18, 412, 286, 40, ID_STC_OPT_HINT);
 
         /* Right column: single tabbed list */
@@ -3118,32 +3549,35 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
         {
             HWND h_ff = MakeCtrl("EDIT", "", ES_AUTOHSCROLL | WS_CLIPSIBLINGS | WS_TABSTOP,
                                  WS_EX_CLIENTEDGE, 784, 76, 228, 22, ID_EDIT_FEAT_FILTER);
-            SendMessageA(h_ff, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(3, 3));
+            SendMessageA(h_ff, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(S(3), S(3)));
             SendMessageW(h_ff, EM_SETCUEBANNER, TRUE, (LPARAM)L"Filter features or cvars...");
         }
         MakeCtrl("STATIC", "Numeric value (select a numeric row above to edit):",
                  SS_LEFTNOWORDWRAP | WS_CLIPSIBLINGS, 0, 336, 428, 344, 20, ID_STC_FEAT_VAL);
         SendMessageA(MakeCtrl("EDIT", "", ES_AUTOHSCROLL | WS_CLIPSIBLINGS | WS_TABSTOP,
                               WS_EX_CLIENTEDGE, 686, 425, 110, 24, ID_EDIT_FEAT_VAL),
-                     EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(3, 3));
+                     EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(S(3), S(3)));
         MakeCtrl("BUTTON", "Set", BS_PUSHBUTTON | WS_CLIPSIBLINGS | WS_TABSTOP, 0, 804, 424, 92, 26, ID_BTN_FEAT_SET);
         MakeCtrl("BUTTON", "Default", BS_PUSHBUTTON | WS_CLIPSIBLINGS | WS_TABSTOP, 0, 902, 424, 98, 26, ID_BTN_FEAT_DEFAULT);
 
         InitMapsListView(MakeCtrl(WC_LISTVIEWA, "", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_OWNERDATA | WS_CLIPSIBLINGS | WS_TABSTOP,
                                   WS_EX_CLIENTEDGE, 336, 114, 664, 304, ID_LV_MAPS));
         MakeCtrl("STATIC", "Filter:", SS_LEFTNOWORDWRAP | WS_CLIPSIBLINGS, 0, 336, 428, 40, 20, ID_STC_MAP_FILTER);
-        SendMessageA(MakeCtrl("EDIT", "", ES_AUTOHSCROLL | WS_CLIPSIBLINGS | WS_TABSTOP,
-                              WS_EX_CLIENTEDGE, 378, 425, 244, 24, ID_EDIT_MAP_FILTER),
-                     EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(3, 3));
+        {
+            HWND h_mf = MakeCtrl("EDIT", "", ES_AUTOHSCROLL | WS_CLIPSIBLINGS | WS_TABSTOP,
+                                 WS_EX_CLIENTEDGE, 378, 425, 244, 24, ID_EDIT_MAP_FILTER);
+            SendMessageA(h_mf, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(S(3), S(3)));
+            SendMessageW(h_mf, EM_SETCUEBANNER, TRUE, (LPARAM)L"Filter maps or locations...");
+        }
         MakeCtrl("STATIC", "0 maps (double-click to use)", SS_LEFTNOWORDWRAP | WS_CLIPSIBLINGS, 0, 630, 428, 264, 20, ID_STC_MAP_COUNT);
         MakeCtrl("BUTTON", "Refresh", BS_PUSHBUTTON | WS_CLIPSIBLINGS | WS_TABSTOP, 0, 902, 424, 98, 26, ID_BTN_MAP_REFRESH);
 
         /* Bottom bar: item description, launch command preview, Kingpin Gold action button */
         SendMessageA(MakeCtrl("EDIT", "Select any mod layer or feature above to inspect what it does and whether it is KPX-compatible.",
                               ES_MULTILINE | ES_READONLY, WS_EX_CLIENTEDGE, 14, 472, 998, 44, ID_EDIT_DESC),
-                     EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(3, 3));
+                     EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(S(3), S(3)));
         SendMessageA(MakeCtrl("EDIT", "", ES_AUTOHSCROLL | ES_READONLY, WS_EX_CLIENTEDGE, 14, 524, 576, 34, ID_EDIT_PREVIEW),
-                     EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(3, 3));
+                     EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(S(3), S(3)));
         MakeCtrl("BUTTON", "VR Mode", BS_AUTOCHECKBOX | WS_TABSTOP, 0, 598, 529, 82, 24, ID_CHK_VR_MODE);
         SendMessageA(MakeCtrl("BUTTON", "Close after launch", BS_AUTOCHECKBOX | WS_TABSTOP, 0, 686, 529, 134, 24, ID_CHK_CLOSE_LAUNCH),
                      BM_SETCHECK, g_close_after_launch ? BST_CHECKED : BST_UNCHECKED, 0);
@@ -3160,6 +3594,32 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
         return 0;
     }
 
+    case WM_DPICHANGED:
+    {
+        UINT new_dpi = HIWORD(wparam);
+        const RECT *prc = (const RECT *)lparam;
+        if (new_dpi >= 72 && new_dpi <= 480)
+        {
+            HFONT old_fonts[9];
+            g_dpi = new_dpi;
+            CreateLauncherFonts(g_dpi, old_fonts);
+            if (prc)
+            {
+                int ww = prc->right - prc->left;
+                int wh = prc->bottom - prc->top;
+                CalcWindowSizeForDpi(g_dpi, KPX_BASE_CLIENT_W, KPX_BASE_CLIENT_H,
+                                     (DWORD)GetWindowLongPtrA(hwnd, GWL_STYLE),
+                                     (DWORD)GetWindowLongPtrA(hwnd, GWL_EXSTYLE),
+                                     &ww, &wh);
+                SetWindowPos(hwnd, NULL, prc->left, prc->top, ww, wh, SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            LayoutControlsForDpi(hwnd);
+            DestroyOldFonts(old_fonts);
+            InvalidateRect(hwnd, NULL, TRUE);
+        }
+        return 0;
+    }
+
     case WM_PAINT:
     {
         PAINTSTRUCT ps;
@@ -3171,14 +3631,14 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
         HFONT oldf;
 
         GetClientRect(hwnd, &cr);
-        hdr.left = 0; hdr.top = 0; hdr.right = cr.right; hdr.bottom = 64;
-        bar.left = 0; bar.top = 64; bar.right = cr.right; bar.bottom = 66;
+        hdr.left = 0; hdr.top = 0; hdr.right = cr.right; hdr.bottom = S(64);
+        bar.left = 0; bar.top = S(64); bar.right = cr.right; bar.bottom = S(66);
         FillRect(hdc, &hdr, b_dark);
         FillRect(hdc, &bar, b_gold);
         DeleteObject(b_dark);
         DeleteObject(b_gold);
 
-        panel.left = 8; panel.top = 286; panel.right = 314; panel.bottom = 462;
+        panel.left = S(8); panel.top = S(286); panel.right = S(314); panel.bottom = S(462);
         if (g_brush_panel)
             FillRect(hdc, &panel, g_brush_panel);
         FrameRect(hdc, &panel, b_border);
@@ -3190,7 +3650,19 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
             BITMAP bm;
             HBITMAP oldb = (HBITMAP)SelectObject(mem, g_logo_bmp);
             GetObjectA(g_logo_bmp, sizeof(bm), &bm);
-            BitBlt(hdc, 12, (64 - bm.bmHeight) / 2, bm.bmWidth, bm.bmHeight, mem, 0, 0, SRCCOPY);
+            if (g_dpi == 96)
+            {
+                BitBlt(hdc, 12, (64 - bm.bmHeight) / 2, bm.bmWidth, bm.bmHeight, mem, 0, 0, SRCCOPY);
+            }
+            else
+            {
+                int dw = S(bm.bmWidth);
+                int dh = S(bm.bmHeight);
+                int prev_mode = SetStretchBltMode(hdc, HALFTONE);
+                SetBrushOrgEx(hdc, 0, 0, NULL);
+                StretchBlt(hdc, S(12), (S(64) - dh) / 2, dw, dh, mem, 0, 0, bm.bmWidth, bm.bmHeight, SRCCOPY);
+                SetStretchBltMode(hdc, prev_mode);
+            }
             SelectObject(mem, oldb);
             DeleteDC(mem);
         }
@@ -3198,20 +3670,20 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
         SetBkMode(hdc, TRANSPARENT);
         oldf = (HFONT)SelectObject(hdc, g_font_header);
         SetTextColor(hdc, RGB(239, 223, 154));
-        rt.left = 198; rt.top = 11; rt.right = 620; rt.bottom = 34;
+        rt.left = S(198); rt.top = S(11); rt.right = S(620); rt.bottom = S(34);
         DrawTextA(hdc, "KINGPIN KPX LAUNCHER", -1, &rt, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         {
             SIZE sz_title;
             GetTextExtentPoint32A(hdc, "KINGPIN KPX LAUNCHER", 20, &sz_title);
             SelectObject(hdc, g_font_byline);
             SetTextColor(hdc, RGB(172, 158, 130));
-            rt.left = 198 + sz_title.cx + 8; rt.top = 15; rt.right = 620; rt.bottom = 34;
+            rt.left = S(198) + sz_title.cx + S(8); rt.top = S(15); rt.right = S(620); rt.bottom = S(34);
             DrawTextA(hdc, "(by Joyeuse)", -1, &rt, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         }
 
         SelectObject(hdc, g_font_sub);
         SetTextColor(hdc, RGB(178, 170, 158));
-        rt.left = 198; rt.top = 34; rt.right = 472; rt.bottom = 53;
+        rt.left = S(198); rt.top = S(34); rt.right = S(472); rt.bottom = S(53);
         DrawTextA(hdc, "Multi-Mod Stacking & Extended Engine  -  v" KPX_VERSION_STR, -1, &rt,
                   DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         SelectObject(hdc, oldf);
@@ -3301,21 +3773,30 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
         else if (hdr->idFrom == ID_LV_MAPS && hdr->code == LVN_GETDISPINFOA)
         {
             NMLVDISPINFOA *di = (NMLVDISPINFOA *)lparam;
-            if ((di->item.mask & LVIF_TEXT) && di->item.pszText && di->item.cchTextMax > 0 &&
-                di->item.iItem >= 0 && di->item.iItem < g_maps.view_count)
+            if ((di->item.mask & LVIF_TEXT) && di->item.pszText && di->item.cchTextMax > 0)
             {
-                const kp_lmap_entry_t *e = &g_maps.items[g_maps.view[di->item.iItem]];
-                if (di->item.iSubItem == 0)
-                    lstrcpynA(di->item.pszText, e->bsp, di->item.cchTextMax);
-                else if (di->item.iSubItem == 1)
-                    lstrcpynA(di->item.pszText, e->rel_loc, di->item.cchTextMax);
-                else if (di->item.iSubItem == 2)
+                if (g_maps_scanning)
                 {
-                    _snprintf(di->item.pszText, (size_t)di->item.cchTextMax, "%d", e->plays);
-                    di->item.pszText[di->item.cchTextMax - 1] = 0;
+                    if (di->item.iItem == 0 && di->item.iSubItem == 0)
+                        lstrcpynA(di->item.pszText, "Scanning maps...", di->item.cchTextMax);
+                    else
+                        di->item.pszText[0] = 0;
                 }
-                else if (di->item.iSubItem == 3)
-                    KP_LMaps_FormatDate(e->mtime, di->item.pszText, di->item.cchTextMax);
+                else if (di->item.iItem >= 0 && di->item.iItem < g_maps.view_count)
+                {
+                    const kp_lmap_entry_t *e = &g_maps.items[g_maps.view[di->item.iItem]];
+                    if (di->item.iSubItem == 0)
+                        lstrcpynA(di->item.pszText, e->bsp, di->item.cchTextMax);
+                    else if (di->item.iSubItem == 1)
+                        lstrcpynA(di->item.pszText, e->rel_loc, di->item.cchTextMax);
+                    else if (di->item.iSubItem == 2)
+                    {
+                        _snprintf(di->item.pszText, (size_t)di->item.cchTextMax, "%d", e->plays);
+                        di->item.pszText[di->item.cchTextMax - 1] = 0;
+                    }
+                    else if (di->item.iSubItem == 3)
+                        KP_LMaps_FormatDate(e->mtime, di->item.pszText, di->item.cchTextMax);
+                }
             }
         }
         else if (hdr->idFrom == ID_LV_MAPS && hdr->code == LVN_COLUMNCLICK)
@@ -3324,7 +3805,7 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
             KP_LMaps_ToggleSortColumn(&g_maps, pnm->iSubItem);
             RefreshMapsListView();
         }
-        else if (!g_updating && hdr->idFrom == ID_LV_MAPS && hdr->code == LVN_ITEMCHANGED)
+        else if (!g_updating && !g_maps_scanning && hdr->idFrom == ID_LV_MAPS && hdr->code == LVN_ITEMCHANGED)
         {
             LPNMLISTVIEW pnm = (LPNMLISTVIEW)lparam;
             if ((pnm->uNewState & LVIS_SELECTED) && !(pnm->uOldState & LVIS_SELECTED) &&
@@ -3335,7 +3816,7 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
                 SetDlgItemTextA(g_hwnd, ID_EDIT_DESC, info);
             }
         }
-        else if (!g_updating && hdr->idFrom == ID_LV_MAPS && (hdr->code == NM_DBLCLK || hdr->code == LVN_ITEMACTIVATE))
+        else if (!g_updating && !g_maps_scanning && hdr->idFrom == ID_LV_MAPS && (hdr->code == NM_DBLCLK || hdr->code == LVN_ITEMACTIVATE))
         {
             LPNMITEMACTIVATE pia = (LPNMITEMACTIVATE)lparam;
             int idx = (pia && pia->iItem >= 0) ? pia->iItem : ListView_GetNextItem(hdr->hwndFrom, -1, LVNI_SELECTED);
@@ -3370,19 +3851,18 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
             GetDlgItemTextA(g_hwnd, ID_EDIT_GAMEDIR, g_game_root, sizeof(g_game_root));
             PopulateGameplayBases();
             ScanPackFolder();
-            g_maps_scanned = 0;
-            if (g_active_tab == 2)
-                ScanLauncherMaps();
+            InvalidateMapsCache();
             RefreshControlsFromProfile();
         }
         else if (id == ID_BTN_MAP_REFRESH && code == BN_CLICKED)
         {
             GetDlgItemTextA(g_hwnd, ID_EDIT_GAMEDIR, g_game_root, sizeof(g_game_root));
-            ScanLauncherMaps();
+            StartAsyncMapsScan();
         }
         else if (id == ID_EDIT_MAP_FILTER && code == EN_CHANGE)
         {
-            RefreshMapsListView();
+            if (!g_maps_scanning)
+                RefreshMapsListView();
         }
         else if (id == ID_EDIT_FEAT_FILTER && code == EN_CHANGE)
         {
@@ -3471,6 +3951,7 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
             SyncOptionsFromEdits();
             g_prof_dirty = 1;
             ScanPackFolder();
+            InvalidateMapsCache();
             RefreshControlsFromProfile();
             ShowBaseKpxStatus();
             SaveLauncherStateProfile();
@@ -3486,9 +3967,7 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
                 LoadStartupProfile();
                 PopulateGameplayBases();
                 ScanPackFolder();
-                g_maps_scanned = 0;
-                if (g_active_tab == 2)
-                    ScanLauncherMaps();
+                InvalidateMapsCache();
                 RefreshControlsFromProfile();
             }
         }
@@ -3513,6 +3992,35 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
             }
         }
         break;
+
+    case WM_APP_MAPS_READY:
+    {
+        maps_scan_res_t *res = (maps_scan_res_t *)lparam;
+        if (!res)
+            return 0;
+        if (InterlockedCompareExchange(&g_maps_closing, 0, 0) != 0 ||
+            res->gen != InterlockedCompareExchange(&g_maps_scan_gen, 0, 0))
+        {
+            KP_LMaps_Free(&res->list);
+            free(res);
+            return 0;
+        }
+        {
+            int prev_col = g_maps_inited ? g_maps.sort_col : KP_LMAP_SORT_NAME;
+            int prev_desc = g_maps_inited ? g_maps.sort_desc : 0;
+            if (g_maps_inited)
+                KP_LMaps_Free(&g_maps);
+            g_maps = res->list;
+            g_maps.sort_col = prev_col;
+            g_maps.sort_desc = prev_desc;
+            g_maps_inited = 1;
+        }
+        free(res);
+        g_maps_scanning = 0;
+        g_maps_scanned = 1;
+        RefreshMapsListView();
+        return 0;
+    }
 
     case WM_KPX_GAME_EXITED:
         if (g_game_running > 0)
@@ -3725,6 +4233,8 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
             RECT rc = dis->rcItem, hi, lo, r_focus;
             int pressed = (dis->itemState & ODS_SELECTED) != 0;
             int focused = (dis->itemState & ODS_FOCUS) != 0;
+            int bw = S(1) > 0 ? S(1) : 1;
+            int hi_h = S(2) > 0 ? S(2) : 2;
             HBRUSH b_edge = CreateSolidBrush(RGB(122, 81, 16));
             HBRUSH b_fill = CreateSolidBrush(pressed ? RGB(181, 124, 34) : RGB(221, 161, 62));
             HBRUSH b_hi = CreateSolidBrush(pressed ? RGB(160, 108, 28) : RGB(239, 223, 154));
@@ -3732,12 +4242,12 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
             HFONT oldf;
 
             FillRect(hdc, &rc, b_edge);
-            InflateRect(&rc, -1, -1);
+            InflateRect(&rc, -bw, -bw);
             FillRect(hdc, &rc, b_fill);
 
-            hi = rc; hi.bottom = hi.top + 2;
+            hi = rc; hi.bottom = hi.top + hi_h;
             FillRect(hdc, &hi, b_hi);
-            lo = rc; lo.top = lo.bottom - 1;
+            lo = rc; lo.top = lo.bottom - bw;
             FillRect(hdc, &lo, b_lo);
 
             DeleteObject(b_edge);
@@ -3751,14 +4261,14 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
             SetTextColor(hdc, RGB(24, 20, 14));
             oldf = (HFONT)SelectObject(hdc, g_font_btn);
             if (pressed)
-                OffsetRect(&rc, 1, 1);
+                OffsetRect(&rc, bw, bw);
             DrawTextA(hdc, caption, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             SelectObject(hdc, oldf);
 
             if (focused && !(dis->itemState & ODS_NOFOCUSRECT))
             {
                 r_focus = dis->rcItem;
-                InflateRect(&r_focus, -4, -4);
+                InflateRect(&r_focus, -S(4), -S(4));
                 DrawFocusRect(hdc, &r_focus);
             }
             return TRUE;
@@ -3769,9 +4279,11 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
             RECT rc = dis->rcItem;
             int pressed = (dis->itemState & ODS_SELECTED) != 0;
             int focused = (dis->itemState & ODS_FOCUS) != 0;
+            int inset = S(2) > 0 ? S(2) : 2;
+            int pen_w = focused ? (S(2) > 0 ? S(2) : 2) : (S(1) > 0 ? S(1) : 1);
             HBRUSH b_bg = CreateSolidBrush(RGB(20, 18, 16));
             HBRUSH b_circ = CreateSolidBrush(pressed ? RGB(64, 54, 38) : RGB(40, 35, 28));
-            HPEN p_ring = CreatePen(PS_SOLID, focused ? 2 : 1, pressed ? RGB(248, 214, 126) : RGB(221, 161, 62));
+            HPEN p_ring = CreatePen(PS_SOLID, pen_w, pressed ? RGB(248, 214, 126) : RGB(221, 161, 62));
             HBRUSH oldb;
             HPEN oldp;
             HFONT oldf;
@@ -3781,7 +4293,7 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
 
             oldb = (HBRUSH)SelectObject(hdc, b_circ);
             oldp = (HPEN)SelectObject(hdc, p_ring);
-            Ellipse(hdc, rc.left + 2, rc.top + 2, rc.right - 2, rc.bottom - 2);
+            Ellipse(hdc, rc.left + inset, rc.top + inset, rc.right - inset, rc.bottom - inset);
             SelectObject(hdc, oldb);
             SelectObject(hdc, oldp);
             DeleteObject(b_circ);
@@ -3791,8 +4303,8 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
             SetTextColor(hdc, pressed ? RGB(255, 244, 198) : RGB(239, 223, 154));
             oldf = (HFONT)SelectObject(hdc, g_font_info ? g_font_info : g_font_bold);
             if (pressed)
-                OffsetRect(&rc, 0, 1);
-            rc.left -= 1; /* optically center italic serif 'i' inside circle */
+                OffsetRect(&rc, 0, S(1) > 0 ? S(1) : 1);
+            rc.left -= (S(1) > 0 ? S(1) : 1); /* optically center italic serif 'i' inside circle */
             DrawTextA(hdc, "i", 1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             SelectObject(hdc, oldf);
             return TRUE;
@@ -3837,12 +4349,12 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
             oldf = (HFONT)SelectObject(hdc, g_font);
             GetTextExtentPoint32A(hdc, "Vanilla 1.21", 12, &sz);
             {
-                int pad = (dis->itemState & ODS_COMBOBOXEDIT) ? 1 : 5;
-                desc_x = rc.left + pad + sz.cx + 18;
+                int pad = (dis->itemState & ODS_COMBOBOXEDIT) ? S(1) : S(5);
+                desc_x = rc.left + pad + sz.cx + S(18);
 
                 r_title = rc;
                 r_title.left += pad;
-                r_title.right = desc[0] ? (desc_x - 6) : (rc.right - 4);
+                r_title.right = desc[0] ? (desc_x - S(6)) : (rc.right - S(4));
             }
             SetTextColor(hdc, GetSysColor(sel ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT));
             DrawTextA(hdc, title, -1, &r_title, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -3853,7 +4365,7 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
                 SetTextColor(hdc, sel ? RGB(215, 228, 245) : RGB(115, 115, 115));
                 r_desc = rc;
                 r_desc.left = desc_x;
-                r_desc.right -= 4;
+                r_desc.right -= S(4);
                 DrawTextA(hdc, desc, -1, &r_desc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
             }
 
@@ -3887,24 +4399,39 @@ static LRESULT CALLBACK LauncherWndProc (HWND hwnd, UINT msg, WPARAM wparam, LPA
         return 0;
 
     case WM_DESTROY:
+    {
+        MSG pend;
+        InterlockedExchange(&g_maps_closing, 1);
+        InterlockedIncrement(&g_maps_scan_gen);
+        while (PeekMessageA(&pend, hwnd, WM_APP_MAPS_READY, WM_APP_MAPS_READY, PM_REMOVE))
+        {
+            maps_scan_res_t *stale = (maps_scan_res_t *)pend.lParam;
+            if (stale)
+            {
+                KP_LMaps_Free(&stale->list);
+                free(stale);
+            }
+        }
         g_hwnd = NULL;
         KP_LMaps_Free(&g_maps);
         g_maps_inited = 0;
         g_maps_scanned = 0;
-        if (g_font) DeleteObject(g_font);
-        if (g_font_bold) DeleteObject(g_font_bold);
-        if (g_font_italic) DeleteObject(g_font_italic);
-        if (g_font_header) DeleteObject(g_font_header);
-        if (g_font_byline) DeleteObject(g_font_byline);
-        if (g_font_sub) DeleteObject(g_font_sub);
-        if (g_font_btn) DeleteObject(g_font_btn);
-        if (g_font_arrow) DeleteObject(g_font_arrow);
-        if (g_font_info) DeleteObject(g_font_info);
+        g_maps_scanning = 0;
+        if (g_font) { DeleteObject(g_font); g_font = NULL; }
+        if (g_font_bold) { DeleteObject(g_font_bold); g_font_bold = NULL; }
+        if (g_font_italic) { DeleteObject(g_font_italic); g_font_italic = NULL; }
+        if (g_font_header) { DeleteObject(g_font_header); g_font_header = NULL; }
+        if (g_font_byline) { DeleteObject(g_font_byline); g_font_byline = NULL; }
+        if (g_font_sub) { DeleteObject(g_font_sub); g_font_sub = NULL; }
+        if (g_font_btn) { DeleteObject(g_font_btn); g_font_btn = NULL; }
+        if (g_font_arrow) { DeleteObject(g_font_arrow); g_font_arrow = NULL; }
+        if (g_font_info) { DeleteObject(g_font_info); g_font_info = NULL; }
         if (g_hwnd_tip) { DestroyWindow(g_hwnd_tip); g_hwnd_tip = NULL; }
-        if (g_logo_bmp) DeleteObject(g_logo_bmp);
-        if (g_brush_panel) DeleteObject(g_brush_panel);
+        if (g_logo_bmp) { DeleteObject(g_logo_bmp); g_logo_bmp = NULL; }
+        if (g_brush_panel) { DeleteObject(g_brush_panel); g_brush_panel = NULL; }
         PostQuitMessage(0);
         return 0;
+    }
     }
 
     return DefWindowProcA(hwnd, msg, wparam, lparam);
@@ -3916,9 +4443,15 @@ int WINAPI WinMain (HINSTANCE hinst, HINSTANCE hprev, LPSTR cmdline, int show)
     WNDCLASSA wc;
     MSG msg;
     char self_exe[KPX_PATH_MAX];
+    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE;
+    int win_w = 1036, win_h = 610;
+    HWND hwnd_main;
 
     (void)hprev;
     (void)cmdline;
+    (void)show;
+
+    InitProcessDpiAwareness();
 
     GetModuleFileNameA(NULL, self_exe, sizeof(self_exe));
     self_exe[sizeof(self_exe) - 1] = 0;
@@ -3940,10 +4473,40 @@ int WINAPI WinMain (HINSTANCE hinst, HINSTANCE hprev, LPSTR cmdline, int show)
     wc.lpszClassName = "KPLauncherWnd";
     RegisterClassA(&wc);
 
-    CreateWindowExA(0, "KPLauncherWnd", "Kingpin KPX Launcher",
-                    WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE,
-                    CW_USEDEFAULT, CW_USEDEFAULT, 1036, 610,
-                    NULL, NULL, hinst, NULL);
+    g_dpi = QueryWindowDpi(NULL);
+    CalcWindowSizeForDpi(g_dpi, KPX_BASE_CLIENT_W, KPX_BASE_CLIENT_H, style, 0, &win_w, &win_h);
+
+    hwnd_main = CreateWindowExA(0, "KPLauncherWnd", "Kingpin KPX Launcher",
+                                style,
+                                CW_USEDEFAULT, CW_USEDEFAULT, win_w, win_h,
+                                NULL, NULL, hinst, NULL);
+    if (hwnd_main)
+    {
+        /* If CW_USEDEFAULT placed the window on a monitor with a different DPI than system DPI, snap cleanly. */
+        UINT actual_dpi = QueryWindowDpi(hwnd_main);
+        int want_w = win_w, want_h = win_h;
+        if (actual_dpi != g_dpi)
+        {
+            HFONT old_fonts[9];
+            g_dpi = actual_dpi;
+            CreateLauncherFonts(g_dpi, old_fonts);
+            CalcWindowSizeForDpi(g_dpi, KPX_BASE_CLIENT_W, KPX_BASE_CLIENT_H, style, 0, &want_w, &want_h);
+            SetWindowPos(hwnd_main, NULL, 0, 0, want_w, want_h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            LayoutControlsForDpi(hwnd_main);
+            DestroyOldFonts(old_fonts);
+            InvalidateRect(hwnd_main, NULL, TRUE);
+        }
+        else
+        {
+            RECT cr;
+            GetClientRect(hwnd_main, &cr);
+            if ((cr.right - cr.left) != S(KPX_BASE_CLIENT_W) || (cr.bottom - cr.top) != S(KPX_BASE_CLIENT_H))
+            {
+                CalcWindowSizeForDpi(g_dpi, KPX_BASE_CLIENT_W, KPX_BASE_CLIENT_H, style, 0, &want_w, &want_h);
+                SetWindowPos(hwnd_main, NULL, 0, 0, want_w, want_h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
+    }
 
     while (GetMessageA(&msg, NULL, 0, 0) > 0)
     {

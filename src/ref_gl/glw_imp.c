@@ -30,6 +30,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include <windows.h>
 #include "gl_local.h"
 #include "gl_core.h"
+#include "gl_glstate.h"
 #include "glw_win.h"
 #include "winquake.h"
 #include "../engine/win32/resource.h"
@@ -117,6 +118,34 @@ static void GLW_GetPrimaryDesktopSize( int *out_w, int *out_h )
 	*out_h = GetSystemMetrics( SM_CYSCREEN );
 }
 
+static void GLW_GetPrimaryMonitorRects( RECT *out_mon, RECT *out_work )
+{
+	POINT pt;
+	HMONITOR hmon;
+	MONITORINFO mi;
+
+	pt.x = 0;
+	pt.y = 0;
+	hmon = MonitorFromPoint( pt, MONITOR_DEFAULTTOPRIMARY );
+	memset( &mi, 0, sizeof( mi ) );
+	mi.cbSize = sizeof( mi );
+	if ( hmon && GetMonitorInfo( hmon, &mi )
+		&& ( mi.rcMonitor.right - mi.rcMonitor.left ) >= 640
+		&& ( mi.rcMonitor.bottom - mi.rcMonitor.top ) >= 480 )
+	{
+		*out_mon = mi.rcMonitor;
+		*out_work = mi.rcWork;
+		return;
+	}
+
+	out_mon->left = 0;
+	out_mon->top = 0;
+	out_mon->right = GetSystemMetrics( SM_CXSCREEN );
+	out_mon->bottom = GetSystemMetrics( SM_CYSCREEN );
+	if ( !SystemParametersInfo( SPI_GETWORKAREA, 0, out_work, 0 ) )
+		*out_work = *out_mon;
+}
+
 static void GLW_GetMonitorRects( int hint_x, int hint_y, RECT *out_mon, RECT *out_work )
 {
 	POINT pt;
@@ -137,34 +166,20 @@ static void GLW_GetMonitorRects( int hint_x, int hint_y, RECT *out_mon, RECT *ou
 		return;
 	}
 
-	out_mon->left = 0;
-	out_mon->top = 0;
-	out_mon->right = GetSystemMetrics( SM_CXSCREEN );
-	out_mon->bottom = GetSystemMetrics( SM_CYSCREEN );
-	if ( !SystemParametersInfo( SPI_GETWORKAREA, 0, out_work, 0 ) )
-		*out_work = *out_mon;
+	GLW_GetPrimaryMonitorRects( out_mon, out_work );
 }
 
 static void GLW_FitWindowedToDisplay( int *pwidth, int *pheight )
 {
-	RECT mon, work, frame;
+	RECT mon, work, frame, win_rect;
+	HMONITOR hmon;
+	MONITORINFO mi;
 	cvar_t *xposCvar, *yposCvar;
 	kp_vid_size_t modes[128];
 	int mode_count, style, frame_w, frame_h;
 	int mon_w, mon_h, work_w, work_h;
 	int req_w = *pwidth, req_h = *pheight;
 	int fit_w = req_w, fit_h = req_h;
-
-	xposCvar = ri.Cvar_Get( "vid_xpos", "0", 0 );
-	yposCvar = ri.Cvar_Get( "vid_ypos", "0", 0 );
-	GLW_GetMonitorRects( (int)xposCvar->value, (int)yposCvar->value, &mon, &work );
-
-	mon_w = mon.right - mon.left;
-	mon_h = mon.bottom - mon.top;
-	work_w = work.right - work.left;
-	work_h = work.bottom - work.top;
-	if ( req_w <= mon_w && req_h <= mon_h )
-		return;
 
 	style = GLW_WindowedStyle();
 	frame.left = 0;
@@ -174,6 +189,34 @@ static void GLW_FitWindowedToDisplay( int *pwidth, int *pheight )
 	AdjustWindowRect( &frame, style, FALSE );
 	frame_w = ( frame.right - frame.left ) - 640;
 	frame_h = ( frame.bottom - frame.top ) - 480;
+
+	xposCvar = ri.Cvar_Get( "vid_xpos", "0", 0 );
+	yposCvar = ri.Cvar_Get( "vid_ypos", "0", 0 );
+	win_rect.left = (int)xposCvar->value;
+	win_rect.top = (int)yposCvar->value;
+	win_rect.right = win_rect.left + req_w + frame_w;
+	win_rect.bottom = win_rect.top + req_h + frame_h;
+	hmon = MonitorFromRect( &win_rect, MONITOR_DEFAULTTONULL );
+	memset( &mi, 0, sizeof( mi ) );
+	mi.cbSize = sizeof( mi );
+	if ( hmon && GetMonitorInfo( hmon, &mi )
+		&& ( mi.rcMonitor.right - mi.rcMonitor.left ) >= 640
+		&& ( mi.rcMonitor.bottom - mi.rcMonitor.top ) >= 480 )
+	{
+		mon = mi.rcMonitor;
+		work = mi.rcWork;
+	}
+	else
+	{
+		GLW_GetPrimaryMonitorRects( &mon, &work );
+	}
+
+	mon_w = mon.right - mon.left;
+	mon_h = mon.bottom - mon.top;
+	work_w = work.right - work.left;
+	work_h = work.bottom - work.top;
+	if ( req_w <= mon_w && req_h <= mon_h )
+		return;
 
 	mode_count = GLW_EnumDisplayModes( modes, 128 );
 	if ( KP_VidMode_FitWindowed( modes, mode_count, req_w, req_h,
@@ -244,15 +287,60 @@ qboolean VID_CreateWindow( int width, int height, qboolean fullscreen )
 	}
 	else
 	{
-		RECT mon, work;
+		RECT mon, work, win_rect;
+		HMONITOR hmon;
+		MONITORINFO mi;
+		int orig_left, orig_top;
 
 		xposCvar = ri.Cvar_Get( "vid_xpos", "0", 0 );
 		yposCvar = ri.Cvar_Get( "vid_ypos", "0", 0 );
-		left = (int)xposCvar->value;
-		top = (int)yposCvar->value;
-		GLW_GetMonitorRects( left, top, &mon, &work );
-		KP_VidMode_ClampWindowPos( left, top, outerWidth, outerHeight,
-			work.left, work.top, work.right, work.bottom, &left, &top );
+		orig_left = left = (int)xposCvar->value;
+		orig_top = top = (int)yposCvar->value;
+
+		win_rect.left = left;
+		win_rect.top = top;
+		win_rect.right = left + outerWidth;
+		win_rect.bottom = top + outerHeight;
+		hmon = MonitorFromRect( &win_rect, MONITOR_DEFAULTTONULL );
+		if ( !hmon )
+		{
+			/* CG2-02: saved vid_xpos/vid_ypos rect intersects zero active monitors
+			   (e.g., unplugged secondary monitor or stale -32000 minimized position);
+			   re-center cleanly onto the primary monitor's work area and heal cvars. */
+			int work_w, work_h;
+
+			GLW_GetPrimaryMonitorRects( &mon, &work );
+			work_w = work.right - work.left;
+			work_h = work.bottom - work.top;
+			left = work.left + ( work_w - outerWidth ) / 2;
+			top = work.top + ( work_h - outerHeight ) / 2;
+			if ( left < work.left )
+				left = work.left;
+			if ( top < work.top )
+				top = work.top;
+			ri.Cvar_SetValue( "vid_xpos", (float)left );
+			ri.Cvar_SetValue( "vid_ypos", (float)top );
+			R_Printf( PRINT_ALL, "...saved window position (%d,%d) is off-screen; centering on primary monitor at (%d,%d)\n",
+				orig_left, orig_top, left, top );
+		}
+		else
+		{
+			memset( &mi, 0, sizeof( mi ) );
+			mi.cbSize = sizeof( mi );
+			if ( GetMonitorInfo( hmon, &mi )
+				&& ( mi.rcMonitor.right - mi.rcMonitor.left ) >= 640
+				&& ( mi.rcMonitor.bottom - mi.rcMonitor.top ) >= 480 )
+			{
+				mon = mi.rcMonitor;
+				work = mi.rcWork;
+			}
+			else
+			{
+				GLW_GetMonitorRects( left, top, &mon, &work );
+			}
+			KP_VidMode_ClampWindowPos( left, top, outerWidth, outerHeight,
+				work.left, work.top, work.right, work.bottom, &left, &top );
+		}
 	}
 
 	glw_state.hWnd = CreateWindowEx( exStyle, WINDOW_CLASS_NAME, "Kingpin", style,
@@ -912,6 +1000,7 @@ fail:
 */
 static void GLimp_EndFrame_wgl (void)
 {
+	GLS_FlushPending ();
 #ifndef NDEBUG
 	int		err;
 

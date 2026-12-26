@@ -58,6 +58,29 @@ static float sndfx_flush (float x)
     return (x > -SNDFX_DENORMAL_EPS && x < SNDFX_DENORMAL_EPS) ? 0.0f : x;
 }
 
+static int sndfx_round_i32 (float v)
+{
+    return (v >= 0.0f) ? (int)(v + 0.5f) : (int)(v - 0.5f);
+}
+
+/* Ablation 6c: True when the LPF is settled at unity gain and >= 99% of open-air cutoff
+ * (no active occlusion/underwater muffling and no active cutoff/gain ramp), allowing
+ * unobstructed positional channels to bypass the per-sample TPT-SVF completely. */
+int SNDFX_LPFIsOpenBypass (const sndfx_lpf_t *lpf)
+{
+    float open_fc, g_open;
+
+    if (!lpf || !lpf->active)
+        return 1;
+    if (lpf->g != lpf->g_target || lpf->gain != lpf->gain_target)
+        return 0;
+    if (lpf->gain < 0.999f)
+        return 0;
+    open_fc = SNDFX_OpenCutoffHz (lpf->sample_rate);
+    g_open = tanf (SNDFX_PI * (open_fc * 0.99f) / (float)sndfx_clamp_rate (lpf->sample_rate));
+    return (lpf->g >= g_open) ? 1 : 0;
+}
+
 static void sndfx_update_coeffs (sndfx_lpf_t *lpf)
 {
     float g = lpf->g;
@@ -716,7 +739,7 @@ void SNDFX_MixChannel8 (const signed char *data, int length, int loopstart, int 
                         int leftvol, int rightvol, int snd_vol,
                         int *paint_lr, int count)
 {
-    int i, pos;
+    int i, pos, eq_active;
     uint64_t fpos;
     float lscale, rscale;
 
@@ -729,8 +752,9 @@ void SNDFX_MixChannel8 (const signed char *data, int length, int loopstart, int 
 
     pos = io_pos ? *io_pos : 0;
     fpos = io_fpos ? *io_fpos : (((uint64_t)(unsigned int)(pos > 0 ? pos : 0)) << SNDFX_FRAC_BITS);
+    eq_active = (use_eq && lpf && lpf->active && !SNDFX_LPFIsOpenBypass (lpf)) ? 1 : 0;
 
-    if (!use_doppler && (!use_eq || !lpf || !lpf->active))
+    if (!use_doppler && !eq_active)
     {
         /* Exact integer 1:1 bypass matching 8-bit scaletable precision */
         int lv = (leftvol >> 3) * 8 * snd_vol;
@@ -759,10 +783,10 @@ void SNDFX_MixChannel8 (const signed char *data, int length, int loopstart, int 
         {
             float s = SNDFX_SampleLerp8 (data, length, loopstart, autosound, fpos);
             fpos += step;
-            if (use_eq && lpf && lpf->active)
+            if (eq_active)
                 s = SNDFX_LPFProcessSample (lpf, s);
-            paint_lr[i * 2]     += (int)floorf (s * lscale + 0.5f);
-            paint_lr[i * 2 + 1] += (int)floorf (s * rscale + 0.5f);
+            paint_lr[i * 2]     += sndfx_round_i32 (s * lscale);
+            paint_lr[i * 2 + 1] += sndfx_round_i32 (s * rscale);
         }
         if (io_fpos)
             *io_fpos = fpos;
@@ -778,10 +802,9 @@ void SNDFX_MixChannel8 (const signed char *data, int length, int loopstart, int 
             if (idx >= length)
                 idx = length - 1;
             s = (float)data[idx] * 256.0f;
-            if (use_eq && lpf && lpf->active)
-                s = SNDFX_LPFProcessSample (lpf, s);
-            paint_lr[i * 2]     += (int)floorf (s * lscale + 0.5f);
-            paint_lr[i * 2 + 1] += (int)floorf (s * rscale + 0.5f);
+            s = SNDFX_LPFProcessSample (lpf, s);
+            paint_lr[i * 2]     += sndfx_round_i32 (s * lscale);
+            paint_lr[i * 2 + 1] += sndfx_round_i32 (s * rscale);
         }
         if (io_pos)
             *io_pos = pos + count;
@@ -794,7 +817,7 @@ void SNDFX_MixChannel16 (const short *data, int length, int loopstart, int autos
                          int leftvol, int rightvol, int snd_vol,
                          int *paint_lr, int count)
 {
-    int i, pos;
+    int i, pos, eq_active;
     uint64_t fpos;
     float lscale, rscale;
 
@@ -803,8 +826,9 @@ void SNDFX_MixChannel16 (const short *data, int length, int loopstart, int autos
 
     pos = io_pos ? *io_pos : 0;
     fpos = io_fpos ? *io_fpos : (((uint64_t)(unsigned int)(pos > 0 ? pos : 0)) << SNDFX_FRAC_BITS);
+    eq_active = (use_eq && lpf && lpf->active && !SNDFX_LPFIsOpenBypass (lpf)) ? 1 : 0;
 
-    if (!use_doppler && (!use_eq || !lpf || !lpf->active))
+    if (!use_doppler && !eq_active)
     {
         /* Exact stock S_PaintChannelFrom16 integer arithmetic */
         int lv = leftvol * snd_vol;
@@ -833,10 +857,10 @@ void SNDFX_MixChannel16 (const short *data, int length, int loopstart, int autos
         {
             float s = SNDFX_SampleLerp16 (data, length, loopstart, autosound, fpos);
             fpos += step;
-            if (use_eq && lpf && lpf->active)
+            if (eq_active)
                 s = SNDFX_LPFProcessSample (lpf, s);
-            paint_lr[i * 2]     += (int)floorf (s * lscale + 0.5f);
-            paint_lr[i * 2 + 1] += (int)floorf (s * rscale + 0.5f);
+            paint_lr[i * 2]     += sndfx_round_i32 (s * lscale);
+            paint_lr[i * 2 + 1] += sndfx_round_i32 (s * rscale);
         }
         if (io_fpos)
             *io_fpos = fpos;
@@ -852,10 +876,9 @@ void SNDFX_MixChannel16 (const short *data, int length, int loopstart, int autos
             if (idx >= length)
                 idx = length - 1;
             s = (float)data[idx];
-            if (use_eq && lpf && lpf->active)
-                s = SNDFX_LPFProcessSample (lpf, s);
-            paint_lr[i * 2]     += (int)floorf (s * lscale + 0.5f);
-            paint_lr[i * 2 + 1] += (int)floorf (s * rscale + 0.5f);
+            s = SNDFX_LPFProcessSample (lpf, s);
+            paint_lr[i * 2]     += sndfx_round_i32 (s * lscale);
+            paint_lr[i * 2 + 1] += sndfx_round_i32 (s * rscale);
         }
         if (io_pos)
             *io_pos = pos + count;
@@ -868,7 +891,7 @@ void SNDFX_MixChannelStereo16Mono (const short *data, int length, int loopstart,
                                    int leftvol, int rightvol, int snd_vol,
                                    int *paint_lr, int count)
 {
-    int i, pos;
+    int i, pos, eq_active;
     uint64_t fpos;
     float lscale, rscale;
 
@@ -877,8 +900,9 @@ void SNDFX_MixChannelStereo16Mono (const short *data, int length, int loopstart,
 
     pos = io_pos ? *io_pos : 0;
     fpos = io_fpos ? *io_fpos : (((uint64_t)(unsigned int)(pos > 0 ? pos : 0)) << SNDFX_FRAC_BITS);
+    eq_active = (use_eq && lpf && lpf->active && !SNDFX_LPFIsOpenBypass (lpf)) ? 1 : 0;
 
-    if (!use_doppler && (!use_eq || !lpf || !lpf->active))
+    if (!use_doppler && !eq_active)
     {
         /* Exact stock S_PaintChannelFromStereo16 positional mono-downmix arithmetic */
         int lv = leftvol * snd_vol;
@@ -907,10 +931,10 @@ void SNDFX_MixChannelStereo16Mono (const short *data, int length, int loopstart,
         {
             float s = SNDFX_SampleLerpStereo16Mono (data, length, loopstart, autosound, fpos);
             fpos += step;
-            if (use_eq && lpf && lpf->active)
+            if (eq_active)
                 s = SNDFX_LPFProcessSample (lpf, s);
-            paint_lr[i * 2]     += (int)floorf (s * lscale + 0.5f);
-            paint_lr[i * 2 + 1] += (int)floorf (s * rscale + 0.5f);
+            paint_lr[i * 2]     += sndfx_round_i32 (s * lscale);
+            paint_lr[i * 2 + 1] += sndfx_round_i32 (s * rscale);
         }
         if (io_fpos)
             *io_fpos = fpos;
@@ -926,10 +950,9 @@ void SNDFX_MixChannelStereo16Mono (const short *data, int length, int loopstart,
             if (idx >= length)
                 idx = length - 1;
             s = (float)((data[idx * 2] + data[idx * 2 + 1]) >> 1);
-            if (use_eq && lpf && lpf->active)
-                s = SNDFX_LPFProcessSample (lpf, s);
-            paint_lr[i * 2]     += (int)floorf (s * lscale + 0.5f);
-            paint_lr[i * 2 + 1] += (int)floorf (s * rscale + 0.5f);
+            s = SNDFX_LPFProcessSample (lpf, s);
+            paint_lr[i * 2]     += sndfx_round_i32 (s * lscale);
+            paint_lr[i * 2 + 1] += sndfx_round_i32 (s * rscale);
         }
         if (io_pos)
             *io_pos = pos + count;

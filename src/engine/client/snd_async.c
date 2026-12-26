@@ -35,8 +35,11 @@ work: S_AsyncQueue starts it, and it ends when the queue is empty.
 #include "client.h"
 #include "snd_loc.h"
 #include "cl_sys.h"
+#ifdef _WIN32
+#include "../win32/winquake.h"
+#endif
 
-#define SA_SLOTS	32		// as the community patch
+#define SA_SLOTS	64		// Ablation 6c: raised from 32 to 64 to match MAX_CHANNELS
 #define SA_MASK		(SA_SLOTS - 1)
 
 typedef struct
@@ -60,13 +63,27 @@ static sa_slot_t	sa_slots[SA_SLOTS];
 static _Atomic int	sa_head;		// written by the main thread
 static _Atomic int	sa_loaded;		// written by the loader thread
 static int			sa_done;		// the main thread's
-static _Atomic int	sa_running;		// 1: the loader thread runs, or is being started
-static _Atomic int	sa_active_threads;	// E-11: number of SA_Thread invocations still executing
 static _Atomic int	sa_stop;		// 1: the loader thread leaves the loads that remain (S_AsyncFlush)
 static _Atomic int	sa_fatal;		// 1: the codec could not go on in the loader thread (sa_fatalmsg)
 static char			sa_fatalmsg[256];
-static void			*sa_thread;
 static _Thread_local int	sa_isloader;
+
+#ifdef _WIN32
+/* Ablation 6c: Single persistent background worker thread woken by CONDITION_VARIABLE
+ * instead of spawning/destroying a new OS CreateThread per sound burst (eliminating
+ * DLL_THREAD_ATTACH hitches during map loads & combat), cleanly joined on S_AsyncShutdown(). */
+static CRITICAL_SECTION		sa_cs;
+static CONDITION_VARIABLE	sa_cv_work;
+static CONDITION_VARIABLE	sa_cv_idle;
+static HANDLE				sa_worker_handle;
+static qboolean				sa_sync_inited;
+static int					sa_busy;
+static int					sa_exit;
+#else
+static _Atomic int	sa_running;
+static _Atomic int	sa_active_threads;
+static void			*sa_thread;
+#endif
 
 // loads the queued slots, in order, until there are none left
 static void SA_Work (void)
@@ -86,6 +103,60 @@ static void SA_Work (void)
 	}
 }
 
+#ifdef _WIN32
+static DWORD WINAPI SA_WorkerMain (LPVOID arg)
+{
+	(void)arg;
+	sa_isloader = 1;
+
+	EnterCriticalSection (&sa_cs);
+	for (;;)
+	{
+		while (!sa_exit && atomic_load (&sa_loaded) == atomic_load (&sa_head))
+		{
+			sa_busy = 0;
+			WakeAllConditionVariable (&sa_cv_idle);
+			SleepConditionVariableCS (&sa_cv_work, &sa_cs, INFINITE);
+		}
+		if (sa_exit && atomic_load (&sa_loaded) == atomic_load (&sa_head))
+		{
+			sa_busy = 0;
+			WakeAllConditionVariable (&sa_cv_idle);
+			break;
+		}
+		sa_busy = 1;
+		LeaveCriticalSection (&sa_cs);
+
+		SA_Work ();
+
+		EnterCriticalSection (&sa_cs);
+	}
+	LeaveCriticalSection (&sa_cs);
+	return 0;
+}
+
+static qboolean SA_EnsureWorker (void)
+{
+	if (!sa_sync_inited)
+	{
+		InitializeCriticalSection (&sa_cs);
+		InitializeConditionVariable (&sa_cv_work);
+		InitializeConditionVariable (&sa_cv_idle);
+		sa_busy = 0;
+		sa_exit = 0;
+		sa_sync_inited = true;
+	}
+	if (!sa_worker_handle)
+	{
+		sa_exit = 0;
+		sa_busy = 0;
+		sa_worker_handle = CreateThread (NULL, 0, SA_WorkerMain, NULL, 0, NULL);
+		if (!sa_worker_handle)
+			return false;
+	}
+	return true;
+}
+#else
 static void SA_Thread (void *arg)
 {
 	int		idle;
@@ -100,10 +171,11 @@ static void SA_Thread (void *arg)
 			break;
 		idle = 0;
 		if (!atomic_compare_exchange_strong (&sa_running, &idle, 1))
-			break;			// a slot came in and S_AsyncQueue started a new thread for it
+			break;
 	}
 	atomic_fetch_sub (&sa_active_threads, 1);
 }
+#endif
 
 qboolean S_AsyncIsLoader (void)
 {
@@ -114,7 +186,17 @@ qboolean S_AsyncIsLoader (void)
 void S_AsyncFatal (const char *msg)
 {
 	strncpy (sa_fatalmsg, msg, sizeof(sa_fatalmsg) - 1);
+	sa_fatalmsg[sizeof(sa_fatalmsg) - 1] = 0;
 	atomic_store (&sa_fatal, 1);
+#ifdef _WIN32
+	if (sa_sync_inited)
+	{
+		EnterCriticalSection (&sa_cs);
+		sa_busy = 0;
+		WakeAllConditionVariable (&sa_cv_idle);
+		LeaveCriticalSection (&sa_cs);
+	}
+#endif
 	for (;;)
 		Sys_SleepMs (1000);
 }
@@ -127,7 +209,7 @@ sound was refused already). True: the sound is in the queue, or the queue was fu
 qboolean S_AsyncQueue (vec3_t origin, int entnum, int entchannel, sfx_t *sfx, float fvol, float attenuation, float timeofs)
 {
 	sa_slot_t	*sl;
-	int			head, i, idle = 0;
+	int			head, i;
 
 	if (!s_async->value || cls.state != ca_active || s_capturing || sfx->kp_refused || atomic_load (&sa_fatal))
 		return false;
@@ -158,19 +240,36 @@ qboolean S_AsyncQueue (vec3_t origin, int entnum, int entchannel, sfx_t *sfx, fl
 		sl->due = paintedtime + (int)(timeofs * dma.speed);
 	sl->cache = NULL;
 	atomic_store (&sa_head, head + 1);
-	if (atomic_compare_exchange_strong (&sa_running, &idle, 1))
+#ifdef _WIN32
+	if (SA_EnsureWorker ())
 	{
-		if (sa_thread)
-			Sys_ThreadRelease (sa_thread);
-		atomic_fetch_add (&sa_active_threads, 1);
-		sa_thread = Sys_ThreadStart (SA_Thread, NULL);
-		if (!sa_thread)
+		EnterCriticalSection (&sa_cs);
+		sa_busy = 1;
+		WakeConditionVariable (&sa_cv_work);
+		LeaveCriticalSection (&sa_cs);
+	}
+	else
+	{
+		SA_Work ();		// no thread to be had: load synchronously
+	}
+#else
+	{
+		int idle = 0;
+		if (atomic_compare_exchange_strong (&sa_running, &idle, 1))
 		{
-			atomic_fetch_sub (&sa_active_threads, 1);
-			SA_Work ();			// no thread to be had: this one is loaded here
-			atomic_store (&sa_running, 0);
+			if (sa_thread)
+				Sys_ThreadRelease (sa_thread);
+			atomic_fetch_add (&sa_active_threads, 1);
+			sa_thread = Sys_ThreadStart (SA_Thread, NULL);
+			if (!sa_thread)
+			{
+				atomic_fetch_sub (&sa_active_threads, 1);
+				SA_Work ();
+				atomic_store (&sa_running, 0);
+			}
 		}
 	}
+#endif
 	return true;
 }
 
@@ -204,11 +303,22 @@ void S_AsyncUpdate (void)
 	}
 }
 
-// waits until the loader thread has gone through the queue and fully exited (the sounds stay queued for S_Update)
+// waits until the loader thread has gone through the queue and parked idle (the sounds stay queued for S_Update)
 void S_AsyncWait (void)
 {
 	if (sa_isloader)
 		return;
+#ifdef _WIN32
+	if (!sa_worker_handle || !sa_sync_inited)
+		return;
+	EnterCriticalSection (&sa_cs);
+	while (!atomic_load (&sa_fatal)
+		&& (sa_busy || atomic_load (&sa_loaded) != atomic_load (&sa_head)))
+	{
+		SleepConditionVariableCS (&sa_cv_idle, &sa_cs, 10);
+	}
+	LeaveCriticalSection (&sa_cs);
+#else
 	while (!atomic_load (&sa_fatal)
 		&& (atomic_load (&sa_loaded) != atomic_load (&sa_head)
 			|| atomic_load (&sa_running) != 0
@@ -216,16 +326,24 @@ void S_AsyncWait (void)
 	{
 		Sys_SleepMs (1);
 	}
+#endif
 }
 
 // drops the sounds in the queue: the thread leaves the loads that remain, and what it has loaded is freed
 void S_AsyncFlush (void)
 {
+#ifdef _WIN32
+	if (atomic_load (&sa_loaded) == atomic_load (&sa_head)
+		&& sa_done == atomic_load (&sa_head)
+		&& (!sa_worker_handle || !sa_sync_inited))
+		return;
+#else
 	if (atomic_load (&sa_loaded) == atomic_load (&sa_head)
 		&& sa_done == atomic_load (&sa_head)
 		&& atomic_load (&sa_running) == 0
 		&& atomic_load (&sa_active_threads) == 0)
 		return;
+#endif
 	atomic_store (&sa_stop, 1);
 	S_AsyncWait ();
 	atomic_store (&sa_stop, 0);
@@ -238,11 +356,37 @@ void S_AsyncFlush (void)
 	}
 }
 
-// lets go of the loader thread's handle (S_Shutdown, after draining any live loader thread)
+// cleanly signals, joins, and releases the persistent loader thread (S_Shutdown / snd_restart)
 void S_AsyncShutdown (void)
 {
 	S_AsyncFlush ();
+#ifdef _WIN32
+	if (sa_worker_handle)
+	{
+		if (!atomic_load (&sa_fatal) && sa_sync_inited)
+		{
+			EnterCriticalSection (&sa_cs);
+			sa_exit = 1;
+			WakeAllConditionVariable (&sa_cv_work);
+			LeaveCriticalSection (&sa_cs);
+			WaitForSingleObject (sa_worker_handle, 5000);
+		}
+		CloseHandle (sa_worker_handle);
+		sa_worker_handle = NULL;
+	}
+	if (sa_sync_inited && !atomic_load (&sa_fatal))
+	{
+		DeleteCriticalSection (&sa_cs);
+		sa_sync_inited = false;
+	}
+	atomic_store (&sa_head, 0);
+	atomic_store (&sa_loaded, 0);
+	sa_done = 0;
+	sa_busy = 0;
+	sa_exit = 0;
+#else
 	if (sa_thread)
 		Sys_ThreadRelease (sa_thread);
 	sa_thread = NULL;
+#endif
 }

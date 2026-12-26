@@ -21,7 +21,10 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // gl_warp.c -- sky and water polygons
 
 #include "gl_local.h"
+#include "gl_glstate.h"
+#include "gl_core.h"
 #include "gl_prof.h"
+#include "gl_flashlight.h"
 
 char	skyname[MAX_QPATH];
 float	skyrotate;
@@ -186,6 +189,435 @@ float	r_turbsin[] =
 };
 #define TURBSCALE (256.0 / (2 * M_PI))
 
+/* ============================================================================
+ * Static Water VBO + GPU Warp Shader + MultiDraw Water Batcher (Ablation 4b)
+ * ============================================================================ */
+
+typedef struct
+{
+	int	first_idx;
+	int	num_idx;
+} water_span_t;
+
+static glbuf_t		water_vbo;
+static glbuf_t		water_ibo;
+static const void	*water_surfaces;
+static int			water_num_surfaces;
+static water_span_t	*water_spans;
+
+static glprog_t		water_prog;
+static int			water_prog_built;
+static int			water_prog_ok;
+static int			water_u_tex = -1;
+static int			water_u_tint = -1;
+static int			water_u_warp = -1;
+static int			water_u_fogon = -1;
+static int			water_u_xform = -1;
+static fl_uniforms_t water_fl;
+
+static GLsizei		*wb_counts;
+static const void	**wb_offsets;
+static int			wb_cap;
+static int			wb_n;
+static int			wb_tris;
+static int			wb_surfs;
+static int			wb_texnum;
+static float		wb_scroll_uv;
+static float		wb_tint[4];
+static qboolean		wb_translucent;
+static const entity_t *wb_ent;
+static int			wb_is_flow;
+
+static const char water_warp_vs[] =
+	"uniform vec4 u_fl_xform[3];\n"
+	"uniform vec4 u_warp;\n"		/* x: scroll/64, y: time */
+	"varying vec2 v_st;\n"
+	"varying vec3 v_wpos;\n"
+	"void main ()\n"
+	"{\n"
+	"\tgl_Position = ftransform ();\n"
+	"\tvec2 st = gl_MultiTexCoord0.xy;\n"
+	"\tv_st = st + vec2 (0.0625) * sin (vec2 (st.y * 8.0, st.x * 8.0) + u_warp.y);\n"
+	"\tv_st.x += u_warp.x;\n"
+	"\tvec4 wp = vec4 (gl_Vertex.xyz, 1.0);\n"
+	"\tv_wpos = vec3 (dot (u_fl_xform[0], wp), dot (u_fl_xform[1], wp), dot (u_fl_xform[2], wp));\n"
+	"\tfog_vertex (gl_ModelViewMatrix * gl_Vertex);\n"
+	"}\n";
+
+static const char water_warp_fs[] =
+	"uniform sampler2D u_tex;\n"
+	"uniform vec4 u_tint;\n"
+	"varying vec2 v_st;\n"
+	"varying vec3 v_wpos;\n"
+	"void main ()\n"
+	"{\n"
+	"\tvec4 base = texture2D (u_tex, v_st);\n"
+	"\tvec3 lm = u_tint.rgb;\n"
+	"\tif (u_fl_count > 0.5)\n"
+	"\t{\n"
+	"\t\tvec3 fn = cross (dFdx (v_wpos), dFdy (v_wpos));\n"
+	"\t\tfloat fnl = length (fn);\n"
+	"\t\tvec3 wn = fnl > 1e-6 ? fn / fnl : vec3 (0.0, 0.0, 1.0);\n"
+	"\t\tif (dot (wn, u_fl_eye - v_wpos) < 0.0)\n"
+	"\t\t\twn = -wn;\n"
+	"\t\tfloat base_luma = max (lm.r, max (lm.g, lm.b));\n"
+	"\t\tfloat fl_headroom = clamp (1.05 - base_luma * 0.75, 0.22, 1.0);\n"
+	"\t\tlm += fl_eval (v_wpos, wn, 1.0) * fl_headroom;\n"
+	"\t\tfloat fl_cap = max (1.05, max (u_tint.r, max (u_tint.g, u_tint.b)) * 1.05);\n"
+	"\t\tfloat fl_m = max (max (lm.r, lm.g), lm.b);\n"
+	"\t\tif (fl_m > fl_cap)\n"
+	"\t\t\tlm *= fl_cap / fl_m;\n"
+	"\t}\n"
+	"\tvec3 out_rgb = base.rgb * lm;\n"
+	"\tif (u_fl_count > 0.5)\n"
+	"\t\tout_rgb = fl_tonemap (out_rgb);\n"
+	"\tgl_FragColor = fog_apply (vec4 (out_rgb, base.a * u_tint.a));\n"
+	"}\n";
+
+static qboolean R_WaterEnsureProgram (void)
+{
+	char vs[4096], fs[20480];
+
+	if (water_prog_built)
+		return water_prog_ok ? true : false;
+	water_prog_built = 1;
+	if (!glcaps.gpu_ok)
+		return false;
+
+	Com_sprintf (vs, sizeof(vs), "%s%s", glp_snip_fog_vs, water_warp_vs);
+	Com_sprintf (fs, sizeof(fs), "%s%s%s", glp_snip_fog_fs, FL_SnipFS (), water_warp_fs);
+	water_prog_ok = GLP_Build (&water_prog, "world_water_warp", vs, fs, "", NULL, 0);
+	if (!water_prog_ok)
+		return false;
+
+	water_u_tex = GLP_Uniform (&water_prog, "u_tex");
+	water_u_tint = GLP_Uniform (&water_prog, "u_tint");
+	water_u_warp = GLP_Uniform (&water_prog, "u_warp");
+	water_u_fogon = GLP_Uniform (&water_prog, "u_fogon");
+	water_u_xform = GLP_Uniform (&water_prog, "u_fl_xform");
+	FL_QueryUniforms (&water_prog, &water_fl);
+	return true;
+}
+
+void R_FreeWaterVBO (void)
+{
+	GLB_Free (&water_vbo);
+	GLB_Free (&water_ibo);
+	free (water_spans);
+	water_spans = NULL;
+	water_surfaces = NULL;
+	water_num_surfaces = 0;
+	wb_n = 0;
+	wb_tris = 0;
+	wb_surfs = 0;
+}
+
+void R_ShutdownWaterVBO (void)
+{
+	R_FreeWaterVBO ();
+	GLP_Free (&water_prog);
+	memset (&water_prog, 0, sizeof(water_prog));
+	water_prog_built = 0;
+	water_prog_ok = 0;
+	free (wb_counts);
+	free ((void *)wb_offsets);
+	wb_counts = NULL;
+	wb_offsets = NULL;
+	wb_cap = 0;
+}
+
+void R_BuildWaterVBO (model_t *m)
+{
+	int			i, j, total_verts = 0, total_idx = 0, nsurfs = 0;
+	float		*vbuf;
+	unsigned	*ibuf;
+	int			vpos = 0, ipos = 0;
+
+	R_FreeWaterVBO ();
+	if (!m || !m->surfaces || m->numsurfaces <= 0 || !glcaps.gpu_ok)
+		return;
+
+	for (i = 0; i < m->numsurfaces; i++)
+	{
+		const msurface_t *s = &m->surfaces[i];
+		const glpoly_t *bp;
+
+		if (!(s->flags & SURF_DRAWTURB) || !s->polys)
+			continue;
+		for (bp = s->polys; bp; bp = bp->next)
+		{
+			if (bp->numverts >= 3)
+			{
+				total_verts += bp->numverts;
+				total_idx += (bp->numverts - 2) * 3;
+			}
+		}
+		nsurfs++;
+	}
+
+	if (total_verts <= 0 || total_idx <= 0)
+		return;
+
+	water_spans = (water_span_t *)R_Calloc ((size_t)m->numsurfaces, sizeof(water_span_t), "R_WaterSpans");
+	vbuf = (float *)R_Malloc ((size_t)total_verts * 5u * sizeof(float), "R_WaterVBO");
+	ibuf = (unsigned *)R_Malloc ((size_t)total_idx * sizeof(unsigned), "R_WaterIBO");
+
+	for (i = 0; i < m->numsurfaces; i++)
+	{
+		const msurface_t *s = &m->surfaces[i];
+		const glpoly_t *bp;
+		int first_i = ipos;
+
+		if (!(s->flags & SURF_DRAWTURB) || !s->polys)
+			continue;
+		for (bp = s->polys; bp; bp = bp->next)
+		{
+			const float *v;
+			int vbase;
+
+			if (bp->numverts < 3)
+				continue;
+			vbase = vpos;
+			v = bp->verts[0];
+			for (j = 0; j < bp->numverts; j++, v += VERTEXSIZE)
+			{
+				float *dst = vbuf + (size_t)vpos * 5u;
+				dst[0] = v[0];
+				dst[1] = v[1];
+				dst[2] = v[2];
+				dst[3] = v[3] * (1.0f / 64.0f);
+				dst[4] = v[4] * (1.0f / 64.0f);
+				vpos++;
+			}
+			for (j = 1; j < bp->numverts - 1; j++)
+			{
+				ibuf[ipos++] = (unsigned)vbase;
+				ibuf[ipos++] = (unsigned)(vbase + j);
+				ibuf[ipos++] = (unsigned)(vbase + j + 1);
+			}
+		}
+		water_spans[i].first_idx = first_i;
+		water_spans[i].num_idx = ipos - first_i;
+	}
+
+	GLB_CreateStatic (&water_vbo, GLC_ARRAY_BUFFER, vbuf, vpos * 20);
+	GLB_CreateStatic (&water_ibo, GLC_ELEMENT_ARRAY_BUFFER, ibuf, ipos * 4);
+	free (vbuf);
+	free (ibuf);
+
+	if (water_vbo.id && water_ibo.id)
+	{
+		water_surfaces = m->surfaces;
+		water_num_surfaces = m->numsurfaces;
+		R_Printf (PRINT_DEVELOPER, "water VBO: %d surfaces, %d verts, %d tris\n", nsurfs, vpos, ipos / 3);
+	}
+	else
+	{
+		R_FreeWaterVBO ();
+	}
+}
+
+static const water_span_t *R_WaterSpanForSurf (const msurface_t *surf)
+{
+	int sidx;
+
+	if (!surf || !water_spans || !water_vbo.id || !water_ibo.id)
+		return NULL;
+	if (!r_worldmodel || water_surfaces != r_worldmodel->surfaces)
+		return NULL;
+	sidx = (int)(surf - r_worldmodel->surfaces);
+	if (sidx < 0 || sidx >= water_num_surfaces)
+		return NULL;
+	if (water_spans[sidx].num_idx <= 0)
+		return NULL;
+	return &water_spans[sidx];
+}
+
+int R_WaterSurfTris (const msurface_t *surf)
+{
+	const water_span_t *sp = R_WaterSpanForSurf (surf);
+
+	if (sp)
+		return sp->num_idx / 3;
+	if (!prof_enabled || !surf)
+		return 0;
+	{
+		const glpoly_t *tp;
+		int tris = 0;
+		for (tp = surf->polys; tp; tp = tp->next)
+			if (tp->numverts >= 3)
+				tris += tp->numverts - 2;
+		return tris;
+	}
+}
+
+qboolean R_WaterDrawSurfVBO (msurface_t *surf)
+{
+	const water_span_t *sp;
+
+	if (r_watervbo && !r_watervbo->value)
+		return false;
+	sp = R_WaterSpanForSurf (surf);
+	if (!sp)
+		return false;
+
+	GLV_BindBuffer (GLC_ARRAY_BUFFER, water_vbo.id);
+	GLV_BindBuffer (GLC_ELEMENT_ARRAY_BUFFER, water_ibo.id);
+	qglEnableClientState (GL_VERTEX_ARRAY);
+	qglVertexPointer (3, GL_FLOAT, 20, (const void *)0);
+	if (qglClientActiveTextureARB)
+		qglClientActiveTextureARB (GL_TEXTURE0_SGIS);
+	qglEnableClientState (GL_TEXTURE_COORD_ARRAY);
+	qglTexCoordPointer (2, GL_FLOAT, 20, (const void *)12);
+	qglDrawElements (GL_TRIANGLES, sp->num_idx, GL_UNSIGNED_INT, (const void *)(size_t)(sp->first_idx * 4));
+	qglDisableClientState (GL_TEXTURE_COORD_ARRAY);
+	qglDisableClientState (GL_VERTEX_ARRAY);
+	GLV_BindBuffer (GLC_ARRAY_BUFFER, 0);
+	GLV_BindBuffer (GLC_ELEMENT_ARRAY_BUFFER, 0);
+	return true;
+}
+
+static float R_WaterScrollUV (const msurface_t *fa)
+{
+	if (fa->texinfo->wmat->differs & RMW_D_FLOW)
+	{
+		double cyc = (double)r_newrefdef.time * (double)fa->texinfo->wmat->flow / 64.0;
+		return -(float)(cyc - floor (cyc));
+	}
+	if (fa->texinfo->wmat->flow != 0)
+	{
+		double cyc = (double)r_newrefdef.time * 0.5;
+		return -(float)(cyc - floor (cyc));
+	}
+	return 0.0f;
+}
+
+void R_WaterBatchBegin (void)
+{
+	wb_n = 0;
+	wb_tris = 0;
+	wb_surfs = 0;
+}
+
+void R_WaterBatchFlush (void)
+{
+	float	xform[12];
+	float	warp[4];
+
+	if (wb_n <= 0)
+		return;
+
+	PROF_COUNT (wb_is_flow ? PROFC_FLOW_POLYS : PROFC_WATER_POLYS, wb_surfs);
+	PROF_BEGIN (wb_is_flow ? PROF_FLOWING : PROF_WATER);
+	PROF_COUNT (PROFC_WORLD_TRIS, wb_tris);
+
+	FL_BuildBrushXform (wb_ent, xform);
+	warp[0] = wb_scroll_uv;
+	warp[1] = r_newrefdef.time;
+	warp[2] = 0.0f;
+	warp[3] = 0.0f;
+
+	GL_SelectTexture (GL_TEXTURE0_SGIS);
+	GL_Bind (wb_texnum);
+
+	GLP_Use (&water_prog);
+	GLP_Set1i (&water_prog, water_u_tex, 0);
+	GLP_Set4fv (&water_prog, water_u_tint, wb_tint);
+	GLP_Set4fv (&water_prog, water_u_warp, warp);
+	GLP_Set1f (&water_prog, water_u_fogon, GLS_FogOn () ? 1.0f : 0.0f);
+	GLP_Set4fvN (&water_prog, water_u_xform, 3, xform);
+	FL_ApplyUniforms (&water_prog, &water_fl, !gl_lightmap->value ? 1 : 0);
+
+	GLV_BindBuffer (GLC_ARRAY_BUFFER, water_vbo.id);
+	GLV_BindBuffer (GLC_ELEMENT_ARRAY_BUFFER, water_ibo.id);
+	qglEnableClientState (GL_VERTEX_ARRAY);
+	qglVertexPointer (3, GL_FLOAT, 20, (const void *)0);
+	if (qglClientActiveTextureARB)
+		qglClientActiveTextureARB (GL_TEXTURE0_SGIS);
+	qglEnableClientState (GL_TEXTURE_COORD_ARRAY);
+	qglTexCoordPointer (2, GL_FLOAT, 20, (const void *)12);
+
+	if (wb_n > 1 && glcaps.multi_draw_elements && qglMultiDrawElements)
+	{
+		qglMultiDrawElements (GL_TRIANGLES, wb_counts, GL_UNSIGNED_INT, wb_offsets, wb_n);
+	}
+	else
+	{
+		int i;
+		for (i = 0; i < wb_n; i++)
+			qglDrawElements (GL_TRIANGLES, wb_counts[i], GL_UNSIGNED_INT, wb_offsets[i]);
+	}
+
+	qglDisableClientState (GL_TEXTURE_COORD_ARRAY);
+	qglDisableClientState (GL_VERTEX_ARRAY);
+	GLV_BindBuffer (GLC_ARRAY_BUFFER, 0);
+	GLV_BindBuffer (GLC_ELEMENT_ARRAY_BUFFER, 0);
+	GLP_Use (NULL);
+
+	PROF_END (wb_is_flow ? PROF_FLOWING : PROF_WATER);
+	wb_n = 0;
+	wb_tris = 0;
+	wb_surfs = 0;
+}
+
+qboolean R_WaterBatchAdd (msurface_t *surf, image_t *image, const float tint[4], qboolean is_translucent, const entity_t *ent)
+{
+	const water_span_t	*sp;
+	float				scroll_uv;
+	int					is_flow;
+
+	if (r_watervbo && !r_watervbo->value)
+		return false;
+	if (!surf || !image)
+		return false;
+	sp = R_WaterSpanForSurf (surf);
+	if (!sp || !R_WaterEnsureProgram ())
+		return false;
+
+	scroll_uv = R_WaterScrollUV (surf);
+	is_flow = (surf->texinfo->flags & SURF_FLOWING) != 0;
+
+	if (wb_n > 0)
+	{
+		if (wb_texnum != image->texnum
+			|| fabsf (wb_scroll_uv - scroll_uv) > 1e-6f
+			|| wb_translucent != is_translucent
+			|| wb_ent != ent
+			|| wb_is_flow != is_flow
+			|| wb_tint[0] != tint[0] || wb_tint[1] != tint[1]
+			|| wb_tint[2] != tint[2] || wb_tint[3] != tint[3])
+		{
+			R_WaterBatchFlush ();
+		}
+	}
+
+	if (wb_n == 0)
+	{
+		wb_texnum = image->texnum;
+		wb_scroll_uv = scroll_uv;
+		wb_tint[0] = tint[0];
+		wb_tint[1] = tint[1];
+		wb_tint[2] = tint[2];
+		wb_tint[3] = tint[3];
+		wb_translucent = is_translucent;
+		wb_ent = ent;
+		wb_is_flow = is_flow;
+	}
+
+	if (wb_n == wb_cap)
+	{
+		wb_cap = wb_cap ? wb_cap * 2 : 256;
+		wb_counts = (GLsizei *)R_Realloc (wb_counts, (size_t)wb_cap * sizeof(GLsizei), "R_WaterBatchCnt");
+		wb_offsets = (const void **)R_Realloc ((void *)wb_offsets, (size_t)wb_cap * sizeof(void *), "R_WaterBatchOff");
+	}
+	wb_counts[wb_n] = (GLsizei)sp->num_idx;
+	wb_offsets[wb_n] = (const void *)(size_t)(sp->first_idx * 4);
+	wb_n++;
+	wb_tris += sp->num_idx / 3;
+	wb_surfs++;
+	return true;
+}
+
 /*
 =============
 EmitWaterPolys
@@ -212,6 +644,37 @@ static void EmitWaterPolys_ (msurface_t *fa)
 	float		s, t, os, ot;
 	float		scroll;
 	float		rdt = r_newrefdef.time;
+
+	if ((!r_watervbo || r_watervbo->value != 0.0f) && !GLP_Current () && R_WaterSpanForSurf (fa) && R_WaterEnsureProgram ())
+	{
+		float tint[4] = { gl_state.inverse_intensity, gl_state.inverse_intensity, gl_state.inverse_intensity, 1.0f };
+		float warp[4];
+		float xform[12];
+		const rm_wmat_t *mat = fa->texinfo->wmat;
+
+		if (mat->differs & RMW_D_RGB)
+		{
+			tint[0] *= mat->rgb[0];
+			tint[1] *= mat->rgb[1];
+			tint[2] *= mat->rgb[2];
+		}
+		FL_BuildBrushXform (NULL, xform);
+		warp[0] = R_WaterScrollUV (fa);
+		warp[1] = rdt;
+		warp[2] = 0.0f;
+		warp[3] = 0.0f;
+
+		GLP_Use (&water_prog);
+		GLP_Set1i (&water_prog, water_u_tex, 0);
+		GLP_Set4fv (&water_prog, water_u_tint, tint);
+		GLP_Set4fv (&water_prog, water_u_warp, warp);
+		GLP_Set1f (&water_prog, water_u_fogon, GLS_FogOn () ? 1.0f : 0.0f);
+		GLP_Set4fvN (&water_prog, water_u_xform, 3, xform);
+		FL_ApplyUniforms (&water_prog, &water_fl, !gl_lightmap->value ? 1 : 0);
+		R_WaterDrawSurfVBO (fa);
+		GLP_Use (NULL);
+		return;
+	}
 
 	// flow speed: SURF_FLOWING scrolls 64 units every 2 s (32 units per second, the derived value); a texture's .props sets another
 	if (fa->texinfo->wmat->differs & RMW_D_FLOW)

@@ -1364,30 +1364,65 @@ static qboolean V_BuildScene (float stereo_separation)
 
 				AngleVectors (cl.refdef.viewangles, fwd2, right, up);
 
-				if (tr.startsolid || (tr.fraction < 1 && !(tr.surface->flags & SURF_SKY)))
+				if (tr.startsolid || (tr.fraction < 1.0f && !(tr.surface && (tr.surface->flags & SURF_SKY))))
 				{
-					// partially covered: sample a grid across the sun
-					for (a = -8 ; a <= 8.0 ; a += 4.0)
-					{
-						for (b = -8 ; b <= 8.0 ; b += 4.0)
-						{
-							vec3_t	s, e;
+					/* CC-04: Fast 5-ray probe (4 outer corners + center) before burning the full 5x5 grid.
+					 * Completely occluded indoor frames fail all 5 world-hit probes (skipping entities)
+					 * and skip both the remaining 20 traces and all 5 zero-alpha SFXSpritesNew calls. */
+					static const float fast_pts[5][2] = {
+						{ -8.0f, -8.0f }, { 8.0f, -8.0f }, { -8.0f, 8.0f }, { 8.0f, 8.0f }, { 0.0f, 0.0f }
+					};
+					int fi;
 
-							VectorMA (cl.refdef.vieworg, a, right, s);
-							VectorMA (org, b, up, e);
-							tr = CL_FlareTrace (s, vec3_origin, vec3_origin, e);
-							if (!tr.startsolid && tr.fraction != 1 && (tr.surface->flags & SURF_SKY))
-								hits++;
-							total++;
+					for (fi = 0; fi < 5; fi++)
+					{
+						vec3_t	s, e;
+
+						VectorMA (cl.refdef.vieworg, fast_pts[fi][0], right, s);
+						VectorMA (org, fast_pts[fi][1], up, e);
+						tr = CL_FlareTrace (s, vec3_origin, vec3_origin, e);
+						if (!tr.startsolid && tr.fraction < 1.0f && tr.surface && (tr.surface->flags & SURF_SKY))
+							hits++;
+						total++;
+					}
+
+					if (hits > 0)
+					{
+						// partially covered: complete the remaining 20 samples of the 5x5 grid
+						for (a = -8.0f ; a <= 8.0f ; a += 4.0f)
+						{
+							for (b = -8.0f ; b <= 8.0f ; b += 4.0f)
+							{
+								vec3_t	s, e;
+
+								if ((a == 0.0f && b == 0.0f)
+									|| ((a == -8.0f || a == 8.0f) && (b == -8.0f || b == 8.0f)))
+									continue;
+
+								VectorMA (cl.refdef.vieworg, a, right, s);
+								VectorMA (org, b, up, e);
+								tr = CL_FlareTrace (s, vec3_origin, vec3_origin, e);
+								if (!tr.startsolid && tr.fraction < 1.0f && tr.surface && (tr.surface->flags & SURF_SKY))
+									hits++;
+								total++;
+							}
 						}
+					}
+					else
+					{
+						total = 25;
 					}
 				}
 
-				alpha = ((0.7 - dot) - 0.5) + 1.0;
+				alpha = ((0.7f - dot) - 0.5f) + 1.0f;
 				if (alpha > 1.0f)
-					alpha = 1.0;
+					alpha = 1.0f;
 				if (total)
-					alpha = (float)hits / ((float)total * 1.0) * alpha;
+					alpha = (float)hits / ((float)total * 1.0f) * alpha;
+
+				/* CC-04: Skip all 5 SFXSpritesNew allocations (4 lens chain + 1 sun corona) when invisible */
+				if (alpha <= 0.001f)
+					continue;
 
 				size = (float)((((1.0 - dot) + 1.0) * 0.5) * fl->size) * 10;
 

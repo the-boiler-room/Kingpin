@@ -29,6 +29,12 @@ of the License, or (at your option) any later version.
 #ifndef GL_CLAMP_TO_EDGE
 #define GL_CLAMP_TO_EDGE				0x812F
 #endif
+#ifndef GL_TEXTURE_COMPARE_MODE
+#define GL_TEXTURE_COMPARE_MODE			0x884C
+#define GL_TEXTURE_COMPARE_FUNC			0x884D
+#define GL_COMPARE_R_TO_TEXTURE			0x884E
+#define GL_DEPTH_TEXTURE_MODE			0x884B
+#endif
 
 static void   (APIENTRY *fl_glGenFramebuffers) (GLsizei, GLuint *);
 static void   (APIENTRY *fl_glDeleteFramebuffers) (GLsizei, const GLuint *);
@@ -50,8 +56,13 @@ static int		fl_procs_tried;
 static int		fl_fbo_ok;
 static GLuint	fl_fbo;
 static GLuint	fl_shadow_tex;
+static GLuint	fl_dummy_shadow_tex;
 static int		fl_atlas_size;
 static GLuint	fl_cookie_tex;
+static glbuf_t	fl_cone_vbo;
+static glbuf_t	fl_cone_ibo;
+static int		fl_cone_num_idx;
+static int		fl_cone_vbo_ready;
 
 static glprog_t	fl_depth_opaque_prog;
 static glprog_t	fl_depth_alpha_prog;
@@ -82,6 +93,22 @@ static int			fl_cone_u_fogon = -1;
 static int			fl_cone_ready;
 static int			fl_cone_failed;
 
+/* Unit-cone VBO volumetric cone shader (replaces 18,144 immediate-mode calls/light with 2 draws) */
+static glprog_t		fl_cone_vbo_prog;
+static int			fl_cvbo_u_eye = -1;
+static int			fl_cvbo_u_params = -1;
+static int			fl_cvbo_u_mat = -1;
+static int			fl_cvbo_u_atlas = -1;
+static int			fl_cvbo_u_shadow = -1;
+static int			fl_cvbo_u_fogon = -1;
+static int			fl_cvbo_u_org = -1;
+static int			fl_cvbo_u_fwd = -1;
+static int			fl_cvbo_u_right = -1;
+static int			fl_cvbo_u_up = -1;
+static int			fl_cvbo_u_col = -1;
+static int			fl_cvbo_ready;
+static int			fl_cvbo_failed;
+
 /* Per-frame submitted flashlights & computed GPU uniform buffers */
 static rflashlight_t	fl_lights[KP_MAX_FLASHLIGHTS];
 static int				fl_count;
@@ -91,12 +118,19 @@ static float			fl_u_col[KP_MAX_FLASHLIGHTS * 4];
 static float			fl_u_mat[KP_MAX_FLASHLIGHTS * 16];
 static float			fl_u_atlas[KP_MAX_FLASHLIGHTS * 4];
 
-/* Active light culling state during shadow pass */
-static vec3_t	fl_cull_org;
-static float	fl_cull_range;
-static vec3_t	fl_cull_mins;
-static vec3_t	fl_cull_maxs;
-static cplane_t	fl_cull_planes[5];	/* left, right, bottom, top, far */
+/* Active light culling state during shadow pass + per-light saved frustums for world render pass */
+static vec3_t		fl_cull_org;
+static float		fl_cull_range;
+static vec3_t		fl_cull_mins;
+static vec3_t		fl_cull_maxs;
+static cplane_t		fl_cull_planes[5];	/* left, right, bottom, top, far */
+static const byte	*fl_cull_pvs;
+
+static vec3_t		fl_all_org[KP_MAX_FLASHLIGHTS];
+static float		fl_all_range[KP_MAX_FLASHLIGHTS];
+static vec3_t		fl_all_mins[KP_MAX_FLASHLIGHTS];
+static vec3_t		fl_all_maxs[KP_MAX_FLASHLIGHTS];
+static cplane_t		fl_all_planes[KP_MAX_FLASHLIGHTS][5];
 
 static const char fl_depth_vs[] =
 	"varying vec2 v_st;\n"
@@ -129,7 +163,7 @@ static const char fl_snip_fs[] =
 	"uniform vec4 u_fl_col[4];\n"
 	"uniform vec4 u_fl_mat[16];\n"
 	"uniform vec4 u_fl_atlas[4];\n"
-	"uniform sampler2D u_fl_shadow;\n"
+	"uniform sampler2DShadow u_fl_shadow;\n"
 	"uniform sampler2D u_fl_cookie;\n"
 	"vec3 fl_eval (vec3 wpos, vec3 wnrm, float twosided)\n"
 	"{\n"
@@ -182,16 +216,12 @@ static const char fl_snip_fs[] =
 	"\t\t\tvec2 tmin = u_fl_atlas[i].xy + vec2 (ts * 1.5);\n"
 	"\t\t\tvec2 tmax = u_fl_atlas[i].xy + vec2 (u_fl_atlas[i].z - ts * 1.5);\n"
 	"\t\t\tvec2 suv = clamp (u_fl_atlas[i].xy + uv * u_fl_atlas[i].z, tmin, tmax);\n"
-	"\t\t\tfloat o = ts * 1.25;\n"
-	"\t\t\tsh  = (z <= texture2D (u_fl_shadow, suv).r) ? 0.24 : 0.0;\n"
-	"\t\t\tsh += (z <= texture2D (u_fl_shadow, clamp (suv + vec2 (-o, -o), tmin, tmax)).r) ? 0.14 : 0.0;\n"
-	"\t\t\tsh += (z <= texture2D (u_fl_shadow, clamp (suv + vec2 ( o, -o), tmin, tmax)).r) ? 0.14 : 0.0;\n"
-	"\t\t\tsh += (z <= texture2D (u_fl_shadow, clamp (suv + vec2 (-o,  o), tmin, tmax)).r) ? 0.14 : 0.0;\n"
-	"\t\t\tsh += (z <= texture2D (u_fl_shadow, clamp (suv + vec2 ( o,  o), tmin, tmax)).r) ? 0.14 : 0.0;\n"
-	"\t\t\tsh += (z <= texture2D (u_fl_shadow, clamp (suv + vec2 (0.0, -o * 1.4), tmin, tmax)).r) ? 0.05 : 0.0;\n"
-	"\t\t\tsh += (z <= texture2D (u_fl_shadow, clamp (suv + vec2 (0.0,  o * 1.4), tmin, tmax)).r) ? 0.05 : 0.0;\n"
-	"\t\t\tsh += (z <= texture2D (u_fl_shadow, clamp (suv + vec2 (-o * 1.4, 0.0), tmin, tmax)).r) ? 0.05 : 0.0;\n"
-	"\t\t\tsh += (z <= texture2D (u_fl_shadow, clamp (suv + vec2 ( o * 1.4, 0.0), tmin, tmax)).r) ? 0.05 : 0.0;\n"
+	"\t\t\tfloat o = ts * 0.85;\n"
+	"\t\t\tsh  = shadow2D (u_fl_shadow, vec3 (clamp (suv + vec2 (-o, -o), tmin, tmax), z)).r;\n"
+	"\t\t\tsh += shadow2D (u_fl_shadow, vec3 (clamp (suv + vec2 ( o, -o), tmin, tmax), z)).r;\n"
+	"\t\t\tsh += shadow2D (u_fl_shadow, vec3 (clamp (suv + vec2 (-o,  o), tmin, tmax), z)).r;\n"
+	"\t\t\tsh += shadow2D (u_fl_shadow, vec3 (clamp (suv + vec2 ( o,  o), tmin, tmax), z)).r;\n"
+	"\t\t\tsh *= 0.25;\n"
 	"\t\t}\n"
 	"\t\tfloat nterm = 0.22 + 0.78 * max (ndl, 0.0);\n"
 	"\t\tsum += u_fl_col[i].rgb * cookie * (att * nterm * sh);\n"
@@ -250,16 +280,12 @@ static const char fl_snip_fs[] =
 	"\t\t\tvec2 tmin = u_fl_atlas[i].xy + vec2 (ts * 1.5);\n"
 	"\t\t\tvec2 tmax = u_fl_atlas[i].xy + vec2 (u_fl_atlas[i].z - ts * 1.5);\n"
 	"\t\t\tvec2 suv = clamp (u_fl_atlas[i].xy + uv * u_fl_atlas[i].z, tmin, tmax);\n"
-	"\t\t\tfloat o = ts * 1.25;\n"
-	"\t\t\tsh  = (z <= texture2D (u_fl_shadow, suv).r) ? 0.24 : 0.0;\n"
-	"\t\t\tsh += (z <= texture2D (u_fl_shadow, clamp (suv + vec2 (-o, -o), tmin, tmax)).r) ? 0.14 : 0.0;\n"
-	"\t\t\tsh += (z <= texture2D (u_fl_shadow, clamp (suv + vec2 ( o, -o), tmin, tmax)).r) ? 0.14 : 0.0;\n"
-	"\t\t\tsh += (z <= texture2D (u_fl_shadow, clamp (suv + vec2 (-o,  o), tmin, tmax)).r) ? 0.14 : 0.0;\n"
-	"\t\t\tsh += (z <= texture2D (u_fl_shadow, clamp (suv + vec2 ( o,  o), tmin, tmax)).r) ? 0.14 : 0.0;\n"
-	"\t\t\tsh += (z <= texture2D (u_fl_shadow, clamp (suv + vec2 (0.0, -o * 1.4), tmin, tmax)).r) ? 0.05 : 0.0;\n"
-	"\t\t\tsh += (z <= texture2D (u_fl_shadow, clamp (suv + vec2 (0.0,  o * 1.4), tmin, tmax)).r) ? 0.05 : 0.0;\n"
-	"\t\t\tsh += (z <= texture2D (u_fl_shadow, clamp (suv + vec2 (-o * 1.4, 0.0), tmin, tmax)).r) ? 0.05 : 0.0;\n"
-	"\t\t\tsh += (z <= texture2D (u_fl_shadow, clamp (suv + vec2 ( o * 1.4, 0.0), tmin, tmax)).r) ? 0.05 : 0.0;\n"
+	"\t\t\tfloat o = ts * 0.85;\n"
+	"\t\t\tsh  = shadow2D (u_fl_shadow, vec3 (clamp (suv + vec2 (-o, -o), tmin, tmax), z)).r;\n"
+	"\t\t\tsh += shadow2D (u_fl_shadow, vec3 (clamp (suv + vec2 ( o, -o), tmin, tmax), z)).r;\n"
+	"\t\t\tsh += shadow2D (u_fl_shadow, vec3 (clamp (suv + vec2 (-o,  o), tmin, tmax), z)).r;\n"
+	"\t\t\tsh += shadow2D (u_fl_shadow, vec3 (clamp (suv + vec2 ( o,  o), tmin, tmax), z)).r;\n"
+	"\t\t\tsh *= 0.25;\n"
 	"\t\t}\n"
 	"\t\tvec3 irr = u_fl_col[i].rgb * cookie * (att * sh);\n"
 	"\t\tfloat sndl = dot (s_wnrm, L);\n"
@@ -457,16 +483,37 @@ static const char fl_cone_fs[] =
 	"\tgl_FragColor = vec4 (v_col.rgb * a, a);\n"
 	"}\n";
 
+static const char fl_cone_vbo_vs[] =
+	"uniform vec4 u_cone_org;\n"		/* xyz: origin, w: z_start */
+	"uniform vec4 u_cone_fwd;\n"		/* xyz: fwd,    w: length */
+	"uniform vec4 u_cone_right;\n"		/* xyz: right,  w: start_r */
+	"uniform vec4 u_cone_up;\n"			/* xyz: up,     w: tan_half */
+	"uniform vec4 u_cone_col;\n"		/* rgb, alpha */
+	"varying vec3 v_wpos;\n"
+	"varying vec3 v_wnrm;\n"
+	"varying vec2 v_st;\n"
+	"varying vec4 v_col;\n"
+	"varying float v_fog_z;\n"
+	"void main ()\n"
+	"{\n"
+	"\tvec3 rad_dir = gl_Vertex.x * u_cone_right.xyz + gl_Vertex.y * u_cone_up.xyz;\n"
+	"\tfloat t = gl_Vertex.z;\n"
+	"\tfloat z = u_cone_org.w + t * u_cone_fwd.w;\n"
+	"\tfloat r = u_cone_right.w + t * u_cone_fwd.w * u_cone_up.w;\n"
+	"\tvec3 wp = u_cone_org.xyz + z * u_cone_fwd.xyz + r * rad_dir;\n"
+	"\tvec3 wn = normalize (rad_dir - u_cone_up.w * u_cone_fwd.xyz);\n"
+	"\tvec4 mv = gl_ModelViewMatrix * vec4 (wp, 1.0);\n"
+	"\tgl_Position = gl_ProjectionMatrix * mv;\n"
+	"\tv_wpos = wp;\n"
+	"\tv_wnrm = wn;\n"
+	"\tv_st = vec2 (t, 0.0);\n"
+	"\tv_col = u_cone_col;\n"
+	"\tv_fog_z = abs (mv.z);\n"
+	"}\n";
+
 static void *FL_Proc (const char *name)
 {
-	size_t p;
-
-	if (!qwglGetProcAddress)
-		return NULL;
-	p = (size_t)qwglGetProcAddress (name);
-	if (p <= 3 || p == (size_t)-1)
-		return NULL;
-	return (void *)p;
+	return QGL_GetProcAddress (name);
 }
 
 static void FL_LoadProcs (void)
@@ -592,6 +639,41 @@ static int FL_DesiredAtlasSize (void)
 	return 1024;
 }
 
+static void FL_EnsureDummyShadowTex (void)
+{
+	static const unsigned int one = 0xffffffffu;
+
+	if (fl_dummy_shadow_tex)
+		return;
+	qglGenTextures (1, &fl_dummy_shadow_tex);
+	qglBindTexture (GL_TEXTURE_2D, fl_dummy_shadow_tex);
+	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	qglTexParameteri (GL_TEXTURE_2D, GL_DEPTH_TEXTURE_MODE, GL_LUMINANCE);
+	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_R_TO_TEXTURE);
+	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
+	qglTexImage2D (GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, 1, 1, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, &one);
+	gl_state.currenttextures[gl_state.currenttmu] = -1;
+}
+
+static void FL_SetShadowCompareMode (int enable_compare, int linear_pcf)
+{
+	GLint filt = linear_pcf ? GL_LINEAR : GL_NEAREST;
+
+	if (!fl_shadow_tex || !fl_glActiveTexture)
+		return;
+	fl_glActiveTexture (GL_TEXTURE0_SGIS + FL_SHADOW_UNIT);
+	qglBindTexture (GL_TEXTURE_2D, fl_shadow_tex);
+	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, enable_compare ? GL_COMPARE_R_TO_TEXTURE : GL_NONE);
+	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
+	qglTexParameteri (GL_TEXTURE_2D, GL_DEPTH_TEXTURE_MODE, GL_LUMINANCE);
+	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filt);
+	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filt);
+	fl_glActiveTexture (gl_state.currenttmu ? GL_TEXTURE1_SGIS : GL_TEXTURE0_SGIS);
+}
+
 static qboolean FL_EnsureShadowAtlas (void)
 {
 	int want;
@@ -636,13 +718,15 @@ static qboolean FL_EnsureShadowAtlas (void)
 
 	qglGenTextures (1, &fl_shadow_tex);
 	qglBindTexture (GL_TEXTURE_2D, fl_shadow_tex);
-	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 	qglTexParameteri (GL_TEXTURE_2D, 0x813C /* GL_TEXTURE_BASE_LEVEL */, 0);
 	qglTexParameteri (GL_TEXTURE_2D, 0x813D /* GL_TEXTURE_MAX_LEVEL */, 0);
-	qglTexParameteri (GL_TEXTURE_2D, 0x884C /* GL_TEXTURE_COMPARE_MODE */, GL_NONE);
+	qglTexParameteri (GL_TEXTURE_2D, GL_DEPTH_TEXTURE_MODE, GL_LUMINANCE);
+	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_R_TO_TEXTURE);
+	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
 	qglTexImage2D (GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, want, want, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, NULL);
 	gl_state.currenttextures[gl_state.currenttmu] = -1;
 
@@ -698,16 +782,24 @@ void FL_Shutdown (void)
 		fl_glDeleteFramebuffers (1, &fl_fbo);
 	if (fl_shadow_tex)
 		qglDeleteTextures (1, &fl_shadow_tex);
+	if (fl_dummy_shadow_tex)
+		qglDeleteTextures (1, &fl_dummy_shadow_tex);
 	if (fl_cookie_tex)
 		qglDeleteTextures (1, &fl_cookie_tex);
+	GLB_Free (&fl_cone_vbo);
+	GLB_Free (&fl_cone_ibo);
 	GLP_Free (&fl_depth_opaque_prog);
 	GLP_Free (&fl_depth_alpha_prog);
 	GLP_Free (&fl_surf_prog);
 	GLP_Free (&fl_cone_prog);
+	GLP_Free (&fl_cone_vbo_prog);
 
 	fl_fbo = 0;
 	fl_shadow_tex = 0;
+	fl_dummy_shadow_tex = 0;
 	fl_cookie_tex = 0;
+	fl_cone_num_idx = 0;
+	fl_cone_vbo_ready = 0;
 	fl_atlas_size = 0;
 	fl_depth_ready = 0;
 	fl_depth_failed = 0;
@@ -715,10 +807,13 @@ void FL_Shutdown (void)
 	fl_surf_failed = 0;
 	fl_cone_ready = 0;
 	fl_cone_failed = 0;
+	fl_cvbo_ready = 0;
+	fl_cvbo_failed = 0;
 	fl_procs_tried = 0;
 	fl_fbo_ok = 0;
 	fl_count = 0;
 	fl_active_count = 0;
+	fl_cull_pvs = NULL;
 }
 
 int FL_IsProjectedReady (void)
@@ -879,9 +974,26 @@ void FL_ApplyUniforms (glprog_t *prog, fl_uniforms_t *u, int enabled)
 		if (u->last_frame != r_framecount || u->last_enabled != 0)
 		{
 			GLP_Set1f (prog, u->u_count, 0.0f);
-			/* Always bind flashlight samplers away from unit 0 so sampler2D never collides with sampler2DArray */
+			/* Always bind flashlight samplers away from unit 0 so sampler2DShadow never collides with unit 0 / 2DArray */
 			if (u->u_shadow >= 0)
+			{
+				if (fl_glActiveTexture)
+				{
+					GLuint stex = fl_shadow_tex;
+					if (!stex)
+					{
+						FL_EnsureDummyShadowTex ();
+						stex = fl_dummy_shadow_tex;
+					}
+					if (stex)
+					{
+						fl_glActiveTexture (GL_TEXTURE0_SGIS + FL_SHADOW_UNIT);
+						qglBindTexture (GL_TEXTURE_2D, stex);
+						fl_glActiveTexture (gl_state.currenttmu ? GL_TEXTURE1_SGIS : GL_TEXTURE0_SGIS);
+					}
+				}
 				GLP_Set1i (prog, u->u_shadow, FL_SHADOW_UNIT);
+			}
 			if (u->u_cookie >= 0)
 				GLP_Set1i (prog, u->u_cookie, FL_COOKIE_UNIT);
 			u->last_frame = r_framecount;
@@ -892,10 +1004,16 @@ void FL_ApplyUniforms (glprog_t *prog, fl_uniforms_t *u, int enabled)
 
 	if (fl_glActiveTexture)
 	{
-		if (fl_shadow_tex)
+		GLuint stex = fl_shadow_tex;
+		if (!stex)
+		{
+			FL_EnsureDummyShadowTex ();
+			stex = fl_dummy_shadow_tex;
+		}
+		if (stex)
 		{
 			fl_glActiveTexture (GL_TEXTURE0_SGIS + FL_SHADOW_UNIT);
-			qglBindTexture (GL_TEXTURE_2D, fl_shadow_tex);
+			qglBindTexture (GL_TEXTURE_2D, stex);
 		}
 		fl_glActiveTexture (GL_TEXTURE0_SGIS + FL_COOKIE_UNIT);
 		qglBindTexture (GL_TEXTURE_2D, fl_cookie_tex);
@@ -1148,6 +1266,55 @@ qboolean FL_CullSphere (const vec3_t org, float radius)
 	return false;
 }
 
+const byte *FL_CullPVS (void)
+{
+	return fl_cull_pvs;
+}
+
+qboolean FL_AnyCullBox (const vec3_t mins, const vec3_t maxs)
+{
+	int l, i;
+
+	if (fl_active_count <= 0)
+		return true;
+	for (l = 0; l < fl_active_count; l++)
+	{
+		qboolean culled = false;
+		if (maxs[0] < fl_all_mins[l][0] || mins[0] > fl_all_maxs[l][0]
+			|| maxs[1] < fl_all_mins[l][1] || mins[1] > fl_all_maxs[l][1]
+			|| maxs[2] < fl_all_mins[l][2] || mins[2] > fl_all_maxs[l][2])
+			continue;
+		for (i = 0; i < 5; i++)
+		{
+			if (BOX_ON_PLANE_SIDE ((float *)mins, (float *)maxs, &fl_all_planes[l][i]) == 2)
+			{
+				culled = true;
+				break;
+			}
+		}
+		if (!culled)
+			return false;
+	}
+	return true;
+}
+
+qboolean FL_AnyAffectsPlane (const cplane_t *plane, qboolean planeback)
+{
+	int l;
+
+	if (fl_active_count <= 0 || !plane)
+		return false;
+	for (l = 0; l < fl_active_count; l++)
+	{
+		float d = DotProduct (fl_all_org[l], plane->normal) - plane->dist;
+		if (planeback)
+			d = -d;
+		if (d >= -2.0f && d <= fl_all_range[l] + 2.0f)
+			return true;
+	}
+	return false;
+}
+
 void FL_UseDepthShader (int alpha_mask)
 {
 	if (!fl_depth_ready)
@@ -1177,8 +1344,11 @@ void FL_RenderShadowMaps (void)
 	float	intensity_scale;
 	float	default_fov, default_range;
 	int		shadow_count = 0;
+	int		fl_opt = (!r_fl_opt || r_fl_opt->value != 0.0f) ? 1 : 0;
+	int		single_full;
 
 	fl_active_count = 0;
+	fl_cull_pvs = NULL;
 
 	if (fl_count <= 0 || !FL_IsProjectedReady ())
 		return;
@@ -1208,7 +1378,9 @@ void FL_RenderShadowMaps (void)
 	if (!want_sh || max_sh == 0 || !FL_EnsureShadowAtlas ())
 		max_sh = 0;
 
-	tile_sz = (fl_atlas_size > 0) ? (fl_atlas_size / 2) : 512;
+	shadow_count = (fl_count < max_sh) ? fl_count : max_sh;
+	single_full = (fl_opt && shadow_count == 1) ? 1 : 0;
+	tile_sz = (fl_atlas_size > 0) ? (single_full ? fl_atlas_size : (fl_atlas_size / 2)) : 512;
 
 	memset (fl_u_pos, 0, sizeof(fl_u_pos));
 	memset (fl_u_col, 0, sizeof(fl_u_col));
@@ -1220,11 +1392,19 @@ void FL_RenderShadowMaps (void)
 		const rflashlight_t *L = &fl_lights[i];
 		float fov = (L->fov_deg > 10.0f) ? L->fov_deg : default_fov;
 		float rng = (L->range > 64.0f) ? L->range : default_range;
-		int has_sh = (i < max_sh) ? 1 : 0;
+		int has_sh = (i < shadow_count) ? 1 : 0;
 		int row;
 
 		ranges[i] = rng;
 		FL_BuildLightMatrices (L, fov, 3.0f, rng, proj[i], view[i], vp[i]);
+
+		/* Save per-light frustum planes for render-pass world/chunk culling (FL_AnyCullBox) */
+		FL_SetupCullFrustum (L, rng, vp[i]);
+		VectorCopy (fl_cull_org, fl_all_org[i]);
+		fl_all_range[i] = fl_cull_range;
+		VectorCopy (fl_cull_mins, fl_all_mins[i]);
+		VectorCopy (fl_cull_maxs, fl_all_maxs[i]);
+		memcpy (fl_all_planes[i], fl_cull_planes, sizeof(fl_cull_planes));
 
 		fl_u_pos[i * 4 + 0] = L->origin[0];
 		fl_u_pos[i * 4 + 1] = L->origin[1];
@@ -1245,13 +1425,19 @@ void FL_RenderShadowMaps (void)
 			fl_u_mat[(i * 4 + row) * 4 + 3] = vp[i][12 + row];
 		}
 
-		fl_u_atlas[i * 4 + 0] = (i & 1) ? 0.5f : 0.0f;
-		fl_u_atlas[i * 4 + 1] = (i & 2) ? 0.5f : 0.0f;
-		fl_u_atlas[i * 4 + 2] = 0.5f;
+		if (single_full)
+		{
+			fl_u_atlas[i * 4 + 0] = 0.0f;
+			fl_u_atlas[i * 4 + 1] = 0.0f;
+			fl_u_atlas[i * 4 + 2] = 1.0f;
+		}
+		else
+		{
+			fl_u_atlas[i * 4 + 0] = (i & 1) ? 0.5f : 0.0f;
+			fl_u_atlas[i * 4 + 1] = (i & 2) ? 0.5f : 0.0f;
+			fl_u_atlas[i * 4 + 2] = 0.5f;
+		}
 		fl_u_atlas[i * 4 + 3] = (fl_atlas_size > 0) ? (1.0f / (float)fl_atlas_size) : (1.0f / 1024.0f);
-
-		if (has_sh)
-			shadow_count++;
 	}
 
 	fl_active_count = fl_count;
@@ -1259,7 +1445,7 @@ void FL_RenderShadowMaps (void)
 	if (shadow_count <= 0 || !fl_fbo || !fl_depth_ready)
 		return;
 
-	/* ---- Shadow-map depth pass into 2x2 atlas ---- */
+	/* ---- Shadow-map depth pass into full atlas (1 light) or 2x2 atlas (2..4 lights) ---- */
 	fl_glBindFramebuffer (GL_FRAMEBUFFER, fl_fbo);
 	qglDrawBuffer (GL_NONE);
 	qglReadBuffer (GL_NONE);
@@ -1282,8 +1468,8 @@ void FL_RenderShadowMaps (void)
 	for (i = 0; i < shadow_count; i++)
 	{
 		const rflashlight_t *L = &fl_lights[i];
-		int vx = (i & 1) * tile_sz;
-		int vy = ((i >> 1) & 1) * tile_sz;
+		int vx = single_full ? 0 : ((i & 1) * tile_sz);
+		int vy = single_full ? 0 : (((i >> 1) & 1) * tile_sz);
 
 		qglViewport (vx, vy, tile_sz, tile_sz);
 		qglScissor (vx, vy, tile_sz, tile_sz);
@@ -1296,6 +1482,21 @@ void FL_RenderShadowMaps (void)
 		qglLoadMatrixf (view[i]);
 
 		FL_SetupCullFrustum (L, ranges[i], vp[i]);
+
+		/* Resolve BSP PVS from flashlight origin so shadow pass skips rooms behind opaque walls */
+		fl_cull_pvs = NULL;
+		if (fl_opt && !r_novis->value && r_worldmodel && r_worldmodel->vis)
+		{
+			mleaf_t *leaf = Mod_PointInLeaf ((float *)L->origin, r_worldmodel);
+			if (!leaf || leaf->cluster < 0 || (leaf->contents & CONTENTS_SOLID))
+			{
+				vec3_t probe;
+				VectorMA (L->origin, 4.0f, L->forward, probe);
+				leaf = Mod_PointInLeaf (probe, r_worldmodel);
+			}
+			if (leaf && leaf->cluster >= 0 && !(leaf->contents & CONTENTS_SOLID))
+				fl_cull_pvs = Mod_ClusterPVS (leaf->cluster, r_worldmodel);
+		}
 
 		/* 1. Static world + static func_walls + alpha-cutout fences/grates */
 		if (!RC_DrawShadowDepth ())
@@ -1364,6 +1565,7 @@ void FL_RenderShadowMaps (void)
 	}
 
 	/* Restore GL state cleanly */
+	fl_cull_pvs = NULL;
 	GLP_Use (NULL);
 	GLV_Invalidate ();
 	qglDisable (GL_SCISSOR_TEST);
@@ -1379,7 +1581,117 @@ void FL_RenderShadowMaps (void)
 			qglViewport (0, 0, vid.width, vid.height);
 		}
 	}
+	FL_SetShadowCompareMode (1, fl_opt);
 	gl_state.currenttextures[0] = gl_state.currenttextures[1] = -1;
+}
+
+static qboolean FL_EnsureConeVBO (void)
+{
+	const int segs = 28;
+	const int rings = 18;
+	float verts[(18 + 1) * (28 + 1) * 3];
+	unsigned short idx[18 * 28 * 6];
+	int r, i, vn = 0, in = 0;
+
+	if (fl_cone_vbo_ready && fl_cone_vbo.id && fl_cone_ibo.id)
+		return true;
+	if (!glcaps.gpu_ok)
+		return false;
+
+	for (r = 0; r <= rings; r++)
+	{
+		float u = (float)r / (float)rings;
+		float t = u * (0.25f + 0.75f * u);
+		for (i = 0; i <= segs; i++)
+		{
+			float a = (float)i * (float)(2.0 * M_PI / segs);
+			verts[vn++] = cosf (a);
+			verts[vn++] = sinf (a);
+			verts[vn++] = t;
+		}
+	}
+	for (r = 0; r < rings; r++)
+	{
+		for (i = 0; i < segs; i++)
+		{
+			unsigned short v00 = (unsigned short)(r * (segs + 1) + i);
+			unsigned short v10 = (unsigned short)(v00 + 1);
+			unsigned short v01 = (unsigned short)(v00 + (segs + 1));
+			unsigned short v11 = (unsigned short)(v01 + 1);
+			idx[in++] = v00; idx[in++] = v11; idx[in++] = v01;
+			idx[in++] = v00; idx[in++] = v10; idx[in++] = v11;
+		}
+	}
+
+	GLB_CreateStatic (&fl_cone_vbo, GLC_ARRAY_BUFFER, verts, (int)sizeof(verts));
+	GLB_CreateStatic (&fl_cone_ibo, GLC_ELEMENT_ARRAY_BUFFER, idx, (int)sizeof(idx));
+	fl_cone_num_idx = in;
+	fl_cone_vbo_ready = (fl_cone_vbo.id != 0 && fl_cone_ibo.id != 0) ? 1 : 0;
+	return fl_cone_vbo_ready ? true : false;
+}
+
+static qboolean FL_EnsureConeVBOShader (void)
+{
+	if (fl_cvbo_ready)
+		return true;
+	if (fl_cvbo_failed || !glcaps.gpu_ok)
+		return false;
+	if (!GLP_Build (&fl_cone_vbo_prog, "fl_cone_vbo", fl_cone_vbo_vs, fl_cone_fs, "", NULL, 0))
+	{
+		fl_cvbo_failed = 1;
+		return false;
+	}
+	fl_cvbo_u_eye = GLP_Uniform (&fl_cone_vbo_prog, "u_eye");
+	fl_cvbo_u_params = GLP_Uniform (&fl_cone_vbo_prog, "u_params");
+	fl_cvbo_u_mat = GLP_Uniform (&fl_cone_vbo_prog, "u_mat");
+	fl_cvbo_u_atlas = GLP_Uniform (&fl_cone_vbo_prog, "u_atlas");
+	fl_cvbo_u_shadow = GLP_Uniform (&fl_cone_vbo_prog, "u_shadow");
+	fl_cvbo_u_fogon = GLP_Uniform (&fl_cone_vbo_prog, "u_fogon");
+	fl_cvbo_u_org = GLP_Uniform (&fl_cone_vbo_prog, "u_cone_org");
+	fl_cvbo_u_fwd = GLP_Uniform (&fl_cone_vbo_prog, "u_cone_fwd");
+	fl_cvbo_u_right = GLP_Uniform (&fl_cone_vbo_prog, "u_cone_right");
+	fl_cvbo_u_up = GLP_Uniform (&fl_cone_vbo_prog, "u_cone_up");
+	fl_cvbo_u_col = GLP_Uniform (&fl_cone_vbo_prog, "u_cone_col");
+	fl_cvbo_ready = 1;
+	return true;
+}
+
+static void FL_DrawConeShellVBO (const vec3_t origin, const vec3_t fwd, const vec3_t right, const vec3_t up,
+	float z_start, float length, float start_r, float tan_half, const float rgb[3], float alpha,
+	const float params[4], const float mat[16], const float atlas[4])
+{
+	float uorg[4], ufwd[4], uright[4], uup[4], ucol[4];
+
+	if (length <= 4.0f || alpha <= 0.0005f)
+		return;
+
+	uorg[0] = origin[0]; uorg[1] = origin[1]; uorg[2] = origin[2]; uorg[3] = z_start;
+	ufwd[0] = fwd[0];    ufwd[1] = fwd[1];    ufwd[2] = fwd[2];    ufwd[3] = length;
+	uright[0] = right[0]; uright[1] = right[1]; uright[2] = right[2]; uright[3] = start_r;
+	uup[0] = up[0];      uup[1] = up[1];      uup[2] = up[2];      uup[3] = tan_half;
+	ucol[0] = rgb[0];    ucol[1] = rgb[1];    ucol[2] = rgb[2];    ucol[3] = alpha;
+
+	GLP_Use (&fl_cone_vbo_prog);
+	GLP_Set3fv (&fl_cone_vbo_prog, fl_cvbo_u_eye, r_newrefdef.vieworg);
+	GLP_Set1i (&fl_cone_vbo_prog, fl_cvbo_u_shadow, FL_SHADOW_UNIT);
+	GLP_Set1f (&fl_cone_vbo_prog, fl_cvbo_u_fogon, GLS_FogOn () ? 1.0f : 0.0f);
+	GLP_Set4fv (&fl_cone_vbo_prog, fl_cvbo_u_params, params);
+	GLP_Set4fvN (&fl_cone_vbo_prog, fl_cvbo_u_mat, 4, mat);
+	GLP_Set4fv (&fl_cone_vbo_prog, fl_cvbo_u_atlas, atlas);
+	GLP_Set4fv (&fl_cone_vbo_prog, fl_cvbo_u_org, uorg);
+	GLP_Set4fv (&fl_cone_vbo_prog, fl_cvbo_u_fwd, ufwd);
+	GLP_Set4fv (&fl_cone_vbo_prog, fl_cvbo_u_right, uright);
+	GLP_Set4fv (&fl_cone_vbo_prog, fl_cvbo_u_up, uup);
+	GLP_Set4fv (&fl_cone_vbo_prog, fl_cvbo_u_col, ucol);
+
+	GLV_BindBuffer (GLC_ARRAY_BUFFER, fl_cone_vbo.id);
+	GLV_BindBuffer (GLC_ELEMENT_ARRAY_BUFFER, fl_cone_ibo.id);
+	qglEnableClientState (GL_VERTEX_ARRAY);
+	qglVertexPointer (3, GL_FLOAT, 12, (const void *)0);
+	qglDrawElements (GL_TRIANGLES, fl_cone_num_idx, GL_UNSIGNED_SHORT, (const void *)0);
+	qglDisableClientState (GL_VERTEX_ARRAY);
+	GLV_BindBuffer (GLC_ARRAY_BUFFER, 0);
+	GLV_BindBuffer (GLC_ELEMENT_ARRAY_BUFFER, 0);
 }
 
 static qboolean FL_EnsureConeShader (void)
@@ -1474,6 +1786,8 @@ void FL_DrawVolumetricCones (void)
 	float		default_fov, default_range;
 	GLenum		saved_src, saved_dst;
 	qboolean	check_bsp;
+	qboolean	use_vbo;
+	int			fl_opt = (!r_fl_opt || r_fl_opt->value != 0.0f) ? 1 : 0;
 	int			i;
 
 	if (fl_active_count <= 0 || !R_GLDynamicActive ())
@@ -1487,6 +1801,8 @@ void FL_DrawVolumetricCones (void)
 		vol_scale = 2.5f;
 	if (!FL_EnsureConeShader ())
 		return;
+
+	use_vbo = (fl_opt && FL_EnsureConeVBO () && FL_EnsureConeVBOShader ()) ? true : false;
 
 	default_fov = r_flashlight_fov ? r_flashlight_fov->value : 60.0f;
 	if (default_fov < 20.0f) default_fov = 20.0f;
@@ -1508,12 +1824,9 @@ void FL_DrawVolumetricCones (void)
 	qglEnable (GL_CULL_FACE);
 	qglCullFace (GL_FRONT);
 
+	/* Volumetric cone shader reads raw linearizable depth for wall feathering; switch compare mode off temporarily */
 	if (fl_glActiveTexture && fl_shadow_tex)
-	{
-		fl_glActiveTexture (GL_TEXTURE0_SGIS + FL_SHADOW_UNIT);
-		qglBindTexture (GL_TEXTURE_2D, fl_shadow_tex);
-		fl_glActiveTexture (gl_state.currenttmu ? GL_TEXTURE1_SGIS : GL_TEXTURE0_SGIS);
-	}
+		FL_SetShadowCompareMode (0, 0);
 
 	GLP_Use (&fl_cone_prog);
 	GLP_Set3fv (&fl_cone_prog, fl_cone_u_eye, r_newrefdef.vieworg);
@@ -1600,10 +1913,24 @@ void FL_DrawVolumetricCones (void)
 
 			/* Co-apical cone shells: 0.92 outer shell matches the exact 0.90 cookie rim cleanly on both flanks
 			 * without overhanging above the cookie, with shadow-depth wall feathering erasing the intersection seam. */
-			FL_EmitConeShell (cone_org, fwd, right, up, z_start, max_len,
-				z_start * tan_outer, tan_outer, spill_rgb, 0.090f * vol_scale);
-			FL_EmitConeShell (cone_org, fwd, right, up, z_start, max_len * 0.85f,
-				z_start * tan_inner, tan_inner, core_rgb, 0.022f * vol_scale);
+			if (use_vbo)
+			{
+				FL_DrawConeShellVBO (cone_org, fwd, right, up, z_start, max_len,
+					z_start * tan_outer, tan_outer, spill_rgb, 0.090f * vol_scale,
+					params, &fl_u_mat[i * 16], &fl_u_atlas[i * 4]);
+				FL_DrawConeShellVBO (cone_org, fwd, right, up, z_start, max_len * 0.85f,
+					z_start * tan_inner, tan_inner, core_rgb, 0.022f * vol_scale,
+					params, &fl_u_mat[i * 16], &fl_u_atlas[i * 4]);
+			}
+			else
+			{
+				GLP_Use (&fl_cone_prog);
+				GLP_Set4fv (&fl_cone_prog, fl_cone_u_params, params);
+				FL_EmitConeShell (cone_org, fwd, right, up, z_start, max_len,
+					z_start * tan_outer, tan_outer, spill_rgb, 0.090f * vol_scale);
+				FL_EmitConeShell (cone_org, fwd, right, up, z_start, max_len * 0.85f,
+					z_start * tan_inner, tan_inner, core_rgb, 0.022f * vol_scale);
+			}
 
 			/* Front-facing directional bulb lightflare (visible ONLY when looking at the front lens,
 			 * e.g. shining your VR off-hand flashlight back into your own face -> blinding glare).
@@ -1636,6 +1963,7 @@ void FL_DrawVolumetricCones (void)
 					params[1] = 0.0f;
 					params[2] = 0.0f;
 					params[3] = 1.0f;
+					GLP_Use (&fl_cone_prog);
 					GLP_Set4fv (&fl_cone_prog, fl_cone_u_params, params);
 
 					qglMatrixMode (GL_PROJECTION);
@@ -1711,12 +2039,25 @@ void FL_DrawVolumetricCones (void)
 			params[1] = has_sh;
 			params[2] = 8.0f;
 			params[3] = 32.0f;
-			GLP_Set4fv (&fl_cone_prog, fl_cone_u_params, params);
 
-			FL_EmitConeShell (cone_org, fwd, right, up, 1.0f, max_len,
-				1.5f, tan_full * 0.90f, spill_rgb, 0.038f * vol_scale);
-			FL_EmitConeShell (cone_org, fwd, right, up, 0.8f, max_len * 0.88f,
-				0.95f, tan_full * 0.54f, core_rgb, 0.044f * vol_scale);
+			if (use_vbo)
+			{
+				FL_DrawConeShellVBO (cone_org, fwd, right, up, 1.0f, max_len,
+					1.5f, tan_full * 0.90f, spill_rgb, 0.038f * vol_scale,
+					params, &fl_u_mat[i * 16], &fl_u_atlas[i * 4]);
+				FL_DrawConeShellVBO (cone_org, fwd, right, up, 0.8f, max_len * 0.88f,
+					0.95f, tan_full * 0.54f, core_rgb, 0.044f * vol_scale,
+					params, &fl_u_mat[i * 16], &fl_u_atlas[i * 4]);
+			}
+			else
+			{
+				GLP_Use (&fl_cone_prog);
+				GLP_Set4fv (&fl_cone_prog, fl_cone_u_params, params);
+				FL_EmitConeShell (cone_org, fwd, right, up, 1.0f, max_len,
+					1.5f, tan_full * 0.90f, spill_rgb, 0.038f * vol_scale);
+				FL_EmitConeShell (cone_org, fwd, right, up, 0.8f, max_len * 0.88f,
+					0.95f, tan_full * 0.54f, core_rgb, 0.044f * vol_scale);
+			}
 
 			/* Directional front bulb flare when another player/NPC aims their flashlight toward us */
 			VectorSubtract (r_newrefdef.vieworg, cone_org, to_eye);
@@ -1737,6 +2078,7 @@ void FL_DrawVolumetricCones (void)
 					params[1] = 0.0f;
 					params[2] = 0.0f;
 					params[3] = 1.0f;
+					GLP_Use (&fl_cone_prog);
 					GLP_Set4fv (&fl_cone_prog, fl_cone_u_params, params);
 
 					qglDisable (GL_CULL_FACE);
@@ -1756,6 +2098,9 @@ void FL_DrawVolumetricCones (void)
 			}
 		}
 	}
+
+	if (fl_glActiveTexture && fl_shadow_tex)
+		FL_SetShadowCompareMode (1, fl_opt);
 
 	GLP_Use (NULL);
 	qglColor4f (1.0f, 1.0f, 1.0f, 1.0f);
