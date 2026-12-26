@@ -2461,8 +2461,9 @@ flame junctions, hovercar / bike wobble of the local player, parental lock and t
 ===============
 */
 
-#define FL_MAX_SPOTS	16
-#define FL_HIST_MAX		32
+#define FL_MAX_SPOTS		64
+#define FL_MAX_EXT_SLOTS	16
+#define FL_HIST_MAX			32
 
 typedef struct
 {
@@ -2474,6 +2475,7 @@ typedef struct
 	vec3_t		last_owner_eye;
 	vec3_t		last_owner_org;
 	qboolean	have_owner_org;
+	qboolean	owner_tagged;
 	int			owner_entnum;
 	int			missed;
 	float		raise;
@@ -2496,6 +2498,7 @@ static int			fl_pose_count = 0;
 static int			fl_pose_head = 0;
 static int			fl_pose_last_ms = -1000;
 static vec3_t		fl_snap_spots[FL_MAX_SPOTS];
+static int			fl_snap_owners[FL_MAX_SPOTS];
 static int			fl_snap_count = 0;
 static int			fl_snap_sframe = -1;
 static int			fl_last_processed_sframe = -1;
@@ -2505,9 +2508,10 @@ static int			fl_local_cmd_on_ms = -10000;
 static int			fl_local_cmd_off_ms = -10000;
 static int			fl_local_auth_known = 0;
 static int			fl_local_auth_on = 0;
-static int			fl_local_ever_on = 0;
+static int			fl_sky_grace_until = 0;
+static qboolean		fl_local_was_alive = false;
 static int			fl_map_load_rt = 0;
-static cl_fl_ext_t	fl_ext_slots[FL_MAX_SPOTS];
+static cl_fl_ext_t	fl_ext_slots[FL_MAX_EXT_SLOTS];
 static float		fl_smooth_viewz = 36.0f;
 static qboolean		fl_smooth_viewz_valid = false;
 static cvar_t		*cl_flashlight_model = NULL;
@@ -2535,6 +2539,7 @@ void CL_FL_NotifyLocalToggle (void)
 	{
 		fl_local_cmd_off_ms = cls.realtime;
 		fl_local_cmd_on_ms = -10000;
+		fl_sky_grace_until = 0;
 	}
 	else
 	{
@@ -2551,7 +2556,7 @@ void CL_FL_SetAuthoritativeLocal (int on)
 	{
 		fl_local_active_until = cls.realtime + 450;
 		fl_local_missed = 0;
-		fl_local_ever_on = 1;
+		fl_sky_grace_until = 0;
 		fl_local_cmd_on_ms = cls.realtime;
 		fl_local_cmd_off_ms = -10000;
 	}
@@ -2559,6 +2564,7 @@ void CL_FL_SetAuthoritativeLocal (int on)
 	{
 		fl_local_active_until = 0;
 		fl_local_missed = 0;
+		fl_sky_grace_until = 0;
 		fl_local_cmd_off_ms = cls.realtime;
 		fl_local_cmd_on_ms = -10000;
 	}
@@ -2570,6 +2576,7 @@ void CL_ClearFlashlightSmooth (void)
 	fl_pose_count = 0;
 	fl_pose_head = 0;
 	fl_pose_last_ms = -1000;
+	memset (fl_snap_owners, 0, sizeof(fl_snap_owners));
 	fl_snap_count = 0;
 	fl_snap_sframe = -1;
 	fl_last_processed_sframe = -1;
@@ -2579,7 +2586,8 @@ void CL_ClearFlashlightSmooth (void)
 	fl_local_cmd_off_ms = -10000;
 	fl_local_auth_known = 0;
 	fl_local_auth_on = 0;
-	fl_local_ever_on = 0;
+	fl_sky_grace_until = 0;
+	fl_local_was_alive = false;
 	fl_map_load_rt = cls.realtime;
 	fl_smooth_viewz_valid = false;
 	fl_view_raise = 0.0f;
@@ -3264,7 +3272,7 @@ static qboolean CL_Taunt_ComputeLegs (const entity_state_t *s1, const centity_t 
 	return true;
 }
 
-static void CL_TraceFlashlight (const vec3_t start_in, const vec3_t forward, vec3_t out_end)
+static void CL_TraceFlashlight (const vec3_t start_in, const vec3_t forward, int ignore_entnum, vec3_t out_end)
 {
 	vec3_t	start, end;
 	vec3_t	mins = { -8.0f, -8.0f, -8.0f };
@@ -3278,7 +3286,7 @@ static void CL_TraceFlashlight (const vec3_t start_in, const vec3_t forward, vec
 	tr = CM_BoxTrace (start, end, mins, maxs, 0, MASK_SHOT);
 	if (tr.fraction < 1.0f)
 		tr.ent = (struct edict_s *)1;
-	CL_ClipMoveToEntities (start, mins, maxs, end, &tr, MASK_SHOT, cl.playernum + 1);
+	CL_ClipMoveToEntities (start, mins, maxs, end, &tr, MASK_SHOT, ignore_entnum);
 
 	hit_alpha = false;
 	if (tr.fraction < 1.0f)
@@ -3294,7 +3302,7 @@ static void CL_TraceFlashlight (const vec3_t start_in, const vec3_t forward, vec
 		tr = CM_BoxTrace (start, end, mins, maxs, 0, MASK_SHOT);
 		if (tr.fraction < 1.0f)
 			tr.ent = (struct edict_s *)1;
-		CL_ClipMoveToEntities (start, mins, maxs, end, &tr, MASK_SHOT, cl.playernum + 1);
+		CL_ClipMoveToEntities (start, mins, maxs, end, &tr, MASK_SHOT, ignore_entnum);
 	}
 
 	VectorCopy (tr.endpos, out_end);
@@ -3341,7 +3349,7 @@ static int CL_FL_ActiveMaxClients (void)
 	return max_clients;
 }
 
-static qboolean CL_FL_IsOtherPlayer (const frame_t *frame, int num)
+static qboolean CL_FL_IsOtherPlayer (const frame_t *frame, int num, int exclude_entnum)
 {
 	int			sv_mc = 0;
 	int			engine_mc = CL_MAX_CLIENTS ();
@@ -3355,7 +3363,7 @@ static qboolean CL_FL_IsOtherPlayer (const frame_t *frame, int num)
 	if (cl.configstrings && cl.configstrings[CL_CS_PLAYERSKINS () + num - 1][0])
 		has_skin = 1;
 	cent = &cl_entities[num];
-	return CL_FL_IsOtherPlayerCandidate (num, cl.playernum + 1, sv_mc, engine_mc,
+	return CL_FL_IsOtherPlayerCandidate (num, exclude_entnum, sv_mc, engine_mc,
 		(cent->serverframe == frame->serverframe) ? 1 : 0,
 		cent->current.modelindex, cent->current.solid,
 		(unsigned int)cent->current.effects, (unsigned int)cent->current.renderfx,
@@ -3404,7 +3412,7 @@ static qboolean CL_FL_IsActorNPC (const frame_t *frame, int num)
 }
 
 static float CL_BestOtherPlayerRayInfo (const frame_t *frame, const vec3_t spot,
-	int *out_entnum, vec3_t out_org)
+	int exclude_entnum, int *out_entnum, vec3_t out_org)
 {
 	int max_clients = CL_FL_ActiveMaxClients ();
 	int num;
@@ -3421,7 +3429,7 @@ static float CL_BestOtherPlayerRayInfo (const frame_t *frame, const vec3_t spot,
 		float along = 0.0f;
 		float d;
 
-		if (!CL_FL_IsOtherPlayer (frame, num))
+		if (!CL_FL_IsOtherPlayer (frame, num, exclude_entnum))
 			continue;
 		cent = &cl_entities[num];
 		/* Server Think_FlashLight traces from ent->s.origin (z + 0) using v_angle;
@@ -3483,9 +3491,9 @@ static float CL_BestOtherPlayerRayInfo (const frame_t *frame, const vec3_t spot,
 	return best;
 }
 
-static float CL_BestOtherPlayerRayDist (const frame_t *frame, const vec3_t spot)
+static float CL_BestOtherPlayerRayDist (const frame_t *frame, const vec3_t spot, int exclude_entnum)
 {
-	return CL_BestOtherPlayerRayInfo (frame, spot, NULL, NULL);
+	return CL_BestOtherPlayerRayInfo (frame, spot, exclude_entnum, NULL, NULL);
 }
 
 static qboolean CL_FlashlightOverrideActive (void)
@@ -3572,11 +3580,11 @@ static void CL_FL_ApplyRaisePitch (const vec3_t base_fwd, const vec3_t ref_up, f
 	VectorNormalize (out_up);
 }
 
-static qboolean CL_GetPlayerEyeByEntnum (const frame_t *frame, int entnum, vec3_t out_eye)
+static qboolean CL_GetPlayerEyeByEntnum (const frame_t *frame, int entnum, int exclude_entnum, vec3_t out_eye)
 {
 	centity_t	*cent;
 
-	if (CL_FL_IsOtherPlayer (frame, entnum))
+	if (CL_FL_IsOtherPlayer (frame, entnum, exclude_entnum))
 	{
 		cent = &cl_entities[entnum];
 		VectorCopy (cent->lerp_origin, out_eye);
@@ -3758,11 +3766,13 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 				fl_local_cmd_off_ms += stall_shift_ms;
 			if (fl_map_load_rt > 0)
 				fl_map_load_rt += stall_shift_ms;
+			if (fl_sky_grace_until > 0)
+				fl_sky_grace_until += stall_shift_ms;
 			for (i = 0; i < fl_pose_count; i++)
 				fl_pose_hist[i].time_ms += stall_shift_ms;
 			if (fl_pose_last_ms > 0)
 				fl_pose_last_ms += stall_shift_ms;
-			for (i = 0; i < FL_MAX_SPOTS; i++)
+			for (i = 0; i < FL_MAX_EXT_SLOTS; i++)
 			{
 				if (fl_ext_slots[i].active)
 					fl_ext_slots[i].last_seen_ms += stall_shift_ms;
@@ -3788,6 +3798,19 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 	local_alive = (!cl.attractloop && ps->pmove.pm_type < PM_DEAD && ps->stats[STAT_HEALTH] > 0);
 	if (local_alive)
 	{
+		if (!fl_local_was_alive)
+		{
+			/* Fresh respawn / transition from spectator or dead: clear stale legacy toggle timers */
+			fl_sky_grace_until = 0;
+			fl_local_missed = 0;
+			if (!fl_local_auth_known)
+			{
+				fl_local_active_until = 0;
+				fl_local_cmd_on_ms = -10000;
+				fl_local_cmd_off_ms = -10000;
+			}
+			fl_local_was_alive = true;
+		}
 		if (!fl_smooth_viewz_valid || fabsf (interp_viewz - fl_smooth_viewz) > 48.0f)
 		{
 			fl_smooth_viewz = interp_viewz;
@@ -3817,7 +3840,12 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 	{
 		fl_local_active_until = 0;
 		fl_local_missed = 0;
-		fl_local_auth_on = 0;
+		/* Keep fl_local_auth_on intact: edge-triggered reliable vrfl 1 can arrive 1 tick
+		 * ahead of an unreliable svc_frame carrying STAT_HEALTH > 0 on respawn/eyecam. */
+		fl_sky_grace_until = 0;
+		fl_local_cmd_on_ms = -10000;
+		fl_local_cmd_off_ms = -10000;
+		fl_local_was_alive = false;
 		fl_smooth_viewz_valid = false;
 	}
 
@@ -3829,106 +3857,229 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 		return;
 	}
 
+	{
+		int viewed_entnum = cl.playernum + 1;
+		qboolean is_eyecam = false;
+		vec3_t eye_org;
+
+		VectorCopy (player_org, eye_org);
+		eye_org[2] += interp_viewz;
+
+		/* Detect 1P CHASE_EYECAM / EYECAM_CHASE (distinct from 3P CHASE_LOCKED / CHASE_FREE).
+		 * In 1P eyecam, the chased target's entity slot (pm_time) is the local 1P owner so we
+		 * claim their spot as 1P, avoid double-rendering a 3P cone, and ignore their bbox in traces. */
+		if (local_alive
+			&& ps->pmove.pm_type == PM_FREEZE
+			&& (ps->pmove.pm_flags & PMF_NO_PREDICTION)
+			&& !(ps->pmove.pm_flags & PMF_CHASECAM)
+			&& ps->pmove.pm_time >= 1 && ps->pmove.pm_time <= CL_FL_ActiveMaxClients ()
+			&& ps->pmove.pm_time != cl.playernum + 1)
+		{
+			int targ_num = ps->pmove.pm_time;
+			centity_t *tcent = &cl_entities[targ_num];
+			qboolean tcent_in_frame = (tcent->serverframe == frame->serverframe);
+			if ((fl_local_auth_known && fl_local_auth_on)
+				|| (!fl_local_auth_known && (!tcent_in_frame || VectorDistance (player_org, tcent->lerp_origin) < 64.0f)))
+			{
+				is_eyecam = true;
+				viewed_entnum = targ_num;
+			}
+		}
+
+		/* Clear any stale 3P external tracker owned by the 1P eyecam target so it never overlaps */
+		if (is_eyecam)
+		{
+			for (i = 0; i < FL_MAX_EXT_SLOTS; i++)
+			{
+				if (fl_ext_slots[i].active && fl_ext_slots[i].owner_entnum == viewed_entnum)
+					fl_ext_slots[i].active = false;
+			}
+		}
+
 	/* Process newly arrived snapshot flashlight spots once per serverframe */
 	if (frame->serverframe != fl_last_processed_sframe)
 	{
 		int local_idx = -1;
 		float local_best_dist = 1e9f;
-		qboolean claimed[FL_MAX_SPOTS];
+		qboolean claimed[FL_MAX_EXT_SLOTS];
+		qboolean spot_is_local[FL_MAX_SPOTS];
 		int spot_count = (fl_snap_sframe == frame->serverframe) ? fl_snap_count : 0;
+		vec3_t eye_hit;
+		qboolean have_eye_hit = false;
 
 		memset (claimed, 0, sizeof(claimed));
+		memset (spot_is_local, 0, sizeof(spot_is_local));
 
 		if (local_alive && spot_count > 0)
 		{
 			qboolean recent_on = (cls.realtime >= fl_local_cmd_on_ms && cls.realtime - fl_local_cmd_on_ms <= 2500);
-			qboolean recent_off = (cls.realtime >= fl_local_cmd_off_ms && cls.realtime - fl_local_cmd_off_ms <= 600);
+			qboolean recent_off = (cls.realtime >= fl_local_cmd_off_ms && cls.realtime - fl_local_cmd_off_ms <= 900);
+			qboolean in_sky_grace = (fl_sky_grace_until > 0 && cls.realtime <= fl_sky_grace_until);
+			int auth_on = (fl_local_auth_known && fl_local_auth_on) ? 1 : 0;
+			int was_on = (fl_local_active_until >= cls.realtime || auth_on) ? 1 : 0;
 			int unowned_fallback_idx = -1;
 			float unowned_fallback_dist = 1e9f;
 
-			CL_TraceFlashlight (player_org, aim_fwd, live_hit);
+			/* Trace BOTH waist origin (matching legacy servers' Think_FlashLight from ent->s.origin)
+			 * AND eye origin (matching updated KPX eye-height Think_FlashLight + 1P sightline). */
+			CL_TraceFlashlight (player_org, aim_fwd, viewed_entnum, live_hit);
 			have_live_hit = true;
+			CL_TraceFlashlight (eye_org, aim_fwd, viewed_entnum, eye_hit);
+			have_eye_hit = true;
 
+			/* Pass 1: Deterministic owner-tagged spots from KPX servers (zero guesswork). */
 			for (s = 0; s < spot_count; s++)
 			{
-				float other_d = CL_BestOtherPlayerRayDist (frame, fl_snap_spots[s]);
-				int auth_on = (fl_local_auth_known && fl_local_auth_on) ? 1 : 0;
-				int was_on = (fl_local_active_until >= cls.realtime || auth_on) ? 1 : 0;
-				float along_self = 0.0f;
-				float self_ray_d = CL_FL_RayPointDist (player_org, aim_fwd, fl_snap_spots[s], &along_self);
-				float self_hit_d = VectorDistance (fl_snap_spots[s], live_hit);
-				float self_score = (self_hit_d < self_ray_d) ? self_hit_d : self_ray_d;
-
-				if (fl_local_auth_known && !fl_local_auth_on)
-					continue;
-
-				/* Never hijack another player's or NPC's flashlight when local player hasn't toggled theirs on
-				 * (or just toggled theirs off). Allow passive claim right after map/save load, OR re-claim
-				 * if the player already had their flashlight active earlier in this map (e.g. after looking
-				 * briefly up at the sky on a non-KPX server). */
-				if (!was_on && !recent_on)
+				if (fl_snap_owners[s] == viewed_entnum)
 				{
-					if (ps->pmove.pm_type == PM_FREEZE)
-						continue;
-					if (!fl_local_ever_on && cls.realtime - fl_map_load_rt > 2500)
-						continue;
-					if (other_d < 72.0f)
-						continue;
-					if (self_hit_d > 36.0f && !(along_self >= 0.0f && self_ray_d <= 24.0f))
-						continue;
-				}
-				if (recent_off && other_d < 72.0f)
-					continue;
-
-				if (CL_FL_MatchLocalSpot (fl_pose_hist, fl_pose_count, cls.realtime, 480,
-						live_hit, 1, fl_snap_spots[s], other_d, was_on))
-				{
-					if (self_hit_d < local_best_dist)
+					spot_is_local[s] = true;
+					if (!(fl_local_auth_known && !fl_local_auth_on))
 					{
-						local_best_dist = self_hit_d;
 						local_idx = s;
-					}
-				}
-				else if ((was_on || auth_on) && !recent_off)
-				{
-					/* In 6DOF VR mode, rapid right-hand aiming can swing the server's Think_FlashLight
-					 * spot past history slack, and standing NPCs without flashlights (e.g. sr1 alley thugs)
-					 * can lower other_d even when the spot is ours. When local flashlight is authoritatively
-					 * ON (or active), claim any spot that is not decisively owned by another player/NPC so
-					 * our own beam never leaks into fl_ext_slots as a stock Kingpin dlight blob. */
-					qboolean clearly_other = (!auth_on && other_d < 96.0f)
-						|| (auth_on && spot_count > 1 && other_d < 36.0f && other_d + 48.0f < self_score);
-					if (!clearly_other && self_hit_d < unowned_fallback_dist)
-					{
-						unowned_fallback_dist = self_hit_d;
-						unowned_fallback_idx = s;
+						local_best_dist = 0.0f;
 					}
 				}
 			}
-			if (local_idx < 0 && unowned_fallback_idx >= 0)
-				local_idx = unowned_fallback_idx;
+
+			/* Pass 2: Hardened heuristic matching strictly for untagged legacy/3rd-party spots (owner == 0). */
+			if (local_idx < 0 && !(fl_local_auth_known && !fl_local_auth_on))
+			{
+				for (s = 0; s < spot_count; s++)
+				{
+					float other_d;
+					float along_waist = 0.0f, along_eye = 0.0f;
+					float waist_ray_d, eye_ray_d, best_ray_d;
+					float waist_hit_d, eye_hit_d, best_hit_d;
+					float self_score;
+					qboolean matched_hist;
+
+					if (fl_snap_owners[s] > 0)
+						continue;	/* Explicitly owned by another player/NPC; never claim as local! */
+
+					other_d = CL_BestOtherPlayerRayDist (frame, fl_snap_spots[s], viewed_entnum);
+					waist_ray_d = CL_FL_RayPointDist (player_org, aim_fwd, fl_snap_spots[s], &along_waist);
+					eye_ray_d = CL_FL_RayPointDist (eye_org, aim_fwd, fl_snap_spots[s], &along_eye);
+					best_ray_d = (eye_ray_d < waist_ray_d) ? eye_ray_d : waist_ray_d;
+					waist_hit_d = VectorDistance (fl_snap_spots[s], live_hit);
+					eye_hit_d = VectorDistance (fl_snap_spots[s], eye_hit);
+					best_hit_d = (eye_hit_d < waist_hit_d) ? eye_hit_d : waist_hit_d;
+					self_score = (best_hit_d < best_ray_d) ? best_hit_d : best_ray_d;
+
+					/* Never passively hijack another player's/NPC's beam when our light is OFF.
+					 * Allow passive claim ONLY during initial map/save load (2.5 s), 1P eyecam,
+					 * or bounded sky-aim recovery grace (3 s after aiming up into sky). */
+					if (!was_on && !recent_on)
+					{
+						if (ps->pmove.pm_type == PM_FREEZE && !is_eyecam)
+							continue;
+						if (!is_eyecam && !in_sky_grace && cls.realtime - fl_map_load_rt > 2500)
+							continue;
+						if (other_d < 72.0f)
+							continue;
+						if (best_hit_d > 36.0f
+							&& !(along_waist >= 0.0f && waist_ray_d <= 24.0f)
+							&& !(along_eye >= 0.0f && eye_ray_d <= 24.0f))
+							continue;
+					}
+					if (recent_off && other_d < 72.0f)
+						continue;
+
+					matched_hist = CL_FL_MatchLocalSpot (fl_pose_hist, fl_pose_count, cls.realtime, 480,
+						live_hit, 1, fl_snap_spots[s], other_d, was_on) ? true : false;
+					if (!matched_hist && have_eye_hit)
+					{
+						/* Also accept eye-hit match (covers waist-crate vs eye-sightline mismatch on legacy servers) */
+						if (eye_hit_d <= 96.0f || (along_eye >= -24.0f && eye_ray_d <= (was_on ? 88.0f : 48.0f)))
+						{
+							if (was_on || !(other_d < 1e8f && other_d + 20.0f < self_score))
+								matched_hist = true;
+						}
+					}
+
+					if (matched_hist)
+					{
+						if (best_hit_d < local_best_dist)
+						{
+							local_best_dist = best_hit_d;
+							local_idx = s;
+						}
+					}
+					else if ((was_on || auth_on) && !recent_off)
+					{
+						/* Relative ownership test: another player only outranks our active beam if they
+						 * are strictly much closer than BOTH our waist and eye rays (stops sympathetic drops
+						 * when another player merely aims within 96u of our beam!). */
+						qboolean clearly_other = (!auth_on && other_d < 48.0f && other_d + 24.0f < self_score)
+							|| (auth_on && spot_count > 1 && other_d < 36.0f && other_d + 48.0f < self_score);
+						if (!clearly_other && best_hit_d < unowned_fallback_dist)
+						{
+							unowned_fallback_dist = best_hit_d;
+							unowned_fallback_idx = s;
+						}
+					}
+				}
+				if (local_idx < 0 && unowned_fallback_idx >= 0)
+					local_idx = unowned_fallback_idx;
+			}
+
+			if (local_idx >= 0)
+				spot_is_local[local_idx] = true;
+
+			/* On unpatched Crash servers that spawn 10-14 untagged EF_FLASHLIGHT edicts per player,
+			 * exclude ALL duplicate untagged self-spots near our active beam so they never spill into
+			 * fl_ext_slots[] as ghost external flashlights even when vrfl is ON! */
+			if (local_idx >= 0 || auth_on)
+			{
+				for (s = 0; s < spot_count; s++)
+				{
+					float other_d, along_w = 0.0f, along_e = 0.0f;
+					float w_ray_d, e_ray_d, w_hit_d, e_hit_d, best_hit_d, best_ray_d, self_score;
+					if (spot_is_local[s] || fl_snap_owners[s] > 0)
+						continue;
+					w_ray_d = CL_FL_RayPointDist (player_org, aim_fwd, fl_snap_spots[s], &along_w);
+					e_ray_d = CL_FL_RayPointDist (eye_org, aim_fwd, fl_snap_spots[s], &along_e);
+					w_hit_d = VectorDistance (fl_snap_spots[s], live_hit);
+					e_hit_d = VectorDistance (fl_snap_spots[s], eye_hit);
+					best_hit_d = (e_hit_d < w_hit_d) ? e_hit_d : w_hit_d;
+					best_ray_d = (e_ray_d < w_ray_d) ? e_ray_d : w_ray_d;
+					self_score = (best_hit_d < best_ray_d) ? best_hit_d : best_ray_d;
+					if (best_hit_d <= 36.0f
+						|| (along_w >= 0.0f && w_ray_d <= 22.0f)
+						|| (along_e >= 0.0f && e_ray_d <= 22.0f))
+					{
+						other_d = CL_BestOtherPlayerRayDist (frame, fl_snap_spots[s], viewed_entnum);
+						if (!(other_d < 36.0f && other_d + 24.0f < self_score))
+							spot_is_local[s] = true;
+					}
+				}
+			}
 		}
 
 		if (local_idx >= 0)
 		{
 			fl_local_active_until = cls.realtime + 450;
 			fl_local_missed = 0;
-			fl_local_ever_on = 1;
+			fl_sky_grace_until = 0;
 		}
 		else if (fl_local_auth_known && fl_local_auth_on && local_alive)
 		{
 			fl_local_active_until = cls.realtime + 450;
 			fl_local_missed = 0;
-			fl_local_ever_on = 1;
+			fl_sky_grace_until = 0;
 		}
 		else if (fl_local_active_until >= cls.realtime)
 		{
-			/* On non-KPX servers without vrfl sync, pointing up at the sky can push the server spot
-			 * out of PVS for several frames; allow extra slack before turning off when aiming upward. */
-			int miss_limit = (aim_fwd[2] > 0.30f) ? 10 : 2;
+			/* On non-KPX servers without vrfl sync, allow 4 snapshots (~400 ms) of slack against
+			 * brief occlusion/bursts (2 on explicit recent_off; 10 when aiming up into sky). */
+			qboolean recent_off_now = (cls.realtime >= fl_local_cmd_off_ms && cls.realtime - fl_local_cmd_off_ms <= 900);
+			int miss_limit = recent_off_now ? 2 : ((aim_fwd[2] > 0.30f) ? 10 : 4);
 			fl_local_missed++;
 			if (fl_local_missed >= miss_limit)
+			{
 				fl_local_active_until = 0;
+				if (!recent_off_now && aim_fwd[2] > 0.30f)
+					fl_sky_grace_until = cls.realtime + 3000;
+			}
 		}
 
 		/* Associate non-local spots with external smoothed trackers */
@@ -3937,26 +4088,46 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 			int best_slot = -1;
 			float best_d = 384.0f;
 			int free_slot = -1;
+			int spot_owner = fl_snap_owners[s];
 
-			if (s == local_idx)
+			if (spot_is_local[s])
 				continue;
 
-			for (i = 0; i < FL_MAX_SPOTS; i++)
+			/* Prefer exact owner-tag match first so crossing teammates never swap beam slots. */
+			if (spot_owner > 0)
 			{
-				if (!fl_ext_slots[i].active)
+				for (i = 0; i < FL_MAX_EXT_SLOTS; i++)
 				{
-					if (free_slot < 0)
-						free_slot = i;
-					continue;
-				}
-				if (claimed[i])
-					continue;
-				{
-					float d = VectorDistance (fl_ext_slots[i].target_pos, fl_snap_spots[s]);
-					if (d < best_d)
+					if (fl_ext_slots[i].active && !claimed[i] && fl_ext_slots[i].owner_entnum == spot_owner)
 					{
-						best_d = d;
 						best_slot = i;
+						break;
+					}
+				}
+			}
+
+			if (best_slot < 0)
+			{
+				for (i = 0; i < FL_MAX_EXT_SLOTS; i++)
+				{
+					if (!fl_ext_slots[i].active)
+					{
+						if (free_slot < 0)
+							free_slot = i;
+						continue;
+					}
+					if (claimed[i])
+						continue;
+					/* Do not let an untagged or differently-tagged spot steal a deterministically tagged slot */
+					if (fl_ext_slots[i].owner_tagged && spot_owner != fl_ext_slots[i].owner_entnum)
+						continue;
+					{
+						float d = VectorDistance (fl_ext_slots[i].target_pos, fl_snap_spots[s]);
+						if (d < best_d)
+						{
+							best_d = d;
+							best_slot = i;
+						}
 					}
 				}
 			}
@@ -3964,6 +4135,13 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 			if (best_slot >= 0)
 			{
 				VectorCopy (fl_snap_spots[s], fl_ext_slots[best_slot].target_pos);
+				if (spot_owner > 0)
+				{
+					if (fl_ext_slots[best_slot].owner_entnum != spot_owner)
+						fl_ext_slots[best_slot].have_owner_org = false;
+					fl_ext_slots[best_slot].owner_entnum = spot_owner;
+					fl_ext_slots[best_slot].owner_tagged = true;
+				}
 				fl_ext_slots[best_slot].on = true;
 				fl_ext_slots[best_slot].missed = 0;
 				fl_ext_slots[best_slot].last_seen_ms = cls.realtime;
@@ -3976,6 +4154,11 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 				fl_ext_slots[free_slot].on = true;
 				fl_ext_slots[free_slot].missed = 0;
 				fl_ext_slots[free_slot].raise = 0.0f;
+				if (spot_owner > 0)
+				{
+					fl_ext_slots[free_slot].owner_entnum = spot_owner;
+					fl_ext_slots[free_slot].owner_tagged = true;
+				}
 				VectorCopy (fl_snap_spots[s], fl_ext_slots[free_slot].target_pos);
 				VectorCopy (fl_snap_spots[s], fl_ext_slots[free_slot].smooth_pos);
 				fl_ext_slots[free_slot].last_seen_ms = cls.realtime;
@@ -3983,7 +4166,7 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 			}
 		}
 
-		for (i = 0; i < FL_MAX_SPOTS; i++)
+		for (i = 0; i < FL_MAX_EXT_SLOTS; i++)
 		{
 			if (fl_ext_slots[i].active && fl_ext_slots[i].on && !claimed[i])
 			{
@@ -4000,7 +4183,7 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 	{
 		rflashlight_t	proj_lights[KP_MAX_FLASHLIGHTS];
 		int				proj_count = 0;
-		qboolean		ext_projected[FL_MAX_SPOTS];
+		qboolean		ext_projected[FL_MAX_EXT_SLOTS];
 		int				projected_ok = 0;
 		float			anim_dt;
 		int				dt_ms;
@@ -4167,7 +4350,7 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 					atr = CM_BoxTrace (eye, aim_end, mins, maxs, 0, MASK_SHOT);
 					if (atr.fraction < 1.0f)
 						atr.ent = (struct edict_s *)1;
-					CL_ClipMoveToEntities (eye, mins, maxs, aim_end, &atr, MASK_SHOT, cl.playernum + 1);
+					CL_ClipMoveToEntities (eye, mins, maxs, aim_end, &atr, MASK_SHOT, viewed_entnum);
 					aim_dist = atr.fraction * 600.0f;
 					if (aim_dist < 40.0f)
 						aim_dist = 40.0f;
@@ -4214,7 +4397,7 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 				{
 					if (tr.fraction < 1.0f)
 						tr.ent = (struct edict_s *)1;
-					CL_ClipMoveToEntities (eye, mins, maxs, L->origin, &tr, MASK_SHOT, cl.playernum + 1);
+					CL_ClipMoveToEntities (eye, mins, maxs, L->origin, &tr, MASK_SHOT, viewed_entnum);
 				}
 				if (tr.fraction < 1.0f)
 					VectorCopy (tr.endpos, L->origin);
@@ -4223,7 +4406,7 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 			VectorSet (L->color, 1.0f * local_lit, 0.96f * local_lit, 0.90f * local_lit);
 			L->range = 0.0f;	/* use renderer cvar default */
 			L->fov_deg = 0.0f;
-			L->owner_entnum = cl.playernum + 1;
+			L->owner_entnum = viewed_entnum;
 			raise_q = (unsigned int)(fl_view_raise * 255.0f + 0.5f);
 			if (raise_q < 1u) raise_q = 1u;
 			else if (raise_q > 255u) raise_q = 255u;
@@ -4242,7 +4425,7 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 		CL_AddViewFlashlight (ps, fl_view_raise, &local_bob, crouch_nudge, crouch_pitch);
 
 		/* Step external flashlight trackers with smooth raise/lower and attach projected cones to owning players */
-		for (i = 0; i < FL_MAX_SPOTS; i++)
+		for (i = 0; i < FL_MAX_EXT_SLOTS; i++)
 		{
 			int owner_ent = 0;
 			vec3_t owner_eye;
@@ -4292,29 +4475,46 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 
 				if (fl_ext_slots[i].on)
 				{
-					ray_d = CL_BestOtherPlayerRayInfo (frame, fl_ext_slots[i].smooth_pos, &owner_ent, owner_eye);
-					if (owner_ent <= 0 || ray_d >= 96.0f)
-						ray_d = CL_BestOtherPlayerRayInfo (frame, fl_ext_slots[i].target_pos, &owner_ent, owner_eye);
-					if (owner_ent > 0 && ray_d < 96.0f)
+					if (fl_ext_slots[i].owner_tagged && fl_ext_slots[i].owner_entnum > 0
+						&& CL_GetPlayerEyeByEntnum (frame, fl_ext_slots[i].owner_entnum, viewed_entnum, owner_eye))
 					{
 						float len;
+						owner_ent = fl_ext_slots[i].owner_entnum;
 						VectorSubtract (fl_ext_slots[i].smooth_pos, owner_eye, base_dir);
 						len = VectorNormalize (base_dir);
 						if (len > 12.0f)
 						{
-							if (fl_ext_slots[i].owner_entnum != owner_ent)
-								fl_ext_slots[i].have_owner_org = false;
-							fl_ext_slots[i].owner_entnum = owner_ent;
 							VectorCopy (owner_eye, fl_ext_slots[i].last_owner_eye);
 							VectorCopy (base_dir, fl_ext_slots[i].last_dir);
 							have_pose = true;
+						}
+					}
+					else if (!fl_ext_slots[i].owner_tagged)
+					{
+						ray_d = CL_BestOtherPlayerRayInfo (frame, fl_ext_slots[i].smooth_pos, viewed_entnum, &owner_ent, owner_eye);
+						if (owner_ent <= 0 || ray_d >= 96.0f)
+							ray_d = CL_BestOtherPlayerRayInfo (frame, fl_ext_slots[i].target_pos, viewed_entnum, &owner_ent, owner_eye);
+						if (owner_ent > 0 && ray_d < 96.0f)
+						{
+							float len;
+							VectorSubtract (fl_ext_slots[i].smooth_pos, owner_eye, base_dir);
+							len = VectorNormalize (base_dir);
+							if (len > 12.0f)
+							{
+								if (fl_ext_slots[i].owner_entnum != owner_ent)
+									fl_ext_slots[i].have_owner_org = false;
+								fl_ext_slots[i].owner_entnum = owner_ent;
+								VectorCopy (owner_eye, fl_ext_slots[i].last_owner_eye);
+								VectorCopy (base_dir, fl_ext_slots[i].last_dir);
+								have_pose = true;
+							}
 						}
 					}
 				}
 				else if (fl_ext_slots[i].owner_entnum > 0 && VectorLength (fl_ext_slots[i].last_dir) > 0.1f)
 				{
 					owner_ent = fl_ext_slots[i].owner_entnum;
-					if (CL_GetPlayerEyeByEntnum (frame, owner_ent, owner_eye))
+					if (CL_GetPlayerEyeByEntnum (frame, owner_ent, viewed_entnum, owner_eye))
 						VectorCopy (owner_eye, fl_ext_slots[i].last_owner_eye);
 					else
 						VectorCopy (fl_ext_slots[i].last_owner_eye, owner_eye);
@@ -4386,14 +4586,12 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 		/* Fallback to smooth dlight blobs whenever projected path is off/unavailable, or for out-of-PVS external beams */
 		if (local_alive && local_lit > 0.005f && !projected_ok)
 		{
-			if (have_local_pitched)
-				CL_TraceFlashlight (player_org, local_pitched_fwd, live_hit);
-			else if (!have_live_hit)
-				CL_TraceFlashlight (player_org, aim_fwd, live_hit);
-			V_AddLight (live_hit, 300.0f * local_lit, 0.8f * local_lit, 0.6f * local_lit, 0.6f * local_lit);
-			V_AddLight (live_hit, 100.0f * local_lit, 1.0f * local_lit, 1.0f * local_lit, 1.0f * local_lit);
+			vec3_t fallback_hit;
+			CL_TraceFlashlight (eye_org, have_local_pitched ? local_pitched_fwd : aim_fwd, viewed_entnum, fallback_hit);
+			V_AddLight (fallback_hit, 300.0f * local_lit, 0.8f * local_lit, 0.6f * local_lit, 0.6f * local_lit);
+			V_AddLight (fallback_hit, 100.0f * local_lit, 1.0f * local_lit, 1.0f * local_lit, 1.0f * local_lit);
 		}
-		for (i = 0; i < FL_MAX_SPOTS; i++)
+		for (i = 0; i < FL_MAX_EXT_SLOTS; i++)
 		{
 			float ext_lit;
 			if (!fl_ext_slots[i].active)
@@ -4407,6 +4605,7 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 				V_AddLight (fl_ext_slots[i].smooth_pos, 100.0f * ext_lit, 1.0f * ext_lit, 1.0f * ext_lit, 1.0f * ext_lit);
 			}
 		}
+	}
 	}
 }
 
@@ -4610,24 +4809,11 @@ void CL_AddPacketEntities (frame_t *frame)
 		{
 			if (CL_FlashlightOverrideActive ())
 			{
-				if (fl_snap_sframe == frame->serverframe && fl_snap_count < FL_MAX_SPOTS)
+				if (fl_snap_sframe == frame->serverframe)
 				{
-					/* Collect once per snapshot; skip duplicates across render frames of the same snapshot */
-					int fi;
-					qboolean dup = false;
-					for (fi = 0; fi < fl_snap_count; fi++)
-					{
-						if (VectorCompare (fl_snap_spots[fi], s1->origin))
-						{
-							dup = true;
-							break;
-						}
-					}
-					if (!dup)
-					{
-						VectorCopy (s1->origin, fl_snap_spots[fl_snap_count]);
-						fl_snap_count++;
-					}
+					int spot_owner = CL_FL_DecodeSpotOwner (s1->frame);
+					CL_FL_MergeSpotCluster (fl_snap_spots, fl_snap_owners, &fl_snap_count,
+						FL_MAX_SPOTS, s1->origin, spot_owner, 12.0f);
 				}
 			}
 			else

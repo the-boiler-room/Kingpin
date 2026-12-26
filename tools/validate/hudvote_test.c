@@ -117,6 +117,38 @@ static void Test_Flashlight (void)
 		"unannounced >180ms single-frame hitch shifts timers");
 	CHECK (CL_FL_ComputeStallShift (320, 0, 0, 0, 1) == 0,
 		"hitch after missed snapshot does not mask real turn-off");
+
+	/* Regression (MP flashlight owner tagging + Crash per-ucmd cluster deduplication): */
+	CHECK (CL_FL_DecodeSpotOwner (0) == 0, "untagged frame 0 decodes to owner 0");
+	CHECK (CL_FL_DecodeSpotOwner (12) == 0, "small non-magic frame decodes to owner 0");
+	CHECK (CL_FL_DecodeSpotOwner ((int)(CL_FL_FRAME_MAGIC | 0u)) == 0, "magic with owner 0 rejected");
+	CHECK (CL_FL_DecodeSpotOwner ((int)(CL_FL_FRAME_MAGIC | 7u)) == 7, "tagged player 7 decoded cleanly");
+	CHECK (CL_FL_DecodeSpotOwner ((int)(CL_FL_FRAME_MAGIC | 512u)) == 512, "tagged NPC 512 decoded cleanly");
+	{
+		float spots[8][3];
+		int owners[8];
+		int count = 0;
+		float a0[3] = { 100.0f, 50.0f, 10.0f };
+		float a1[3] = { 106.0f, 53.0f, 12.0f };	/* 7u away -> merges with a0 */
+		float a2[3] = { 140.0f, 50.0f, 10.0f };	/* 34u away -> separate untagged cluster */
+		float t1[3] = { 200.0f, 10.0f, 20.0f };
+		float t2[3] = { 300.0f, 20.0f, 30.0f };	/* same owner 3 -> overwrites in-place */
+
+		CHECK (CL_FL_MergeSpotCluster (spots, owners, &count, 8, a0, 0, 12.0f) == 1 && count == 1,
+			"first untagged spot added");
+		CHECK (CL_FL_MergeSpotCluster (spots, owners, &count, 8, a1, 0, 12.0f) == 1 && count == 1
+			&& NearF (spots[0][0], 106.0f, 0.01f),
+			"micro-jittered Crash untagged spot within 12u collapses and updates origin");
+		CHECK (CL_FL_MergeSpotCluster (spots, owners, &count, 8, a2, 0, 12.0f) == 1 && count == 2,
+			"distinct untagged spot beyond 12u gets new slot");
+		CHECK (CL_FL_MergeSpotCluster (spots, owners, &count, 8, t1, 3, 12.0f) == 1 && count == 3 && owners[2] == 3,
+			"tagged owner 3 gets dedicated slot");
+		CHECK (CL_FL_MergeSpotCluster (spots, owners, &count, 8, t2, 3, 12.0f) == 1 && count == 3
+			&& NearF (spots[2][0], 300.0f, 0.01f),
+			"duplicate tagged owner 3 overwrites strictly in-place regardless of distance");
+		CHECK (CL_FL_MergeSpotCluster (spots, owners, &count, 8, t2, 0, 12.0f) == 1 && count == 4,
+			"untagged spot never merges into tagged owner slot");
+	}
 }
 
 static void Test_HurtIndicator (void)

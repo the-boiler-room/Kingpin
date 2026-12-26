@@ -3093,6 +3093,13 @@ def patch_g_save_c(text):
         '\t\tif (entnum >= globals.num_edicts)\n',
         'g_save.c ReadLevel bounds',
     )
+    if 'KPX_FlashlightOnLoadLevel' not in text:
+        text = replace_once(
+            text,
+            '\t\t\te->flags &= ~FL_FOLLOWING;\n\t\t}\n\t}\n\n}',
+            '\t\t\te->flags &= ~FL_FOLLOWING;\n\t\t}\n\t}\n\n\tKPX_FlashlightOnLoadLevel ();\n}',
+            'g_save.c ReadLevel KPX_FlashlightOnLoadLevel',
+        )
     return text
 
 
@@ -10723,43 +10730,55 @@ def gp_vr_patch_p_view_c(text):
     if 'KPX_VRSyncClientFrame' in text:
         return text
     vr_sync_fn = (
+        'static int   kpx_vr_api_sent[256];\n'
+        'static int   kpx_vr_last_fl[256];\n'
+        'static int   kpx_vr_last_ef[256];\n'
+        'static float kpx_vr_last_time = -1.0f;\n\n'
+        'void KPX_VRResetClientSlot (edict_t *ent)\n'
+        '{\n'
+        '\tint slot;\n\n'
+        '\tif (!ent || !g_edicts)\n'
+        '\t\treturn;\n'
+        '\tslot = (int)(ent - g_edicts) - 1;\n'
+        '\tif (slot < 0 || slot >= 256)\n'
+        '\t\treturn;\n'
+        '\tkpx_vr_api_sent[slot] = 0;\n'
+        '\tkpx_vr_last_fl[slot] = 0;\n'
+        '\tkpx_vr_last_ef[slot] = 0;\n'
+        '}\n\n'
         'static void KPX_VRSyncClientFrame (edict_t *ent)\n'
         '{\n'
-        '\tstatic int   vr_api_sent[256];\n'
-        '\tstatic int   vr_last_fl[256];\n'
-        '\tstatic int   vr_last_ef[256];\n'
-        '\tstatic float vr_last_time = -1.0f;\n'
         '\tint slot, cur_fl, cur_ef;\n\n'
         '\tif (!ent || !ent->inuse || !ent->client)\n'
         '\t\treturn;\n'
-        '\tif (level.framenum <= 2 || level.time < vr_last_time - 0.05f || level.time > vr_last_time + 1.5f)\n'
+        '\tif (level.framenum <= 2 || level.time < kpx_vr_last_time - 0.05f || level.time > kpx_vr_last_time + 1.5f)\n'
         '\t{\n'
-        '\t\tmemset (vr_api_sent, 0, sizeof(vr_api_sent));\n'
-        '\t\tmemset (vr_last_fl, 0, sizeof(vr_last_fl));\n'
-        '\t\tmemset (vr_last_ef, 0, sizeof(vr_last_ef));\n'
+        '\t\tmemset (kpx_vr_api_sent, 0, sizeof(kpx_vr_api_sent));\n'
+        '\t\tmemset (kpx_vr_last_fl, 0, sizeof(kpx_vr_last_fl));\n'
+        '\t\tmemset (kpx_vr_last_ef, 0, sizeof(kpx_vr_last_ef));\n'
         '\t}\n'
-        '\tvr_last_time = level.time;\n'
+        '\tkpx_vr_last_time = level.time;\n'
         '\tslot = (int)(ent - g_edicts) - 1;\n'
         '\tif (slot < 0 || slot >= 256)\n'
         '\t\treturn;\n'
         '\tif (deathmatch->value && !ent->client->kpx_client)\n'
         '\t\treturn;\n'
         '\tcur_ef = ent->client->resp.enterframe + 1;\n'
-        '\tif (vr_last_ef[slot] != cur_ef)\n'
+        '\tif (kpx_vr_last_ef[slot] != cur_ef)\n'
         '\t{\n'
-        '\t\tvr_last_ef[slot] = cur_ef;\n'
-        '\t\tvr_api_sent[slot] = 0;\n'
-        '\t\tvr_last_fl[slot] = 0;\n'
+        '\t\tkpx_vr_last_ef[slot] = cur_ef;\n'
+        '\t\tkpx_vr_api_sent[slot] = 0;\n'
+        '\t\tkpx_vr_last_fl[slot] = 0;\n'
         '\t}\n'
-        '\tif (!vr_api_sent[slot])\n'
+        '\tif (!kpx_vr_api_sent[slot])\n'
         '\t{\n'
-        '\t\tvr_api_sent[slot] = 1;\n'
+        '\t\tkpx_vr_api_sent[slot] = 1;\n'
         '\t\tKPX_SendPatchCmdOne (ent, "\\x7Fp vrapi 1\\n");\n'
         '\t}\n'
-        '\tcur_fl = (ent->health > 0 && ent->client->flashlight) ? 2 : 1;\n'
-        '\tif (vr_last_fl[slot] != cur_fl)\n'
+        '\tcur_fl = (ent->health > 0 && ent->solid != SOLID_NOT && ent->client->flashlight) ? 2 : 1;\n'
+        '\tif (kpx_vr_last_fl[slot] != cur_fl)\n'
         '\t{\n'
-        '\t\tvr_last_fl[slot] = cur_fl;\n'
+        '\t\tkpx_vr_last_fl[slot] = cur_fl;\n'
         '\t\tKPX_SendPatchCmdOne (ent, (cur_fl == 2) ? "\\x7Fp vrfl 1\\n" : "\\x7Fp vrfl 0\\n");\n'
         '\t}\n'
         '}\n\n'
@@ -10785,6 +10804,333 @@ GP_VR_PATCHERS = {
     'p_view.c': gp_vr_patch_p_view_c,
 }
 
+
+def gp_fl_patch_g_local_h(text):
+    if 'KPX_FL_ENCODE_OWNER' in text:
+        return text
+    return replace_once(
+        text,
+        'void KPX_ResetLevelState (void);\n',
+        'void KPX_ResetLevelState (void);\n'
+        '#define KPX_FL_FRAME_MAGIC 0x4C00\n'
+        '#define KPX_FL_ENCODE_OWNER(entnum) (((entnum) > 0 && (entnum) < 1024) ? (KPX_FL_FRAME_MAGIC | ((entnum) & 0x03FF)) : 0)\n'
+        'void KPX_ClearClientFlashlight (edict_t *ent);\n'
+        'void KPX_FlashlightResetLevel (void);\n'
+        'void KPX_FlashlightOnLoadLevel (void);\n'
+        'void KPX_VRResetClientSlot (edict_t *ent);\n',
+        'gp_fl g_local.h decls',
+    )
+
+
+def gp_fl_patch_g_main_c(text):
+    if 'KPX_FlashlightResetLevel' in text:
+        return text
+    return replace_once(
+        text,
+        '\tkpx_last_bmwin[0] = 0;\n}',
+        '\tkpx_last_bmwin[0] = 0;\n\tKPX_FlashlightResetLevel ();\n}',
+        'gp_fl g_main.c KPX_ResetLevelState',
+    )
+
+
+def gp_fl_patch_p_weapon_c(text):
+    if 'KPX_ClearClientFlashlight' in text:
+        return text
+    new_fl = (
+        '/*\nThink_FlashLight\n*/\n'
+        'static edict_t *kpx_fl_edicts[256];\n'
+        'static float    kpx_fl_last_level_time = -1.0f;\n\n'
+        'void KPX_FlashlightResetLevel (void)\n'
+        '{\n'
+        '\tmemset (kpx_fl_edicts, 0, sizeof(kpx_fl_edicts));\n'
+        '\tkpx_fl_last_level_time = -1.0f;\n'
+        '}\n\n'
+        'void KPX_FlashlightOnLoadLevel (void)\n'
+        '{\n'
+        '\tint i;\n\n'
+        '\tmemset (kpx_fl_edicts, 0, sizeof(kpx_fl_edicts));\n'
+        '\tkpx_fl_last_level_time = level.time;\n'
+        '\tif (!g_edicts)\n'
+        '\t\treturn;\n'
+        '\tfor (i = 1; i < globals.num_edicts; i++)\n'
+        '\t{\n'
+        '\t\tedict_t *ed = &g_edicts[i];\n'
+        '\t\tint slot;\n'
+        '\t\tif (!ed->inuse || !(ed->s.effects & EF_FLASHLIGHT))\n'
+        '\t\t\tcontinue;\n'
+        '\t\tif (!ed->owner || ed->owner < g_edicts + 1 || ed->owner > g_edicts + game.maxclients)\n'
+        '\t\t\tcontinue;\n'
+        '\t\tslot = (int)(ed->owner - g_edicts) - 1;\n'
+        '\t\tif (slot < 0 || slot >= 256)\n'
+        '\t\t\tcontinue;\n'
+        '\t\tif (!kpx_fl_edicts[slot])\n'
+        '\t\t\tkpx_fl_edicts[slot] = ed;\n'
+        '\t\telse\n'
+        '\t\t\tG_FreeEdict (ed);\n'
+        '\t}\n'
+        '}\n\n'
+        'void KPX_ClearClientFlashlight (edict_t *ent)\n'
+        '{\n'
+        '\tint slot;\n'
+        '\tedict_t *light;\n\n'
+        '\tif (!ent || !g_edicts)\n'
+        '\t\treturn;\n'
+        '\tif (ent->client)\n'
+        '\t\tent->client->flashlight = false;\n'
+        '\tslot = (int)(ent - g_edicts) - 1;\n'
+        '\tif (slot < 0 || slot >= 256)\n'
+        '\t\treturn;\n'
+        '\tlight = kpx_fl_edicts[slot];\n'
+        '\tkpx_fl_edicts[slot] = NULL;\n'
+        '\tif (light && light >= g_edicts && light < g_edicts + globals.num_edicts &&\n'
+        '\t\tlight->inuse && light->owner == ent && (light->s.effects & EF_FLASHLIGHT))\n'
+        '\t{\n'
+        '\t\tG_FreeEdict (light);\n'
+        '\t}\n'
+        '}\n\n'
+        'void Think_FlashLight (edict_t *ent)\n'
+        '{\n'
+        '\ttrace_t tr;\n'
+        '\tvec3_t\tforward;\n'
+        '\tvec3_t\tend;\n'
+        '\tvec3_t\tmins, maxs;\n'
+        '\tedict_t\t*light;\n'
+        '\tvec3_t\tangles, origin;\n'
+        '\tint\t\tslot;\n\n'
+        '\tif (!ent || !ent->client || !g_edicts)\n'
+        '\t\treturn;\n'
+        '\tif (level.time < kpx_fl_last_level_time - 0.05f || level.time > kpx_fl_last_level_time + 2.0f)\n'
+        '\t\tmemset (kpx_fl_edicts, 0, sizeof(kpx_fl_edicts));\n'
+        '\tkpx_fl_last_level_time = level.time;\n\n'
+        '\tslot = (int)(ent - g_edicts) - 1;\n'
+        '\tif (slot < 0 || slot >= 256)\n'
+        '\t\treturn;\n\n'
+        '\tif (!ent->inuse || ent->health < 1 || ent->deadflag || ent->solid == SOLID_NOT || !ent->client->flashlight)\n'
+        '\t{\n'
+        '\t\tif (!ent->inuse || ent->health < 1 || ent->deadflag || ent->solid == SOLID_NOT)\n'
+        '\t\t\tent->client->flashlight = false;\n'
+        '\t\tlight = kpx_fl_edicts[slot];\n'
+        '\t\tkpx_fl_edicts[slot] = NULL;\n'
+        '\t\tif (light && light >= g_edicts && light < g_edicts + globals.num_edicts &&\n'
+        '\t\t\tlight->inuse && light->owner == ent && (light->s.effects & EF_FLASHLIGHT))\n'
+        '\t\t{\n'
+        '\t\t\tG_FreeEdict (light);\n'
+        '\t\t}\n'
+        '\t\treturn;\n'
+        '\t}\n\n'
+        '\tVectorCopy (ent->client->v_angle, angles);\n'
+        '\tVectorCopy (ent->s.origin, origin);\n'
+        '\torigin[2] += ent->viewheight;\n'
+        '\tAngleVectors (angles, forward, NULL, NULL);\n'
+        '\tVectorCopy (origin, end);\n'
+        '\tVectorMA (end, 8194, forward, end);\n\n'
+        '\tVectorSet (mins, -2, -2, -2);\n'
+        '\tVectorSet (maxs, 2, 2, 2);\n\n'
+        '\ttr = gi.trace (origin, mins, maxs, end, ent, MASK_SHOT);\n\n'
+        '\tif (((tr.ent) && (tr.ent->s.renderfx2 & RF2_SURF_ALPHA)) || ((tr.contents & MASK_ALPHA)))\n'
+        '\t{\n'
+        '\t\tvec3_t\tstart;\n'
+        '\t\tVectorCopy (tr.endpos, start);\n'
+        '\t\tVectorMA (start, 8, forward, start);\n'
+        '\t\ttr = gi.trace (start, mins, maxs, end, ent, MASK_SHOT);\n'
+        '\t}\n\n'
+        '\tlight = kpx_fl_edicts[slot];\n'
+        '\tif (!light || light < g_edicts || light >= g_edicts + globals.num_edicts ||\n'
+        '\t\t!light->inuse || light->owner != ent || !(light->s.effects & EF_FLASHLIGHT))\n'
+        '\t{\n'
+        '\t\tlight = G_Spawn ();\n'
+        '\t\tlight->classname = "flashlight";\n'
+        '\t\tlight->owner = ent;\n'
+        '\t\tkpx_fl_edicts[slot] = light;\n'
+        '\t}\n\n'
+        '\tVectorCopy (tr.endpos, light->s.origin);\n'
+        '\tlight->owner = ent;\n'
+        '\tlight->s.renderfx |= RF_BEAM;\n'
+        '\tlight->s.effects |= EF_FLASHLIGHT;\n'
+        '\tlight->s.frame = KPX_FL_ENCODE_OWNER((int)(ent - g_edicts));\n'
+        '\tlight->nextthink = level.time + 0.5f;\n'
+        '\tlight->think = G_FreeEdict;\n'
+        '\tgi.linkentity (light);\n'
+        '}'
+    )
+    old_fl = (
+        '/*\nThink_FlashLight\n*/\n'
+        'void Think_FlashLight (edict_t *ent)\n'
+        '{\n\n'
+        '\ttrace_t tr;\n'
+        '\tvec3_t\tforward;\n'
+        '\tvec3_t\tend;\n'
+        '\tvec3_t\tmins, maxs;\n'
+        '\tedict_t\t*light;\n'
+        '\tvec3_t\tangles, origin;\n\n'
+        '\tif (ent->health < 1)\n'
+        '\t\treturn;\n\n'
+        '\tif (ent->client->flashlight)\n'
+        '\t{\n'
+        '\t\tVectorCopy (ent->client->v_angle, angles);\n'
+        '\t\tVectorCopy (ent->s.origin, origin);\n'
+        '\t\tAngleVectors (angles, forward, NULL, NULL);\n'
+        '\t\tVectorCopy (origin, end);\n'
+        '\t\tVectorMA (end, 8194, forward, end);\n\n'
+        '\t\tVectorSet (mins, -8, -8, -8 );\n'
+        '\t\tVectorSet (maxs, 8, 8, 8);\n\n'
+        '\t\ttr = gi.trace (ent->s.origin, mins, maxs, end, ent, MASK_SHOT);\n\n'
+        '\t\tif (((tr.ent) && (tr.ent->s.renderfx2 & RF2_SURF_ALPHA)) || ((tr.contents & MASK_ALPHA))) \n'
+        '\t\t{\n'
+        '\t\t\tvec3_t\tstart;\n'
+        '\t\t\tVectorCopy (tr.endpos, start);\n'
+        '\t\t\tVectorMA (start, 8, forward, start);\n'
+        '\t\t\ttr = gi.trace (start, mins, maxs, end, ent, MASK_SHOT);\n'
+        '\t\t}\n\n'
+        '\t\tlight = G_Spawn();\n'
+        '\t\tVectorCopy (tr.endpos, light->s.origin);\n'
+        '\t\tlight->s.renderfx |= RF_BEAM;\n'
+        '\t\tlight->s.effects |= EF_FLASHLIGHT;\n'
+        '\t\tlight->nextthink = level.time + 0.1;\n'
+        '\t\tlight->think = G_FreeEdict;\n'
+        '\t\tgi.linkentity (light);\n'
+        '\t}\n\n\n'
+        '}'
+    )
+    return replace_once_loose(text, old_fl, new_fl, 'gp_fl p_weapon.c Think_FlashLight')
+
+
+def gp_fl_patch_g_ai_c(text):
+    if 'KPX_FL_ENCODE_OWNER' in text:
+        return text
+    return replace_in_func(
+        text,
+        'void ai_runFLASHLIGHT ( edict_t *self, float dist )\n',
+        '\tlight = G_Spawn();\n'
+        '\tVectorCopy (tr.endpos, light->s.origin);\n'
+        '\tlight->s.renderfx |= RF_BEAM;\n'
+        '\tlight->s.effects |= EF_FLASHLIGHT;\n'
+        '\tlight->nextthink = level.time + 0.1;\n',
+        '\tlight = G_Spawn();\n'
+        '\tVectorCopy (tr.endpos, light->s.origin);\n'
+        '\tlight->s.renderfx |= RF_BEAM;\n'
+        '\tlight->s.effects |= EF_FLASHLIGHT;\n'
+        '\tlight->s.frame = KPX_FL_ENCODE_OWNER((int)(self - g_edicts));\n'
+        '\tlight->nextthink = level.time + 0.1;\n',
+        'gp_fl g_ai.c ai_runFLASHLIGHT owner tag',
+    )
+
+
+def gp_fl_patch_g_cmds_c(text):
+    if 'KPX_ClearClientFlashlight' in text:
+        return text
+    return replace_once(
+        text,
+        'void Cmd_Flashlight_f (edict_t *ent)\n'
+        '{\n'
+        '\tif (ent->solid == SOLID_NOT)\n'
+        '\t\treturn;\n'
+        '\tif (!ent->client->flashlight && ent->client->pers.inventory[ITEM_INDEX(FindItem("Flashlight"))])\n'
+        '\t\tent->client->flashlight = true;\n'
+        '\telse\n'
+        '\t\tent->client->flashlight = false;\n'
+        '\tif (ent->client->kpx_client || !deathmatch->value)\n'
+        '\t\tKPX_SendPatchCmdOne (ent, ent->client->flashlight ? "\\x7Fp vrfl 1\\n" : "\\x7Fp vrfl 0\\n");\n'
+        '}\n',
+        'void Cmd_Flashlight_f (edict_t *ent)\n'
+        '{\n'
+        '\tif (ent->solid == SOLID_NOT || ent->deadflag || ent->health < 1)\n'
+        '\t{\n'
+        '\t\tKPX_ClearClientFlashlight (ent);\n'
+        '\t\tif (ent->client->kpx_client || !deathmatch->value)\n'
+        '\t\t\tKPX_SendPatchCmdOne (ent, "\\x7Fp vrfl 0\\n");\n'
+        '\t\treturn;\n'
+        '\t}\n'
+        '\tif (!ent->client->flashlight && ent->client->pers.inventory[ITEM_INDEX(FindItem("Flashlight"))])\n'
+        '\t{\n'
+        '\t\tent->client->flashlight = true;\n'
+        '\t\tThink_FlashLight (ent);\n'
+        '\t}\n'
+        '\telse\n'
+        '\t{\n'
+        '\t\tKPX_ClearClientFlashlight (ent);\n'
+        '\t}\n'
+        '\tif (ent->client->kpx_client || !deathmatch->value)\n'
+        '\t\tKPX_SendPatchCmdOne (ent, ent->client->flashlight ? "\\x7Fp vrfl 1\\n" : "\\x7Fp vrfl 0\\n");\n'
+        '}\n',
+        'gp_fl g_cmds.c Cmd_Flashlight_f',
+    )
+
+
+def gp_fl_patch_p_client_c(text):
+    if 'KPX_ClearClientFlashlight' in text:
+        return text
+    text = replace_in_func(
+        text,
+        'void player_die (edict_t *self, edict_t *inflictor, edict_t *attacker, int damage, vec3_t point, int mdx_part, int mdx_subobject)\n',
+        '\tVectorClear (self->avelocity);\n',
+        '\tVectorClear (self->avelocity);\n\tKPX_ClearClientFlashlight (self);\n',
+        'gp_fl p_client.c player_die',
+    )
+    text = replace_in_func(
+        text,
+        'void PutClientInServer (edict_t *ent)\n',
+        '\tSelectSpawnPoint (ent, spawn_origin, spawn_angles);\n',
+        '\tKPX_ClearClientFlashlight (ent);\n\tSelectSpawnPoint (ent, spawn_origin, spawn_angles);\n',
+        'gp_fl p_client.c PutClientInServer',
+    )
+    text = replace_in_func(
+        text,
+        'qboolean ClientConnect (edict_t *ent, char *userinfo)\n',
+        '\tvalue = Info_ValueForKey (userinfo, "ip");\n',
+        '\tKPX_VRResetClientSlot (ent);\n\tvalue = Info_ValueForKey (userinfo, "ip");\n',
+        'gp_fl p_client.c ClientConnect',
+    )
+    text = replace_in_func(
+        text,
+        'void ClientDisconnect (edict_t *ent)\n',
+        '\tif (!ent->client)\n\t\treturn;\n',
+        '\tif (!ent->client)\n\t\treturn;\n\tKPX_ClearClientFlashlight (ent);\n\tKPX_VRResetClientSlot (ent);\n',
+        'gp_fl p_client.c ClientDisconnect',
+    )
+    text = replace_once(
+        text,
+        '\tself->client->flashlight = false;\n',
+        '\tKPX_ClearClientFlashlight (self);\n',
+        'gp_fl p_client.c KPX_EnterDMSpectator',
+    )
+    return text
+
+
+def gp_fl_patch_p_hud_c(text):
+    if 'KPX_ClearClientFlashlight' in text:
+        return text
+    return replace_in_func(
+        text,
+        'void MoveClientToIntermission (edict_t *ent)\n',
+        '\tent->solid = SOLID_NOT;\n',
+        '\tent->solid = SOLID_NOT;\n\tKPX_ClearClientFlashlight (ent);\n',
+        'gp_fl p_hud.c MoveClientToIntermission',
+    )
+
+
+def gp_fl_patch_p_view_c(text):
+    if 'ent->solid != SOLID_NOT && ent->client->flashlight' in text:
+        return text
+    return replace_once(
+        text,
+        '\tcur_fl = (ent->health > 0 && ent->client->flashlight) ? 2 : 1;\n',
+        '\tcur_fl = (ent->health > 0 && ent->solid != SOLID_NOT && ent->client->flashlight) ? 2 : 1;\n',
+        'gp_fl p_view.c KPX_VRSyncClientFrame solid guard',
+    )
+
+
+GP_FLASHLIGHT_PATCHERS = {
+    'g_local.h': gp_fl_patch_g_local_h,
+    'g_main.c': gp_fl_patch_g_main_c,
+    'gen/p_weapon.c': gp_fl_patch_p_weapon_c,
+    'g_ai.c': gp_fl_patch_g_ai_c,
+    'g_cmds.c': gp_fl_patch_g_cmds_c,
+    'p_client.c': gp_fl_patch_p_client_c,
+    'p_hud.c': gp_fl_patch_p_hud_c,
+    'p_view.c': gp_fl_patch_p_view_c,
+}
+
 GP_DOORS_RELOAD_PATCHERS = {
     'g_cmds.c': gp_doors_patch_g_cmds_c,
     'p_client.c': gp_doors_patch_p_client_c,
@@ -10799,7 +11145,7 @@ def _gp_register(table):
         GAMEPLAY_PATCHERS.setdefault(fname, []).append(fn)
 
 
-for _name in ('GP_WEAPONS_PATCHERS', 'GP_PLAYER_PATCHERS', 'GP_BAGMAN_PATCHERS', 'GP_DOORS_RELOAD_PATCHERS', 'GP_VR_PATCHERS'):
+for _name in ('GP_WEAPONS_PATCHERS', 'GP_PLAYER_PATCHERS', 'GP_BAGMAN_PATCHERS', 'GP_DOORS_RELOAD_PATCHERS', 'GP_VR_PATCHERS', 'GP_FLASHLIGHT_PATCHERS'):
     if _name in globals():
         _gp_register(globals()[_name])
 

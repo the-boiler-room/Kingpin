@@ -45,6 +45,21 @@ void CL_FL_SmoothStep (float smooth_pos[3], const float target_pos[3], float dt_
 int CL_FL_IsOtherPlayerCandidate (int entnum, int local_entnum, int sv_max_clients, int engine_max_clients,
 	int same_frame, int modelindex, int solid, unsigned int effects, unsigned int renderfx, int has_playerskin);
 
+/* Protocol-32-safe EF_FLASHLIGHT owner tagging in unused s.frame (modelindex == 0). */
+#define CL_FL_FRAME_MAGIC			0x4C00u
+#define CL_FL_FRAME_MASK			0xFC00u
+#define CL_FL_OWNER_MASK			0x03FFu
+
+/* Decodes owner edict index (1..1023) from EF_FLASHLIGHT s.frame, or 0 if untagged. */
+int CL_FL_DecodeSpotOwner (int s_frame);
+
+/* Inserts or merges a snapshot EF_FLASHLIGHT spot into spots[0..max_spots-1].
+   Tagged spots (owner > 0) deduplicate strictly by owner; untagged spots (owner == 0)
+   collapse clusters within merge_dist units so Crash per-ucmd bursts never overflow FL_MAX_SPOTS.
+   Returns 1 if inserted/updated, 0 if full. */
+int CL_FL_MergeSpotCluster (float spots[][3], int owners[], int *count, int max_spots,
+	const float origin[3], int owner, float merge_dist);
+
 /* Computes how many milliseconds to shift wall-clock flashlight timers after a pause, synchronous
    screenshot encode, or single-frame hitch without masking genuine network timeouts. */
 int CL_FL_ComputeStallShift (int raw_dt_ms, int pending_stall_ms, int is_paused, int was_paused, int local_missed);

@@ -150,6 +150,82 @@ int CL_FL_IsOtherPlayerCandidate (int entnum, int local_entnum, int sv_max_clien
 	return 1;
 }
 
+int CL_FL_DecodeSpotOwner (int s_frame)
+{
+	unsigned int f = (unsigned int)s_frame;
+	if ((f & CL_FL_FRAME_MASK) == CL_FL_FRAME_MAGIC)
+	{
+		int owner = (int)(f & CL_FL_OWNER_MASK);
+		if (owner > 0)
+			return owner;
+	}
+	return 0;
+}
+
+int CL_FL_MergeSpotCluster (float spots[][3], int owners[], int *count, int max_spots,
+	const float origin[3], int owner, float merge_dist)
+{
+	int i, n;
+	float merge_sq = (merge_dist > 0.0f) ? (merge_dist * merge_dist) : 0.0f;
+
+	if (!spots || !owners || !count || !origin || max_spots <= 0)
+		return 0;
+
+	n = *count;
+	if (n < 0)
+		n = 0;
+	if (n > max_spots)
+		n = max_spots;
+
+	if (owner > 0)
+	{
+		/* Tagged KPX server: strictly 1 spot per owner edict; overwrite with latest edict origin. */
+		for (i = 0; i < n; i++)
+		{
+			if (owners[i] == owner)
+			{
+				spots[i][0] = origin[0];
+				spots[i][1] = origin[1];
+				spots[i][2] = origin[2];
+				return 1;
+			}
+		}
+	}
+	else
+	{
+		/* Untagged legacy server (e.g. unpatched Crash per-ucmd G_Spawn bursts):
+		 * merge spatially tight clusters within merge_dist so moving aim doesn't flood FL_MAX_SPOTS. */
+		for (i = 0; i < n; i++)
+		{
+			float dx, dy, dz, d2;
+			if (owners[i] != 0)
+				continue;
+			dx = spots[i][0] - origin[0];
+			dy = spots[i][1] - origin[1];
+			dz = spots[i][2] - origin[2];
+			d2 = dx * dx + dy * dy + dz * dz;
+			if (d2 <= merge_sq)
+			{
+				/* Keep the latest edict's origin (higher edict slot in Crash bursts is usually freshest) */
+				spots[i][0] = origin[0];
+				spots[i][1] = origin[1];
+				spots[i][2] = origin[2];
+				return 1;
+			}
+		}
+	}
+
+	if (n >= max_spots)
+		return 0;
+
+	spots[n][0] = origin[0];
+	spots[n][1] = origin[1];
+	spots[n][2] = origin[2];
+	owners[n] = owner;
+	*count = n + 1;
+	return 1;
+}
+
 int CL_FL_ComputeStallShift (int raw_dt_ms, int pending_stall_ms, int is_paused, int was_paused, int local_missed)
 {
 	if (raw_dt_ms <= 0)
