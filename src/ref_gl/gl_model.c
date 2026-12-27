@@ -1061,7 +1061,7 @@ int Mod_LoadTexinfo (lump_t *lump, const lump_t *faceLump)
 		if (RM_WorldMat (material, dst->flags, (const rm_propset_t *)dst->image->props) && material->differs)
 		{
 			if (Mod_TexLogOnce (&logSet, 2u, imageName))
-				R_Printf (PRINT_ALL, "%s: material from its .props\n", imageName);
+				R_Printf (PRINT_DEVELOPER, "%s: material from its .props\n", imageName);
 		}
 		// a fence's alpha test: above 0.6, or above 0.03 for a picture with a transparent border (a .props alpha wins)
 		if ((dst->flags & SURF_ALPHA) && !RM_ImagePropsAlpha ((const rm_propset_t *)dst->image->props))
