@@ -408,6 +408,11 @@ static int host_client_enum_inline_entities(kpx_ragdoll_inline_ent_cb_t cb, void
 	return 1;
 }
 
+static int host_client_sv_fps(void)
+{
+	return cls.sv_fps;
+}
+
 static kpx_ragdoll_host_t g_host = {
 	KPX_RAGDOLL_PLUGIN_ABI,
 	(uint32_t)sizeof(kpx_ragdoll_host_t),
@@ -453,7 +458,8 @@ static kpx_ragdoll_host_t g_host = {
 	host_spawn_local_gibs,
 	host_add_synthetic_part,
 	host_extract_entity_pose,
-	host_client_enum_inline_entities
+	host_client_enum_inline_entities,
+	host_client_sv_fps
 };
 
 int rd_joy_plugin_loaded(void)
