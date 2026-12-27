@@ -101,7 +101,8 @@ typedef enum
 	VMENU_SETTINGS = KP_VSCR_SETTINGS,
 	VMENU_BOTDBG = KP_VSCR_BOTDBG,
 	VMENU_ADDBOT = KP_VSCR_ADDBOT,
-	VMENU_RESTART = KP_VSCR_RESTART
+	VMENU_RESTART = KP_VSCR_RESTART,
+	VMENU_REMOVEBOT = KP_VSCR_REMOVEBOT
 } vote_menu_screen_t;
 
 #define KP_VOTE_MAX_SETTINGS	128
@@ -212,6 +213,13 @@ typedef struct
 	int				bots_req_time;
 	int				bot_filtered_idx[KP_VOTE_MAX_BOTS];
 	int				bot_filtered_count;
+
+	/* Connected active bots for searchable Remove Specific Bot submenu */
+	kp_vote_bot_t	rem_bots[KP_VOTE_MAX_BOTS];
+	int				rem_bot_count;
+	int				rem_bot_filtered_idx[KP_VOTE_MAX_BOTS];
+	int				rem_bot_filtered_count;
+	unsigned int	rem_bot_hash;
 
 	/* Click debounce to prevent accidental double-clicks bleeding into submenus */
 	int				last_click_ms;
@@ -1621,6 +1629,78 @@ static void CL_Vote_RebuildFilteredBots (void)
 	}
 }
 
+static unsigned int CL_Vote_HashActiveBots (void)
+{
+	int max_c = CL_MAX_CLIENTS ();
+	int i;
+	unsigned int h = 2166136261u;
+
+	if (max_c > MAX_CLIENTS)
+		max_c = MAX_CLIENTS;
+	for (i = 0; i < max_c; i++)
+	{
+		const char *nm = cl.clientinfo[i].name;
+		if (i == cl.playernum || !nm[0] || (nm[0] & 0x7f) != '+')
+			continue;
+		h ^= (unsigned int)(i + 1);
+		h *= 16777619u;
+		while (*nm)
+		{
+			h ^= (unsigned int)(unsigned char)*nm++;
+			h *= 16777619u;
+		}
+	}
+	return h;
+}
+
+static void CL_Vote_RebuildFilteredRemoveBots (void)
+{
+	cl_vote.rem_bot_filtered_count = KP_Vote_FilterBots (cl_vote.rem_bots, cl_vote.rem_bot_count,
+		cl_vote.filter, cl_vote.rem_bot_filtered_idx, KP_VOTE_MAX_BOTS);
+	if (cl_vote.screen == VMENU_REMOVEBOT)
+	{
+		if (cl_vote.sel >= cl_vote.rem_bot_filtered_count)
+			cl_vote.sel = cl_vote.rem_bot_filtered_count > 0 ? cl_vote.rem_bot_filtered_count - 1 : 0;
+		if (cl_vote.sel < 0)
+			cl_vote.sel = 0;
+		if (cl_vote.scroll > cl_vote.sel)
+			cl_vote.scroll = cl_vote.sel;
+	}
+}
+
+static void CL_Vote_RebuildActiveBots (void)
+{
+	int max_c = CL_MAX_CLIENTS ();
+	int i;
+
+	if (max_c > MAX_CLIENTS)
+		max_c = MAX_CLIENTS;
+	cl_vote.rem_bot_count = 0;
+
+	for (i = 0; i < max_c && cl_vote.rem_bot_count < KP_VOTE_MAX_BOTS; i++)
+	{
+		const char *raw = cl.clientinfo[i].name;
+		char clean[KP_VOTE_BOT_NAME_LEN];
+		kp_vote_bot_t *b;
+
+		if (i == cl.playernum || !raw[0] || (raw[0] & 0x7f) != '+')
+			continue;
+		KP_Vote_SanitizeText (raw + 1, clean, sizeof(clean));
+		if (!clean[0])
+			continue;
+
+		b = &cl_vote.rem_bots[cl_vote.rem_bot_count++];
+		memset (b, 0, sizeof(*b));
+		VoteCopyStr (b->slug, clean, sizeof(b->slug));
+		Com_sprintf (b->name, sizeof(b->name), "+%s", clean);
+		Com_sprintf (b->info, sizeof(b->info), "Slot #%d", i);
+	}
+	if (cl_vote.rem_bot_count > 1)
+		qsort (cl_vote.rem_bots, (size_t)cl_vote.rem_bot_count, sizeof(cl_vote.rem_bots[0]), VoteBotCmp);
+	cl_vote.rem_bot_hash = CL_Vote_HashActiveBots ();
+	CL_Vote_RebuildFilteredRemoveBots ();
+}
+
 static void CL_Vote_AddBotEntry (const char *slug, const char *name, const char *info)
 {
 	int i;
@@ -1802,10 +1882,13 @@ static void CL_Vote_ParseBotBatch (const char *payload)
 		CL_Vote_RebuildFilteredBots ();
 }
 
+static qboolean CL_Vote_ServerHasBots (void);
+
 static void CL_Vote_RebuildKickList (void)
 {
 	int max_c = CL_MAX_CLIENTS ();
 	int i;
+	qboolean skip_bots = CL_Vote_ServerHasBots ();
 
 	if (max_c > MAX_CLIENTS)
 		max_c = MAX_CLIENTS;
@@ -1815,8 +1898,11 @@ static void CL_Vote_RebuildKickList (void)
 	{
 		if (i == cl.playernum)
 			continue;
-		if (cl.clientinfo[i].name[0])
-			cl_vote.kick_slots[cl_vote.kick_count++] = i;
+		if (!cl.clientinfo[i].name[0])
+			continue;
+		if (skip_bots && (cl.clientinfo[i].name[0] & 0x7f) == '+')
+			continue;
+		cl_vote.kick_slots[cl_vote.kick_count++] = i;
 	}
 	if (cl_vote.sel >= cl_vote.kick_count)
 		cl_vote.sel = cl_vote.kick_count > 0 ? cl_vote.kick_count - 1 : 0;
@@ -2138,8 +2224,9 @@ typedef enum
 	VBOT_COUNT_NUM = 2,
 	VBOT_STEP_BTNS = 3,
 	VBOT_ADDBOT = 4,
-	VBOT_CHAT_TOGGLE = 5,
-	VBOT_DEBUG = 6
+	VBOT_REMOVEBOT = 5,
+	VBOT_CHAT_TOGGLE = 6,
+	VBOT_DEBUG = 7
 } vote_bot_kind_t;
 
 typedef struct
@@ -2150,13 +2237,14 @@ typedef struct
 } vote_bot_item_t;
 
 static const vote_bot_item_t s_vote_bot_items[] = {
-	{ "BOT MODE",           "Auto-Fill maps, Level Teams only, or turn all bots Off",     VBOT_MODE_BTNS   },
-	{ "BOT SKILL",          "Vote bot AI difficulty tier (Soft .. Real)",                 VBOT_SKILL_BTNS  },
-	{ "TARGET # PLAYERS",   "Set target player count (0 = Auto recommended per map)",     VBOT_COUNT_NUM   },
-	{ "MORE / FEWER BOTS",  "Vote to add (+2) or remove (-2) bots on this server",        VBOT_STEP_BTNS   },
-	{ "ADD SPECIFIC BOT",   "Search and summon any bot persona (incl. manual-only)",      VBOT_ADDBOT      },
-	{ "BOT CHAT",           "Toggle bot banter and team radio chatter",                   VBOT_CHAT_TOGGLE },
-	{ "BOT DEBUG",          "Admin/local sandbox: toggle bot behaviors & QA actions",     VBOT_DEBUG       }
+	{ "BOT MODE",            "Auto-Fill maps, Level Teams only, or turn all bots Off",     VBOT_MODE_BTNS   },
+	{ "BOT SKILL",           "Vote bot AI difficulty tier (Soft .. Real)",                 VBOT_SKILL_BTNS  },
+	{ "TARGET # PLAYERS",    "Set target player count (0 = Auto recommended per map)",     VBOT_COUNT_NUM   },
+	{ "MORE / FEWER BOTS",   "Vote to add (+2) or remove (-2) bots on this server",        VBOT_STEP_BTNS   },
+	{ "ADD SPECIFIC BOT",    "Search and summon any bot persona (incl. manual-only)",      VBOT_ADDBOT      },
+	{ "REMOVE SPECIFIC BOT", "Search and kick an active bot from this match",              VBOT_REMOVEBOT   },
+	{ "BOT CHAT",            "Toggle bot banter and team radio chatter",                   VBOT_CHAT_TOGGLE },
+	{ "BOT DEBUG",           "Admin/local sandbox: toggle bot behaviors & QA actions",     VBOT_DEBUG       }
 };
 
 static int CL_Vote_BotItemCount (void)
@@ -2458,6 +2546,31 @@ static void CL_Vote_CallAddBot (const kp_vote_bot_t *bot)
 		return;
 	}
 	Cbuf_AddText (va ("cmd vote addbot %s\n", bot->slug));
+	CL_Vote_CloseMenu ();
+}
+
+static void CL_Vote_OpenRemoveBotScreen (void)
+{
+	CL_Vote_ClearNumEdit ();
+	cl_vote.screen = VMENU_REMOVEBOT;
+	cl_vote.sel = 0;
+	cl_vote.scroll = 0;
+	cl_vote.filter[0] = 0;
+	cl_vote.filter_len = 0;
+	CL_Vote_RebuildActiveBots ();
+}
+
+static void CL_Vote_CallRemoveBot (const kp_vote_bot_t *bot)
+{
+	if (!bot || !bot->slug[0])
+		return;
+	if (!cl_vote.server_kpx && !CL_Vote_ServerSupportsLegacyVote ())
+	{
+		Com_Printf ("Bot voting is not supported on this server.\n");
+		CL_Vote_CloseMenu ();
+		return;
+	}
+	Cbuf_AddText (va ("cmd vote removebot \"%s\"\n", bot->slug));
 	CL_Vote_CloseMenu ();
 }
 
@@ -3389,7 +3502,21 @@ typedef struct
 
 static qboolean CL_Vote_ScreenHasFilter (vote_menu_screen_t scr)
 {
-	return (scr == VMENU_MAP || scr == VMENU_SERVER || scr == VMENU_SETTINGS || scr == VMENU_ADDBOT) ? true : false;
+	return (scr == VMENU_MAP || scr == VMENU_SERVER || scr == VMENU_SETTINGS
+		|| scr == VMENU_ADDBOT || scr == VMENU_REMOVEBOT) ? true : false;
+}
+
+static int CL_Vote_CountConnectedBots (void)
+{
+	int i, cnt = 0, max_c = CL_MAX_CLIENTS ();
+	if (max_c > MAX_CLIENTS)
+		max_c = MAX_CLIENTS;
+	for (i = 0; i < max_c; i++)
+	{
+		if (i != cl.playernum && cl.clientinfo[i].name[0] && (cl.clientinfo[i].name[0] & 0x7f) == '+')
+			cnt++;
+	}
+	return cnt;
 }
 
 static int CL_Vote_CountLiveBots (void)
@@ -3482,6 +3609,11 @@ static void CL_Vote_GetHeaderInfo (const char **out_title, const char **out_odo_
 		odo_label = "BOTS";
 		odo_count = cl_vote.bot_filtered_count;
 		break;
+	case VMENU_REMOVEBOT:
+		tab_title = "REMOVE SPECIFIC BOT";
+		odo_label = "ACTIVE BOTS";
+		odo_count = cl_vote.rem_bot_filtered_count;
+		break;
 	case VMENU_BOTDBG:
 		tab_title = "BOT DEBUG";
 		odo_label = "BOTS";
@@ -3569,6 +3701,12 @@ static void CL_Vote_SwitchTab (vote_menu_screen_t next_screen, qboolean animate)
 		if (animate)
 			CL_Vote_TriggerFlip ();
 	}
+	else if (next_screen == VMENU_REMOVEBOT)
+	{
+		CL_Vote_OpenRemoveBotScreen ();
+		if (animate)
+			CL_Vote_TriggerFlip ();
+	}
 }
 
 static void CL_Vote_GetLayout (vote_layout_t *L)
@@ -3634,7 +3772,7 @@ static void CL_Vote_GetLayout (vote_layout_t *L)
 	}
 	else
 	{
-		desired_rows = (cl_vote.screen == VMENU_BOTS) ? 7 : 8;
+		desired_rows = 8;
 		if (active_h >= 40 && desired_rows > 7)
 			desired_rows = 7;
 		min_rows = 5;
@@ -3767,7 +3905,7 @@ static void CL_Vote_GetLayout (vote_layout_t *L)
 			L->has_action_btn = true;
 			L->action_w = 78;
 		}
-		else if (cl_vote.screen == VMENU_ADDBOT)
+		else if (cl_vote.screen == VMENU_ADDBOT || cl_vote.screen == VMENU_REMOVEBOT)
 		{
 			L->has_action_btn = true;
 			L->action_w = 104;
@@ -4117,8 +4255,9 @@ static int CL_Vote_CurrentListCount (void)
 	case VMENU_KICK:     return cl_vote.kick_count;
 	case VMENU_BOTS:     return CL_Vote_BotItemCount ();
 	case VMENU_SETTINGS: return cl_vote.set_filtered_count;
-	case VMENU_ADDBOT:   return cl_vote.bot_filtered_count;
-	case VMENU_RESTART:  return 1;
+	case VMENU_ADDBOT:    return cl_vote.bot_filtered_count;
+	case VMENU_REMOVEBOT: return cl_vote.rem_bot_filtered_count;
+	case VMENU_RESTART:   return 1;
 	default:             return 0;
 	}
 }
@@ -4276,6 +4415,11 @@ static void CL_Vote_UpdateHover (void)
 			else if (cl_vote.screen == VMENU_ADDBOT)
 			{
 				if (idx >= 0 && idx < cl_vote.bot_filtered_count)
+					cl_vote.sel = idx;
+			}
+			else if (cl_vote.screen == VMENU_REMOVEBOT)
+			{
+				if (idx >= 0 && idx < cl_vote.rem_bot_filtered_count)
 					cl_vote.sel = idx;
 			}
 			else if (cl_vote.screen == VMENU_BOTS)
@@ -4499,6 +4643,12 @@ static void CL_Vote_ActivateCurrent (void)
 				CL_Vote_OpenAddBotScreen ();
 				CL_Vote_TriggerFlip ();
 			}
+			else if (bi->kind == VBOT_REMOVEBOT)
+			{
+				CL_Vote_PlayPawnSfx (VOM_SFX_MENU);
+				CL_Vote_OpenRemoveBotScreen ();
+				CL_Vote_TriggerFlip ();
+			}
 			else if (bi->kind == VBOT_CHAT_TOGGLE)
 			{
 				int chat_on = CL_Vote_GetLiveBool ("jb_chat", 1);
@@ -4565,6 +4715,15 @@ static void CL_Vote_ActivateCurrent (void)
 			int bidx = cl_vote.bot_filtered_idx[cl_vote.sel];
 			if (bidx >= 0 && bidx < cl_vote.bot_count)
 				CL_Vote_CallAddBot (&cl_vote.bots[bidx]);
+		}
+	}
+	else if (cl_vote.screen == VMENU_REMOVEBOT)
+	{
+		if (can_call && cl_vote.rem_bot_filtered_count > 0 && cl_vote.sel >= 0 && cl_vote.sel < cl_vote.rem_bot_filtered_count)
+		{
+			int bidx = cl_vote.rem_bot_filtered_idx[cl_vote.sel];
+			if (bidx >= 0 && bidx < cl_vote.rem_bot_count)
+				CL_Vote_CallRemoveBot (&cl_vote.rem_bots[bidx]);
 		}
 	}
 }
@@ -4640,7 +4799,7 @@ static void CL_Vote_HandleClick (void)
 			CL_Vote_PlayPawnSfx (VOM_SFX_MENU);
 			CL_Vote_RefreshServers (true);
 		}
-		else if (cl_vote.screen == VMENU_ADDBOT)
+		else if (cl_vote.screen == VMENU_ADDBOT || cl_vote.screen == VMENU_REMOVEBOT)
 		{
 			CL_Vote_SwitchTab (VMENU_BOTS, true);
 		}
@@ -4778,6 +4937,8 @@ static void CL_Vote_HandleClick (void)
 					CL_Vote_RebuildFilteredSettings ();
 				else if (cl_vote.screen == VMENU_ADDBOT)
 					CL_Vote_RebuildFilteredBots ();
+				else if (cl_vote.screen == VMENU_REMOVEBOT)
+					CL_Vote_RebuildFilteredRemoveBots ();
 				CL_Vote_TriggerFlip ();
 				return;
 			}
@@ -5045,7 +5206,7 @@ qboolean CL_Vote_KeyEvent (int key, qboolean down)
 				CL_Vote_ClearNumEdit ();
 				return true;
 			}
-			if (cl_vote.screen == VMENU_ADDBOT || cl_vote.screen == VMENU_BOTDBG)
+			if (cl_vote.screen == VMENU_ADDBOT || cl_vote.screen == VMENU_REMOVEBOT || cl_vote.screen == VMENU_BOTDBG)
 			{
 				CL_Vote_SwitchTab (VMENU_BOTS, true);
 				return true;
@@ -5089,7 +5250,7 @@ qboolean CL_Vote_KeyEvent (int key, qboolean down)
 		};
 		vote_menu_screen_t cur = cl_vote.screen;
 		int idx = 0, k;
-		if (cur == VMENU_ADDBOT || cur == VMENU_BOTDBG)
+		if (cur == VMENU_ADDBOT || cur == VMENU_REMOVEBOT || cur == VMENU_BOTDBG)
 			cur = VMENU_BOTS;
 		for (k = 0; k < 5; k++)
 		{
@@ -5277,7 +5438,7 @@ qboolean CL_Vote_KeyEvent (int key, qboolean down)
 			CL_Vote_ClearNumEdit ();
 			return true;
 		}
-		if (cl_vote.screen == VMENU_ADDBOT || cl_vote.screen == VMENU_BOTDBG)
+		if (cl_vote.screen == VMENU_ADDBOT || cl_vote.screen == VMENU_REMOVEBOT || cl_vote.screen == VMENU_BOTDBG)
 		{
 			CL_Vote_SwitchTab (VMENU_BOTS, true);
 			return true;
@@ -5306,6 +5467,8 @@ qboolean CL_Vote_KeyEvent (int key, qboolean down)
 					CL_Vote_RebuildFilteredServers (false);
 				else if (cl_vote.screen == VMENU_SETTINGS)
 					CL_Vote_RebuildFilteredSettings ();
+				else if (cl_vote.screen == VMENU_REMOVEBOT)
+					CL_Vote_RebuildFilteredRemoveBots ();
 				else
 					CL_Vote_RebuildFilteredBots ();
 				CL_Vote_TriggerFlip ();
@@ -5336,6 +5499,8 @@ qboolean CL_Vote_KeyEvent (int key, qboolean down)
 				CL_Vote_RebuildFilteredServers (false);
 			else if (cl_vote.screen == VMENU_SETTINGS)
 				CL_Vote_RebuildFilteredSettings ();
+			else if (cl_vote.screen == VMENU_REMOVEBOT)
+				CL_Vote_RebuildFilteredRemoveBots ();
 			else
 				CL_Vote_RebuildFilteredBots ();
 			CL_Vote_TriggerFlip ();
@@ -5405,6 +5570,8 @@ qboolean CL_Vote_CharEvent (int ch)
 				CL_Vote_RebuildFilteredServers (false);
 			else if (cl_vote.screen == VMENU_SETTINGS)
 				CL_Vote_RebuildFilteredSettings ();
+			else if (cl_vote.screen == VMENU_REMOVEBOT)
+				CL_Vote_RebuildFilteredRemoveBots ();
 			else
 				CL_Vote_RebuildFilteredBots ();
 			CL_Vote_TriggerFlip ();
@@ -7680,6 +7847,9 @@ void CL_Vote_DrawMenu (void)
 	if (con_s > 1.0f && re.Set2DScale)
 		re.Set2DScale (con_s);
 
+	if (cl_vote.screen == VMENU_REMOVEBOT && CL_Vote_HashActiveBots () != cl_vote.rem_bot_hash)
+		CL_Vote_RebuildActiveBots ();
+
 	CL_Vote_GetLayout (&L);
 	CL_Vote_GetHeaderInfo (&tab_title, &odo_label, &odo_count);
 	if (cl_vote.flip_freeze_ms == 0)
@@ -7859,6 +8029,7 @@ void CL_Vote_DrawMenu (void)
 		const char *fhint = (cl_vote.screen == VMENU_MAP) ? "Type BSP name or map title..."
 			: (cl_vote.screen == VMENU_SERVER) ? "Type server name, map, mode, or IP..."
 			: (cl_vote.screen == VMENU_ADDBOT) ? "Type bot name or slug..."
+			: (cl_vote.screen == VMENU_REMOVEBOT) ? "Type active bot name..."
 			: "Filter settings or type '<cvar> <value>'...";
 		float fx_text, right_edge, fcy = (float)L.filter_y + (float)L.filter_h * 0.5f;
 		char cv[64], val[64];
@@ -7935,7 +8106,7 @@ void CL_Vote_DrawMenu (void)
 			{
 				VomDrawRaisedButton (L.action_x, L.action_y, L.action_w, L.action_h, act_hov, NULL, "REFRESH", 14.2f);
 			}
-			else if (cl_vote.screen == VMENU_ADDBOT)
+			else if (cl_vote.screen == VMENU_ADDBOT || cl_vote.screen == VMENU_REMOVEBOT)
 			{
 				VomDrawRaisedButton (L.action_x, L.action_y, L.action_w, L.action_h, act_hov, NULL, "< BOTS", 14.2f);
 			}
@@ -8245,8 +8416,10 @@ void CL_Vote_DrawMenu (void)
 			for (pass = VomCardPassBegin (&cp, L.card_x, ry, L.card_w, L.row_h, selected, &row_flaps[i]);
 				pass > 0; pass = VomCardPassNext (&cp))
 			{
+				float lbl_max_w = (bi->kind == VBOT_ADDBOT || bi->kind == VBOT_REMOVEBOT
+					|| bi->kind == VBOT_CHAT_TOGGLE || bi->kind == VBOT_DEBUG) ? 230.0f : 150.0f;
 				VomFontDraw (VOM_FONT_TITLING, (float)(L.card_x + 17), cy, bi->label, 15.2f,
-					dim_row ? col_dim : (selected ? col_ivory : col_sage), 1.0f, true, 150.0f);
+					dim_row ? col_dim : (selected ? col_ivory : col_sage), 1.0f, true, lbl_max_w);
 			}
 
 			if (cp.ctrl_alpha > 0.01f)
@@ -8330,6 +8503,20 @@ void CL_Vote_DrawMenu (void)
 					VomDrawValueBadge (L.card_x + L.card_w - 16, ry, L.row_h, "BROWSE >",
 						has_bots ? (selected ? col_gold : col_ivory) : col_dim, has_bots && selected, ca);
 				}
+				else if (bi->kind == VBOT_REMOVEBOT)
+				{
+					int live_bots = CL_Vote_CountConnectedBots ();
+					char rblbl[24];
+					if (!has_bots)
+						VoteCopyStr (rblbl, "--", sizeof(rblbl));
+					else if (live_bots > 0)
+						Com_sprintf (rblbl, sizeof(rblbl), "%d ACTIVE >", live_bots);
+					else
+						VoteCopyStr (rblbl, "NONE ACTIVE", sizeof(rblbl));
+					VomDrawValueBadge (L.card_x + L.card_w - 16, ry, L.row_h, rblbl,
+						(has_bots && live_bots > 0) ? (selected ? col_gold : col_ivory) : col_dim,
+						has_bots && live_bots > 0 && selected, ca);
+				}
 				else if (bi->kind == VBOT_CHAT_TOGGLE)
 				{
 					VomDrawValueBadge (L.card_x + L.card_w - 16, ry, L.row_h,
@@ -8380,7 +8567,7 @@ void CL_Vote_DrawMenu (void)
 				{
 					Com_sprintf (det_title, sizeof(det_title), "%s", bi->label);
 					VoteCopyStr (det_info, bi->sub, sizeof(det_info));
-					VoteCopyStr (det_hint, (bi->kind == VBOT_ADDBOT) ? "CLICK / ENTER: BROWSE"
+					VoteCopyStr (det_hint, (bi->kind == VBOT_ADDBOT || bi->kind == VBOT_REMOVEBOT) ? "CLICK / ENTER: BROWSE"
 						: (bi->kind == VBOT_CHAT_TOGGLE) ? "CLICK / ENTER: TOGGLE"
 						: "CLICK / ENTER: VOTE", sizeof(det_hint));
 				}
@@ -8455,6 +8642,75 @@ void CL_Vote_DrawMenu (void)
 			}
 		}
 		VomDrawMachinedScrollbar (&L, cl_vote.bot_filtered_count);
+	}
+	else if (cl_vote.screen == VMENU_REMOVEBOT)
+	{
+		if (cl_vote.rem_bot_filtered_count <= 0)
+		{
+			const char *emsg = (cl_vote.rem_bot_count == 0)
+				? "NO ACTIVE BOTS IN THIS MATCH" : "NO ACTIVE BOTS MATCH YOUR FILTER";
+			VomDrawCenteredTextCard (L.card_x, L.body_y, L.card_w, L.row_h, false, NULL,
+				VOM_FONT_TITLING, emsg, 14.5f, col_muted);
+			cl_vote.row_prev_count = 0;
+			cl_vote.row_prev_screen = (int)cl_vote.screen;
+			cl_vote.row_keys_valid = true;
+			VoteCopyStr (det_title, "REMOVE SPECIFIC BOT", sizeof(det_title));
+			VoteCopyStr (det_info, emsg, sizeof(det_info));
+		}
+		else
+		{
+			int col_name_x = L.card_x + 17;
+			int col_info_x = L.card_x + (L.card_w * 54) / 100;
+			unsigned int row_keys[VOM_MAX_VIS_ROWS];
+			kp_vote_flap_t row_flaps[VOM_MAX_VIS_ROWS];
+			int vis_cnt = 0;
+
+			for (i = 0; i < L.vis_rows && i < VOM_MAX_VIS_ROWS; i++)
+			{
+				int idx = cl_vote.scroll + i;
+				if (idx >= cl_vote.rem_bot_filtered_count)
+					break;
+				row_keys[vis_cnt++] = VomHashRowKey (0x5055u, cl_vote.rem_bots[cl_vote.rem_bot_filtered_idx[idx]].slug);
+			}
+			VomResolveRowFlaps (flip_elapsed, vis_cnt, row_keys, row_flaps);
+
+			for (i = 0; i < vis_cnt; i++)
+			{
+				int idx = cl_vote.scroll + i;
+				int ry = L.body_y + i * L.row_pitch;
+				const kp_vote_bot_t *b = &cl_vote.rem_bots[cl_vote.rem_bot_filtered_idx[idx]];
+				qboolean selected = (idx == cl_vote.sel);
+				vom_card_pass_t cp;
+				int pass;
+				float cy = (float)ry + (float)L.row_h * 0.5f;
+
+				VomDrawRubySocket (L.r_ruby_x, ry + (L.row_h - L.r_ruby_sz) / 2, L.r_ruby_sz, selected);
+				for (pass = VomCardPassBegin (&cp, L.card_x, ry, L.card_w, L.row_h, selected, &row_flaps[i]);
+					pass > 0; pass = VomCardPassNext (&cp))
+				{
+					VomFontDraw (VOM_FONT_UI, (float)col_name_x, cy, b->name, 14.2f,
+						selected ? col_gold : col_ivory, 1.0f, true, (float)(col_info_x - col_name_x - 8));
+					if (b->info[0])
+					{
+						VomFontDraw (VOM_FONT_UI, (float)col_info_x, cy, b->info, 12.8f,
+							selected ? col_ivory : col_muted, 1.0f, true, 76.0f);
+					}
+				}
+				if (cp.ctrl_alpha > 0.01f)
+				{
+					VomDrawValueBadge (L.card_x + L.card_w - 16, ry, L.row_h, "VOTE REMOVE",
+						selected ? col_red : col_muted, selected, cp.ctrl_alpha);
+				}
+
+				if (selected)
+				{
+					Com_sprintf (det_title, sizeof(det_title), "REMOVE BOT: %s  (%s)", b->name, b->info[0] ? b->info : "Active");
+					VoteCopyStr (det_info, "Calls a server vote to kick this specific bot from the match.", sizeof(det_info));
+					VoteCopyStr (det_hint, "CLICK / ENTER: REMOVE", sizeof(det_hint));
+				}
+			}
+		}
+		VomDrawMachinedScrollbar (&L, cl_vote.rem_bot_filtered_count);
 	}
 	else if (cl_vote.screen == VMENU_SETTINGS)
 	{

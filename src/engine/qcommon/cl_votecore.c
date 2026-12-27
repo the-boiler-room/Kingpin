@@ -2298,6 +2298,7 @@ int KP_Vote_LeftCategoryForScreen (int screen_id)
 	case KP_VSCR_RESTART:  return KP_VCAT_RESTART;
 	case KP_VSCR_BOTS:
 	case KP_VSCR_ADDBOT:
+	case KP_VSCR_REMOVEBOT:
 	case KP_VSCR_BOTDBG:   return KP_VCAT_BOTS;
 	case KP_VSCR_SETTINGS: return KP_VCAT_SETTINGS;
 	case KP_VSCR_MAP:
@@ -2307,7 +2308,7 @@ int KP_Vote_LeftCategoryForScreen (int screen_id)
 
 int KP_Vote_BotOptionCount (int botdbg_allowed)
 {
-	return botdbg_allowed ? 7 : 6;
+	return botdbg_allowed ? 8 : 7;
 }
 
 void KP_Vote_FormatOdometer (int count, char out_digits[4])

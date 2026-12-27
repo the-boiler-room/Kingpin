@@ -1062,6 +1062,9 @@ void CL_ParseTEnt (void)
 		MSG_ReadPos (&net_message, pos);
 		MSG_ReadDir (&net_message, dir);
 		CL_BlasterParticles (pos, dir);
+#ifdef KP_OPTIONAL_RAGDOLL
+		rd_joy_bullet_impact (type, pos, dir, 1);
+#endif
 		break;
 
 	case TE_GIBS:

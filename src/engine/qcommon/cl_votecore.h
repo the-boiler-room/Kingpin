@@ -348,6 +348,7 @@ float KP_Vote_ComputeHudPanelScale (int vid_w, int vid_h, float gui_scale, int p
 #define KP_VSCR_BOTDBG				6
 #define KP_VSCR_ADDBOT				7
 #define KP_VSCR_RESTART				8
+#define KP_VSCR_REMOVEBOT			9
 
 /* 6 top-level left-cabinet categories (+ solid metal spacer + EXIT) */
 #define KP_VCAT_MAP					0

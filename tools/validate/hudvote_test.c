@@ -2074,12 +2074,13 @@ static void Test_VoteOMaticUi (void)
 	CHECK (KP_Vote_LeftCategoryForScreen (KP_VSCR_RESTART) == KP_VCAT_RESTART, "RESTART -> cat 3");
 	CHECK (KP_Vote_LeftCategoryForScreen (KP_VSCR_BOTS) == KP_VCAT_BOTS, "BOTS -> cat 4");
 	CHECK (KP_Vote_LeftCategoryForScreen (KP_VSCR_ADDBOT) == KP_VCAT_BOTS, "ADDBOT nested under BOT OPTIONS");
+	CHECK (KP_Vote_LeftCategoryForScreen (KP_VSCR_REMOVEBOT) == KP_VCAT_BOTS, "REMOVEBOT nested under BOT OPTIONS");
 	CHECK (KP_Vote_LeftCategoryForScreen (KP_VSCR_BOTDBG) == KP_VCAT_BOTS, "BOTDBG nested under BOT OPTIONS");
 	CHECK (KP_Vote_LeftCategoryForScreen (KP_VSCR_SETTINGS) == KP_VCAT_SETTINGS, "SETTINGS -> cat 5");
 
 	/* Nested Bot Debug row count inside BOT OPTIONS */
-	CHECK (KP_Vote_BotOptionCount (0) == 6, "BOT OPTIONS has 6 rows when botdbg disallowed");
-	CHECK (KP_Vote_BotOptionCount (1) == 7, "BOT OPTIONS adds nested Bot Debug row (7 total) when allowed");
+	CHECK (KP_Vote_BotOptionCount (0) == 7, "BOT OPTIONS has 7 rows when botdbg disallowed");
+	CHECK (KP_Vote_BotOptionCount (1) == 8, "BOT OPTIONS adds nested Bot Debug row (8 total) when allowed");
 
 	/* Mechanical 3-digit & 4-digit split-flap odometer formatting */
 	{
