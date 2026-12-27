@@ -489,6 +489,136 @@ int DLS_NormalizeSoundPath (const char *path, char *out, int outsize)
 	return 1;
 }
 
+static int DLS_ContainsCI (const char *hay, const char *needle)
+{
+	size_t	nlen;
+
+	if (!hay || !needle || !needle[0])
+		return 0;
+	nlen = strlen (needle);
+	for (; *hay; hay++)
+	{
+		if (!_strnicmp (hay, needle, nlen))
+			return 1;
+	}
+	return 0;
+}
+
+int DLS_IsActorBodyPartMdx (const char *name)
+{
+	static const char *const parts[] = {
+		"head.mdx", "legs.mdx", "body.mdx",
+		"bald_head.mdx", "ski_head.mdx", "weld_head.mdx", "pony_head.mdx"
+	};
+	const char	*slash, *base;
+	size_t		len;
+	int			i;
+
+	if (!name || !name[0])
+		return 0;
+	len = strlen (name);
+	if (len < 5 || _stricmp (name + len - 4, ".mdx") != 0)
+		return 0;
+	if (!DLS_ContainsCI (name, "actors") && !DLS_ContainsCI (name, "players"))
+		return 0;
+	slash = strrchr (name, '/');
+	base = slash ? (slash + 1) : name;
+	for (i = 0; i < (int)(sizeof(parts) / sizeof(parts[0])); i++)
+	{
+		if (!_stricmp (base, parts[i]))
+			return 1;
+	}
+	return 0;
+}
+
+int DLS_FormatModelSkinPath (const char *model_name, const char *skin_code, char *out, int outsize)
+{
+	static const struct {
+		const char *dir;
+		const char *need;
+		const char *skindir;
+	} skin_dirs[] = {
+		{"/punk/",		NULL,		"/thug/"},
+		{"/thug_sit/",	NULL,		"/thug/"},
+		{"/bitch_sit/",	NULL,		"/bitch/"},
+		{"/whore/",		NULL,		"/bitch/"},
+		{"/shorty/",	"/legs",	"/thug/"},
+		{"/shorty/",	NULL,		"/runt/"},
+		{"/runt/",		"/legs",	"/thug/"},
+		{"/bum_sit/",	NULL,		"/thug/"}
+	};
+	static const char *const skin_heads[] = {"/bald_", "/ski_", "/weld_", "/pony_"};
+	char		skinPath[128], modelBase[128], scratch[128];
+	const char	*p;
+	char		*found;
+	size_t		mlen, clen;
+	int			i, n;
+
+	if (!model_name || !skin_code || !out || outsize <= 0)
+		return 0;
+	out[0] = 0;
+	if (model_name[0] == '*' || model_name[0] == '#' || !DLS_DownloadPathSafe (model_name))
+		return 0;
+	mlen = strlen (model_name);
+	if (mlen < 5 || model_name[mlen - 4] != '.' || mlen - 4 >= sizeof(skinPath))
+		return 0;
+	clen = strlen (skin_code);
+	if (clen == 0 || clen > 16)
+		return 0;
+	for (p = skin_code; *p; p++)
+	{
+		unsigned char c = (unsigned char)*p;
+		if (c < 33 || c == '/' || c == '\\' || c == ':' || c == '.')
+			return 0;
+	}
+
+	memcpy (skinPath, model_name, mlen - 4);
+	skinPath[mlen - 4] = 0;
+
+	found = strrchr (skinPath, '/');
+	strncpy (modelBase, found ? found + 1 : skinPath, sizeof(modelBase) - 1);
+	modelBase[sizeof(modelBase) - 1] = 0;
+
+	for (i = 0; i < (int)(sizeof(skin_dirs) / sizeof(skin_dirs[0])); i++)
+	{
+		found = strstr (skinPath, skin_dirs[i].dir);
+		if (!found || (skin_dirs[i].need && !strstr (skinPath, skin_dirs[i].need)))
+			continue;
+		*found = 0;
+		n = _snprintf (scratch, sizeof(scratch), "%s%s%s", skinPath, skin_dirs[i].skindir, modelBase);
+		if (n < 0 || n >= (int)sizeof(scratch))
+			return 0;
+		memcpy (skinPath, scratch, (size_t)n + 1);
+		break;
+	}
+
+	for (i = 0; i < (int)(sizeof(skin_heads) / sizeof(skin_heads[0])); i++)
+	{
+		found = strstr (skinPath, skin_heads[i]);
+		if (!found)
+			continue;
+		*found = 0;
+		n = _snprintf (scratch, sizeof(scratch), "%s/head", skinPath);
+		if (n < 0 || n >= (int)sizeof(scratch))
+			return 0;
+		memcpy (skinPath, scratch, (size_t)n + 1);
+		break;
+	}
+
+	n = _snprintf (out, outsize, "%s_%s.tga", skinPath, skin_code);
+	if (n < 0 || n >= outsize)
+	{
+		out[0] = 0;
+		return 0;
+	}
+	if (!DLS_DownloadPathSafe (out))
+	{
+		out[0] = 0;
+		return 0;
+	}
+	return 1;
+}
+
 int DLS_CollectPaks (const char strs[][64], int n, char out[][64], int maxout)
 {
 	int		i, k, o = 0;

@@ -501,8 +501,12 @@ static image_t *RM_SkinForPart (entity_t *ent, int object)
 	}
 	if (!skin)
 		skin = currentmodel->skins[0];
-	if (!skin)
-		skin = RM_FallbackActorSkin (currentmodel);
+	if (!skin || skin == r_notexture)
+	{
+		image_t *fb = RM_FallbackActorSkin (currentmodel);
+		if (fb && fb != r_notexture)
+			skin = fb;
+	}
 	if (!skin)
 		skin = r_notexture;
 	return skin;
@@ -2350,16 +2354,24 @@ static void RM_DrawEntity_ (entity_t *ent, int pass)
 	else if (ent->skinnum >= MAX_MD2SKINS || ent->skinnum < 0)
 	{
 		skin = currentmodel->skins[0];
-		if (!skin)
-			skin = RM_FallbackActorSkin (currentmodel);
+		if (!skin || skin == r_notexture)
+		{
+			image_t *fb = RM_FallbackActorSkin (currentmodel);
+			if (fb && fb != r_notexture)
+				skin = fb;
+		}
 	}
 	else
 	{
 		skin = currentmodel->skins[ent->skinnum];
 		if (!skin)
 			skin = currentmodel->skins[0];
-		if (!skin)
-			skin = RM_FallbackActorSkin (currentmodel);
+		if (!skin || skin == r_notexture)
+		{
+			image_t *fb = RM_FallbackActorSkin (currentmodel);
+			if (fb && fb != r_notexture)
+				skin = fb;
+		}
 	}
 	rm_skin_missing = pass == 0 && (!skin || skin == r_notexture);
 	rm_ent_skinidx = ent->skin ? -1 : (ent->skinnum >= MAX_MD2SKINS || ent->skinnum < 0) ? 0 : ent->skinnum;

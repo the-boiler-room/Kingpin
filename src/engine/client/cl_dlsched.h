@@ -133,6 +133,14 @@ int DLS_DownloadPathSafe (const char *name);		// rejects .., :, \, leading /, ex
    without weakening FS_DownloadAllowed. Returns 1 and writes out if normalized, 0 otherwise. */
 int DLS_NormalizeSoundPath (const char *path, char *out, int outsize);
 
+/* True when an MDX path is a player/actor body-part model whose skins come from CS_MODELSKINS / CS_PLAYERSKINS
+   rather than the placeholder skin names baked into the MDX header (matches gl_rmload.c). */
+int DLS_IsActorBodyPartMdx (const char *name);
+
+/* Resolves a CS_MODELSKINS entry (e.g. "models/actors/runt/legs.mdx" + "sno" -> "models/actors/thug/legs_sno.tga")
+   using the exact actor directory/head remapping rules of Mod_FindActorSkin. Returns 1 on a safe path, 0 otherwise. */
+int DLS_FormatModelSkinPath (const char *model_name, const char *skin_code, char *out, int outsize);
+
 /* the .pak names among n strings (each at most 63 characters), in list order, repeats (any case) dropped, at most maxout; returns how many */
 int DLS_CollectPaks (const char strs[][64], int n, char out[][64], int maxout);
 

@@ -42,6 +42,10 @@ static void   (APIENTRY *fl_glBindFramebuffer) (GLenum, GLuint);
 static void   (APIENTRY *fl_glFramebufferTexture2D) (GLenum, GLenum, GLenum, GLuint, GLint);
 static GLenum (APIENTRY *fl_glCheckFramebufferStatus) (GLenum);
 static void   (APIENTRY *fl_glActiveTexture) (GLenum);
+static void   (APIENTRY *fl_glGenSamplers) (GLsizei, GLuint *);
+static void   (APIENTRY *fl_glDeleteSamplers) (GLsizei, const GLuint *);
+static void   (APIENTRY *fl_glBindSampler) (GLuint, GLuint);
+static void   (APIENTRY *fl_glSamplerParameteri) (GLuint, GLenum, GLint);
 
 static cvar_t	*r_flashlight_projected;
 static cvar_t	*r_flashlight_shadows;
@@ -54,9 +58,16 @@ static cvar_t	*r_flashlight_volumetric;
 
 static int		fl_procs_tried;
 static int		fl_fbo_ok;
+static int		fl_samplers_ok;
 static GLuint	fl_fbo;
 static GLuint	fl_shadow_tex;
 static GLuint	fl_dummy_shadow_tex;
+static GLuint	fl_samp_pcf;
+static GLuint	fl_samp_nearest;
+static GLuint	fl_samp_raw;
+static GLuint	fl_bound_sampler;
+static int		fl_shadow_cmp_state = -1;
+static int		fl_shadow_lin_state = -1;
 static int		fl_atlas_size;
 static GLuint	fl_cookie_tex;
 static glbuf_t	fl_cone_vbo;
@@ -543,6 +554,17 @@ static void FL_LoadProcs (void)
 
 	fl_fbo_ok = (fl_glGenFramebuffers && fl_glDeleteFramebuffers && fl_glBindFramebuffer
 		&& fl_glFramebufferTexture2D && fl_glCheckFramebufferStatus && fl_glActiveTexture) ? 1 : 0;
+
+	fl_samplers_ok = 0;
+	if (GLC_Version (3, 3) || GLC_Extension ("GL_ARB_sampler_objects"))
+	{
+		*(void **)&fl_glGenSamplers = FL_Proc ("glGenSamplers");
+		*(void **)&fl_glDeleteSamplers = FL_Proc ("glDeleteSamplers");
+		*(void **)&fl_glBindSampler = FL_Proc ("glBindSampler");
+		*(void **)&fl_glSamplerParameteri = FL_Proc ("glSamplerParameteri");
+		fl_samplers_ok = (fl_glGenSamplers && fl_glDeleteSamplers
+			&& fl_glBindSampler && fl_glSamplerParameteri) ? 1 : 0;
+	}
 }
 
 static float FL_SmoothStep (float e0, float e1, float x)
@@ -658,20 +680,90 @@ static void FL_EnsureDummyShadowTex (void)
 	gl_state.currenttextures[gl_state.currenttmu] = -1;
 }
 
+static qboolean FL_EnsureShadowSamplers (void)
+{
+	GLuint	s[3] = { 0, 0, 0 };
+
+	if (!fl_samplers_ok)
+		return false;
+	if (fl_samp_pcf && fl_samp_nearest && fl_samp_raw)
+		return true;
+
+	fl_glGenSamplers (3, s);
+	if (!s[0] || !s[1] || !s[2])
+	{
+		if (s[0] || s[1] || s[2])
+			fl_glDeleteSamplers (3, s);
+		fl_samplers_ok = 0;
+		return false;
+	}
+
+	fl_samp_pcf = s[0];
+	fl_samp_nearest = s[1];
+	fl_samp_raw = s[2];
+
+	/* Hardware PCF shadow compare sampler (GL_LINEAR) */
+	fl_glSamplerParameteri (fl_samp_pcf, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	fl_glSamplerParameteri (fl_samp_pcf, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	fl_glSamplerParameteri (fl_samp_pcf, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	fl_glSamplerParameteri (fl_samp_pcf, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	fl_glSamplerParameteri (fl_samp_pcf, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_R_TO_TEXTURE);
+	fl_glSamplerParameteri (fl_samp_pcf, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
+
+	/* Nearest shadow compare sampler (for r_fl_opt 0 diagnostic mode) */
+	fl_glSamplerParameteri (fl_samp_nearest, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	fl_glSamplerParameteri (fl_samp_nearest, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	fl_glSamplerParameteri (fl_samp_nearest, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	fl_glSamplerParameteri (fl_samp_nearest, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	fl_glSamplerParameteri (fl_samp_nearest, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_R_TO_TEXTURE);
+	fl_glSamplerParameteri (fl_samp_nearest, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
+
+	/* Raw linearizable depth sampler for volumetric cone wall feathering */
+	fl_glSamplerParameteri (fl_samp_raw, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	fl_glSamplerParameteri (fl_samp_raw, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	fl_glSamplerParameteri (fl_samp_raw, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	fl_glSamplerParameteri (fl_samp_raw, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	fl_glSamplerParameteri (fl_samp_raw, GL_TEXTURE_COMPARE_MODE, GL_NONE);
+
+	fl_bound_sampler = 0;
+	return true;
+}
+
 static void FL_SetShadowCompareMode (int enable_compare, int linear_pcf)
 {
-	GLint filt = linear_pcf ? GL_LINEAR : GL_NEAREST;
+	int		want_cmp = enable_compare ? 1 : 0;
+	int		want_lin = (want_cmp && linear_pcf) ? 1 : 0;
+	GLint	filt = want_lin ? GL_LINEAR : GL_NEAREST;
 
+	/* Fast path (OpenGL 3.3 / ARB_sampler_objects): switch immutable sampler objects on
+	 * FL_SHADOW_UNIT without mutating fl_shadow_tex via glTexParameteri every frame. */
+	if (FL_EnsureShadowSamplers ())
+	{
+		GLuint want_samp = !want_cmp ? fl_samp_raw : (want_lin ? fl_samp_pcf : fl_samp_nearest);
+		if (fl_bound_sampler != want_samp)
+		{
+			fl_glBindSampler (FL_SHADOW_UNIT, want_samp);
+			fl_bound_sampler = want_samp;
+		}
+		return;
+	}
+
+	/* Legacy pre-GL 3.3 fallback: cache state to avoid redundant glTexParameteri stalls */
 	if (!fl_shadow_tex || !fl_glActiveTexture)
 		return;
+	if (fl_shadow_cmp_state == want_cmp && fl_shadow_lin_state == want_lin)
+		return;
+
 	fl_glActiveTexture (GL_TEXTURE0_SGIS + FL_SHADOW_UNIT);
 	qglBindTexture (GL_TEXTURE_2D, fl_shadow_tex);
-	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, enable_compare ? GL_COMPARE_R_TO_TEXTURE : GL_NONE);
+	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, want_cmp ? GL_COMPARE_R_TO_TEXTURE : GL_NONE);
 	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
 	qglTexParameteri (GL_TEXTURE_2D, GL_DEPTH_TEXTURE_MODE, GL_LUMINANCE);
 	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filt);
 	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filt);
 	fl_glActiveTexture (gl_state.currenttmu ? GL_TEXTURE1_SGIS : GL_TEXTURE0_SGIS);
+	fl_shadow_cmp_state = want_cmp;
+	fl_shadow_lin_state = want_lin;
 }
 
 static qboolean FL_EnsureShadowAtlas (void)
@@ -729,6 +821,8 @@ static qboolean FL_EnsureShadowAtlas (void)
 	qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
 	qglTexImage2D (GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, want, want, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, NULL);
 	gl_state.currenttextures[gl_state.currenttmu] = -1;
+	fl_shadow_cmp_state = 1;
+	fl_shadow_lin_state = 1;
 
 	fl_glGenFramebuffers (1, &fl_fbo);
 	fl_glBindFramebuffer (GL_FRAMEBUFFER, fl_fbo);
@@ -776,8 +870,23 @@ void FL_Register (void)
 	r_flashlight_volumetric = ri.Cvar_Get ("r_flashlight_volumetric", "1", CVAR_ARCHIVE);
 }
 
+void FL_OnContextRestore (void)
+{
+	fl_bound_sampler = 0;
+	fl_shadow_cmp_state = -1;
+	fl_shadow_lin_state = -1;
+}
+
 void FL_Shutdown (void)
 {
+	if (fl_samplers_ok && fl_glBindSampler)
+		fl_glBindSampler (FL_SHADOW_UNIT, 0);
+	if (fl_samplers_ok && fl_glDeleteSamplers)
+	{
+		GLuint s[3] = { fl_samp_pcf, fl_samp_nearest, fl_samp_raw };
+		if (s[0] || s[1] || s[2])
+			fl_glDeleteSamplers (3, s);
+	}
 	if (fl_fbo && fl_glDeleteFramebuffers)
 		fl_glDeleteFramebuffers (1, &fl_fbo);
 	if (fl_shadow_tex)
@@ -798,6 +907,17 @@ void FL_Shutdown (void)
 	fl_shadow_tex = 0;
 	fl_dummy_shadow_tex = 0;
 	fl_cookie_tex = 0;
+	fl_samp_pcf = 0;
+	fl_samp_nearest = 0;
+	fl_samp_raw = 0;
+	fl_bound_sampler = 0;
+	fl_shadow_cmp_state = -1;
+	fl_shadow_lin_state = -1;
+	fl_samplers_ok = 0;
+	fl_glGenSamplers = NULL;
+	fl_glDeleteSamplers = NULL;
+	fl_glBindSampler = NULL;
+	fl_glSamplerParameteri = NULL;
 	fl_cone_num_idx = 0;
 	fl_cone_vbo_ready = 0;
 	fl_atlas_size = 0;
@@ -989,6 +1109,7 @@ void FL_ApplyUniforms (glprog_t *prog, fl_uniforms_t *u, int enabled)
 					{
 						fl_glActiveTexture (GL_TEXTURE0_SGIS + FL_SHADOW_UNIT);
 						qglBindTexture (GL_TEXTURE_2D, stex);
+						FL_SetShadowCompareMode (1, (!r_fl_opt || r_fl_opt->value != 0.0f) ? 1 : 0);
 						fl_glActiveTexture (gl_state.currenttmu ? GL_TEXTURE1_SGIS : GL_TEXTURE0_SGIS);
 					}
 				}
@@ -1014,6 +1135,7 @@ void FL_ApplyUniforms (glprog_t *prog, fl_uniforms_t *u, int enabled)
 		{
 			fl_glActiveTexture (GL_TEXTURE0_SGIS + FL_SHADOW_UNIT);
 			qglBindTexture (GL_TEXTURE_2D, stex);
+			FL_SetShadowCompareMode (1, (!r_fl_opt || r_fl_opt->value != 0.0f) ? 1 : 0);
 		}
 		fl_glActiveTexture (GL_TEXTURE0_SGIS + FL_COOKIE_UNIT);
 		qglBindTexture (GL_TEXTURE_2D, fl_cookie_tex);
@@ -1824,14 +1946,22 @@ void FL_DrawVolumetricCones (void)
 	qglEnable (GL_CULL_FACE);
 	qglCullFace (GL_FRONT);
 
-	/* Volumetric cone shader reads raw linearizable depth for wall feathering; switch compare mode off temporarily */
+	/* Volumetric cone shader reads raw linearizable depth for wall feathering; bind shadow atlas and raw sampler temporarily */
 	if (fl_glActiveTexture && fl_shadow_tex)
+	{
+		fl_glActiveTexture (GL_TEXTURE0_SGIS + FL_SHADOW_UNIT);
+		qglBindTexture (GL_TEXTURE_2D, fl_shadow_tex);
 		FL_SetShadowCompareMode (0, 0);
+		fl_glActiveTexture (gl_state.currenttmu ? GL_TEXTURE1_SGIS : GL_TEXTURE0_SGIS);
+	}
 
-	GLP_Use (&fl_cone_prog);
-	GLP_Set3fv (&fl_cone_prog, fl_cone_u_eye, r_newrefdef.vieworg);
-	GLP_Set1i (&fl_cone_prog, fl_cone_u_shadow, FL_SHADOW_UNIT);
-	GLP_Set1f (&fl_cone_prog, fl_cone_u_fogon, GLS_FogOn () ? 1.0f : 0.0f);
+	if (!use_vbo)
+	{
+		GLP_Use (&fl_cone_prog);
+		GLP_Set3fv (&fl_cone_prog, fl_cone_u_eye, r_newrefdef.vieworg);
+		GLP_Set1i (&fl_cone_prog, fl_cone_u_shadow, FL_SHADOW_UNIT);
+		GLP_Set1f (&fl_cone_prog, fl_cone_u_fogon, GLS_FogOn () ? 1.0f : 0.0f);
+	}
 
 	for (i = 0; i < fl_active_count; i++)
 	{
@@ -1860,8 +1990,11 @@ void FL_DrawVolumetricCones (void)
 		CrossProduct (right, fwd, up);
 		VectorNormalize (up);
 
-		GLP_Set4fvN (&fl_cone_prog, fl_cone_u_mat, 4, &fl_u_mat[i * 16]);
-		GLP_Set4fv (&fl_cone_prog, fl_cone_u_atlas, &fl_u_atlas[i * 4]);
+		if (!use_vbo)
+		{
+			GLP_Set4fvN (&fl_cone_prog, fl_cone_u_mat, 4, &fl_u_mat[i * 16]);
+			GLP_Set4fv (&fl_cone_prog, fl_cone_u_atlas, &fl_u_atlas[i * 4]);
+		}
 
 		core_rgb[0] = L->color[0] * 1.00f;
 		core_rgb[1] = L->color[1] * 0.95f;
@@ -1909,7 +2042,6 @@ void FL_DrawVolumetricCones (void)
 			params[1] = (has_sh > 0.5f) ? rng : 0.0f;
 			params[2] = 6.0f;
 			params[3] = 14.0f;
-			GLP_Set4fv (&fl_cone_prog, fl_cone_u_params, params);
 
 			/* Co-apical cone shells: 0.92 outer shell matches the exact 0.90 cookie rim cleanly on both flanks
 			 * without overhanging above the cookie, with shadow-depth wall feathering erasing the intersection seam. */
@@ -1964,6 +2096,9 @@ void FL_DrawVolumetricCones (void)
 					params[2] = 0.0f;
 					params[3] = 1.0f;
 					GLP_Use (&fl_cone_prog);
+					GLP_Set3fv (&fl_cone_prog, fl_cone_u_eye, r_newrefdef.vieworg);
+					GLP_Set1i (&fl_cone_prog, fl_cone_u_shadow, FL_SHADOW_UNIT);
+					GLP_Set1f (&fl_cone_prog, fl_cone_u_fogon, GLS_FogOn () ? 1.0f : 0.0f);
 					GLP_Set4fv (&fl_cone_prog, fl_cone_u_params, params);
 
 					qglMatrixMode (GL_PROJECTION);
@@ -2079,6 +2214,9 @@ void FL_DrawVolumetricCones (void)
 					params[2] = 0.0f;
 					params[3] = 1.0f;
 					GLP_Use (&fl_cone_prog);
+					GLP_Set3fv (&fl_cone_prog, fl_cone_u_eye, r_newrefdef.vieworg);
+					GLP_Set1i (&fl_cone_prog, fl_cone_u_shadow, FL_SHADOW_UNIT);
+					GLP_Set1f (&fl_cone_prog, fl_cone_u_fogon, GLS_FogOn () ? 1.0f : 0.0f);
 					GLP_Set4fv (&fl_cone_prog, fl_cone_u_params, params);
 
 					qglDisable (GL_CULL_FACE);

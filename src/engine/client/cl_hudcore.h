@@ -64,6 +64,14 @@ int CL_FL_MergeSpotCluster (float spots[][3], int owners[], int *count, int max_
    screenshot encode, or single-frame hitch without masking genuine network timeouts. */
 int CL_FL_ComputeStallShift (int raw_dt_ms, int pending_stall_ms, int is_paused, int was_paused, int local_missed);
 
+/* Rate-independent (10 Hz .. 60 Hz) drop decision for an active local flashlight on servers without
+   authoritative vrfl sync. Requires both minimum missed snapshots AND elapsed unseen wall-clock ms
+   so 40 Hz servers do not auto-lower in 100 ms on brief PHS/sky/occlusion gaps. */
+int CL_FL_ShouldDropLocal (int missed_snaps, int unseen_ms, int recent_off, int sky_or_far);
+
+/* Rate-independent (10 Hz .. 60 Hz) drop decision for an external 3P player flashlight tracker. */
+int CL_FL_ShouldDropExternal (int missed_snaps, int unseen_ms);
+
 /* ---- 2. Hurt Direction Indicator ---- */
 
 /* Wraps angle in degrees to (-180, +180]. */

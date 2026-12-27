@@ -2409,6 +2409,7 @@ void R_OnContextRestore (void)
 	if (qglSelectTextureSGIS)
 		qglSelectTextureSGIS (GL_TEXTURE0_SGIS);
 	scrap_dirty = true;
+	FL_OnContextRestore ();
 	if (gl_swapinterval)
 	{
 		gl_swapinterval->modified = true;

@@ -100,7 +100,7 @@ static void Draw_Ensure2DBuffers (void)
 		}
 		draw2d_idx_init = 1;
 	}
-	if (glcaps.entry_points)
+	if (glcaps.entry_points && glcaps.map_buffer_range)
 	{
 		if (!draw2d_ibo.id)
 			GLB_CreateStatic (&draw2d_ibo, GLC_ELEMENT_ARRAY_BUFFER, draw2d_cpu_idx, (int)sizeof (draw2d_cpu_idx));
@@ -188,7 +188,7 @@ static void Draw_Flush2D_Internal (int external_barrier)
 		qglShadeModel (GL_FLAT);
 	}
 
-	if (glcaps.entry_points && draw2d_vbo.id && draw2d_ibo.id)
+	if (glcaps.entry_points && glcaps.map_buffer_range && draw2d_vbo.id && draw2d_ibo.id)
 	{
 		int		bytes = n * 4 * (int)sizeof (draw2d_vert_t);
 		int		off = 0;

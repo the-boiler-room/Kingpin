@@ -2843,6 +2843,8 @@ inside every .md2 / .mdx (downloaded or not), and a new player model's skinfolde
 */
 static int	dl_skin_model;		// models phase: the CS_MODELS index whose skins are being checked
 static int	dl_skin_index;		// and the next skin in it
+static int	dl_modelskin_model;	// models phase: the CS_MODELSKINS index whose actor skins are being checked
+static int	dl_modelskin_index;	// and the next 3-char skin code in it
 static int	dl_sky;				// sky phase: next of the 7 files
 static int	dl_fixed;			// sounds phase: the next of dl_fixed_files to ask for
 static int	dl_gender;			// sounds phase: which gender (0 male, 1 female) of a "*" player sound is asked for next
@@ -2970,6 +2972,8 @@ static qboolean CL_CheckModelSkins (const char *name, int *idx)
 	n = strlen (name);
 	if (n < 5 || name[0] == '*' || name[0] == '#' || (Q_stricmp ((char *)name + n - 4, ".md2") && Q_stricmp ((char *)name + n - 4, ".mdx")))
 		return true;
+	if (DLS_IsActorBodyPartMdx (name))
+		return true;
 	len = FS_LoadFile ((char *)name, (void **)&buf);
 	if (!buf)
 		return true;
@@ -3011,6 +3015,7 @@ void CL_RequestNextDownload (void)
 	char *parts[3];
 	int		n;
 	int		cs_models = CL_CS_MODELS ();
+	int		cs_modelskins = CL_CS_MODELSKINS ();
 	int		cs_sounds = CL_CS_SOUNDS ();
 	int		cs_images = CL_CS_IMAGES ();
 	int		cs_playerskins = CL_CS_PLAYERSKINS ();
@@ -3061,6 +3066,33 @@ void CL_RequestNextDownload (void)
 				return; // started a download
 			dl_skin_model++;
 			dl_skin_index = 0;
+		}
+		// KPX: also fetch actor skins declared in CS_MODELSKINS (e.g. map-placed NPC/snowman skins)
+		while (dl_modelskin_model < max_models) {
+			int			m = dl_modelskin_model;
+			const char	*mname = cl.configstrings[cs_models + m];
+			const char	*mskins = cl.configstrings[cs_modelskins + m];
+
+			if (mname[0] && mskins[0] &&
+				!(m == KPX_RESERVED_PLAYER_MODEL_INDEX && strcmp (mname, KPX_RESERVED_PLAYER_MODEL_NAME) == 0))
+			{
+				int		count = (int)strlen (mskins) / 3;
+
+				while (dl_modelskin_index < count)
+				{
+					char	code[4];
+					int		si = dl_modelskin_index++;
+
+					code[0] = mskins[si * 3 + 0];
+					code[1] = mskins[si * 3 + 1];
+					code[2] = mskins[si * 3 + 2];
+					code[3] = 0;
+					if (DLS_FormatModelSkinPath (mname, code, fn, sizeof(fn)) && !CL_CheckOrDownloadFile (fn))
+						return; // started a download
+				}
+			}
+			dl_modelskin_model++;
+			dl_modelskin_index = 0;
 		}
 		precache_check = cs_sounds;
 	}
@@ -3516,6 +3548,8 @@ void CL_Precache_f (void)
 	precache_spawncount = atoi(Cmd_Argv(1));
 	dl_skin_model = 1;		// (0 isn't used)
 	dl_skin_index = 0;
+	dl_modelskin_model = 1;
+	dl_modelskin_index = 0;
 	dl_sky = 0;
 	dl_gender = 0;
 	dl_fixed = 0;
@@ -5065,8 +5099,8 @@ static void CL_ClockSync (void)
 	/* Wave 2 B1: frame-rate independent slew (40 ms/s) over wall-clock [0, 75 ms] bias */
 	CL_InterpAuto_StepDelayDt (&cl_interp_state, (float)(cls.frame_msec > 0 ? cls.frame_msec : 100),
 		cls.frametime, CL_InterpAutoActive () ? 1 : 0);
-	/* Wave 2 B1 fallback: report interp_bias via "\x7Fp ilrp <ms>" on kpded2/kpxded2 servers when clc_move_ext is inactive */
-	if (cls.kpded2_proto && !(cls.kpxnet_mask & KPXNET_MCMD) && !cl.attractloop)
+	/* Wave 2 B1 fallback: report interp_bias via "\x7Fp ilrp <ms>" only on remote KPX servers when clc_move_ext is inactive */
+	if (cls.kpded2_proto && KP_OptIsRemoteKPX () && !(cls.kpxnet_mask & KPXNET_MCMD) && !cl.attractloop)
 	{
 		int bias_ms = (int)(CL_InterpAuto_BiasMs () + 0.5f);
 		if (bias_ms < 0) bias_ms = 0;

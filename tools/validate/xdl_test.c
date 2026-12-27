@@ -838,6 +838,44 @@ static void TestModStackAndSecurity (void)
 	nm = DLS_CollectModFiles (strs, 7, mfiles, 8);
 	CHECK (nm == 2 && strcmp (mfiles[0], "@packs/hd/maps/m.bsp") == 0 && strcmp (mfiles[1], "@kpx/ragdoll.rgt") == 0,
 		"DLS_CollectModFiles excludes paks and .dll entries (%d)", nm);
+
+	// Actor body-part MDX detection and CS_MODELSKINS path formatting (parity with Mod_FindActorSkin)
+	CHECK (DLS_IsActorBodyPartMdx ("models/actors/runt/head.mdx") &&
+		DLS_IsActorBodyPartMdx ("models/actors/runt/legs.mdx") &&
+		DLS_IsActorBodyPartMdx ("models/actors/thug/body.mdx") &&
+		DLS_IsActorBodyPartMdx ("models/actors/thug/bald_head.mdx") &&
+		DLS_IsActorBodyPartMdx ("players/male_thug/head.mdx"),
+		"DLS_IsActorBodyPartMdx detects actor/player body parts");
+	CHECK (!DLS_IsActorBodyPartMdx ("models/actors/runt/cigar.mdx") &&
+		!DLS_IsActorBodyPartMdx ("models/actors/thug/fedora.mdx") &&
+		!DLS_IsActorBodyPartMdx ("models/weapons/shotgun/shotgun.mdx") &&
+		!DLS_IsActorBodyPartMdx ("models/props/crate/tris.md2"),
+		"DLS_IsActorBodyPartMdx keeps non-body-part MDXs");
+
+	{
+		char	out[128];
+
+		CHECK (DLS_FormatModelSkinPath ("models/actors/runt/head.mdx", "sno", out, sizeof(out)) &&
+			strcmp (out, "models/actors/runt/head_sno.tga") == 0, "runt head sno -> %s", out);
+		CHECK (DLS_FormatModelSkinPath ("models/actors/runt/body.mdx", "sno", out, sizeof(out)) &&
+			strcmp (out, "models/actors/runt/body_sno.tga") == 0, "runt body sno -> %s", out);
+		CHECK (DLS_FormatModelSkinPath ("models/actors/runt/legs.mdx", "sno", out, sizeof(out)) &&
+			strcmp (out, "models/actors/thug/legs_sno.tga") == 0, "runt legs redirects to thug -> %s", out);
+		CHECK (DLS_FormatModelSkinPath ("models/actors/thug/head.mdx", "sno", out, sizeof(out)) &&
+			strcmp (out, "models/actors/thug/head_sno.tga") == 0, "thug head sno -> %s", out);
+		CHECK (DLS_FormatModelSkinPath ("models/actors/shorty/body.mdx", "001", out, sizeof(out)) &&
+			strcmp (out, "models/actors/runt/body_001.tga") == 0, "shorty body -> runt -> %s", out);
+		CHECK (DLS_FormatModelSkinPath ("models/actors/shorty/legs.mdx", "001", out, sizeof(out)) &&
+			strcmp (out, "models/actors/thug/legs_001.tga") == 0, "shorty legs -> thug -> %s", out);
+		CHECK (DLS_FormatModelSkinPath ("models/actors/punk/bald_head.mdx", "002", out, sizeof(out)) &&
+			strcmp (out, "models/actors/thug/head_002.tga") == 0, "punk bald_head -> thug head -> %s", out);
+		CHECK (DLS_FormatModelSkinPath ("models/actors/whore/pony_head.mdx", "003", out, sizeof(out)) &&
+			strcmp (out, "models/actors/bitch/head_003.tga") == 0, "whore pony_head -> bitch head -> %s", out);
+		CHECK (!DLS_FormatModelSkinPath ("models/actors/runt/head.mdx", "../", out, sizeof(out)) &&
+			!DLS_FormatModelSkinPath ("models/actors/runt/head.mdx", "a/b", out, sizeof(out)) &&
+			!DLS_FormatModelSkinPath ("*1", "sno", out, sizeof(out)),
+			"DLS_FormatModelSkinPath rejects unsafe codes and brush models");
+	}
 }
 
 int main (void)

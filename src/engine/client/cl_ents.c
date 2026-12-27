@@ -2503,6 +2503,7 @@ static int			fl_snap_count = 0;
 static int			fl_snap_sframe = -1;
 static int			fl_last_processed_sframe = -1;
 static int			fl_local_active_until = 0;
+static int			fl_local_last_seen_ms = 0;
 static int			fl_local_missed = 0;
 static int			fl_local_cmd_on_ms = -10000;
 static int			fl_local_cmd_off_ms = -10000;
@@ -2554,7 +2555,8 @@ void CL_FL_SetAuthoritativeLocal (int on)
 	fl_local_auth_on = on ? 1 : 0;
 	if (on)
 	{
-		fl_local_active_until = cls.realtime + 450;
+		fl_local_active_until = cls.realtime + 2500;
+		fl_local_last_seen_ms = cls.realtime;
 		fl_local_missed = 0;
 		fl_sky_grace_until = 0;
 		fl_local_cmd_on_ms = cls.realtime;
@@ -2563,6 +2565,7 @@ void CL_FL_SetAuthoritativeLocal (int on)
 	else
 	{
 		fl_local_active_until = 0;
+		fl_local_last_seen_ms = 0;
 		fl_local_missed = 0;
 		fl_sky_grace_until = 0;
 		fl_local_cmd_off_ms = cls.realtime;
@@ -2581,6 +2584,7 @@ void CL_ClearFlashlightSmooth (void)
 	fl_snap_sframe = -1;
 	fl_last_processed_sframe = -1;
 	fl_local_active_until = 0;
+	fl_local_last_seen_ms = 0;
 	fl_local_missed = 0;
 	fl_local_cmd_on_ms = -10000;
 	fl_local_cmd_off_ms = -10000;
@@ -3760,6 +3764,8 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 		{
 			if (fl_local_active_until > 0)
 				fl_local_active_until += stall_shift_ms;
+			if (fl_local_last_seen_ms > 0)
+				fl_local_last_seen_ms += stall_shift_ms;
 			if (fl_local_cmd_on_ms > 0)
 				fl_local_cmd_on_ms += stall_shift_ms;
 			if (fl_local_cmd_off_ms > 0)
@@ -3806,6 +3812,7 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 			if (!fl_local_auth_known)
 			{
 				fl_local_active_until = 0;
+				fl_local_last_seen_ms = 0;
 				fl_local_cmd_on_ms = -10000;
 				fl_local_cmd_off_ms = -10000;
 			}
@@ -3839,6 +3846,7 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 	else
 	{
 		fl_local_active_until = 0;
+		fl_local_last_seen_ms = 0;
 		fl_local_missed = 0;
 		/* Keep fl_local_auth_on intact: edge-triggered reliable vrfl 1 can arrive 1 tick
 		 * ahead of an unreliable svc_frame carrying STAT_HEALTH > 0 on respawn/eyecam. */
@@ -4057,28 +4065,35 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 
 		if (local_idx >= 0)
 		{
-			fl_local_active_until = cls.realtime + 450;
+			fl_local_active_until = cls.realtime + 2500;
+			fl_local_last_seen_ms = cls.realtime;
 			fl_local_missed = 0;
 			fl_sky_grace_until = 0;
 		}
 		else if (fl_local_auth_known && fl_local_auth_on && local_alive)
 		{
-			fl_local_active_until = cls.realtime + 450;
+			fl_local_active_until = cls.realtime + 2500;
+			fl_local_last_seen_ms = cls.realtime;
 			fl_local_missed = 0;
 			fl_sky_grace_until = 0;
 		}
 		else if (fl_local_active_until >= cls.realtime)
 		{
-			/* On non-KPX servers without vrfl sync, allow 4 snapshots (~400 ms) of slack against
-			 * brief occlusion/bursts (2 on explicit recent_off; 10 when aiming up into sky). */
+			/* Rate-independent slack on servers without vrfl sync (identical across 10 Hz .. 40+ Hz):
+			 * fast drop (~120-200 ms) on explicit local off toggle; 1.1 s (2.2 s sky/far) on
+			 * brief PHS/occlusion/flick misses, with 15 s recovery grace if it still drops. */
 			qboolean recent_off_now = (cls.realtime >= fl_local_cmd_off_ms && cls.realtime - fl_local_cmd_off_ms <= 900);
-			int miss_limit = recent_off_now ? 2 : ((aim_fwd[2] > 0.30f) ? 10 : 4);
+			qboolean sky_or_far = (aim_fwd[2] > 0.20f || (have_live_hit && VectorDistance (player_org, live_hit) > 1024.0f));
+			int unseen_ms = (fl_local_last_seen_ms > 0 && cls.realtime >= fl_local_last_seen_ms)
+				? (cls.realtime - fl_local_last_seen_ms) : 0;
+
 			fl_local_missed++;
-			if (fl_local_missed >= miss_limit)
+			if (CL_FL_ShouldDropLocal (fl_local_missed, unseen_ms, recent_off_now ? 1 : 0, sky_or_far ? 1 : 0))
 			{
 				fl_local_active_until = 0;
-				if (!recent_off_now && aim_fwd[2] > 0.30f)
-					fl_sky_grace_until = cls.realtime + 3000;
+				fl_local_last_seen_ms = 0;
+				if (!recent_off_now)
+					fl_sky_grace_until = cls.realtime + 15000;
 			}
 		}
 
@@ -4170,8 +4185,10 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 		{
 			if (fl_ext_slots[i].active && fl_ext_slots[i].on && !claimed[i])
 			{
+				int ext_unseen = (cls.realtime >= fl_ext_slots[i].last_seen_ms)
+					? (cls.realtime - fl_ext_slots[i].last_seen_ms) : 0;
 				fl_ext_slots[i].missed++;
-				if (fl_ext_slots[i].missed >= 2)
+				if (CL_FL_ShouldDropExternal (fl_ext_slots[i].missed, ext_unseen))
 					fl_ext_slots[i].on = false;
 			}
 		}

@@ -239,6 +239,20 @@ int CL_FL_ComputeStallShift (int raw_dt_ms, int pending_stall_ms, int is_paused,
 	return 0;
 }
 
+int CL_FL_ShouldDropLocal (int missed_snaps, int unseen_ms, int recent_off, int sky_or_far)
+{
+	if (recent_off)
+		return (missed_snaps >= 2 && unseen_ms >= 120) ? 1 : 0;
+	if (sky_or_far)
+		return (missed_snaps >= 4 && unseen_ms >= 2200) ? 1 : 0;
+	return (missed_snaps >= 4 && unseen_ms >= 1100) ? 1 : 0;
+}
+
+int CL_FL_ShouldDropExternal (int missed_snaps, int unseen_ms)
+{
+	return (missed_snaps >= 2 && unseen_ms >= 180) ? 1 : 0;
+}
+
 /* =========================================================================
    2. HURT DIRECTION INDICATOR
    ========================================================================= */

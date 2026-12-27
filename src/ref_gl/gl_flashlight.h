@@ -35,6 +35,7 @@ typedef struct
 
 void		FL_Register (void);
 void		FL_Shutdown (void);
+void		FL_OnContextRestore (void);
 int			FL_SetFlashlights (const rflashlight_t *lights, int count);
 int			FL_IsProjectedReady (void);
 int			FL_ActiveCount (void);

@@ -114,10 +114,20 @@ void GLB_StreamCommit (glbuf_t *b)
 		return;
 	if (!r_stream_unsync && ri.Cvar_Get)
 		r_stream_unsync = ri.Cvar_Get ("r_stream_unsync", "1", 0);
-	/* Ablation 3: Tiny < 6 KB 2D batches are faster via glBufferSubData on NVIDIA
-	 * (avoids glMapBufferRange/glUnmapBuffer driver overhead), while >= 6 KB ragdoll
-	 * and entity dynamic streams benefit from GL_MAP_UNSYNCHRONIZED_BIT. */
-	use_unsync = (!r_stream_unsync || r_stream_unsync->value != 0.0f) ? (bytes >= 6144) : (bytes > 32768);
+	/* Always prefer unsynchronized map_buffer_range for streaming ring uploads (mode 1):
+	 * glBufferSubData on an active multi-MB VBO triggers implicit pipeline stalls or full
+	 * buffer ghost-copies on AMD, Intel, and Mesa drivers even for tiny < 6 KB HUD/ragdoll
+	 * batches. Mode 2 preserves the legacy NVIDIA < 6 KB hybrid for A/B testing; mode 0
+	 * preserves the > 32 KB legacy threshold. */
+	{
+		int mode = r_stream_unsync ? (int)r_stream_unsync->value : 1;
+		if (mode == 2)
+			use_unsync = (bytes >= 6144);
+		else if (mode == 0)
+			use_unsync = (bytes > 32768);
+		else
+			use_unsync = 1;
+	}
 	GLV_BindBuffer (b->target, b->id);
 	if (glcaps.map_buffer_range && qglMapBufferRange && qglUnmapBuffer && use_unsync)
 	{
