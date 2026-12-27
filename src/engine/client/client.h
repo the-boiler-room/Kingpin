@@ -498,6 +498,7 @@ extern	int			cl_lag_clamp;		// cl.time was clamped to the snapshot this frame (-
 extern	int			cl_async_on;		// this frame took the cl_async path
 extern	int			cl_pending_msec;	// the time the pending command covers; 0 = none
 extern	double		cl_predicted_step_exact_ms;	// Ablation 6b: sub-ms stair smooth timestamp (keeps client_state_t ABI intact)
+extern	double		cl_predicted_step_now_ms;	// Ablation 6b: per-frame prediction timestamp shared with CL_CalcViewValues (exact 0ms trigger + VR stereo parity)
 extern	entity_t	*cl_player_entity_ptr;	// entity_t built for the local player in CL_AddPacketEntities (view code reads it)
 
 void		CL_InterpAuto_Reset (void);

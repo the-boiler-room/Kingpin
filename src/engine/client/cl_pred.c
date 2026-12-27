@@ -26,10 +26,14 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 /* Ablation 6b: committed fixed-step origin sequence tags & prediction statics reset on map change */
 double				cl_predicted_step_exact_ms = 0.0;
+double				cl_predicted_step_now_ms = 0.0;
 static unsigned int	cl_pred_org_seq[CMD_BACKUP];
 static byte			cl_pred_org_valid[CMD_BACKUP];
+static short		cl_pred_org_step[CMD_BACKUP];
 static int			cl_pred_step_seq;
 static int			cl_pred_pending_step_seq;
+static int			cl_pred_vis_step_seq;
+static qboolean		cl_pred_vis_step_valid;
 static int			cl_softcoll_cache_time = -1;
 static int			cl_softcoll_cache_frame = -1;
 static int			cl_softcoll_cache_bits = 0;
@@ -37,10 +41,14 @@ static int			cl_softcoll_cache_bits = 0;
 void CL_PredictReset (void)
 {
 	cl_predicted_step_exact_ms = 0.0;
+	cl_predicted_step_now_ms = 0.0;
 	memset (cl_pred_org_seq, 0, sizeof(cl_pred_org_seq));
 	memset (cl_pred_org_valid, 0, sizeof(cl_pred_org_valid));
+	memset (cl_pred_org_step, 0, sizeof(cl_pred_org_step));
 	cl_pred_step_seq = 0;
 	cl_pred_pending_step_seq = 0;
+	cl_pred_vis_step_seq = 0;
+	cl_pred_vis_step_valid = false;
 	cl_softcoll_cache_time = -1;
 	cl_softcoll_cache_frame = -1;
 	cl_softcoll_cache_bits = 0;
@@ -244,6 +252,24 @@ void CL_CheckPredictionError (void)
 
 		if (len)
 			CL_NetStats_PredictionMiss (len);		// net.window (cl_netstats.c)
+		if (!cl_pred_org_valid[frame] || cl_pred_org_seq[frame] != ack_cmd)
+		{
+			cl_pred_org_step[frame] = 0;
+		}
+		else if (delta[2] != 0)
+		{
+			int prev_slot = (int)((ack_cmd - 1) & (CMD_BACKUP - 1));
+			if (cl_pred_org_valid[prev_slot] && cl_pred_org_seq[prev_slot] == (unsigned int)(ack_cmd - 1)
+				&& (cl.frame.playerstate.pmove.pm_flags & PMF_ON_GROUND))
+			{
+				int adj_dz = cl.frame.kpx_pm_origin[2] - cl.predicted_origins32[prev_slot][2];
+				cl_pred_org_step[frame] = (adj_dz > 63 && adj_dz < 160) ? (short)adj_dz : 0;
+			}
+			else
+			{
+				cl_pred_org_step[frame] = 0;
+			}
+		}
 		VectorCopy (cl.frame.kpx_pm_origin, cl.predicted_origins32[frame]);
 		cl_pred_org_seq[frame] = ack_cmd;
 		cl_pred_org_valid[frame] = 1;
@@ -820,6 +846,26 @@ static qboolean CL_StepSmooth (int step, const pmove_t *pm)
 	return false;
 }
 
+/* Accumulate a stair-step offset at the exact visual-timeline crossing under cl_phys_smooth.
+ * Preserves any un-decayed remainder from a prior step so rapid consecutive stairs never snap. */
+static void CL_StepSmoothAccum (float step_units, double now_ms)
+{
+	float rem = 0.0f;
+
+	if (cl_predicted_step_exact_ms > 0.0 && cl.predicted_step > 0.0f)
+	{
+		double delta_ms = now_ms - cl_predicted_step_exact_ms;
+		if (delta_ms >= 0.0 && delta_ms < 100.0)
+			rem = (float)(cl.predicted_step * (100.0 - delta_ms) * 0.01);
+	}
+	rem += step_units;
+	if (rem > 64.0f)
+		rem = 64.0f;
+	cl.predicted_step = rem;
+	cl_predicted_step_exact_ms = now_ms;
+	cl.predicted_step_time = cls.realtime;
+}
+
 void CL_PredictMovement (void)
 {
 	int			ack, current;
@@ -835,6 +881,9 @@ void CL_PredictMovement (void)
 	int			cur_vel[3];
 	qboolean	pred_airlock;
 	qboolean	pred_airborne;
+	double		pred_now_ms = Sys_MicroSeconds () * 0.001;
+
+	cl_predicted_step_now_ms = pred_now_ms;
 
 	if (cls.state != ca_active)
 		return;
@@ -923,6 +972,8 @@ void CL_PredictMovement (void)
 		/* Stamp the authoritative start origin for sequence `ack` before replaying unacked commands */
 		{
 			int ack_slot = ack & (CMD_BACKUP - 1);
+			if (!cl_pred_org_valid[ack_slot] || cl_pred_org_seq[ack_slot] != (unsigned int)ack)
+				cl_pred_org_step[ack_slot] = 0;
 			VectorCopy (cur_org, cl.predicted_origins32[ack_slot]);
 			cl_pred_org_seq[ack_slot] = (unsigned int)ack;
 			cl_pred_org_valid[ack_slot] = 1;
@@ -932,6 +983,8 @@ void CL_PredictMovement (void)
 		while (++ack < current)
 		{
 			int			k;
+			int			pre_z;
+			int			step_dz;
 			qboolean	is_new_cmd = (ack > cl_jump_pred_seq) ? true : false;
 			pmtype_t	pre_type = pm.s.pm_type;
 			int			pre_jump_held = (pm.s.pm_flags & PMF_JUMP_HELD) ? 1 : 0;
@@ -956,11 +1009,15 @@ void CL_PredictMovement (void)
 				cl_pred_mover_elapsed = mover_elapsed_s;
 			}
 
+			pre_z = cur_org[2];
 			pm.cmd = *cmd;
 			CL_ApplyKickAirlockPreStep (&pm, &pred_airlock, &pred_airborne);
 			PmoveEx (&pm, cur_org, cur_vel);
 			CL_UpdateKickAirlockPostStep (&pm, &pred_airlock, &pred_airborne);
 			frame_ran = 1;
+
+			step_dz = cur_org[2] - pre_z;
+			cl_pred_org_step[frame] = (step_dz > 63 && step_dz < 160 && (pm.s.pm_flags & PMF_ON_GROUND)) ? (short)step_dz : 0;
 
 			if (cl_pred_mover_active)
 			{
@@ -1002,19 +1059,23 @@ void CL_PredictMovement (void)
 
 		// the stair step of the last command sent. With cl_async several frames are drawn per command: the step is taken once
 		// per command (it restarted the smoothing on each of those frames), and not again if it was taken while the command
-		// was pending
+		// was pending. Under phys_smooth, stair smoothing is synchronized strictly to the visual timeline below instead.
 		cl_jump_pred_held = (pm.s.pm_flags & PMF_JUMP_HELD) ? 1 : 0;
-		if (!cl_async_on || (cl_pred_step_seq != current - 1 && cl_pred_pending_step_seq != current - 1))
-		{
-			int		prev_seq = (cl_async_on && cl_pred_step_seq > current - CMD_BACKUP && cl_pred_step_seq < current - 1) ? cl_pred_step_seq : (ack - 2);
-			int		oldframe = prev_seq & (CMD_BACKUP-1);
+		phys_smooth = (CL_PhysSmoothActive () && !CL_PmVehicle (pm.s.pm_type) && pm.s.pm_type != PM_FREEZE) ? true : false;
 
-			oldz = cl.predicted_origins32[oldframe][2];
-			CL_StepSmooth (cur_org[2] - oldz, &pm);
+		if (!phys_smooth)
+		{
+			cl_pred_vis_step_valid = false;
+			if (!cl_async_on || (cl_pred_step_seq != current - 1 && cl_pred_pending_step_seq != current - 1))
+			{
+				int		prev_seq = (cl_async_on && cl_pred_step_seq > current - CMD_BACKUP && cl_pred_step_seq < current - 1) ? cl_pred_step_seq : (ack - 2);
+				int		oldframe = prev_seq & (CMD_BACKUP-1);
+
+				oldz = cl.predicted_origins32[oldframe][2];
+				CL_StepSmooth (cur_org[2] - oldz, &pm);
+			}
 		}
 		cl_pred_step_seq = current - 1;
-
-		phys_smooth = (CL_PhysSmoothActive () && !CL_PmVehicle (pm.s.pm_type) && pm.s.pm_type != PM_FREEZE) ? true : false;
 
 		// cl_async (legacy path when cl_phys_smooth 0 or non-cl_fps_physics): run a speculative partial-msec PmoveEx.
 		// When cl_phys_smooth 1 is active under cl_fps_physics, skip speculative double-PM_SnapPosition and
@@ -1071,25 +1132,37 @@ void CL_PredictMovement (void)
 		 *  - 1/8-unit PM_SnapPosition sawtooth beat judder at 60/90/120/144/240 Hz
 		 *  - 25% per-step semi-implicit Euler gravity split error
 		 *  - backward camera pop on CL_PhysSched_FlushShot negative borrow (banked_ms < 0)
-		 * while leaving discrete 12 ms pmove & server usercmd_t 100% bit-identical! */
-		double	step_ms = (double)CL_PhysSched_VisualStepMsec ();
-		double	banked_ms = CL_PhysSched_VisualBankedMs ();
-		double	rem_lag = step_ms - banked_ms;
-		int		seq = current - 1;
-		int		steps_back = 0;
+		 * while leaving discrete 12 ms pmove & server usercmd_t 100% bit-identical!
+		 * On ground stair-step spans (cl_pred_org_step > 0), visual Z pins to o_end[2] and stair
+		 * smoothing triggers strictly when vis_seq crosses the step so Z never plunges downward or
+		 * fights a 12 ms linear ramp against the 100 ms stair smoother. */
+		double		step_ms = (double)CL_PhysSched_VisualStepMsec ();
+		double		banked_ms = CL_PhysSched_VisualBankedMs ();
+		double		rem_lag = step_ms - banked_ms;
+		int			seq = current - 1;
+		int			vis_seq = current - 1;
+		int			steps_back = 0;
+		qboolean	snapped_tp = false;
+		qboolean	have_fallback_org = false;
+		vec3_t		fallback_org;
 
 		while (rem_lag > 0.0 && steps_back < 16 && seq >= (int)cl.first_cmd_seq)
 		{
 			int		s_end = seq & (CMD_BACKUP - 1);
 			int		s_start = (seq - 1) & (CMD_BACKUP - 1);
 			int		cmd_ms = cl.cmds[s_end].msec;
+			int		span_step;
 			vec3_t	o_start, o_end, diff;
 
 			if (cmd_ms < 1)
 				break;
 			if (!cl_pred_org_valid[s_end] || cl_pred_org_seq[s_end] != (unsigned int)seq
 				|| !cl_pred_org_valid[s_start] || cl_pred_org_seq[s_start] != (unsigned int)(seq - 1))
+			{
+				if (have_fallback_org)
+					VectorCopy (fallback_org, cl.predicted_origin);
 				break;
+			}
 
 			o_end[0]   = cl.predicted_origins32[s_end][0] * 0.125f;
 			o_end[1]   = cl.predicted_origins32[s_end][1] * 0.125f;
@@ -1102,21 +1175,72 @@ void CL_PredictMovement (void)
 			if (DotProduct (diff, diff) > 64.0f * 64.0f)
 			{
 				VectorCopy (o_end, cl.predicted_origin);
+				vis_seq = seq;
+				snapped_tp = true;
 				break;
 			}
+
+			span_step = cl_pred_org_step[s_end];
 
 			if (rem_lag <= (double)cmd_ms)
 			{
 				float alpha = (float)(1.0 - rem_lag / (double)cmd_ms);
+				if (alpha < 0.0f)
+					alpha = 0.0f;
+				else if (alpha > 1.0f)
+					alpha = 1.0f;
 				cl.predicted_origin[0] = o_start[0] + (o_end[0] - o_start[0]) * alpha;
 				cl.predicted_origin[1] = o_start[1] + (o_end[1] - o_start[1]) * alpha;
-				cl.predicted_origin[2] = o_start[2] + (o_end[2] - o_start[2]) * alpha;
+				if (span_step > 0)
+				{
+					/* Offset o_start[2] by the exact stair step absorbed into CL_StepSmoothAccum
+					 * so the 100 ms smoother owns the stair rise while any concurrent vertical mover
+					 * delta still interpolates smoothly across alpha. */
+					float step_start_z = o_start[2] + span_step * 0.125f;
+					cl.predicted_origin[2] = step_start_z + (o_end[2] - step_start_z) * alpha;
+				}
+				else
+				{
+					cl.predicted_origin[2] = o_start[2] + (o_end[2] - o_start[2]) * alpha;
+				}
+				vis_seq = seq;
 				break;
 			}
 
+			VectorCopy (o_start, fallback_org);
+			have_fallback_org = true;
+			vis_seq = seq - 1;
 			rem_lag -= (double)cmd_ms;
 			seq--;
 			steps_back++;
+		}
+
+		if (snapped_tp)
+		{
+			cl.predicted_step = 0.0f;
+			cl_predicted_step_exact_ms = 0.0;
+			cl_pred_vis_step_seq = vis_seq;
+			cl_pred_vis_step_valid = true;
+		}
+		else if (!cl_pred_vis_step_valid || vis_seq < cl_pred_vis_step_seq
+			|| vis_seq - cl_pred_vis_step_seq > CMD_BACKUP / 2)
+		{
+			cl_pred_vis_step_seq = vis_seq;
+			cl_pred_vis_step_valid = true;
+		}
+		else if (vis_seq > cl_pred_vis_step_seq)
+		{
+			int total_step = 0;
+			int s;
+			for (s = cl_pred_vis_step_seq + 1; s <= vis_seq; s++)
+			{
+				int slot = s & (CMD_BACKUP - 1);
+				if (cl_pred_org_valid[slot] && cl_pred_org_seq[slot] == (unsigned int)s)
+					total_step += cl_pred_org_step[slot];
+			}
+			cl_pred_vis_step_seq = vis_seq;
+			if (total_step > 0)
+				CL_StepSmoothAccum (total_step * 0.125f, pred_now_ms);
 		}
 	}
 	else if (cl_move_frac && !CL_PmVehicle (pm.s.pm_type) && pm.s.pm_type != PM_FREEZE)

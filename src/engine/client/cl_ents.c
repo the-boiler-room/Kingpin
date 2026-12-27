@@ -6126,11 +6126,21 @@ typedef struct
 
 static view_ease_t	view_ease_kick[3];
 static view_ease_t	view_ease_fov;
+static int			cl_np_step_sframe = -1;
+static int			cl_np_step_servercount = -1;
+static float		cl_np_step_amount = 0.0f;
+static double		cl_np_step_start_ms = 0.0;
+static float		cl_np_step_span_dz = 0.0f;
 
 void CL_ViewEaseClear (void)
 {
 	memset (view_ease_kick, 0, sizeof(view_ease_kick));
 	memset (&view_ease_fov, 0, sizeof(view_ease_fov));
+	cl_np_step_sframe = -1;
+	cl_np_step_servercount = -1;
+	cl_np_step_amount = 0.0f;
+	cl_np_step_start_ms = 0.0;
+	cl_np_step_span_dz = 0.0f;
 }
 
 static float CL_ViewEase (view_ease_t *e, float value, qboolean snap, float retarget)
@@ -6259,7 +6269,8 @@ void CL_CalcViewValues (void)
 		// smooth out stair climbing (sub-ms exact clock when cl_phys_smooth is active)
 		if (CL_PhysSmoothActive () && cl_predicted_step_exact_ms > 0.0)
 		{
-			double delta_ms = Sys_MicroSeconds () * 0.001 - cl_predicted_step_exact_ms;
+			double now_ms = (cl_predicted_step_now_ms > 0.0) ? cl_predicted_step_now_ms : (Sys_MicroSeconds () * 0.001);
+			double delta_ms = now_ms - cl_predicted_step_exact_ms;
 			if (delta_ms >= 0.0 && delta_ms < 100.0)
 				cl.refdef.vieworg[2] -= (float)(cl.predicted_step * (100.0 - delta_ms) * 0.01);
 		}
@@ -6271,11 +6282,84 @@ void CL_CalcViewValues (void)
 		}
 	}
 	else
-	{	// just use interpolated values
-		for (i=0 ; i<3 ; i++)
+	{	// just use interpolated values (demo playback, 1P CHASE_EYECAM, PMF_NO_PREDICTION)
+		qboolean np_step_smooth = (CL_KPXClientOptsAllowed () && !cl_timedemo->value
+			&& cls.frame_msec > 0 && cls.frame_msec < 90
+			&& cl_clock_smooth && cl_phys_smooth && cl_phys_smooth->value != 0.0f) ? true : false;
+
+		if (!np_step_smooth || teleported || cl_np_step_servercount != cl.servercount
+			|| (cl_np_step_sframe >= 0 && cl.frame.serverframe < cl_np_step_sframe))
+		{
+			cl_np_step_servercount = cl.servercount;
+			cl_np_step_sframe = cl.frame.serverframe;
+			cl_np_step_amount = 0.0f;
+			cl_np_step_start_ms = 0.0;
+			cl_np_step_span_dz = 0.0f;
+		}
+		else if (cl.frame.serverframe != cl_np_step_sframe)
+		{
+			double span_start_ms = (double)(cl.frame.servertime - cls.frame_msec);
+			cl_np_step_span_dz = 0.0f;
+			if (cl_render_time_ms >= span_start_ms)
+			{
+				if (oldframe->serverframe == cl.frame.serverframe - 1
+					&& !(ps->pmove.pm_flags & PMF_CHASECAM)
+					&& (ps->pmove.pm_type == PM_NORMAL || ps->pmove.pm_type == PM_FREEZE))
+				{
+					int step_dz = cl.frame.kpx_pm_origin[2] - oldframe->kpx_pm_origin[2];
+					if (step_dz > 63 && step_dz < 160 && (ps->pmove.pm_flags & PMF_ON_GROUND))
+					{
+						float rem = 0.0f;
+						if (cl_np_step_amount > 0.0f && cl_np_step_start_ms > 0.0)
+						{
+							double prev_dt = span_start_ms - cl_np_step_start_ms;
+							if (prev_dt >= 0.0 && prev_dt < 100.0)
+								rem = (float)(cl_np_step_amount * (100.0 - prev_dt) * 0.01);
+						}
+						cl_np_step_span_dz = step_dz * 0.125f;
+						rem += cl_np_step_span_dz;
+						if (rem > 64.0f)
+							rem = 64.0f;
+						cl_np_step_amount = rem;
+						cl_np_step_start_ms = span_start_ms;
+					}
+				}
+				cl_np_step_sframe = cl.frame.serverframe;
+			}
+		}
+
+		for (i=0 ; i<2 ; i++)
 			cl.refdef.vieworg[i] = oldframe->kpx_pm_origin[i]*0.125 + ops->viewoffset[i] 
 				+ lerp * (cl.frame.kpx_pm_origin[i]*0.125 + ps->viewoffset[i] 
 				- (oldframe->kpx_pm_origin[i]*0.125 + ops->viewoffset[i]) );
+
+		if (np_step_smooth && cl_np_step_span_dz > 0.0f)
+		{
+			/* Pin the ground stair Z jump to post-step origin while lerping viewoffset smoothly;
+			 * the 100 ms render-clock offset below owns the entire vertical stair glide. */
+			cl.refdef.vieworg[2] = cl.frame.kpx_pm_origin[2]*0.125 + ops->viewoffset[2]
+				+ lerp * (ps->viewoffset[2] - ops->viewoffset[2]);
+		}
+		else
+		{
+			cl.refdef.vieworg[2] = oldframe->kpx_pm_origin[2]*0.125 + ops->viewoffset[2]
+				+ lerp * (cl.frame.kpx_pm_origin[2]*0.125 + ps->viewoffset[2]
+				- (oldframe->kpx_pm_origin[2]*0.125 + ops->viewoffset[2]) );
+		}
+
+		if (np_step_smooth && cl_np_step_amount > 0.0f && cl_np_step_start_ms > 0.0)
+		{
+			double delta_ms = cl_render_time_ms - cl_np_step_start_ms;
+			if (delta_ms < 0.0)
+				delta_ms = 0.0;
+			if (delta_ms < 100.0)
+				cl.refdef.vieworg[2] -= (float)(cl_np_step_amount * (100.0 - delta_ms) * 0.01);
+			else
+			{
+				cl_np_step_amount = 0.0f;
+				cl_np_step_start_ms = 0.0;
+			}
+		}
 	}
 
 	// if not running a demo or on a locked frame, add the local angle movement
