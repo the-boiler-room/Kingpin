@@ -7,9 +7,9 @@
 
 #define KPX_VER_MAJOR 0
 #define KPX_VER_MINOR 4
-#define KPX_VER_PATCH 31
+#define KPX_VER_PATCH 32
 
-#define KPX_VERSION_STR         "0.4.31"
+#define KPX_VERSION_STR         "0.4.32"
 #define KPX_UPDATE_MANIFEST_URL "https://theboilerroom.party/downloads/kpx/manifest.json"
 #define KPX_BETA_MANIFEST_URL   "https://theboilerroom.party/downloads/kpx/manifest-beta.json"
 #define KPX_UPDATE_SITE_URL     "https://theboilerroom.party/"

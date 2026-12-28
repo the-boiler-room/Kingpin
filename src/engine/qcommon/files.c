@@ -3255,6 +3255,21 @@ void FS_InitFilesystem (void)
 		}
 	}
 
+	//
+	// cddir <path>
+	// Logically concatenates the cddir after the basedir for
+	// allows the game to run from outside the data tree
+	//
+	fs_cddir = Cvar_Get ("cddir", "", CVAR_NOSET);
+	if (fs_cddir->string[0] && FS_IsRelativePath (fs_cddir->string))
+	{
+		char	abs_cd[MAX_OSPATH];
+		if (FS_ResolveAbsPath (fs_cddir->string, abs_cd, sizeof(abs_cd)) && !FS_PathTooLong (abs_cd, 5))
+			Cvar_ForceSet ("cddir", abs_cd);
+	}
+	if (fs_cddir->string[0])
+		FS_CheckPathLength ("cddir", fs_cddir->string, 5);
+
 	// Anchor Sys_LogDir to kp_writedir (or writable basedir if exe_dir is read-only)
 	// before KPLog_InitCvars / Sys_CrashReport open files or CWD changes.
 	if (fs_writedir_norm[0])
@@ -3263,28 +3278,6 @@ void FS_InitFilesystem (void)
 		Com_sprintf (mkpath, sizeof(mkpath), "%s/", fs_writedir_norm);
 		FS_CreatePath (mkpath);
 		Sys_SetLogDir (fs_writedir_norm);
-
-		// Classic 1999 mod DLLs (e.g. crash/gamex86.dll) open read-only configs via
-		// CWD-relative fopen("crash/crash.cfg", "r"). Once Sys_LogDir and kp_writedir
-		// are anchored to absolute paths, point CWD at basedir so classic mod DLLs
-		// find read-only mod assets while KPX writes still go strictly to kp_writedir.
-		if (fs_basedir->string[0] && Sys_FileExists (fs_basedir->string))
-		{
-			if (FS_IsRelativePath (fs_basedir->string))
-			{
-				char	abs_bd[MAX_OSPATH];
-				if (FS_ResolveAbsPath (fs_basedir->string, abs_bd, sizeof(abs_bd)) && !FS_PathTooLong (abs_bd, 5))
-					Cvar_ForceSet ("basedir", abs_bd);
-			}
-#ifdef _WIN32
-			SetCurrentDirectoryA (fs_basedir->string);
-#else
-			if (chdir (fs_basedir->string) != 0)
-			{
-				/* non-fatal: keep existing CWD */
-			}
-#endif
-		}
 	}
 	else
 	{
@@ -3293,18 +3286,52 @@ void FS_InitFilesystem (void)
 			&& !FS_PathsEqual (cur_logdir, fs_basedir->string)
 			&& !FS_DirWritableProbe (cur_logdir))
 		{
-			Sys_SetLogDir (fs_basedir->string);
+			char	abs_bd[MAX_OSPATH];
+			if (FS_ResolveAbsPath (fs_basedir->string, abs_bd, sizeof(abs_bd)))
+				Sys_SetLogDir (abs_bd);
+			else
+				Sys_SetLogDir (fs_basedir->string);
+		}
+		else if (cur_logdir && cur_logdir[0] && FS_IsRelativePath (cur_logdir))
+		{
+			char	abs_ld[MAX_OSPATH];
+			if (FS_ResolveAbsPath (cur_logdir, abs_ld, sizeof(abs_ld)))
+				Sys_SetLogDir (abs_ld);
 		}
 	}
 
-	//
-	// cddir <path>
-	// Logically concatenates the cddir after the basedir for 
-	// allows the game to run from outside the data tree
-	//
-	fs_cddir = Cvar_Get ("cddir", "", CVAR_NOSET);
-	if (fs_cddir->string[0])
-		FS_CheckPathLength ("cddir", fs_cddir->string, 5);
+	// Classic 1999 mod DLLs (e.g. crash/gamex86.dll) open read-only configs via
+	// CWD-relative fopen("crash/crash.cfg", "r"), and stock/mod game DLLs build
+	// basedir + "/" + gamedir + "/navdata/" + map + ".nav" in 64-byte stack buffers
+	// (checked by SV_CheckGamePaths). Once Sys_LogDir, kp_writedir, and cddir are
+	// anchored to absolute paths, point CWD at basedir and keep basedir = "." (1 char)
+	// so Steam / long install paths never overflow game DLL buffers or fail SV_CheckGamePaths.
+	if (fs_basedir->string[0] && Sys_FileExists (fs_basedir->string))
+	{
+		char		abs_bd[MAX_OSPATH];
+		const char	*target_bd = fs_basedir->string;
+		qboolean	switched = false;
+
+		if (FS_ResolveAbsPath (fs_basedir->string, abs_bd, sizeof(abs_bd)))
+			target_bd = abs_bd;
+#ifdef _WIN32
+		switched = SetCurrentDirectoryA (target_bd) ? true : false;
+#else
+		switched = (chdir (target_bd) == 0) ? true : false;
+#endif
+		if (switched)
+		{
+			if (strcmp (fs_basedir->string, ".") != 0)
+				Cvar_ForceSet ("basedir", ".");
+			if (fs_basedir_dl_probed)
+				Com_sprintf (fs_basedir_dl_probed_path, sizeof(fs_basedir_dl_probed_path), ".");
+		}
+		else if (FS_IsRelativePath (fs_basedir->string) && target_bd == abs_bd && !FS_PathTooLong (abs_bd, 5))
+		{
+			Cvar_ForceSet ("basedir", abs_bd);
+		}
+	}
+
 	if (fs_cddir->string[0])
 		FS_AddGameDirectory (va("%s/main", fs_cddir->string) );
 

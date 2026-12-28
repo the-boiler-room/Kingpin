@@ -367,6 +367,16 @@ int main (void)
 		CHECK (write_pak (path, hd_entries, 3), "wrote packs/hd/pak0.pak");
 	}
 
+	char orig_cwd[MAX_OSPATH];
+	int have_orig_cwd = 0;
+
+#ifdef _WIN32
+	if (_getcwd (orig_cwd, sizeof(orig_cwd)))
+		have_orig_cwd = 1;
+#else
+	if (getcwd (orig_cwd, sizeof(orig_cwd)))
+		have_orig_cwd = 1;
+#endif
 	Cvar_Get ("basedir", root, CVAR_NOSET);
 	FS_InitFilesystem ();
 
@@ -628,8 +638,11 @@ int main (void)
 			"Sys_SetLogDir anchored to deep kp_writedir (got '%s')", g_stub_logdir);
 		CHECK (strstr (FS_Gamedir (), "kpx_separate_write_folder_03") != NULL,
 			"FS_Gamedir writes strictly to kp_writedir (got '%s')", FS_Gamedir ());
-		CHECK (strstr (FS_ReadGamedir (), "kingpin_retail_install_dir_03") != NULL,
-			"FS_ReadGamedir preserves basedir (got '%s')", FS_ReadGamedir ());
+		CHECK (strcmp (Cvar_VariableString ("basedir"), ".") == 0,
+			"basedir shortened to '.' after CWD switch so Steam/long paths never fail SV_CheckGamePaths (got '%s')",
+			Cvar_VariableString ("basedir"));
+		CHECK (strcmp (FS_ReadGamedir (), "./main") == 0,
+			"FS_ReadGamedir resolves cleanly via CWD (got '%s')", FS_ReadGamedir ());
 
 		flen = FS_LoadFile ("write_override.txt", (void **)&fbuf);
 		CHECK (flen == 13 && fbuf && memcmp (fbuf, "FROM_WRITEDIR", 13) == 0,
@@ -651,15 +664,29 @@ int main (void)
 		if (_getcwd (cur_cwd, sizeof(cur_cwd)))
 			CHECK (strstr (cur_cwd, "kingpin_retail_install_dir_03") != NULL,
 				"process CWD points to deep basedir (got '%s')", cur_cwd);
+		/* Steam launcher regression: starting from a long CWD with basedir="." + kp_writedir must keep basedir="." */
+		Cvar_ForceSet ("basedir", ".");
+		Cvar_ForceSet ("kp_writedir", deep_write);
+		FS_InitFilesystem ();
+		CHECK (strcmp (Cvar_VariableString ("basedir"), ".") == 0,
+			"Steam regression: basedir='.' stays '.' with kp_writedir (got '%s')", Cvar_VariableString ("basedir"));
 		if (have_cwd)
 			_chdir (saved_cwd);
 #else
 		if (getcwd (cur_cwd, sizeof(cur_cwd)))
 			CHECK (strstr (cur_cwd, "kingpin_retail_install_dir_03") != NULL,
 				"process CWD points to deep basedir (got '%s')", cur_cwd);
+		Cvar_ForceSet ("basedir", ".");
+		Cvar_ForceSet ("kp_writedir", deep_write);
+		FS_InitFilesystem ();
+		CHECK (strcmp (Cvar_VariableString ("basedir"), ".") == 0,
+			"Steam regression: basedir='.' stays '.' with kp_writedir (got '%s')", Cvar_VariableString ("basedir"));
 		if (have_cwd && chdir (saved_cwd) != 0)
 			{}
 #endif
+		Cvar_ForceSet ("basedir", root);
+		Cvar_ForceSet ("kp_writedir", "");
+		FS_InitFilesystem ();
 	}
 	/* ------------------------------------------------------------------
 	 * 9. O(1) .pak hash lookup, PAK_FLAG_* fast-reject, persistent handle
@@ -739,6 +766,14 @@ int main (void)
 		}
 	}
 
+	if (have_orig_cwd)
+	{
+#ifdef _WIN32
+		_chdir (orig_cwd);
+#else
+		if (chdir (orig_cwd) != 0) {}
+#endif
+	}
 	remove_tree_best_effort (root);
 
 	printf ("modswitch_test: %d/%d checks passed\n", g_checks - g_fails, g_checks);
