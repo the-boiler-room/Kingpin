@@ -48,6 +48,7 @@ void Com_Error (int code, char *fmt, ...)
 
 void Com_Printf (char *fmt, ...) { (void)fmt; }
 void Com_DPrintf (char *fmt, ...) { (void)fmt; }
+int Com_ServerState (void) { return 0; }
 
 void KP_LogWrite (int area, int level, const char *fmt, ...)
 {

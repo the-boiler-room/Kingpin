@@ -131,11 +131,41 @@ static const char *FormatName (unsigned tag)
 	return "an unknown codec";
 }
 
+// the loop of a cue point (cuelen bytes) and of the LIST "mark" after it, as the 1999 loader reads them: w->loopstart,
+// and w->frames cut to the loop's end. A loop left with no samples (a mark of length 0) is dropped: the sound plays once
+static const char *WavLoop (const unsigned char *cue, int cuelen, const unsigned char *mark, snd_wavinfo_t *w)
+{
+	int		looplen;
+
+	if (cuelen < 28)
+		return Reason ("the cue chunk is %i bytes, a cue point needs 28", cuelen);
+	w->loopstart = (int)Le32 (cue + 24);
+	if (w->loopstart < 0 || w->loopstart >= w->frames)
+		return Reason ("loop start %i (cue point) is not inside the %i sample frames", w->loopstart, w->frames);
+	if (mark)
+	{
+		looplen = (int)Le32 (mark + 24);
+		if (looplen < 0 || (double)w->loopstart + looplen > w->frames)
+			return Reason ("loop end %i (cue point + LIST mark length) is past the end (%i sample frames)", w->loopstart + looplen, w->frames);
+		if (looplen == 0)
+		{
+			w->loopstart = -1;
+			return NULL;
+		}
+		if (w->loopstart + looplen > 0)
+			w->frames = w->loopstart + looplen;
+	}
+	if (w->loopstart >= w->frames)
+		w->loopstart = -1;
+	return NULL;
+}
+
 const char *SND_WavInfo (const unsigned char *d, int len, snd_wavinfo_t *w)
 {
 	static const unsigned char	guid_tail[14] = { 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 };
 	const unsigned char	*fmt = NULL, *cue = NULL, *mark = NULL;
-	int		fmtlen = 0, cuelen = 0, datapos = -1, datalen = 0, p, clen, align, tag, looplen = 0;
+	const char	*why;
+	int		fmtlen = 0, cuelen = 0, datapos = -1, datalen = 0, p, clen, align, tag;
 	int		frames;
 
 	memset (w, 0, sizeof(*w));
@@ -215,23 +245,9 @@ const char *SND_WavInfo (const unsigned char *d, int len, snd_wavinfo_t *w)
 		return "no samples";
 	if (frames > SND_MAX_FRAMES)
 		return Reason ("%i sample frames: more than %i", frames, SND_MAX_FRAMES);
-	if (cue)
-	{
-		if (cuelen < 28)
-			return Reason ("the cue chunk is %i bytes, a cue point needs 28", cuelen);
-		w->loopstart = (int)Le32 (cue + 24);
-		if (w->loopstart < 0 || w->loopstart >= frames)
-			return Reason ("loop start %i (cue point) is not inside the %i sample frames", w->loopstart, frames);
-		if (mark)
-		{
-			looplen = (int)Le32 (mark + 24);
-			if (looplen < 0 || (double)w->loopstart + looplen > frames)
-				return Reason ("loop end %i (cue point + LIST mark length) is past the end (%i sample frames)", w->loopstart + looplen, frames);
-			if (w->loopstart + looplen > 0)
-				frames = w->loopstart + looplen;
-		}
-	}
 	w->frames = frames;
+	if (cue && (why = WavLoop (cue, cuelen, mark, w)) != NULL)
+		return why;
 	w->dataofs = datapos;
 	w->retail = (Le16 (fmt) == 1 && w->channels == 1 && (w->bits == 8 || w->bits == 16) && w->rate <= SND_RETAIL_MAX_RATE);
 	if (w->retail && (int)Le32 (d + 4) < 0)

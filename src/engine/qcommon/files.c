@@ -2323,6 +2323,7 @@ void FS_MountDownloadedPak (const char *packfile)
 	sp->gamedir_rank = (fs_active_gamedir_rank > 0) ? fs_active_gamedir_rank : fs_gamedir_rank;
 	sp->next = fs_searchpaths;
 	fs_searchpaths = sp;
+	CM_SourcesChanged ();
 	CL_SearchPathsChanged ();
 }
 
@@ -2506,6 +2507,7 @@ static void FS_RebuildGameSearchPaths (const char *dir)
 		else
 			FS_AddPackDirs ();
 	}
+	CM_SourcesChanged ();		// a loaded map of the same name may be from the old search paths
 	CL_SearchPathsChanged ();
 }
 
@@ -2631,6 +2633,7 @@ void FS_Link_f (void)
 	}
 
 	S_AsyncWait ();		// the loader thread reads the links
+	CM_SourcesChanged ();	// a loaded map of a linked name may be another file
 
 	// see if the link already exists
 	prev = &fs_links;

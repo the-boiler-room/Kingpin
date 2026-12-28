@@ -58,6 +58,8 @@ static pending_t	pend[CASE_MAX_PENDING];
 static int			npend;
 static int			ej_loaded;			// loaded ejectors: every hook tests this
 int					ej_hide_active;		// the model index the packet entities skip this frame (0: none)
+static int			cas_scene_have;		// a scene was built since the last clear
+static int			cas_scene_time, cas_scene_epoch, cas_scene_frame;	// that scene's time, epoch and framecount
 
 // what CL_AddViewWeapon submitted this frame
 static struct
@@ -215,6 +217,7 @@ void CL_CasingsClear (void)
 	ej_hide_active = 0;
 	gun.valid = 0;
 	memset (&st, 0, sizeof(st));
+	cas_scene_have = 0;
 }
 
 // removes the casings in the air and the ejections still to come; the map's ejectors stay loaded
@@ -226,6 +229,7 @@ void CL_CasingsRemove (void)
 		ej[i].nlive = 0;
 	npend = 0;
 	gun.valid = 0;
+	cas_scene_have = 0;
 }
 
 // CL_PrepRefresh, after the map's models are registered: every model declaration with eject events names its X.eject
@@ -292,12 +296,37 @@ void CL_CasingsGun (const float *origin, const float *angles, int anim_handle, c
 	gun.lefthand = Cvar_VariableValue ("hand") == 1;
 }
 
+// time that passed while no scene was built (a pause) is not a hitch: the casings and the pending ejections move on by it
+static void CasSkipPause (void)
+{
+	int		gap = 0, i, k;
+	int		frame_ms = (int)(cls.frametime * 1000.0f + 0.5f);
+
+	if (cas_scene_have && cl.servercount == cas_scene_epoch && cls.framecount - cas_scene_frame > 1)
+		gap = cl.time - cas_scene_time - frame_ms;
+	cas_scene_have = 1;
+	cas_scene_time = cl.time;
+	cas_scene_epoch = cl.servercount;
+	cas_scene_frame = cls.framecount;
+	if (gap <= 0)
+		return;
+	for (k = 0; k < ej_n; k++)
+		for (i = 0; i < ej[k].nlive; i++)
+		{
+			ej[k].live[i].t0 += gap;
+			ej[k].live[i].end_ms += gap;
+		}
+	for (i = 0; i < npend; i++)
+		pend[i].t += gap;
+}
+
 // the model index the packet entities skip while the view weapon has an ejector with `hide model`
 void CL_CasingsHideBegin (void)
 {
 	const ranim_def_t			*d;
 	ejector_t					*e;
 
+	CasSkipPause ();
 	ej_hide_active = 0;
 	if (!ej_loaded || !cl_casings->value)
 		return;

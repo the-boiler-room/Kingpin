@@ -2362,10 +2362,16 @@ static void OVL_Lights (void)
 	}
 }
 
+// whether mod, the map being loaded, has an overlay with surfaces
+int OVL_Present (const model_t *mod)
+{
+	return ovl.model && ovl.model == mod && ovl.ntris;
+}
+
 // Mod_LoadFaces: the size of the surface array (count BSP faces + the overlay's), malloc'd when there is an overlay
 msurface_t *OVL_SurfaceArray (model_t *mod, int count)
 {
-	if (!ovl.model || ovl.model != mod || !ovl.ntris)
+	if (!OVL_Present (mod))
 		return NULL;
 	ovl.surfarray = (msurface_t *)calloc ((size_t)count + ovl.ntris, sizeof(msurface_t));
 	if (!ovl.surfarray)

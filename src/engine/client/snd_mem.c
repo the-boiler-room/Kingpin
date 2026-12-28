@@ -53,6 +53,8 @@ void ResampleSfx (sfx_t *sfx, int inrate, int inwidth, byte *data)
 	sc->length = outcount;
 	if (sc->loopstart != -1)
 		sc->loopstart = sc->loopstart / stepscale;
+	if (sc->loopstart >= sc->length)
+		sc->loopstart = -1;		// a loop with no samples left (a mark of length 0, or rounding): the sound plays once
 
 	sc->speed = dma.speed;
 	if (s_loadas8bit->value)

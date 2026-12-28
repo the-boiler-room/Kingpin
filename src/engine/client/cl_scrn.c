@@ -723,9 +723,12 @@ SCR_BeginLoadingPlaque
 */
 void SCR_BeginLoadingPlaque (void)
 {
+	int		was_cin = cl.cinematictime > 0;
+
 	S_StopAllSounds ();
 	cl.sound_prepped = false;		// don't play ambients
 	CDAudio_Stop ();
+	SCR_StopCinematic ();
 	if (cls.disable_screen)
 		return;
 	if (developer->value)
@@ -734,7 +737,7 @@ void SCR_BeginLoadingPlaque (void)
 		return;	// if at console, don't bring up the plaque
 	if (cls.key_dest == key_console)
 		return;
-	if (cl.cinematictime > 0)
+	if (was_cin)
 		scr_draw_loading = 2;	// clear to balack first
 	else
 		scr_draw_loading = 1;

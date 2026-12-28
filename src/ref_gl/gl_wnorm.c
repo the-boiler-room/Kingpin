@@ -425,7 +425,7 @@ static int wn_extract_surface_lights (model_t *mod, wn_light_t *out, int start_c
 			col[1] = ti->wmat->rgb[1];
 			col[2] = ti->wmat->rgb[2];
 		}
-		else if (s->samples)
+		else if (s->samples && s->styles[0] != 255)
 		{
 			int smax = (s->extents[0] >> 4) + 1;
 			int tmax = (s->extents[1] >> 4) + 1;

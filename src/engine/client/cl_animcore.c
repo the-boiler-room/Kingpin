@@ -58,6 +58,23 @@ static int InMask (const unsigned *mask, int state)
 	return state >= 0 && (mask[state >> 5] & (1u << (state & 31))) != 0;
 }
 
+int CLA_StepMsec (int since, int frame_msec)
+{
+	if (since > CLA_STEP_MAX)
+		since = CLA_STEP_MAX;
+	return since < frame_msec ? frame_msec : since;
+}
+
+float CLA_StepFrac (int ago, float lerpfrac, int frame_msec, int step_msec)
+{
+	float	f;
+
+	if (ago < 0)
+		return 1.0f;
+	f = (float)ago / (float)step_msec + lerpfrac * ((float)frame_msec / (float)step_msec);
+	return f > 1.0f ? 1.0f : f;
+}
+
 static float Curve (int curve, float x)
 {
 	if (x < 0)
@@ -173,7 +190,8 @@ static float LivePos (const cla_t *a, float T)
 		return FreePos (st, (T - a->t_enter) * 0.001f);
 	if ((a->cls == CLA_CONTINUE || a->cls == CLA_JOINED) && !a->snap)
 	{
-		float	u = (T - a->step_time) * 0.01f, pos;
+		float	L = a->step_msec > 0 ? (float)a->step_msec : 100.0f;
+		float	u = (T - a->step_time) * (1.0f / L), pos;
 
 		if (u < 0)
 			u = 0;
@@ -342,10 +360,11 @@ static void CLA_Fire (cla_t *a, int ev, float delay)
 	cla_stats.events++;
 }
 
-static void CLA_Events (cla_t *a, const ranim_def_t *def, int disp)
+static void CLA_Events (cla_t *a, const ranim_def_t *def, int disp, int frame_msec)
 {
 	const ranim_state_t	*st = a->state >= 0 ? &def->states[a->state] : NULL;
 	int					i, w, f = a->frame;
+	float				L = a->step_msec > 0 ? (float)a->step_msec : 100.0f;
 
 	a->nfire = 0;
 	if (!def->num_events)
@@ -354,7 +373,7 @@ static void CLA_Events (cla_t *a, const ranim_def_t *def, int disp)
 	{
 		int		loop = (st->flags & RANIM_LOOP) != 0;
 		float	span = (float)(loop ? st->count : st->count - 1);
-		float	s0 = (disp - a->t_enter) * 0.001f, s1 = s0 + 0.1f;
+		float	s0 = (disp - a->t_enter) * 0.001f, s1 = s0 + (float)frame_msec / 1000.0f;
 
 		for (i = 0; i < def->num_events; i++)
 		{
@@ -378,14 +397,15 @@ static void CLA_Events (cla_t *a, const ranim_def_t *def, int disp)
 			float	P = def->events[i].pos;
 
 			if (P > f - 1 && P <= f && (!st || P >= st->first))
-				CLA_Fire (a, i, (a->cls == CLA_RESET || a->snap) ? 0 : (P - (f - 1)) * 100.0f);
+				CLA_Fire (a, i, (a->cls == CLA_RESET || a->snap) ? 0 : (P - (f - 1)) * L);
 		}
 		return;
 	}
 	if ((a->cls == CLA_CONTINUE || a->cls == CLA_JOINED) && a->step > 0)
 	{
 		float	A = (float)a->pframe, B = A + a->step;
-		int		k = a->gap > 0 ? a->gap : 1, wraps = (a->cls == CLA_CONTINUE && st && (st->flags & RANIM_LOOP)) ? 2 : 1;
+		float	span = a->step_span > 0 ? (float)a->step_span : L;
+		int		wraps = (a->cls == CLA_CONTINUE && st && (st->flags & RANIM_LOOP)) ? 2 : 1;
 
 		for (i = 0; i < def->num_events; i++)
 			for (w = 0; w < wraps; w++)
@@ -396,8 +416,8 @@ static void CLA_Events (cla_t *a, const ranim_def_t *def, int disp)
 					break;		// a loop state fires only its own events (on either side of the loop point)
 				if (!(P > A && P <= B))
 					continue;
-				delay = (P - A) / (B - A) * k * 100.0f - (k - 1) * 100.0f;
-				if (delay < -100.0f)
+				delay = (P - A) / (B - A) * span - (span - L);
+				if (delay < -L)
 				{
 					cla_stats.events_late++;
 					continue;
@@ -407,10 +427,18 @@ static void CLA_Events (cla_t *a, const ranim_def_t *def, int disp)
 	}
 }
 
+// a hold while the step before it still blends (the game changes frames less often than the server sends snapshots): the step and
+// its prediction go on, and nothing fires or starts on the hold
+static int StepRuns (const cla_t *a, const cla_obs_t *o, int disp)
+{
+	return o->frame == a->frame && (a->cls == CLA_CONTINUE || a->cls == CLA_JOINED) && !o->snap && disp < a->step_time + a->step_msec;
+}
+
 void CLA_Observe (cla_t *a, const ranim_def_t *def, const cla_obs_t *o)
 {
-	int		disp = o->servertime - 100;		// where the lerp towards this frame starts
-	int		f = o->frame, p, sp, sf, i;
+	int		fm = o->frame_msec > 0 ? o->frame_msec : 100;
+	int		disp = o->servertime - fm;		// where the lerp towards this frame starts
+	int		f = o->frame, p, sp, sf, i, gap;
 	int		reset;
 	int		d = 0;
 	float	frozen_pos;
@@ -418,7 +446,8 @@ void CLA_Observe (cla_t *a, const ranim_def_t *def, const cla_obs_t *o)
 	int		frozen_flags;
 
 	cla_stats.observed++;
-	reset = !a->init || a->def != def || a->identity != o->identity || o->force_reset || o->serverframe <= a->serverframe;
+	reset = !a->init || a->def != def || a->identity != o->identity || o->force_reset || o->serverframe <= a->serverframe
+		|| o->servertime <= a->servertime;
 	if (!reset)
 	{
 		a->fired = 0;
@@ -444,6 +473,9 @@ void CLA_Observe (cla_t *a, const ranim_def_t *def, const cla_obs_t *o)
 		a->gap = 0;
 		a->snap = o->snap;
 		a->step_time = disp;
+		a->step_msec = fm;
+		a->step_span = fm;
+		a->change_time = o->servertime;
 		a->t_enter = disp;
 		for (i = 0; i < def->num_layers; i++)
 			if (def->layers[i].control == RANIM_HOLD)
@@ -453,16 +485,25 @@ void CLA_Observe (cla_t *a, const ranim_def_t *def, const cla_obs_t *o)
 				a->hold[i].t_change = disp;
 			}
 		cla_stats.by_class[CLA_RESET]++;
-		CLA_Events (a, def, disp);
+		CLA_Events (a, def, disp, fm);
 		return;
 	}
 
 	p = a->frame;
+	gap = o->serverframe - a->serverframe;
+	if (gap >= 2)
+		cla_stats.gaps++;
+	if (StepRuns (a, o, disp))
+	{
+		a->serverframe = o->serverframe;
+		a->servertime = o->servertime;
+		a->nfire = 0;
+		cla_stats.by_class[CLA_HOLD]++;
+		return;
+	}
 	sp = a->state;
 	sf = CLA_StateOf (def, f);
-	a->gap = o->serverframe - a->serverframe;
-	if (a->gap >= 2)
-		cla_stats.gaps++;
+	a->gap = gap;
 
 	// where the old live sample is displayed when the new lerp starts: what a transition fades away from
 	frozen_pos = LivePos (a, (float)disp);
@@ -514,15 +555,36 @@ void CLA_Observe (cla_t *a, const ranim_def_t *def, const cla_obs_t *o)
 		else
 			a->cls = CLA_TRANSITION;
 	}
-	a->step = (a->cls == CLA_CONTINUE || a->cls == CLA_JOINED) ? d : 0;
-	a->snap = o->snap;
-	a->pframe = p;
-	a->pstate = sp;
-	a->frame = f;
-	a->state = sf;
-	a->serverframe = o->serverframe;
-	a->servertime = o->servertime;
-	a->step_time = disp;
+	{
+		int		prev_step_end = a->step_time + (a->step_msec > 0 ? a->step_msec : fm);
+		int		prev_change = a->change_time;
+
+		a->step = (a->cls == CLA_CONTINUE || a->cls == CLA_JOINED) ? d : 0;
+		a->snap = o->snap;
+		a->pframe = p;
+		a->pstate = sp;
+		a->frame = f;
+		a->state = sf;
+		a->serverframe = o->serverframe;
+		a->servertime = o->servertime;
+		a->step_time = disp;
+		if (f != p)
+		{
+			int		end_time, span_end, span_chg, span;
+
+			a->step_msec = CLA_StepMsec (o->servertime - prev_change, fm);
+			a->change_time = o->servertime;
+			end_time = disp + a->step_msec;
+			span_end = end_time - prev_step_end;
+			span_chg = o->servertime - prev_change;
+			span = span_end < span_chg ? span_end : span_chg;
+			if (span < a->step_msec)
+				span = a->step_msec;
+			a->step_span = span;
+		}
+		else
+			a->step_span = a->step_msec > 0 ? a->step_msec : fm;
+	}
 	if (sf != sp)
 		a->t_enter = disp;
 	cla_stats.by_class[a->cls]++;
@@ -576,7 +638,7 @@ void CLA_Observe (cla_t *a, const ranim_def_t *def, const cla_obs_t *o)
 			}
 		}
 	}
-	CLA_Events (a, def, disp);
+	CLA_Events (a, def, disp, fm);
 }
 
 void CLA_Evaluate (const cla_t *a, float T, ranim_req_t *req)
@@ -766,9 +828,11 @@ int CLA_Predict (const cla_t *a, const ranim_def_t *def, float t0, float t1, cla
 	}
 	if ((a->cls == CLA_CONTINUE || a->cls == CLA_JOINED) && a->step > 0)
 	{
-		float	r = (float)a->step / (a->gap > 0 ? a->gap : 1);
+		float	L = a->step_msec > 0 ? (float)a->step_msec : 100.0f;
+		float	span = a->step_span > 0 ? (float)a->step_span : L;
+		float	r = (float)a->step * L / span;
 		float	B = (float)(a->pframe + a->step);
-		float	p0 = B + r * (t0 - disp - 100.0f) * 0.01f, p1 = B + r * (t1 - disp - 100.0f) * 0.01f;
+		float	p0 = B + r * (t0 - disp - L) * (1.0f / L), p1 = B + r * (t1 - disp - L) * (1.0f / L);
 		int		loop = (st->flags & RANIM_LOOP) && st->count > 1;
 		float	last = (float)(st->first + st->count - 1);
 
@@ -792,11 +856,11 @@ int CLA_Predict (const cla_t *a, const ranim_def_t *def, float t0, float t1, cla
 					if (U > p1 + 1e-5f)
 						break;
 					if (U > p0 + 1e-5f)
-						n = Due (out, n, max, i, disp + 100.0f + (U - B) * 100.0f / r);
+						n = Due (out, n, max, i, disp + L + (U - B) * L / r);
 				}
 			}
 			else if (P > p0 + 1e-5f && P <= p1 + 1e-5f)
-				n = Due (out, n, max, i, disp + 100.0f + (P - B) * 100.0f / r);
+				n = Due (out, n, max, i, disp + L + (P - B) * L / r);
 		}
 	}
 	return n;

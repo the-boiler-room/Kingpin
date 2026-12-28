@@ -1112,8 +1112,10 @@ static int SkelAnimTest (const char *dir)
 			int			sf = 100 + i, uk;
 			float		xnew[11], xold[11];
 
+			memset (&ob, 0, sizeof(ob));
 			ob.serverframe = sf;
 			ob.servertime = sf * 100;
+			ob.frame_msec = 100;
 			ob.frame = stream[i];
 			ob.snap = 0;
 			ob.identity = 1;

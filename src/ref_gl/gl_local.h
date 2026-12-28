@@ -127,6 +127,7 @@ typedef struct image_s
 	byte		*rc_cpu_rgba;			// temporary level-0 RGBA staging kept during map load for zero-readback texture array packing
 	int			rc_cpu_w, rc_cpu_h;
 	qboolean	rc_evicted_2d;			// 2D GL storage shrunk to 1x1 stub while rc_tex_arrays owns all static world uses
+	qboolean	pending;				// r_async: the file is being decoded on the loader thread; texnum is r_notexture->texnum until upload
 #ifdef KP_OPTIONAL_RAGDOLL
 	struct image_s	*pain_skins[2];		// cached p1/p2 pain textures for custom player skins
 	int				pain_probed[2];
@@ -285,6 +286,7 @@ extern	cvar_t	*gl_dynamic;
 extern	cvar_t	*gl_generatemipmap;
 extern  cvar_t  *gl_monolightmap;
 extern  cvar_t  *r_worldshader;		// 1: world lighting per pixel (gl_rworld.c); a map overlay turns it on for its map
+extern  cvar_t  *r_finelightmaps;	// 1: a map's fine lightmaps (DECOUPLED_LM) where it has them, when the map is loaded
 extern  cvar_t  *r_worldfast;		// 1: chunked static world renderer (gl_rchunk.c)
 extern  cvar_t  *r_worldtexarray;	// 1: diffuse + lightmap 2D texture arrays
 extern  cvar_t  *r_world_normals;	// 1: BSP .tga.props normal-map relief and water ripples (gl_wnorm.c)
@@ -453,6 +455,7 @@ qboolean	FL_AnyAffectsPlane (const cplane_t *plane, qboolean planeback);
 
 // gl_rovl.c: map overlays
 void OVL_Begin (model_t *mod, const byte *bsp, int bsplen);
+int OVL_Present (const model_t *mod);	// gl_rovl.c: the map being loaded has an overlay with surfaces
 msurface_t *OVL_SurfaceArray (model_t *mod, int count);
 void OVL_BuildSurfaces (model_t *mod, int count);
 void OVL_BuildPages (model_t *mod);
@@ -512,6 +515,7 @@ int LM_NumPages (void);
 void GL_BuildPolygonFromSurface (msurface_t *fa);
 void GL_CreateSurfaceLightmap (msurface_t *surf);
 qboolean GL_LightmapFits (int w, int h);
+void GL_SetFineLightmapsActive (qboolean active);
 void GL_BeginBuildingLightmaps (model_t *m);
 void GL_EndBuildingLightmaps (void);
 void R_SetCacheState (msurface_t *surf);		// gl_light.c
@@ -762,6 +766,10 @@ void	GL_ShutdownImages (void);
 
 void	GL_FreeUnusedImages (void);
 void	GL_FreeImages (void);	// refexport slot 39
+extern cvar_t	*r_async;						// 1: images (but pictures) decode on a persistent thread, except while a map registers
+void	GL_ImageAsyncUpdate (void);				// R_BeginFrame: uploads what the loader thread has finished
+void	GL_ImageAsyncRegistering (qboolean on);	// images load at once while the renderer starts (R_Init) or a map registers
+void	GL_ImageAsyncFlush (qboolean upload);	// waits for queued jobs to finish decoding, then uploads or discards them
 void	GL_ClearImageNegCache (void);
 void	Mod_ClearNegCache (void);
 
@@ -780,8 +788,9 @@ void PART_DrawWeatherSprites (int n, const particle_t particles[]);
 extern const entity_t	*r_dlight_ent;		// the brush entity being drawn (its surfaces are lit in its own space), NULL for the world
 void R_BrushEntitySpace (const entity_t *ent, const vec3_t point, vec3_t out);
 void R_DlightOrigin (const dlight_t *light, vec3_t origin);
-void R_TexAxisScale (const mtexinfo_t *texinfo, float *scale);
+void R_TexAxisScale (float (*vecs)[4], float *scale);
 int R_TexAxisInt (double value);
+void R_FreeLightBlock (void);
 void R_MarkLineLight (dlight_t *light, unsigned bit);
 void LP_MarkSurfaces (lightpaint_t *paint, mnode_t *node, model_t *model);
 
@@ -977,6 +986,12 @@ typedef struct
 	int		world_surfs, world_verts;			// gl_rworld.c: the world vertex buffer
 	int		lighting_cpu;						// 1: the CPU lightmap path (lighting_reason says why)
 	char	lighting_reason[96];
+	int		lightgrid;							// gl_model.c: the map's light grid used (1), ignored (-1), or none (0)
+	int		lightgrid_points;
+	char	lightgrid_reason[256];				// why it is ignored
+	int		finelm;								// gl_model.c: the map has a fine lightmap lump (DECOUPLED_LM), usable or not, or a damaged BSPX directory
+	int		finelm_faces, finelm_kept16;		// faces with a fine lightmap, faces kept at 16 units
+	char	finelm_reason[256];					// why the lump is not used, or the first face kept and why
 	int		lightmap_pages, overlay_pages;		// gl_rworld.c: shader path pages of the map, of its overlay
 	char	overlay_file[64];					// gl_rovl.c: the map overlay, "" without one
 	int		overlay_pieces, overlay_surfs, overlay_hidden, overlay_used;

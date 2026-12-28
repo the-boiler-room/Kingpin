@@ -428,28 +428,47 @@ static void CL_PruneAutoDemos (const char *dir, const char *prefix, int max_keep
 #endif
 }
 
+// finishes the recording and closes its file; says so when the file could not be written
+static void CL_RecordEnd (void)
+{
+	int			len;
+	long		bytes;
+	qboolean	failed;
+
+	len = -1;
+	if (!ferror (cls.demofile))
+		fwrite (&len, 4, 1, cls.demofile);
+	bytes = ftell (cls.demofile);
+	failed = ferror (cls.demofile) != 0;
+	if (fclose (cls.demofile))
+		failed = true;
+	cls.demofile = NULL;
+	cls.demorecording = false;
+	cl_autorecord_active = false;
+	if (failed)
+		Com_Printf ("The recording ended: %s could not be written\n", cl_demo_name);
+	else
+		Com_DPrintf ("Stopped demo.\n");
+	KPLOG (LA_CLIENT, LL_INFO, "demo.record", "file=%s seconds=%.1f server_frames=%d bytes=%ld map=%s", KPLog_Q (cl_demo_name),
+		KPLog_Time () - cl_demo_t0, cl.frame.serverframe - cl_demo_frame0, bytes, KPLog_Q (cl.configstrings ? cl.configstrings[CL_CS_MODELS()+1] : ""));
+}
+
+// each client frame: a recording whose file could not be written ends
+static void CL_RecordFrame (void)
+{
+	if (cls.demorecording && cls.demofile && ferror (cls.demofile))
+		CL_RecordEnd ();
+}
+
 void CL_Stop_f (void)
 {
-	int		len;
-	long	bytes;
-
 	if (!cls.demorecording)
 	{
 		Com_Printf ("Not recording a demo.\n");
 		return;
 	}
 
-// finish up
-	len = -1;
-	fwrite (&len, 4, 1, cls.demofile);
-	bytes = ftell (cls.demofile);
-	fclose (cls.demofile);
-	cls.demofile = NULL;
-	cls.demorecording = false;
-	cl_autorecord_active = false;
-	Com_DPrintf ("Stopped demo.\n");
-	KPLOG (LA_CLIENT, LL_INFO, "demo.record", "file=%s seconds=%.1f server_frames=%d bytes=%ld map=%s", KPLog_Q (cl_demo_name),
-		KPLog_Time () - cl_demo_t0, cl.frame.serverframe - cl_demo_frame0, bytes, KPLog_Q (cl.configstrings ? cl.configstrings[CL_CS_MODELS()+1] : ""));
+	CL_RecordEnd ();
 }
 
 /*
@@ -1832,6 +1851,7 @@ void CL_Reconnect_f (void)
 		return;
 
 	S_StopAllSounds ();
+	SCR_StopCinematic ();
 	cl_log_reconnect = 1;		// a reconnect's disconnect/connect events are debug (map.load tells how it went)
 	if (cls.state == ca_connected) {
 		Com_DPrintf ("reconnecting...\n");
@@ -4390,6 +4410,7 @@ void CL_GamedirChange (void)
 
 void CL_SearchPathsChanged (void)
 {
+	CM_SourcesChanged ();
 	CL_ParseClearMetaCache ();
 	if (re.ClearNegCaches)
 		re.ClearNegCaches ();
@@ -5177,6 +5198,7 @@ void CL_Frame (int msec)
 		return;
 
 	CL_DemoFrame ();		// the wheel's change of a demo's speed, or its going back
+	CL_RecordFrame ();
 
 	extratime += msec;
 	extra_exact += sys_frame_exact_ms;

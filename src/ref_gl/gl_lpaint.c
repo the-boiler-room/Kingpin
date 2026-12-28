@@ -32,7 +32,7 @@ qboolean LP_PaintSurface (lightpaint_t *paint, msurface_t *surf, float planeDist
 	float		posS, posT;
 	float		brightness, sum;
 	vec3_t		impact, impactST;
-	mtexinfo_t	*texinfo;
+	float		(*vecs)[4];
 	byte		*styleMap, *texel, *origStyleMap, *origTexel;
 	float		axisScale[2];
 	int			axis, value, darkest;
@@ -44,14 +44,14 @@ qboolean LP_PaintSurface (lightpaint_t *paint, msurface_t *surf, float planeDist
 	sampleW = (surf->extents[0]>>4)+1;
 	sampleH = (surf->extents[1]>>4)+1;
 	styleSize = sampleW*sampleH;
-	texinfo = surf->texinfo;
-	R_TexAxisScale (texinfo, axisScale);
+	vecs = R_LightmapVecs (surf);
+	R_TexAxisScale (vecs, axisScale);
 
 	for (axis = 0; axis < 3; axis++)
 		impact[axis] = paint->origin[axis] - surf->plane->normal[axis]*planeDist;
 
-	impactST[0] = DotProduct (impact, texinfo->vecs[0]) + texinfo->vecs[0][3] - surf->texturemins[0];
-	impactST[1] = DotProduct (impact, texinfo->vecs[1]) + texinfo->vecs[1][3] - surf->texturemins[1];
+	impactST[0] = DotProduct (impact, vecs[0]) + vecs[0][3] - surf->texturemins[0];
+	impactST[1] = DotProduct (impact, vecs[1]) + vecs[1][3] - surf->texturemins[1];
 
 	styleMap = surf->samples;
 	origStyleMap = surf->orig_samples;

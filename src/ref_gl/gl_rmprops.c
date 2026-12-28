@@ -305,6 +305,7 @@ int RM_PropsResolve (rmodel_t *rm, const char *name, int flags)
 }
 
 static void Props_Pbr (rmodel_t *rm);
+static void Props_OwnSkin (rmodel_t *rm);
 
 // after the layers: what the values need at load (smooth normals), the checks a value needs, the summaries
 void RM_PropsFinish (rmodel_t *rm)
@@ -318,6 +319,7 @@ void RM_PropsFinish (rmodel_t *rm)
 	}
 	if (p->normals == RMP_NORMALS_SMOOTH)
 		Props_SmoothNormals (rm);
+	Props_OwnSkin (rm);
 	Props_Pbr (rm);
 	Props_Differs (rm);
 }
@@ -427,6 +429,20 @@ static const rmp_keydef_t rmp_keys[] =
 #define IS_WNORM_KEY(k)		((k) >= RMK_WORLD_NORMAL && (k) <= RMK_WORLD_RIPPLE_SCROLL)
 
 #define SETANY(m, k)	(((m)->setany[(k) >> 5] >> ((k) & 31)) & 1)
+
+// a glTF-only or MD3-only model has no skin but its own: skin = embedded wherever no .props wrote the key (the materials' own
+// images, whatever skin the entity or its parts name). Once, after the layers: a material the loader finds no image for goes
+// back to skin = engine and stays there.
+static void Props_OwnSkin (rmodel_t *rm)
+{
+	int		i;
+
+	if (!rm->synth_origin)
+		return;
+	for (i = 0; i < rm->num_mats; i++)
+		if (!SETANY (&rm->mats[i], RMK_SKIN) && rm->mats[i].skin == RMP_SKIN_ENGINE)
+			rm->mats[i].skin = RMP_SKIN_EMBEDDED;
+}
 
 // the defaults that change under shading = pbr (only where no .props wrote the key): skin = embedded (the material's glTF base
 // colour), reflection = none, env strength = 1; the retail specular term is off (the pbr program has its own); a replaced MD2's derived

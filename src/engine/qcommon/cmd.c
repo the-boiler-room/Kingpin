@@ -19,6 +19,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 // cmd.c -- Quake script command processing module
 
+#include <limits.h>
 #include "qcommon.h"
 
 #define	MAX_ALIAS_NAME	32
@@ -35,8 +36,9 @@ cmdalias_t	*cmd_alias;
 
 qboolean	cmd_wait;
 
-#define	ALIAS_LOOP_COUNT	16
-int		alias_count;		// for detecting runaway loops
+#define	ALIAS_LOOP_COUNT	1024		// alias expansions in one Cbuf_Execute: the one that reaches it and every later one is refused
+#define	ALIAS_LOOP_COUNT_SERVER	16		// the same for the expansions that run as server text, counted apart
+static int	alias_count[2];		// for detecting runaway loops: the player's text, server text
 
 
 //=============================================================================
@@ -80,9 +82,8 @@ static qboolean	cmd_from_server;
 qboolean	cl_config_exec_failed = false;
 qboolean	cmd_from_server_stufftext = false;
 
-sizebuf_t	cmd_text;
-byte		cmd_text_buf[CMD_TEXT_BUF_SIZE];
-byte		defer_text_buf[sizeof(cmd_text_buf) + 2];		// the text, the mark before it and the terminating 0
+sizebuf_t	cmd_text;		// its storage grows with the text it holds (Cbuf_Room)
+static char	*defer_text;	// what Cbuf_CopyToDefer kept: the text, the mark before it and the terminating 0 (NULL: none)
 
 /*
 ============
@@ -91,9 +92,40 @@ Cbuf_Init
 */
 void Cbuf_Init (void)
 {
-	SZ_Init (&cmd_text, cmd_text_buf, sizeof(cmd_text_buf));
+	SZ_Init (&cmd_text, NULL, 0);
 	cmd_from_server = false;
 	cmd_from_server_stufftext = false;
+}
+
+/*
+============
+Cbuf_Room
+
+Makes room for len more bytes and the mark Cbuf_SetSource may put before the text left; false when the buffer cannot grow
+to hold them (its size would pass what an int counts, or there is no memory)
+============
+*/
+static qboolean Cbuf_Room (size_t len)
+{
+	size_t	need, size;
+	byte	*grown;
+
+	if (len >= (size_t)(INT_MAX - cmd_text.cursize))
+		return false;
+	need = (size_t)cmd_text.cursize + len + 1;
+	if (need <= (size_t)cmd_text.maxsize)
+		return true;
+	size = (size_t)cmd_text.maxsize * 2;
+	if (size < need)
+		size = need;
+	if (size > INT_MAX)
+		size = INT_MAX;
+	grown = realloc (cmd_text.data, size);
+	if (!grown)
+		return false;
+	cmd_text.data = grown;
+	cmd_text.maxsize = (int)size;
+	return true;
 }
 
 // writes one marker byte at the end of the buffer
@@ -129,7 +161,7 @@ Adds command text at the end of the buffer, as server text when server is set
 */
 static void Cbuf_Add (char *text, qboolean server)
 {
-	if (cmd_text.cursize + (int)strlen (text) + 2 >= cmd_text.maxsize)
+	if (!Cbuf_Room (strlen (text) + 2))
 	{
 		Com_Printf ("Cbuf_AddText: overflow\n");
 		return;
@@ -168,7 +200,7 @@ qboolean Cbuf_HasServerText (void)
 		return true;
 	if (cmd_text.data && cmd_text.cursize > 0 && memchr (cmd_text.data, CBUF_SERVER, (size_t)cmd_text.cursize))
 		return true;
-	if (defer_text_buf[0] && strchr ((const char *)defer_text_buf, CBUF_SERVER))
+	if (defer_text && defer_text[0] && strchr (defer_text, CBUF_SERVER))
 		return true;
 	return false;
 }
@@ -212,9 +244,9 @@ static void Cbuf_Insert (char *text, qboolean server, qboolean deferred)
 	int		templen = cmd_text.cursize;
 	int		l = (int)strlen (text);
 
-	if (templen + l + 2 >= cmd_text.maxsize)
+	if (!Cbuf_Room ((size_t)l + 2))
 	{
-		Com_Printf ("Cbuf_InsertText: overflow (need %d, max %d)\n", templen + l + 2, cmd_text.maxsize);
+		Com_Printf ("Cbuf_InsertText: overflow\n");
 		return;
 	}
 
@@ -272,16 +304,22 @@ void Cbuf_InsertServerText (char *text)
 /*
 ============
 Cbuf_CopyToDefer
+
+Keeps the text in the buffer for Cbuf_InsertFromDefer, in place of what it kept before, and empties the buffer
 ============
 */
 void Cbuf_CopyToDefer (void)
 {
 	int		len = 0;
 
+	if (defer_text)
+		Z_Free (defer_text);
+	defer_text = Z_Malloc (cmd_text.cursize + 2);
 	if (cmd_from_server)
-		defer_text_buf[len++] = CBUF_SERVER;		// the rest of the current line's server text
-	memcpy (defer_text_buf + len, cmd_text_buf, cmd_text.cursize);
-	defer_text_buf[len + cmd_text.cursize] = 0;
+		defer_text[len++] = CBUF_SERVER;		// the rest of the current line's server text
+	if (cmd_text.cursize)
+		memcpy (defer_text + len, cmd_text.data, cmd_text.cursize);
+	defer_text[len + cmd_text.cursize] = 0;
 	cmd_text.cursize = 0;
 }
 
@@ -292,8 +330,11 @@ Cbuf_InsertFromDefer
 */
 void Cbuf_InsertFromDefer (void)
 {
-	Cbuf_Insert ((char *)defer_text_buf, false, true);
-	defer_text_buf[0] = 0;
+	if (!defer_text)
+		return;
+	Cbuf_Insert (defer_text, false, true);
+	Z_Free (defer_text);
+	defer_text = NULL;
 }
 
 
@@ -330,7 +371,7 @@ size checks leave room for the mark)
 */
 static void Cbuf_SetSource (qboolean server)
 {
-	if (cmd_text.cursize && cmd_from_server != server && cmd_text.cursize + 1 < cmd_text.maxsize)
+	if (cmd_text.cursize && cmd_from_server != server && Cbuf_Room (1))
 	{
 		memmove (cmd_text.data + 1, cmd_text.data, cmd_text.cursize);
 		cmd_text.data[0] = cmd_from_server ? CBUF_SERVER : CBUF_LOCAL;
@@ -353,7 +394,7 @@ void Cbuf_Execute (void)
 	int		quotes;
 	qboolean	outer = cmd_from_server;
 
-	alias_count = 0;		// don't allow infinite alias loops
+	alias_count[0] = alias_count[1] = 0;		// don't allow infinite alias loops
 
 	while (cmd_text.cursize)
 	{
@@ -617,7 +658,7 @@ void Cmd_Exec_f (void)
 			memcpy (f2 + len + 1, default_suffix, (size_t)suffix_len);
 		f2[len + 1 + suffix_len] = 0;
 
-		if (cmd_text.cursize + len + suffix_len + 3 >= cmd_text.maxsize)
+		if (!Cbuf_Room ((size_t)len + (size_t)suffix_len + 3))
 		{
 			Com_Printf ("Cmd_Exec_f: %s (%d bytes) exceeds command buffer (%d bytes); not executed\n",
 				Cmd_Argv(1), len, cmd_text.maxsize);
@@ -780,6 +821,8 @@ char		*Cmd_Args (void)
 Cmd_MacroExpandString
 ======================
 */
+static qboolean Cmd_IsLocalOnlyName (const char *name);
+
 char *Cmd_MacroExpandString (char *text)
 {
 	int		i, j, count, len;
@@ -815,7 +858,10 @@ char *Cmd_MacroExpandString (char *text)
 		if (!start)
 			continue;
 	
-		token = Cvar_VariableString (token);
+		if (Cmd_FromServer () && (Cmd_IsLocalOnlyName (token) || !Q_strcasecmp (token, "password")))
+			token = "";
+		else
+			token = Cvar_VariableString (token);
 
 		j = strlen(token);
 		len = i + j + strlen (start);
@@ -1057,29 +1103,59 @@ unbindall), a local game (map, gamemap, demomap: demomap plays a demo from any f
 (nextserver). The console, the config files and the command line use them as before.
 ============
 */
-qboolean Cmd_LocalOnly (char *name)
+static qboolean Cmd_IsLocalOnlyName (const char *name)
 {
 	static char *const local_only[] = {
-		"gl_driver", "vid_ref",
+		"gl_driver", "vid_ref", "basedir", "cddir", "kp_writedir", "kp_packdirs",
 		"log_file", "cl_animlog", "cl_casinglog", "s_capture", "r_lightlevel_log", "r_fxdigest", "patch_snapshotfile",
 		"r_modeldigest", "r_modeltest", "r_fxtest", "r_pbrtest", "patch_snapshot", "patch_create",
-		"link", "nextserver", "unbind", "unbindall", "map", "gamemap", "demomap"
+		"condump", "record", "screenshot", "gl_screenshot", "logfile", "log_stats", "gl_log",
+		"r_crashtest", "r_bugreport", "r_shot", "r_framecap", "r_sample", "r_frametrace", "r_lagdump", "cl_lagtrace",
+		"cl_lagdump", "gl_selftest", "log_private", "log_level", "log_flush", "log_keep",
+		"setenv", "cl_serverlist", "cl_master", "link", "nextserver", "unbind", "unbindall", "map", "gamemap", "demomap",
+		"crash", "rcon", "rcon_password", "rcon_address", "parental_password",
+		"kp_preset", "cl_crash_default_binds", "cl_apply_mod_binds"
 	};
-	char	cmd[MAX_QPATH], args[CMD_REFUSED_ARGS];
 	int		i;
+
+	for (i = 0 ; i < (int)(sizeof(local_only) / sizeof(local_only[0])) ; i++)
+		if (!Q_strcasecmp (name, local_only[i]))
+			return true;
+	return false;
+}
+
+qboolean Cmd_LocalOnly (char *name)
+{
+	char	cmd[MAX_QPATH], args[CMD_REFUSED_ARGS];
 
 	if (!Cmd_FromServer ())
 		return false;
-	for (i = 0 ; i < (int)(sizeof(local_only) / sizeof(local_only[0])) ; i++)
-		if (!Q_strcasecmp (name, local_only[i]))
-		{
-			Cmd_PrintableText (cmd, sizeof(cmd), cmd_argv[0]);
-			Cmd_PrintableText (args, sizeof(args), cmd_args);
-			Com_Printf ("%s can only be used locally: %s%s%s\n", name, cmd, args[0] ? " " : "", args);
-			KPLOG (LA_CORE, LL_INFO, "cmd.refused", "cmd=%s args=%s", KPLog_Q (cmd), KPLog_Q (args));
-			return true;
-		}
+	if (Cmd_IsLocalOnlyName (name))
+	{
+		Cmd_PrintableText (cmd, sizeof(cmd), cmd_argv[0]);
+		Cmd_PrintableText (args, sizeof(args), cmd_args);
+		Com_Printf ("%s can only be used locally: %s%s%s\n", name, cmd, args[0] ? " " : "", args);
+		KPLOG (LA_CORE, LL_INFO, "cmd.refused", "cmd=%s args=%s", KPLog_Q (cmd), KPLog_Q (args));
+		return true;
+	}
 	return false;
+}
+
+/*
+============
+Cmd_AliasAllowed
+
+Counts an alias expansion against the budget of its text, the player's or the server's: false, with a message, once it is spent
+============
+*/
+static qboolean Cmd_AliasAllowed (qboolean server)
+{
+	if (++alias_count[server] >= (server ? ALIAS_LOOP_COUNT_SERVER : ALIAS_LOOP_COUNT))
+	{
+		Com_Printf ("ALIAS_LOOP_COUNT\n");
+		return false;
+	}
+	return true;
 }
 
 /*
@@ -1140,12 +1216,10 @@ void	Cmd_ExecuteString (char *text)
 	{
 		if (!Q_strcasecmp (cmd_argv[0], a->name))
 		{
-			if (++alias_count == ALIAS_LOOP_COUNT)
-			{
-				Com_Printf ("ALIAS_LOOP_COUNT\n");
-				return;
-			}
-			Cbuf_Insert (a->value, a->from_server || cmd_from_server, false);		// what the server defined runs as server text
+			qboolean	server = a->from_server || cmd_from_server;		// what the server defined runs as server text
+
+			if (Cmd_AliasAllowed (server))
+				Cbuf_Insert (a->value, server, false);
 			return;
 		}
 	}

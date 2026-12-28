@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #define R_LOG_AREA	LA_MODEL		// this file's prints are in this log area (R_Printf, gl_local.h)
 #include "gl_local.h"
+#include "gl_bspx.h"
 #include "gl_flashlight.h"
 #include "gl_wnorm.h"
 #include "gl_prof.h"
@@ -693,12 +694,20 @@ static void *Mod_LumpItems (const lump_t *l, int size, int max, const char *what
 Mod_LoadLighting
 =================
 */
-void Mod_LoadLighting (lump_t *l)
+void Mod_LoadLighting (lump_t *l, const dheader_t *header)
 {
-	int		size;
+	int			size;
+	const byte	*dlm = NULL;
+	int			dlm_len = 0;
+	int			max_bytes = 4 * MAX_MAP_LIGHTING;
 
-	// the lump is inside the file, and two copies of it fit the map's hunk (four times the Quake II limit)
-	Mod_LumpItems (l, 1, 4 * MAX_MAP_LIGHTING, "lighting bytes", &size);
+	// IBSP maps compiled with BSPX DECOUPLED_LM store fine lightmaps inside LUMP_LIGHTING
+	// (often 4x-16x larger than vanilla lighting); lift the 8 MB IBSP cap even when kp_extlimits_world is 0.
+	if (header && BSPX_FindLump (mod_base, modfilelen, header, DLM_NAME, &dlm, &dlm_len, NULL, 0) > 0)
+		max_bytes = 64 << 20;
+
+	// the lump is inside the file, and two copies of it fit the map's hunk
+	Mod_LumpItems (l, 1, max_bytes, "lighting bytes", &size);
 	if (!l->filelen)
 	{
 		loadmodel->lightdata = NULL;
@@ -1369,10 +1378,145 @@ static byte *Mod_FaceSamples (const msurface_t *surf, int lightOffset, int faceN
 
 /*
 =================
+Mod_LoadLightGrid
+
+Reads the BSPX LIGHTGRID_OCTREE lump (gl_bspx.c), if present, and lays it out in the map's hunk.
+An unusable or damaged lump is ignored and logged in the developer log and wide map event.
+=================
+*/
+static void Mod_LoadLightGrid (const dheader_t *header)
+{
+	r_logmap_t		*m = &r_logstats.map;
+	const byte		*lump = NULL;
+	int				length = 0;
+	char			reason[BSPX_REASONLEN];
+	lgridfacts_t	facts;
+	long long		bytes;
+	lightgrid_t		*lightgrid;
+	int				found;
+
+	loadmodel->lightgrid = NULL;
+	found = BSPX_FindLump (mod_base, modfilelen, header, LGRID_NAME, &lump, &length, reason, (int)sizeof(reason));
+	if (!found)
+		return;
+	if (found > 0 && LGrid_Check (lump, length, &facts, reason, (int)sizeof(reason)))
+	{
+		bytes = LGrid_Bytes (&facts, length);
+		if (bytes <= 0 || bytes > (128LL << 20))
+		{
+			snprintf (reason, sizeof(reason), "the light grid is too large");
+		}
+		else if (!LGrid_IsTreeRaw (lump, &facts))
+		{
+			snprintf (reason, sizeof(reason), "the octree is not a tree");
+		}
+		else
+		{
+			lightgrid = (lightgrid_t *)Hunk_Alloc (sizeof(*lightgrid));
+			if (LGrid_Build (lump, length, &facts, Hunk_Alloc ((int)bytes), lightgrid))
+			{
+				loadmodel->lightgrid = lightgrid;
+				R_Printf (PRINT_DEVELOPER, "map light grid: %d points\n", facts.numpoints);
+				m->lightgrid = 1;
+				m->lightgrid_points = facts.numpoints;
+				return;
+			}
+			snprintf (reason, sizeof(reason), "the octree is not a tree");
+		}
+	}
+	R_Printf (PRINT_DEVELOPER, "map light grid: ignored: %s\n", reason);
+	m->lightgrid = -1;
+	snprintf (m->lightgrid_reason, sizeof(m->lightgrid_reason), "%s", reason);
+}
+
+/*
+=================
+Mod_FineLightmap*
+
+Reads the BSPX DECOUPLED_LM lump (gl_bspx.c), if present and enabled (r_finelightmaps 1 and no map overlay).
+Each face whose record fits replaces its 16-unit lightmap frame (texturemins, extents, samples, orig_samples, lmvecs).
+=================
+*/
+static const char *Mod_NoFineLightmaps (void)
+{
+	if (!r_finelightmaps || !r_finelightmaps->value)
+		return "r_finelightmaps is 0";
+	if (OVL_Present (loadmodel))
+		return "the map has an overlay";
+	return NULL;
+}
+
+static qboolean Mod_FineLightmapFits (const msurface_t *surf, const dlmface_t *rec, char *reason, int reasonsize)
+{
+	mvertex_t	*v;
+	int			nummaps, i, e;
+
+	for (nummaps = 0; nummaps < MAXLIGHTMAPS && surf->styles[nummaps] != 255; nummaps++)
+		;
+	if (!DLM_RecordFits (rec, nummaps, loadmodel->lightsize, reason, reasonsize))
+		return false;
+	if (!GL_LightmapFits (rec->width, rec->height) || !BSPX_CountFits (rec->width, rec->height) || !BSPX_CountFits (rec->width * rec->height, 16))
+	{
+		snprintf (reason, reasonsize, "%d by %d luxels, more than a lightmap page holds", rec->width, rec->height);
+		return false;
+	}
+	for (i = 0; i < surf->numedges; i++)
+	{
+		e = loadmodel->surfedges[surf->firstedge + i];
+		v = &loadmodel->vertexes[e >= 0 ? loadmodel->edges[e].v[0] : loadmodel->edges[-e].v[1]];
+		if (!DLM_PointFits (rec, v->position))
+		{
+			snprintf (reason, reasonsize, "a vertex off its lightmap");
+			return false;
+		}
+	}
+	return true;
+}
+
+static qboolean Mod_FineLightmapApply (msurface_t *surf, int faceNum, const byte *lump, float (*axes)[2][4], int *lightOffset)
+{
+	r_logmap_t	*m = &r_logstats.map;
+	dlmface_t	rec;
+	char		reason[BSPX_REASONLEN];
+	int			j, k;
+
+	if (!lump || !axes || !loadmodel->lightdata || (surf->texinfo->flags & SURF_NOLIGHTMAP))
+		return false;
+	DLM_Face (lump, faceNum, &rec);
+	if (rec.offset == DLM_NONE)
+		return false;
+	if (Mod_FineLightmapFits (surf, &rec, reason, (int)sizeof(reason)))
+	{
+		for (j = 0; j < 2; j++)
+		{
+			for (k = 0; k < 4; k++)
+				axes[faceNum][j][k] = 16.0f * rec.rows[j][k];
+			surf->texturemins[j] = 0;
+		}
+		surf->extents[0] = 16 * (rec.width - 1);
+		surf->extents[1] = 16 * (rec.height - 1);
+		surf->samples = loadmodel->lightdata + rec.offset;
+		surf->orig_samples = loadmodel->orig_lightdata ? (loadmodel->orig_lightdata + rec.offset) : NULL;
+		surf->lmvecs = axes[faceNum];
+		*lightOffset = rec.offset;
+		m->finelm_faces++;
+		return true;
+	}
+	else
+	{
+		if (!m->finelm_kept16)
+			snprintf (m->finelm_reason, sizeof(m->finelm_reason), "face %d: %s", faceNum, reason);
+		m->finelm_kept16++;
+		return false;
+	}
+}
+
+/*
+=================
 Mod_LoadFaces
 =================
 */
-void Mod_LoadFaces (lump_t *lump)
+void Mod_LoadFaces (lump_t *lump, const dheader_t *header)
 {
 	msurface_t	*dst;
 	int			count, faceNum;
@@ -1381,6 +1525,8 @@ void Mod_LoadFaces (lump_t *lump)
 	int			texinfoIndex;
 	size_t		rec_size = mod_is_qbsp ? sizeof(dface_q_t) : sizeof(dface_t);
 	void		*raw_src;
+	const byte	*dlm_lump = NULL;
+	float		(*dlm_axes)[2][4] = NULL;
 
 	raw_src = Mod_LumpItems (lump, (int)rec_size, MAX_MAP_FACES, "faces", &count);
 
@@ -1395,6 +1541,37 @@ void Mod_LoadFaces (lump_t *lump)
 	currentmodel = loadmodel;
 
 	GL_BeginBuildingLightmaps (loadmodel);
+
+	// BSPX DECOUPLED_LM: check once after GL_BeginBuildingLightmaps (so lm_block_w/h are set)
+	{
+		r_logmap_t	*m = &r_logstats.map;
+		const byte	*raw_dlm = NULL;
+		int			dlm_len = 0, found;
+		char		reason[BSPX_REASONLEN];
+		const char	*off = Mod_NoFineLightmaps ();
+
+		found = BSPX_FindLump (mod_base, modfilelen, header, DLM_NAME, &raw_dlm, &dlm_len, reason, (int)sizeof(reason));
+		if (found != 0)
+		{
+			m->finelm = 1;
+			if (off)
+			{
+				R_Printf (PRINT_DEVELOPER, "map fine lightmaps: not used: %s\n", off);
+				snprintf (m->finelm_reason, sizeof(m->finelm_reason), "%s", off);
+			}
+			else if (found < 0 || !DLM_Check (dlm_len, count, reason, (int)sizeof(reason)))
+			{
+				R_Printf (PRINT_DEVELOPER, "map fine lightmaps: ignored: %s\n", reason);
+				snprintf (m->finelm_reason, sizeof(m->finelm_reason), "%s", reason);
+			}
+			else if (count > 0)
+			{
+				dlm_lump = raw_dlm;
+				dlm_axes = (float (*)[2][4])Hunk_Alloc (count * (int)sizeof(*dlm_axes));
+				GL_SetFineLightmapsActive (true);
+			}
+		}
+	}
 
 	if (mod_is_qbsp)
 	{
@@ -1424,12 +1601,16 @@ void Mod_LoadFaces (lump_t *lump)
 
 			CalcSurfaceExtents (dst);
 
-			// light styles and the lightmap samples
+			// light styles and the lightmap samples (try BSPX DECOUPLED_LM before 16-unit Mod_FaceSamples so
+			// -novanillalm faces and large faces with fitting fine lightmaps succeed cleanly)
 			for (styleNum = 0; styleNum < MAXLIGHTMAPS; styleNum++)
 				dst->styles[styleNum] = src->styles[styleNum];
 			lightOffset = LittleLong(src->lightofs);
-			dst->samples = Mod_FaceSamples (dst, lightOffset, faceNum);
-			dst->orig_samples = (dst->samples && loadmodel->orig_lightdata) ? (dst->samples + loadmodel->lightsize) : NULL;
+			if (!Mod_FineLightmapApply (dst, faceNum, dlm_lump, dlm_axes, &lightOffset))
+			{
+				dst->samples = Mod_FaceSamples (dst, lightOffset, faceNum);
+				dst->orig_samples = (dst->samples && loadmodel->orig_lightdata) ? (dst->samples + loadmodel->lightsize) : NULL;
+			}
 
 			// warped surfaces are cut into small polygons and have no lightmap extents
 			if (dst->texinfo->flags & SURF_WARP)
@@ -1487,12 +1668,16 @@ void Mod_LoadFaces (lump_t *lump)
 
 			CalcSurfaceExtents (dst);
 
-			// light styles and the lightmap samples
+			// light styles and the lightmap samples (try BSPX DECOUPLED_LM before 16-unit Mod_FaceSamples so
+			// -novanillalm faces and large faces with fitting fine lightmaps succeed cleanly)
 			for (styleNum = 0; styleNum < MAXLIGHTMAPS; styleNum++)
 				dst->styles[styleNum] = src->styles[styleNum];
 			lightOffset = LittleLong(src->lightofs);
-			dst->samples = Mod_FaceSamples (dst, lightOffset, faceNum);
-			dst->orig_samples = (dst->samples && loadmodel->orig_lightdata) ? (dst->samples + loadmodel->lightsize) : NULL;
+			if (!Mod_FineLightmapApply (dst, faceNum, dlm_lump, dlm_axes, &lightOffset))
+			{
+				dst->samples = Mod_FaceSamples (dst, lightOffset, faceNum);
+				dst->orig_samples = (dst->samples && loadmodel->orig_lightdata) ? (dst->samples + loadmodel->lightsize) : NULL;
+			}
 
 			// warped surfaces are cut into small polygons and have no lightmap extents
 			if (dst->texinfo->flags & SURF_WARP)
@@ -1521,6 +1706,14 @@ void Mod_LoadFaces (lump_t *lump)
 				Mod_FitFenceTile (dst);
 			}
 		}
+	}
+
+	if (dlm_lump)
+	{
+		r_logmap_t *m = &r_logstats.map;
+		R_Printf (PRINT_DEVELOPER, "map fine lightmaps: %d faces, %d kept at 16 units%s%s%s\n",
+			m->finelm_faces, m->finelm_kept16,
+			m->finelm_kept16 ? " (" : "", m->finelm_reason, m->finelm_kept16 ? ")" : "");
 	}
 
 	// the map overlay's triangles become world surfaces too
@@ -1990,10 +2183,11 @@ static void Mod_LoadBrushModel (model_t *mod, void *buffer)
 	Mod_LoadVertexes (&header->lumps[LUMP_VERTEXES]);
 	Mod_LoadEdges (&header->lumps[LUMP_EDGES]);
 	Mod_LoadSurfedges (&header->lumps[LUMP_SURFEDGES]);
-	Mod_LoadLighting (&header->lumps[LUMP_LIGHTING]);
+	Mod_LoadLighting (&header->lumps[LUMP_LIGHTING], header);
+	Mod_LoadLightGrid (header);
 	Mod_LoadPlanes (&header->lumps[LUMP_PLANES]);
 	Mod_LoadTexinfo (&header->lumps[LUMP_TEXINFO], &header->lumps[LUMP_FACES]);
-	Mod_LoadFaces (&header->lumps[LUMP_FACES]);
+	Mod_LoadFaces (&header->lumps[LUMP_FACES], header);
 	Mod_LoadMarksurfaces (&header->lumps[LUMP_LEAFFACES]);
 	Mod_LoadVisibility (&header->lumps[LUMP_VISIBILITY]);
 	Mod_LoadLeafs (&header->lumps[LUMP_LEAFS]);
@@ -2497,8 +2691,8 @@ void Mod_PropsImages (model_t *mod, rmodel_t *rm, const byte *glb)
 				int			bn;
 				const byte	*bytes = Mod_SlotBytes (mat, RM_TEX_BASE, mat->image_ofs, mat->image_len, glb, &bn, &tofree);
 
-				if (!bytes && opt.mul[0] == 1 && opt.mul[1] == 1 && opt.mul[2] == 1 && opt.mul[3] == 1)
-					continue;			// no texture, white: nothing of its own (the original's rules stay)
+				if (!bytes && !rm->synth_origin && opt.mul[0] == 1 && opt.mul[1] == 1 && opt.mul[2] == 1 && opt.mul[3] == 1)
+					continue;			// no texture, white: nothing of its own (the original's rules stay; a glTF-only model has none: white)
 				Com_sprintf (imgname, sizeof(imgname), "*glb%d", imgcount++);
 				mat->image = GL_LoadEmbeddedEx (imgname, bytes, bn, &opt);
 				if (tofree)
@@ -2636,7 +2830,7 @@ void Mod_PropsImages (model_t *mod, rmodel_t *rm, const byte *glb)
 				continue;
 			found++;
 			// reflection = auto follows the model's own skin when it has one: a developer note when that changes the decision
-			if (m == 0 && mod->skins[0] && mp->image->has_alpha != mod->skins[0]->has_alpha)
+			if (m == 0 && mod->skins[0] && !mp->image->pending && !mod->skins[0]->pending && mp->image->has_alpha != mod->skins[0]->has_alpha)
 				R_Printf (PRINT_DEVELOPER, "Mod_ForName: %s: the own skin %s alpha, the original's skin %s: the two-pass reflection follows the own skin (reflection = auto)\n",
 					mod->name, mp->image->has_alpha ? "has" : "has no", mod->skins[0]->has_alpha ? "has" : "has none");
 		}
@@ -3004,6 +3198,8 @@ void R_BeginRegistration (char *mapName)
 	// every model goes, the old world included, so the world is always the first slot
 	Mod_FreeAll ();
 	r_worldmodel = NULL;
+	GL_ImageAsyncRegistering (true);
+	GL_ImageAsyncFlush (true);
 	GL_ClearImageNegCache ();
 
 	// "pawn" maps keep the images of the previous sequence
@@ -3196,7 +3392,9 @@ image_t *Mod_FindActorSkin (struct model_s *model, const char *name)
 		// cached pain overlay when r_painskins_fallback is active.
 		Com_sprintf (baseScratch, sizeof(baseScratch), "%s_%.*s.tga", skinPath, origLen - 2, name);
 		img = GL_FindImage (baseScratch, it_sprite);
-		if (img && img != r_notexture)
+		if (img && img->pending)
+			GL_ImageAsyncFlush (true);
+		if (img && img != r_notexture && !img->pending && (!r_notexture || img->texnum != r_notexture->texnum))
 		{
 			int pain_lvl = (skinCode[origLen - 1] == '1') ? 1 : 2;
 			image_t *ovr = R_BuildPainSkinOverlay (img, pain_lvl);
@@ -3254,6 +3452,7 @@ void R_EndRegistration (void)
 	}
 
 	GL_FreeUnusedImages ();
+	GL_ImageAsyncRegistering (false);
 	FL_WarmShaders ();
 	WN_WarmShaders ();
 	RMG_PrintTotals ();

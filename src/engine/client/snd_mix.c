@@ -29,6 +29,22 @@ int		snd_scaletable[32][256];
 int 	*snd_p, snd_linear_count, snd_vol;
 short	*snd_out;
 
+#define	S_VOLUME_MAX	4		// the most s_volume counts for in the mixer (the menu stops at 1)
+
+// value held in 0..max, NaN as 0
+static float S_Bounded (float value, float max)
+{
+	if (!(value > 0))
+		return 0;
+	return value > max ? max : value;
+}
+
+// a sample times a volume (256 per unit), in 64 bits
+static int S_ScaleSample (int data, int vol)
+{
+	return (int)(((long long)data * vol) >> 8);
+}
+
 static void S_WriteLinearBlastStereo16 (void)
 {
 	int		i;
@@ -181,7 +197,7 @@ void S_PaintChannels(int endtime)
 	playsound_t	*ps;
 	extern cvar_t *timescale;
 
-	snd_vol = s_volume->value*256;
+	snd_vol = S_Bounded (s_volume->value, S_VOLUME_MAX)*256;
 	if (SV_DemoStopped ())
 		snd_vol = 0;		// a demo that is stopped is silent, a fast one quieter
 	else if (SV_DemoSpeed () > 1)
@@ -414,7 +430,7 @@ void S_InitScaletable (void)
 	s_volume->modified = false;
 	for (i=0 ; i<32 ; i++)
 	{
-		scale = i * 8 * 256 * s_volume->value;
+		scale = i * 8 * 256 * S_Bounded (s_volume->value, S_VOLUME_MAX);
 		for (j=0 ; j<256 ; j++)
 			snd_scaletable[i][j] = ((signed char)j) * scale;
 	}
@@ -493,13 +509,13 @@ void S_PaintChannelFrom16 (channel_t *ch, sfxcache_t *sc, int count, int offset)
 					if (ch->pos + j >= (int)s_reverb_delay->value * i + sc->length)
 						break;
 					data = sfx[j];
-					left = (data * leftvol)>>8;
-					right = (data * rightvol)>>8;
+					left = S_ScaleSample (data, leftvol);
+					right = S_ScaleSample (data, rightvol);
 					samp->left += left;
 					samp->right += right;
 				}
 			}
-			scale *= s_reverb_volscale->value;
+			scale *= S_Bounded (s_reverb_volscale->value, 1);
 		}
 	}
 	else
@@ -526,8 +542,8 @@ void S_PaintChannelFrom16 (channel_t *ch, sfxcache_t *sc, int count, int offset)
 		for (i=0 ; i<count ; i++, samp++)
 		{
 			data = *sfx++;
-			left = (data * leftvol)>>8;
-			right = (data * rightvol)>>8;
+			left = S_ScaleSample (data, leftvol);
+			right = S_ScaleSample (data, rightvol);
 			samp->left += left;
 			samp->right += right;
 		}
@@ -554,8 +570,8 @@ void S_PaintChannelFromStereo16 (channel_t *ch, sfxcache_t *sc, int count, int o
 	{
 		for (i=0 ; i<count ; i++, samp++, sfx += 2)
 		{
-			samp->left += (sfx[0] * leftvol)>>8;
-			samp->right += (sfx[1] * rightvol)>>8;
+			samp->left += S_ScaleSample (sfx[0], leftvol);
+			samp->right += S_ScaleSample (sfx[1], rightvol);
 		}
 	}
 	else
@@ -577,8 +593,8 @@ void S_PaintChannelFromStereo16 (channel_t *ch, sfxcache_t *sc, int count, int o
 		for (i=0 ; i<count ; i++, samp++, sfx += 2)
 		{
 			data = (sfx[0] + sfx[1]) >> 1;
-			samp->left += (data * leftvol)>>8;
-			samp->right += (data * rightvol)>>8;
+			samp->left += S_ScaleSample (data, leftvol);
+			samp->right += S_ScaleSample (data, rightvol);
 		}
 	}
 	ch->pos += count;

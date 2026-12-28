@@ -149,6 +149,22 @@ static const kp_feature_t kp_feature_table[] = {
         "0", "1", PM_ALL_MOD, NULL, NULL
     },
     {
+        "r_async", "Background Texture Decoding", "Graphics",
+        "Decodes non-HUD TGA/PNG/JPEG textures on a persistent background worker thread during gameplay to eliminate hitches.",
+        "Steve Carratt / Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "r_finelightmaps", "BSPX Fine Lightmaps (DECOUPLED_LM)", "Graphics",
+        "Uses higher-resolution per-face lightmaps embedded by modern compilers (ericw-tools DECOUPLED_LM) when present in a map.",
+        "Steve Carratt",
+        KP_SCOPE_CLIENT, KP_APPLY_MAP, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
         "r_gltf", "glTF 2.0 Replacement Models", "Graphics",
         "Allows .glb and .gltf skeletal/PBR models to replace legacy .md2/.mdx models.",
         "Steve Carratt",

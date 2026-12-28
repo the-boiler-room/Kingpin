@@ -541,6 +541,7 @@ void CL_AnimObserveFrame (void)
 	{
 		o.serverframe = cl.frame.serverframe;
 		o.servertime = cl.frame.servertime;
+		o.frame_msec = cls.frame_msec;
 		o.frame = ps->gunframe;
 		o.snap = (ps->rdflags & RDF_NOLERP) != 0;
 		o.identity = mi * 256 + ps->gunindex;
@@ -594,6 +595,7 @@ void CL_AnimObserveFrame (void)
 		}
 		o.serverframe = cl.frame.serverframe;
 		o.servertime = cl.frame.servertime;
+		o.frame_msec = cls.frame_msec;
 		o.frame = s1->frame;
 		o.snap = (s1->renderfx2 & RF2_8) != 0;						// "same frame": the entity draws without a lerp
 		o.identity = s1->modelindex + 256 * s1->model_parts[0].modelindex + (s1->modelindex == 255 ? 65536 * ((s1->skinnum & 0xff) + 1) : 0);

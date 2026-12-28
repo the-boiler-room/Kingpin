@@ -81,6 +81,17 @@ static short PM_ClampShort (int v)
 	return (short)v;
 }
 
+static int PM_FixedVel (float v, int keep)
+{
+	if (v != v)
+		return keep;
+	if (v >= 2147483520.0f)
+		return 2147483520;
+	if (v <= -2147483520.0f)
+		return -2147483520;
+	return (int)v;
+}
+
 
 // movement parameters
 float	pm_stopspeed = 100;
@@ -1623,12 +1634,12 @@ void PM_SnapPosition (void)
 	// try all single bits first
 	static int jitterbits[8] = {0,4,1,2,3,5,6,7};
 
-	// snap velocity to eigths
+	// snap velocity to eigths (saturating cleanly instead of wrapping on 16-bit overflow or NaN)
 	if (pm_rules_mask & PMR_ROUND_VELOCITY)
 	{
 		for (i=0 ; i<3 ; i++)
 		{
-			pm_velocity32[i] = (int)(pml.velocity[i] * 8.0f + (pml.velocity[i] < 0.0f ? -0.5f : 0.5f));
+			pm_velocity32[i] = PM_FixedVel (pml.velocity[i] * 8.0f + (pml.velocity[i] < 0.0f ? -0.5f : 0.5f), pm_velocity32[i]);
 			pm->s.velocity[i] = PM_ClampShort (pm_velocity32[i]);
 		}
 	}
@@ -1636,7 +1647,7 @@ void PM_SnapPosition (void)
 	{
 		for (i=0 ; i<3 ; i++)
 		{
-			pm_velocity32[i] = (int)(pml.velocity[i]*8);
+			pm_velocity32[i] = PM_FixedVel (pml.velocity[i] * 8.0f, pm_velocity32[i]);
 			pm->s.velocity[i] = PM_ClampShort (pm_velocity32[i]);
 		}
 	}

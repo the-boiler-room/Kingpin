@@ -255,7 +255,8 @@ image_t *R_BuildHandSkin (struct model_s *body_model, struct image_s *body_skin,
 	int			poseverts = 0;
 	hs_entry_t	*ent;
 
-	if (!body_skin || !body_skin->texnum || body_skin == r_notexture)
+	if (!body_skin || !body_skin->texnum || body_skin == r_notexture || body_skin->pending
+		|| (r_notexture && body_skin->texnum == r_notexture->texnum))
 		return NULL;
 
 	/* Cache hit check */

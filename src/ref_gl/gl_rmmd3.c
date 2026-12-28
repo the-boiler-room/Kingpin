@@ -1124,6 +1124,7 @@ rmodel_t *RM_Md3Origin (rm_arena_t *arena, const char *name, const byte *buf, in
 	o->num_objects = maxobj + 1;
 	o->maxobj = maxobj;
 	o->md3 = 1;					// (RM_LoadMd3: a surface without .sub<N> is sub-object 0, not an error)
+	o->synth_origin = 1;
 	return o;
 }
 

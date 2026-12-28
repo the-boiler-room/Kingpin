@@ -140,6 +140,8 @@ static int			rw_sh_bm_al_cap;
 static int			*rw_sh_surf_vis;
 static int			rw_sh_surf_vis_cap;
 static int			rw_sh_visframe;
+static byte			*wl_upload_tmp;
+static int			wl_upload_tmp_cap;
 
 // dlight: auto (the derived value) = no dynamic lights on a specular surface while gl_specular is on; on / off from a texture's .props
 qboolean RW_NoDlights (const mtexinfo_t *ti)
@@ -287,6 +289,9 @@ void RW_Shutdown (void)
 	rw_sh_surf_vis = NULL;
 	rw_sh_surf_vis_cap = 0;
 	rw_sh_visframe = 0;
+	free (wl_upload_tmp);
+	wl_upload_tmp = NULL;
+	wl_upload_tmp_cap = 0;
 }
 
 /* ====================================================================================================================
@@ -675,25 +680,30 @@ static const char wl_fs[] =
 	"#endif\n"
 	"}\n";
 
-// raw style pages: create 0 = upload this surface's slots into the existing textures, 1 = copy them into the page buffers
+// raw style pages: create 0 = upload this surface's slots into the existing textures, 1 = copy them into the page buffers;
+// the slots up to the first unused style (255), as the other readers of the samples take them
 static void WL_UploadSlots (msurface_t *s, int create, byte **pages)
 {
 	int			smax = (s->extents[0] >> 4) + 1, tmax = (s->extents[1] >> 4) + 1, size = smax * tmax;
-	int			bw = LM_BlockWidth ();
+	int			bw = LM_BlockWidth (), bh = LM_BlockHeight ();
 	int			k, i, j;
-	static byte	tmp[128 * 128 * 4];
 
-	if (!create && (smax > 128 || tmax > 128))
+	if (smax <= 0 || tmax <= 0 || smax > bw || tmax > bh)
 		return;
-	for (k = 0; k < 4; k++)
+	if (!create)
+	{
+		int	need = size * 4;
+		if (need > wl_upload_tmp_cap)
+		{
+			wl_upload_tmp = (byte *)R_Realloc (wl_upload_tmp, (size_t)need, "WL_UploadSlots");
+			wl_upload_tmp_cap = need;
+		}
+	}
+	for (k = 0; k < 4 && (s->samples ? s->styles[k] != 255 : k == 0); k++)
 	{
 		byte	*src = s->samples ? s->samples + k * size * 3 : NULL;
 		byte	*dst;
 		int		stride;
-		int		valid = s->samples ? (s->styles[k] != 255) : (k == 0);
-
-		if (!valid)
-			continue;
 
 		if (create)
 		{
@@ -707,7 +717,7 @@ static void WL_UploadSlots (msurface_t *s, int create, byte **pages)
 			if (!wl_slot_tex || !wl_slot_tex[s->lightmaptexturenum][k]
 				|| wl_slot_tex[s->lightmaptexturenum][k] == wl_black_tex)
 				continue;
-			dst = tmp;
+			dst = wl_upload_tmp;
 			stride = smax * 4;
 		}
 		for (i = 0; i < tmax; i++, dst += stride)
@@ -728,7 +738,7 @@ static void WL_UploadSlots (msurface_t *s, int create, byte **pages)
 			GL_SelectTexture (GL_TEXTURE1_SGIS);
 			qglBindTexture (GL_TEXTURE_2D, wl_slot_tex[s->lightmaptexturenum][k]);
 			gl_state.currenttextures[1] = -1;
-			qglTexSubImage2D (GL_TEXTURE_2D, 0, s->light_s, s->light_t, smax, tmax, GL_LIGHTMAP_FORMAT, GL_LIGHTMAP_TYPE, tmp);
+			qglTexSubImage2D (GL_TEXTURE_2D, 0, s->light_s, s->light_t, smax, tmax, GL_LIGHTMAP_FORMAT, GL_LIGHTMAP_TYPE, wl_upload_tmp);
 			PROF_COUNT (PROFC_WL_LM_UPLOADS, 1);
 		}
 	}
@@ -918,6 +928,8 @@ static void WL_Prepare (model_t *m)
 			continue;
 		for (v = 0; v < s->vbo_n; v++, o += WL_STRIDE)
 		{
+			float (*vecs)[4] = (s->texinfo->wmat && s->texinfo->wmat->normal_image) ? s->texinfo->vecs : R_LightmapVecs (s);
+
 			memcpy (o, (const float *)s->polys->verts[0] + v * 7, 28);
 			if (s->samples)
 				memcpy (o + 28, s->styles, 4);
@@ -926,8 +938,8 @@ static void WL_Prepare (model_t *m)
 				o[28] = 254;
 				o[29] = o[30] = o[31] = 255;
 			}
-			memcpy (o + 32, s->texinfo->vecs[0], 12);
-			memcpy (o + 44, s->texinfo->vecs[1], 12);
+			memcpy (o + 32, vecs[0], 12);
+			memcpy (o + 44, vecs[1], 12);
 		}
 	}
 	GLB_CreateStatic (&wl_vbo, GLC_ARRAY_BUFFER, vb, rw_nverts * WL_STRIDE);
@@ -956,11 +968,12 @@ static void WL_Prepare (model_t *m)
 	// raw style pages (the map overlay's after the BSP's; its loader keeps the total within 128 in stock mode)
 	{
 		int	ext = (kp_extlimits_world && kp_extlimits_world->value != 0);
+		int	finelm = (r_logstats.map.finelm_faces > 0);
 		int	bw = LM_BlockWidth (), bh = LM_BlockHeight ();
 		int	used_slots = 0;
 
 		wl_npages = wl_nbsppages = LM_NumPages ();
-		if (!ext && wl_npages > 128)
+		if (!ext && !finelm && wl_npages > 128)
 			wl_npages = wl_nbsppages = 128;
 		if (ext || wl_npages + OVL_NumPages (m) <= 128)
 			wl_npages += OVL_NumPages (m);

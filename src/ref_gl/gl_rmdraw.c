@@ -602,7 +602,7 @@ static void RM_Emit (rmodel_t *rm, unsigned hidden_mask, const dtrivertx_t *fram
 	for (index = 0; index < rm->num_emitters; index++)
 	{
 		const rm_emitter_t	*emitter = &rm->emitters[index];
-		sfxdef_t			*def;
+		const sfxdef_t		*def;
 		float				spawn_org[3], motion[3] = {0, 0, 0}, normal[3] = {0, 0, 0};
 		float				height_end, height_start, width_end, width_start, fade_time, life;
 		int					offset_bits;
@@ -635,7 +635,9 @@ static void RM_Emit (rmodel_t *rm, unsigned hidden_mask, const dtrivertx_t *fram
 			if ((currententity->flags & RF_WEAPONMODEL) && def->type >= 99 && def->type <= 109)
 			{
 				// muzzle flash: armed for R_DrawViewFlash, in model space under the current modelview matrix
-				const float	*vert = RM_PoseVert (pose_vert);
+				static const int	flash_types[3] = {0x66, 0x6b, 0x6c};
+				const float			*vert = RM_PoseVert (pose_vert);
+				int					flash_type = def->type;
 
 				VectorCopy (vert, view_flash.origin);
 				view_flash.halfwidth = RM_Varied (def->h0, def->life_var);
@@ -643,18 +645,14 @@ static void RM_Emit (rmodel_t *rm, unsigned hidden_mask, const dtrivertx_t *fram
 				view_flash.alpha = def->alpha0;
 				if ((currententity->flags & (RF_WEAPONMODEL | RF_TRANSLUCENT)) == (RF_WEAPONMODEL | RF_TRANSLUCENT))
 					view_flash.alpha *= currententity->alpha;		// a see-through weapon (cl_gunalpha) has a see-through flash
-				if (def->type == 0x66)
-				{
-					static const int	flash_types[3] = {0x66, 0x6b, 0x6c};
-
-					def->type = flash_types[Q_rand () % 3];
-				}
-				view_flash.image = spr_images[def->type];
+				if (flash_type == 0x66)
+					flash_type = flash_types[Q_rand () % 3];
+				view_flash.image = spr_images[flash_type];
 				memcpy (view_flash.matrix, GLS_Matrix (GL_MODELVIEW), sizeof(view_flash.matrix));
 				VectorSet (view_flash.right, 0, 0, 1);
 				VectorSet (view_flash.up, 0, -1, 0);
 				view_flash.active = 1;
-				view_flash_type = def->type;
+				view_flash_type = flash_type;
 				if (rm_cur_req && RM_AnimDebug ())
 					R_Printf (PRINT_ALL, "animflash vertex=%.5f,%.5f,%.5f frame=%i\n", view_flash.origin[0], view_flash.origin[1], view_flash.origin[2], frame);
 				PROF_FEATURE (PROFF_MUZZLE);

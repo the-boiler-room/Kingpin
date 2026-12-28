@@ -171,8 +171,10 @@ static void Obs (const ranim_def_t *d, int sf, int frame, int snap, int reset)
 {
 	cla_obs_t	o;
 
+	memset (&o, 0, sizeof(o));
 	o.serverframe = sf;
 	o.servertime = sf * 100;
+	o.frame_msec = 100;
 	o.frame = frame;
 	o.snap = snap;
 	o.identity = 1;
@@ -1493,6 +1495,97 @@ static void TestQueueEject (void)
 	ri.FS_FileGamedir = NULL;
 }
 
+static void TestHoldBlend40Hz (void)
+{
+	char		msg[200];
+	ranim_def_t	*d = Parse (tommy_text, 47, msg, sizeof(msg));
+	cla_obs_t	o;
+	ranim_req_t	r;
+
+	CHECK (d != NULL, "40Hz parse: %s", msg);
+	if (!d)
+		return;
+	CHECK (CLA_StepMsec (100, 25) == 100 && CLA_StepMsec (25, 25) == 25 && CLA_StepMsec (10, 25) == 25 && CLA_StepMsec (500, 25) == 100,
+		"CLA_StepMsec bounds at 40 Hz");
+	CHECK (fabs (CLA_StepFrac (0, 0.0f, 25, 100) - 0.0f) < 1e-5 && fabs (CLA_StepFrac (25, 0.5f, 25, 100) - 0.375f) < 1e-5
+		&& fabs (CLA_StepFrac (75, 1.0f, 25, 100) - 1.0f) < 1e-5 && fabs (CLA_StepFrac (-5, 0.0f, 25, 100) - 1.0f) < 1e-5,
+		"CLA_StepFrac at 40 Hz");
+
+	/* 40 Hz snapshots (25 ms apart), 10 Hz animation changes (every 4th snapshot -> 100 ms hold blend) */
+	CLA_Clear (&A);
+	memset (&o, 0, sizeof(o));
+	o.frame_msec = 25;
+	o.identity = 1;
+	/* t=1000: frame 30 (reset) */
+	o.serverframe = 1; o.servertime = 1000; o.frame = 30; CLA_Observe (&A, d, &o);
+	/* t=1025..1075: hold frame 30 */
+	o.serverframe = 2; o.servertime = 1025; o.frame = 30; CLA_Observe (&A, d, &o);
+	o.serverframe = 3; o.servertime = 1050; o.frame = 30; CLA_Observe (&A, d, &o);
+	o.serverframe = 4; o.servertime = 1075; o.frame = 30; CLA_Observe (&A, d, &o);
+	/* t=1100: frame 31 arrives (100 ms since change_time=1000 -> step_msec=100, step_time=1075) */
+	o.serverframe = 5; o.servertime = 1100; o.frame = 31; CLA_Observe (&A, d, &o);
+	CHECK (A.cls == CLA_CONTINUE && A.step_msec == 100 && A.step_time == 1075, "40Hz change blends over 100 ms");
+	/* t=1125: hold frame 31 while step still runs (disp=1100 < 1075+100=1175) -> keeps blending smoothly */
+	o.serverframe = 6; o.servertime = 1125; o.frame = 31; CLA_Observe (&A, d, &o);
+	CHECK (A.cls == CLA_CONTINUE && A.step_msec == 100, "40Hz mid-blend hold keeps step running");
+	CLA_Evaluate (&A, 1125.0f, &r);
+	CHECK (r.num_samples == 1 && fabs (r.samples[0].pos - 30.5f) < 1e-4, "40Hz halfway pos %g (expected 30.5)", r.samples[0].pos);
+
+	/* 40 Hz packet loss: dropped hold packets must NOT distort event delay or prediction rate */
+	{
+		char		evtext[4096];
+		ranim_def_t	*de;
+		cla_due_t	pred[8];
+		int			np, late;
+
+		_snprintf (evtext, sizeof(evtext), "%sevent frame 30.25 sound a/s1.wav\nevent frame 31.25 sound a/s2.wav\n", tommy_text);
+		de = Parse (evtext, 47, msg, sizeof(msg));
+		CHECK (de != NULL, "40Hz event def parse: %s", msg);
+		if (de)
+		{
+			/* 1) Single hold packet dropped (sf=4 at t=1075 lost, sf=5 at t=1100 arrives with f=31, gap=2) */
+			CLA_Clear (&A);
+			memset (&o, 0, sizeof(o));
+			o.frame_msec = 25; o.identity = 1;
+			o.serverframe = 1; o.servertime = 1000; o.frame = 30; CLA_Observe (&A, de, &o);
+			o.serverframe = 2; o.servertime = 1025; o.frame = 30; CLA_Observe (&A, de, &o);
+			o.serverframe = 3; o.servertime = 1050; o.frame = 30; CLA_Observe (&A, de, &o);
+			late = cla_stats.events_late;
+			o.serverframe = 5; o.servertime = 1100; o.frame = 31; CLA_Observe (&A, de, &o);
+			CHECK (A.gap == 2 && A.step_msec == 100 && A.step_span == 100, "40Hz 1-drop span=%d", A.step_span);
+			CHECK (A.nfire == 1 && fabs (A.fire[0].delay - 25.0f) < 0.01f && cla_stats.events_late == late,
+				"40Hz 1-drop event delay=%g (expected 25)", A.nfire ? A.fire[0].delay : -999.0f);
+			np = CLA_Predict (&A, de, 1175.0f, 1275.0f, pred, 8);
+			CHECK (np == 1 && fabs (pred[0].T - 1200.0f) < 0.01f,
+				"40Hz 1-drop prediction T=%g (expected 1200)", np ? pred[0].T : -1.0f);
+
+			/* 2) Two hold packets dropped (sf=3,4 lost, sf=5 arrives with gap=3) -> still fires at +25 ms, zero late drops */
+			CLA_Clear (&A);
+			o.serverframe = 1; o.servertime = 1000; o.frame = 30; CLA_Observe (&A, de, &o);
+			o.serverframe = 2; o.servertime = 1025; o.frame = 30; CLA_Observe (&A, de, &o);
+			late = cla_stats.events_late;
+			o.serverframe = 5; o.servertime = 1100; o.frame = 31; CLA_Observe (&A, de, &o);
+			CHECK (A.gap == 3 && A.step_span == 100 && A.nfire == 1 && fabs (A.fire[0].delay - 25.0f) < 0.01f && cla_stats.events_late == late,
+				"40Hz 2-drop event delay=%g late=%d", A.nfire ? A.fire[0].delay : -999.0f, cla_stats.events_late - late);
+
+			/* 3) Whole 10 Hz animation step dropped (sf=4..8 lost, sf=9 arrives with f=32, step=2) */
+			CLA_Clear (&A);
+			o.serverframe = 1; o.servertime = 1000; o.frame = 29; CLA_Observe (&A, de, &o);
+			o.serverframe = 5; o.servertime = 1100; o.frame = 30; CLA_Observe (&A, de, &o); /* step_time=1075, step_msec=100 */
+			o.serverframe = 6; o.servertime = 1125; o.frame = 30; CLA_Observe (&A, de, &o); /* StepRuns */
+			o.serverframe = 7; o.servertime = 1150; o.frame = 30; CLA_Observe (&A, de, &o); /* StepRuns */
+			late = cla_stats.events_late;
+			o.serverframe = 13; o.servertime = 1300; o.frame = 32; CLA_Observe (&A, de, &o); /* disp=1275, span=200 */
+			CHECK (A.step == 2 && A.step_msec == 100 && A.step_span == 200 && A.nfire == 2 && cla_stats.events_late == late,
+				"40Hz full-step-drop span=%d nfire=%d", A.step_span, A.nfire);
+			CHECK (A.nfire == 2 && fabs (A.fire[0].when - (-75.0f)) < 0.01f && fabs (A.fire[1].delay - 25.0f) < 0.01f,
+				"40Hz full-step-drop times (%g, %g)", A.nfire > 0 ? A.fire[0].when : -999.0f, A.nfire > 1 ? A.fire[1].delay : -999.0f);
+			free (de);
+		}
+	}
+	free (d);
+}
+
 int main (void)
 {
 	printf ("parser\n");
@@ -1522,6 +1615,8 @@ int main (void)
 	printf ("event prediction and queue (design 24.2)\n");
 	TestQueue ();
 	TestQueueEject ();
+	printf ("40 Hz hold-time animation blending\n");
+	TestHoldBlend40Hz ();
 	printf ("%d checks, %d failures\n", g_checks, g_fail);
 	return g_fail ? 1 : 0;
 }

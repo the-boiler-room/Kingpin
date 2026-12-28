@@ -372,6 +372,7 @@ typedef struct rmodel_s
 	int				gltf;				// 1: geometry and frames come from a .glb (source is still the original's format, which decides
 										// the draw rules: sub-object hiding, part skins, emitters, shadow z); 0: the original art
 	int				md3;				// 1: the replacement is an X.md3 (gl_rmmd3.c); gltf is 1 as well (the same consumers); also 1 on RM_Md3Origin's synthetic original
+	int				synth_origin;		// 1: a glTF-only or MD3-only model (its original is RM_GltfOrigin's / RM_Md3Origin's, with no skin): skin = embedded by default
 	int				num_gltf_frames;	// frames the .glb carries (== num_frames; kept for the digest line)
 
 	unsigned		*vertinfo;			// [num_poseverts], MDX ofs_vertexinfo verbatim (NULL for MD2)

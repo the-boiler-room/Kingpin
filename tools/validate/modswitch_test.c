@@ -62,6 +62,7 @@ int COM_Argc (void) { return 0; }
 char *COM_Argv (int arg) { (void)arg; return ""; }
 void COM_ClearArgv (int arg) { (void)arg; }
 unsigned Com_BlockChecksum (void *buffer, int length) { (void)buffer; (void)length; return 0; }
+void CM_SourcesChanged (void) {}
 
 void *Z_Malloc (int size)
 {

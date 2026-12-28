@@ -81,6 +81,7 @@ typedef struct
 	byte		*page_evicted;
 	int			page_evicted_cap;
 	int			evicted_count;
+	qboolean	finelm_active;
 } gllightmapstate_t;
 
 static gllightmapstate_t gl_lms;
@@ -89,6 +90,18 @@ static int	r_merged_bmodels_cap;
 static int	r_merged_bmodels_count;
 static byte	*r_markleaves_fatvis;
 static int	r_markleaves_fatvis_cap;
+static unsigned	*lm_scratch;
+static int		lm_scratch_cap;
+
+static unsigned *LM_Scratch (int luxels)
+{
+	if (luxels > lm_scratch_cap)
+	{
+		lm_scratch = (unsigned *)R_Realloc (lm_scratch, (size_t)luxels * sizeof(unsigned), "LM_Scratch");
+		lm_scratch_cap = luxels;
+	}
+	return lm_scratch;
+}
 
 int LM_BlockWidth (void)
 {
@@ -368,6 +381,9 @@ void LM_Shutdown (void)
 	free (gl_lms.allocated);
 	gl_lms.allocated = NULL;
 	gl_lms.allocated_cap = 0;
+	free (lm_scratch);
+	lm_scratch = NULL;
+	lm_scratch_cap = 0;
 	free (gl_lms.lightmap_buffer);
 	gl_lms.lightmap_buffer = NULL;
 	gl_lms.lightmap_buffer_cap = 0;
@@ -710,7 +726,7 @@ void R_BlendLightmaps (void)
 
 				if (!LM_AllocBlock (lm_width, lm_height, &surf->dlight_s, &surf->dlight_t))
 				{
-					ri.Sys_Error (ERR_FATAL, "Consecutive calls to LM_AllocBlock(%d,%d) failed (dynamic)\n", lm_width, lm_height);
+					ri.Sys_Error (ERR_DROP, "Consecutive calls to LM_AllocBlock(%d,%d) failed (dynamic)\n", lm_width, lm_height);
 					return;
 				}
 			}
@@ -870,6 +886,10 @@ void R_RenderBrushPoly (msurface_t *surf)
 		qglColor3f (1, 1, 1);
 	}
 
+	// a face without a lightmap (a brush model's sky face) is its texture alone: it goes on no lightmap chain
+	if (!R_SurfaceIsLit (surf))
+		return;
+
 	// does the lightmap need work?
 	slot = R_ChangedStyleSlot (surf);
 
@@ -898,11 +918,12 @@ void R_RenderBrushPoly (msurface_t *surf)
 	if ((style >= 32 || style == 0) && surf->dlightframe != r_framecount)
 	{
 		// a switched or constant style: rebuild the surface's part of its own page
-		unsigned	block[34 * 34];
 		int			lm_width, lm_height;
+		unsigned	*block;
 
 		lm_width = (surf->extents[0] >> 4) + 1;
 		lm_height = (surf->extents[1] >> 4) + 1;
+		block = LM_Scratch (lm_width * lm_height);
 
 		R_BuildLightMap (surf, (void *)block, lm_width * 4);
 		R_SetCacheState (surf);
@@ -2064,7 +2085,7 @@ static void GL_CountDlights (const msurface_t *surf)
 
 static int GL_UpdateSurfaceLightmap (msurface_t *surf, qboolean count_prof, qboolean *out_dynamic)
 {
-	static unsigned	block[128 * 128];
+	unsigned		*block;
 	int				slot, style, lm_width, lm_height;
 	qboolean		is_dynamic = false, had_dlights = false;
 
@@ -2096,6 +2117,7 @@ static int GL_UpdateSurfaceLightmap (msurface_t *surf, qboolean count_prof, qboo
 
 	lm_width = (surf->extents[0] >> 4) + 1;
 	lm_height = (surf->extents[1] >> 4) + 1;
+	block = LM_Scratch (lm_width * lm_height);
 
 	style = R_StyleAt (surf, slot);
 	if ((style >= 32 || style == 0) && surf->dlightframe != r_framecount)
@@ -2450,15 +2472,16 @@ void R_FlushChunkAlphaList (void)
 
 void R_UpdateStyleRect (msurface_t *surf)
 {
-	static unsigned	block[128 * 128];
+	unsigned		*block;
 	int				lm_width, lm_height, saved_dlightframe;
 
 	if (!surf->samples || surf->lightmaptexturenum <= 0)
 		return;
 	lm_width = (surf->extents[0] >> 4) + 1;
 	lm_height = (surf->extents[1] >> 4) + 1;
-	if (lm_width > 128 || lm_height > 128)
+	if (lm_width <= 0 || lm_height <= 0 || lm_width > lm_block_w || lm_height > lm_block_h)
 		return;
+	block = LM_Scratch (lm_width * lm_height);
 	saved_dlightframe = surf->dlightframe;
 	if (saved_dlightframe == r_framecount)
 		surf->dlightframe = 0;
@@ -2818,11 +2841,15 @@ static void LM_UploadBlock( qboolean dynamic )
 	}
 }
 
-// returns a texture number and the position inside it
+// the position of a block of w by h luxels on the page being filled; false when the page has no room for it, or a page
+// could never hold it
 static qboolean LM_AllocBlock (int w, int h, int *x, int *y)
 {
 	int		i, j;
 	int		best, best2;
+
+	if (!GL_LightmapFits (w, h))
+		return false;
 
 	best = lm_block_h;
 
@@ -2864,6 +2891,7 @@ void GL_BuildPolygonFromSurface(msurface_t *fa)
 	medge_t		*pedges, *r_pedge;
 	float		*vec;
 	float		s, t;
+	float		(*lmvecs)[4] = R_LightmapVecs (fa);
 	glpoly_t	*poly;
 	vec3_t		total;
 
@@ -2909,13 +2937,13 @@ void GL_BuildPolygonFromSurface(msurface_t *fa)
 		//
 		// lightmap texture coordinates
 		//
-		s = DotProduct (vec, fa->texinfo->vecs[0]) + fa->texinfo->vecs[0][3];
+		s = DotProduct (vec, lmvecs[0]) + lmvecs[0][3];
 		s -= fa->texturemins[0];
 		s += fa->light_s*16;
 		s += 8;
 		s /= lm_block_w*16; //fa->texinfo->texture->width;
 
-		t = DotProduct (vec, fa->texinfo->vecs[1]) + fa->texinfo->vecs[1][3];
+		t = DotProduct (vec, lmvecs[1]) + lmvecs[1][3];
 		t -= fa->texturemins[1];
 		t += fa->light_t*16;
 		t += 8;
@@ -2941,6 +2969,11 @@ qboolean GL_LightmapFits (int w, int h)
 	return w > 0 && w < lm_block_w && h > 0 && h <= lm_block_h;
 }
 
+void GL_SetFineLightmapsActive (qboolean active)
+{
+	gl_lms.finelm_active = active;
+}
+
 /*
 ========================
 GL_CreateSurfaceLightmap
@@ -2960,7 +2993,7 @@ void GL_CreateSurfaceLightmap (msurface_t *surf)
 	if ( !LM_AllocBlock( smax, tmax, &surf->light_s, &surf->light_t ) )
 	{
 		LM_UploadBlock( false );
-		if ( gl_lms.current_lightmap_texture >= STOCK_MAX_LIGHTMAPS && !(kp_extlimits_world && kp_extlimits_world->value != 0) )
+		if ( gl_lms.current_lightmap_texture >= STOCK_MAX_LIGHTMAPS && !gl_lms.finelm_active && !(kp_extlimits_world && kp_extlimits_world->value != 0) )
 		{
 			ri.Sys_Error( ERR_DROP, "LM_UploadBlock() - MAX_LIGHTMAPS exceeded\n" );
 			return;
@@ -3029,6 +3062,7 @@ void GL_BeginBuildingLightmaps (model_t *model)
 			ri.Sys_Error (ERR_FATAL, "GL_BeginBuildingLightmaps: out of memory");
 	}
 	LM_FreeCPUStaging ();
+	gl_lms.finelm_active = false;
 	LM_EnsurePageCapacity (STOCK_MAX_LIGHTMAPS);
 	if (gl_lms.page_evicted)
 		memset (gl_lms.page_evicted, 0, (size_t)gl_lms.page_evicted_cap * sizeof(byte));
@@ -3093,6 +3127,7 @@ GL_EndBuildingLightmaps
 void GL_EndBuildingLightmaps (void)
 {
 	LM_UploadBlock( false );
+	gl_lms.finelm_active = false;
 	OVL_BuildPages (currentmodel);		// the map overlay's lightmap pages follow the BSP's
 	GL_EnableMultitexture( false );
 	RW_Build (currentmodel);

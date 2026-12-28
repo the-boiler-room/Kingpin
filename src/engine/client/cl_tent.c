@@ -543,6 +543,41 @@ CL_ParseTEnt
 */
 static byte splash_color[] = {0x00, 0xe0, 0xb0, 0x50, 0xd0, 0xe0, 0xe8};
 
+// the largest counts the original game sends, which larger counts are cut to: a rain or snow cloud holds at most 1000
+// drops, a steam jet at most 100 steps of 10 puffs
+#define TE_MAX_DROPS		1000
+#define TE_MAX_STEAM_STEPS	100
+#define TE_MAX_STEAM_PUFFS	10
+
+static int CL_TEntCount (int n, int max)
+{
+	return n < max ? n : max;
+}
+
+// a random offset across a rain or snow cloud's spread, centred on 0; a spread of 0 is no offset
+static int CL_SpreadOffset (int spread)
+{
+	if (!spread)
+		return 0;
+	return Q_rand () % spread - (spread >> 1);
+}
+
+// a light painted on the surfaces around org for a moment (the art burn and burn-to-a-crisp effects): radius, then a
+// brightness bias and a colour. Dropped when every sustain slot is taken at this time
+static void CL_AddLightPaint (const vec3_t org, float radius, float bias, const vec3_t color)
+{
+	kp_lightpaint_t	*s = CL_AllocSustain ();
+
+	if (!s)
+		return;
+	VectorCopy (org, s->org);
+	s->arg[0] = radius;
+	s->arg[1] = bias;
+	s->arg[2] = color[0];
+	s->arg[3] = color[1];
+	s->arg[4] = color[2];
+}
+
 /* Kingpin's CL_ParseTEnt: Quake II's switch with Kingpin's own TE_ events (temp_event_t, game/q_shared.h). Effects go through
    re.SFXSpritesNew (13 stack arguments).
    Notes: TE_BLOOD and TE_SFXFIRE/TE_SFXFIRET use `dir` without reading it (as the original game does); TE_SFXFIRE and TE_SFXFIRET
@@ -578,23 +613,14 @@ void CL_ParseTEnt (void)
 
 	case TE_ART_BURN:			// used to mark surfaces by artists
 		{
-			kp_lightpaint_t	*s;
-			vec3_t		vel;
-			float		b;
+			vec3_t		color;
 
 			MSG_ReadPos (&net_message, pos);
 			shf0 = (float)MSG_ReadShort (&net_message);
-			vel[0] = MSG_ReadByte (&net_message) * 0.00392156862745098;
-			vel[1] = MSG_ReadByte (&net_message) * 0.00392156862745098;
-			vel[2] = MSG_ReadByte (&net_message) * 0.00392156862745098;
-			b = (MSG_ReadByte (&net_message) - 127.0) * 0.007874015748031496;
-			s = CL_AllocSustain ();
-			VectorCopy (pos, s->org);
-			s->arg[2] = vel[0];
-			s->arg[3] = vel[1];
-			s->arg[4] = vel[2];
-			s->arg[0] = shf0;
-			s->arg[1] = b;
+			color[0] = MSG_ReadByte (&net_message) * 0.00392156862745098;
+			color[1] = MSG_ReadByte (&net_message) * 0.00392156862745098;
+			color[2] = MSG_ReadByte (&net_message) * 0.00392156862745098;
+			CL_AddLightPaint (pos, shf0, (MSG_ReadByte (&net_message) - 127.0) * 0.007874015748031496, color);
 		}
 		break;
 
@@ -625,15 +651,15 @@ void CL_ParseTEnt (void)
 			trace_t		tr;
 
 			MSG_ReadPos (&net_message, tmp);
-			cnt = MSG_ReadShort (&net_message);
+			cnt = CL_TEntCount (MSG_ReadShort (&net_message), TE_MAX_DROPS);
 			nx = MSG_ReadShort (&net_message);
 			shi0 = MSG_ReadShort (&net_message);
 			nz = MSG_ReadShort (&net_message);
 			for (i=0 ; i<cnt ; i++)
 			{
 				VectorCopy (tmp, p);
-				p[0] += Q_rand () % nx - (nx >> 1);
-				p[1] += Q_rand () % shi0 - (shi0 >> 1);
+				p[0] += CL_SpreadOffset (nx);
+				p[1] += CL_SpreadOffset (shi0);
 				p[2] += (nz >> 1) + 1;
 				VectorCopy (p, ang);
 				ang[2] -= 8192.0f;
@@ -658,7 +684,7 @@ void CL_ParseTEnt (void)
 			trace_t		tr;
 
 			MSG_ReadPos (&net_message, ang);
-			cnt = MSG_ReadShort (&net_message);
+			cnt = CL_TEntCount (MSG_ReadShort (&net_message), TE_MAX_DROPS);
 			nx = MSG_ReadShort (&net_message);
 			ny = MSG_ReadShort (&net_message);
 			nz = MSG_ReadShort (&net_message);
@@ -666,8 +692,8 @@ void CL_ParseTEnt (void)
 			for (i=0 ; i<cnt ; i++)
 			{
 				VectorCopy (ang, p);
-				p[0] += Q_rand () % nx - (nx >> 1);
-				p[1] += Q_rand () % ny - (ny >> 1);
+				p[0] += CL_SpreadOffset (nx);
+				p[1] += CL_SpreadOffset (ny);
 				p[2] += (nz >> 1) + 1;
 				VectorCopy (p, tmp);
 				tmp[2] -= 8192.0f;
@@ -813,8 +839,8 @@ void CL_ParseTEnt (void)
 
 			MSG_ReadPos (&net_message, pos);
 			MSG_ReadDir (&net_message, dir);
-			n = MSG_ReadByte (&net_message);
-			k = MSG_ReadByte (&net_message);
+			n = CL_TEntCount (MSG_ReadByte (&net_message), TE_MAX_STEAM_STEPS);
+			k = CL_TEntCount (MSG_ReadByte (&net_message), TE_MAX_STEAM_PUFFS);
 			a = (float)MSG_ReadByte (&net_message);
 			b = (float)MSG_ReadByte (&net_message);
 			tt = MSG_ReadByte (&net_message);
@@ -1177,16 +1203,10 @@ void CL_ParseTEnt (void)
 
 	case TE_BURN_TO_A_CRISP:
 		{
-			kp_lightpaint_t	*s;
+			static const vec3_t	white = {1.0f, 1.0f, 1.0f};
 
 			MSG_ReadPos (&net_message, pos);
-			s = CL_AllocSustain ();
-			VectorCopy (pos, s->org);
-			s->arg[2] = 1.0f;
-			s->arg[3] = 1.0f;
-			s->arg[4] = 1.0f;
-			s->arg[1] = -1.0f;
-			s->arg[0] = 96.0f;
+			CL_AddLightPaint (pos, 96.0f, -1.0f, white);
 		}
 		break;
 

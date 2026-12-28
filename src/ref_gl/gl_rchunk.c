@@ -428,6 +428,8 @@ void RC_FreeModel (model_t *m)
 
 static byte		*rc_fatvis;
 static int		rc_fatvis_cap;
+static byte		*rc_lm_sync_buf;
+static int		rc_lm_sync_cap;
 
 void RC_Shutdown (void)
 {
@@ -483,6 +485,10 @@ void RC_Shutdown (void)
 	free (rc_fatvis);
 	rc_fatvis = NULL;
 	rc_fatvis_cap = 0;
+
+	free (rc_lm_sync_buf);
+	rc_lm_sync_buf = NULL;
+	rc_lm_sync_cap = 0;
 }
 
 static void RC_ApplyArrayTexParams (const rc_tex_array_t *arr)
@@ -1578,18 +1584,26 @@ void RC_Build (model_t *m)
 }
 
 /* ---- Per-frame Lightmap Sync ---- */
-static void RC_SyncOneSurfaceLM (msurface_t *s, byte *tmp, qboolean *bound_lm_array)
+static void RC_SyncOneSurfaceLM (msurface_t *s, qboolean *bound_lm_array)
 {
 	int w = (s->extents[0] >> 4) + 1;
 	int h = (s->extents[1] >> 4) + 1;
-	int saved_dl;
+	int bw = LM_BlockWidth ();
+	int bh = LM_BlockHeight ();
+	int need, saved_dl;
 
-	if (w <= 0 || h <= 0 || w > 128 || h > 128)
+	if (w <= 0 || h <= 0 || w > bw || h > bh)
 		return;
+	need = w * h * 4;
+	if (need > rc_lm_sync_cap)
+	{
+		rc_lm_sync_buf = (byte *)R_Realloc (rc_lm_sync_buf, (size_t)need, "RC_LMSync");
+		rc_lm_sync_cap = need;
+	}
 	saved_dl = s->dlightframe;
 	if (saved_dl == r_framecount)
 		s->dlightframe = 0;
-	R_BuildLightMap (s, tmp, w * 4);
+	R_BuildLightMap (s, rc_lm_sync_buf, w * 4);
 	s->dlightframe = saved_dl;
 	R_SetCacheState (s);
 
@@ -1597,17 +1611,16 @@ static void RC_SyncOneSurfaceLM (msurface_t *s, byte *tmp, qboolean *bound_lm_ar
 	{
 		GL_SelectTexture (GL_TEXTURE1_SGIS);
 		qglBindTexture (GL_TEXTURE_2D_ARRAY, rc_lm_array);
-		qglTexSubImage3D (GL_TEXTURE_2D_ARRAY, 0, s->light_s, s->light_t, s->lightmaptexturenum, w, h, 1, GL_LIGHTMAP_FORMAT, GL_LIGHTMAP_TYPE, tmp);
+		qglTexSubImage3D (GL_TEXTURE_2D_ARRAY, 0, s->light_s, s->light_t, s->lightmaptexturenum, w, h, 1, GL_LIGHTMAP_FORMAT, GL_LIGHTMAP_TYPE, rc_lm_sync_buf);
 		*bound_lm_array = true;
 	}
-	LM_UploadPageSubRect (s->lightmaptexturenum, s->light_s, s->light_t, w, h, tmp);
+	LM_UploadPageSubRect (s->lightmaptexturenum, s->light_s, s->light_t, w, h, rc_lm_sync_buf);
 }
 
 static void RC_SyncLightmaps (void)
 {
 	int			i, any_style = 0, k;
 	qboolean	bound_lm_array = false;
-	static byte	tmp[128 * 128 * 4];
 	const lightstyle_t *ls = r_newrefdef.lightstyles;
 
 	if (ls)
@@ -1644,7 +1657,7 @@ static void RC_SyncLightmaps (void)
 			}
 			if (!changed)
 				continue;
-			RC_SyncOneSurfaceLM (s, tmp, &bound_lm_array);
+			RC_SyncOneSurfaceLM (s, &bound_lm_array);
 		}
 	}
 
@@ -1657,7 +1670,7 @@ static void RC_SyncLightmaps (void)
 			if (!s || !(s->flags & 0x100) || !s->samples || s->lightmaptexturenum <= 0)
 				continue;
 			s->flags &= ~0x100;
-			RC_SyncOneSurfaceLM (s, tmp, &bound_lm_array);
+			RC_SyncOneSurfaceLM (s, &bound_lm_array);
 		}
 		rc_num_dirty_surfs = 0;
 	}

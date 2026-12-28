@@ -461,7 +461,8 @@ struct image_s *R_BuildArmorWearSkin (struct image_s *base_skin, int packed_key)
 
 	if (!base_skin)
 		return base_skin;
-	if (!base_skin->texnum || base_skin == r_notexture)
+	if (!base_skin->texnum || base_skin == r_notexture || base_skin->pending
+		|| (r_notexture && base_skin->texnum == r_notexture->texnum))
 		return base_skin;
 	if (wear_state < 0)
 		wear_state = 0;
@@ -511,6 +512,10 @@ struct image_s *R_BuildArmorWearSkin (struct image_s *base_skin, int packed_key)
 	/* 1. Check optional artist wear override (*_w1.tga / *_w2.tga) when worn */
 	if (wear_state > 0)
 		ovr = AS_FindWearOverride (base_skin->name, wear_state);
+	if (ovr && ovr->pending)
+		return base_skin;
+	if (ovr && r_notexture && ovr->texnum == r_notexture->texnum)
+		ovr = NULL;
 	if (ovr && team == 0)
 	{
 		if (ent->img.texnum)

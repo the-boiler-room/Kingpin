@@ -25,6 +25,7 @@ See the GNU General Public License for more details.
 
 #define CLA_MAX_FIRE	32		// events one observation can fire
 #define CLA_MAXSTEP		2		// frames a step may advance and still be "the same animation continuing" (deathmatch draw / putaway: two per server frame)
+#define CLA_STEP_MAX	100		// ms: the longest a step is blended over (a game's animation frame at 10 a second)
 
 typedef enum
 {
@@ -41,7 +42,8 @@ typedef enum
 typedef struct
 {
 	int		serverframe;		// the server frame number (gaps = lost packets)
-	int		servertime;			// ms; the display of this frame starts at servertime - 100
+	int		servertime;			// ms; the display of this frame starts at servertime - frame_msec
+	int		frame_msec;			// ms between two snapshots (100 at 10 a second; 0 defaults to 100)
 	int		frame;				// the gun / entity frame
 	int		snap;				// rdflags RDF_NOLERP: the server says: no lerp this step
 	int		identity;			// a number that changes when the model or weapon changes (a change resets)
@@ -60,7 +62,10 @@ typedef struct
 	int					gap;				// serverframe step of the last observation
 	int					snap;
 	int					step;				// signed frame step of a CONTINUE / JOINED (loops: shortest way round)
-	int					step_time;			// ms: where the lerp of the last observation starts (servertime - 100)
+	int					step_time;			// ms: where the lerp of the last step starts (its servertime - frame_msec)
+	int					step_msec;			// ms the last step is blended over (CLA_StepMsec)
+	int					step_span;			// ms elapsed across the last step (handles both 10 Hz gaps and 40 Hz holds)
+	int					change_time;		// the servertime of the last change of frame (or of the reset)
 	int					t_enter;			// ms: where the current state was entered (the free clock's zero)
 	// the sample stack: [nst - 1] is the live sample (its position is computed from the state and the clock), the ones below are frozen positions fading
 	// out under the newer ones. The weight of sample k is fade_k * prod (1 - fade_j, j newer than k); the bottom one has no fade-in of its own.
@@ -106,6 +111,11 @@ void		CLA_Describe (const cla_t *a, char *buf, int size);
 float		CLA_HoldWeight (const cla_t *a, int layer, float T);
 float		CLA_ShotWeight (const ranim_layer_t *L, float seconds);
 unsigned	CLA_Hash3 (unsigned a, unsigned b, unsigned c);
+// the time a step is blended over: `since` (ms since the change of frame before it), at least one snapshot interval, at most CLA_STEP_MAX
+int			CLA_StepMsec (int since, int frame_msec);
+// how far a step made `ago` ms before the newest snapshot has blended, 0..1, at the display clock lerpfrac (of that snapshot's interval):
+// it runs from servertime - frame_msec to servertime - frame_msec + step_msec. A step from the future (a clock set back) has ended.
+float		CLA_StepFrac (int ago, float lerpfrac, int frame_msec, int step_msec);
 
 /*
 view-weapon events on time. CLA_Predict: the events the tracker expects in (t0, t1] (client ms) if the game goes on as the last

@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "gl_local.h"
 #include "gl_prof.h"
+#include "gl_bspx.h"
 
 int	r_dlightframecount;
 
@@ -135,11 +136,11 @@ void R_DlightOrigin (const dlight_t *dlight, vec3_t origin)
 =============
 R_TexAxisScale
 
-The reciprocal lengths of a surface's texture axes: a distance along an axis in texture units, times this, is
-the distance in world units (the axes are not unit length on a scaled texture)
+The reciprocal lengths of a surface's lightmap axes (R_LightmapVecs): a distance along an axis in its units, times
+this, is the distance in world units (the axes are not unit length on a scaled texture)
 =============
 */
-void R_TexAxisScale (const mtexinfo_t *texinfo, float *scale)
+void R_TexAxisScale (float (*vecs)[4], float *scale)
 {
 	vec3_t	axisVec;
 	int		axis;
@@ -147,7 +148,7 @@ void R_TexAxisScale (const mtexinfo_t *texinfo, float *scale)
 
 	for (axis = 0; axis < 2; axis++)
 	{
-		VectorCopy (texinfo->vecs[axis], axisVec);
+		VectorCopy (vecs[axis], axisVec);
 		length = VectorLength (axisVec);
 		scale[axis] = length > 0 ? 1 / length : 1;
 	}
@@ -184,6 +185,7 @@ within the light's radius of the lightmap's rectangle, measured on the texture a
 static qboolean R_LightReaches (const dlight_t *dlight, const vec3_t origin, const msurface_t *surf)
 {
 	const mtexinfo_t	*texinfo = surf->texinfo;
+	float				(*vecs)[4] = R_LightmapVecs (surf);
 	float				planeDist, reach, along, scale[2];
 	int					axis;
 	vec3_t				impact;
@@ -198,10 +200,10 @@ static qboolean R_LightReaches (const dlight_t *dlight, const vec3_t origin, con
 
 	for (axis = 0; axis < 3; axis++)
 		impact[axis] = origin[axis] - planeDist * surf->plane->normal[axis];
-	R_TexAxisScale (texinfo, scale);
+	R_TexAxisScale (vecs, scale);
 	for (axis = 0; axis < 2; axis++)
 	{
-		along = DotProduct (impact, texinfo->vecs[axis]) + texinfo->vecs[axis][3] - surf->texturemins[axis];
+		along = DotProduct (impact, vecs[axis]) + vecs[axis][3] - surf->texturemins[axis];
 		if (along * scale[axis] <= -reach || (along - surf->extents[axis]) * scale[axis] >= reach)
 			return false;
 	}
@@ -402,7 +404,7 @@ int RecursiveLightPoint (mnode_t *node, vec3_t segStart, vec3_t segEnd)
 	msurface_t	*surf;
 	int			texS, texT, offsetS, offsetT;
 	int			surfNum, channel;
-	mtexinfo_t	*texinfo;
+	float		(*vecs)[4];
 	byte		*sample;
 	int			styleNum;
 	int			result;
@@ -438,10 +440,10 @@ int RecursiveLightPoint (mnode_t *node, vec3_t segStart, vec3_t segEnd)
 		if (surf->flags&(SURF_DRAWTURB|SURF_DRAWSKY))
 			continue;	// these carry no lightmap
 
-		texinfo = surf->texinfo;
+		vecs = R_LightmapVecs (surf);
 
-		texS = R_TexAxisInt (DotProduct (crossPoint, texinfo->vecs[0]) + texinfo->vecs[0][3]);
-		texT = R_TexAxisInt (DotProduct (crossPoint, texinfo->vecs[1]) + texinfo->vecs[1][3]);
+		texS = R_TexAxisInt (DotProduct (crossPoint, vecs[0]) + vecs[0][3]);
+		texT = R_TexAxisInt (DotProduct (crossPoint, vecs[1]) + vecs[1][3]);
 
 		if (texS < surf->texturemins[0] || texT < surf->texturemins[1])
 			continue;
@@ -485,6 +487,34 @@ int RecursiveLightPoint (mnode_t *node, vec3_t segStart, vec3_t segEnd)
 
 /*
 ===============
+R_GridLight
+
+The map's light grid at p (LGrid_Sample) for a model being drawn in a view of the world, with the light styles and
+gl_modulate as RecursiveLightPoint applies them to a lightmap sample, replaces color; without a grid sample there,
+color is left as it is. The light level R_SetLightLevel takes (no model being drawn) stays the floor's.
+===============
+*/
+static void R_GridLight (const vec3_t p, vec3_t color)
+{
+	lgridlight_t		light;
+	const lightstyle_t	*style;
+	int					i, channel;
+
+	if (!r_worldmodel || !r_worldmodel->lightgrid || !r_newrefdef.lightstyles || !currentmodel
+		|| (r_newrefdef.rdflags & (RDF_NOWORLDMODEL | RDF_NOWORLDMODELALPHA))
+		|| !LGrid_Sample (r_worldmodel->lightgrid, p, &light))
+		return;
+	VectorClear (color);
+	for (i = 0; i < light.count; i++)
+	{
+		style = &r_newrefdef.lightstyles[light.style[i]];
+		for (channel = 0; channel < 3; channel++)
+			color[channel] += light.rgb[i][channel] * gl_modulate->value * style->rgb[channel] * (1.0f / 255.0f);
+	}
+}
+
+/*
+===============
 R_LightPoint
 ===============
 */
@@ -523,6 +553,7 @@ void R_LightPoint (vec3_t p, vec3_t color)
 	{
 		VectorCopy (pointcolor, color);
 	}
+	R_GridLight (p, color);
 
 	//
 	// add dynamic lights
@@ -575,6 +606,7 @@ void R_LightPointGround (vec3_t p, float depth, vec3_t color)
 		color[0] = color[1] = color[2] = 1.0f;
 	else
 		VectorCopy (pointcolor, color);
+	R_GridLight (p, color);
 	VectorCopy (saved_spot, lightspot);		// the shadow's ground point belongs to R_LightPoint
 	lightplane = saved_plane;
 }
@@ -765,10 +797,28 @@ void R_LightPointFX (const vec3_t pos, const vec3_t normal, vec3_t out_rgb)
 
 //===================================================================
 
-static float s_blocklights[34*34*3];
+static float	*s_blocklights;
+static int		s_lightroom;		// luxels currently allocated (3 floats per luxel)
 
-// a distance along a texture axis in world units (scale from R_TexAxisScale), truncated; under 16 texture units it is
-// never made longer
+static float *R_LightBlock (int size)
+{
+	if (size > s_lightroom)
+	{
+		s_blocklights = (float *)R_Realloc (s_blocklights, (size_t)size * 3 * sizeof(float), "R_LightBlock");
+		s_lightroom = size;
+	}
+	return s_blocklights;
+}
+
+void R_FreeLightBlock (void)
+{
+	free (s_blocklights);
+	s_blocklights = NULL;
+	s_lightroom = 0;
+}
+
+// a distance along a lightmap axis (R_LightmapVecs) in world units (scale from R_TexAxisScale), truncated; under 16
+// units on the axis (one luxel) it is never made longer
 static int DlightAxisDist (float dist, float scale)
 {
 	double	d = fabs (dist);
@@ -792,7 +842,7 @@ void R_AddDynamicLights (msurface_t *surf)
 	int			sampleS, sampleT;
 	int			axis;
 	int			sampleW, sampleH;
-	mtexinfo_t	*texinfo;
+	float		(*vecs)[4];
 	dlight_t	*dlight;
 	float		*block;
 	float		posS, posT;
@@ -808,8 +858,10 @@ void R_AddDynamicLights (msurface_t *surf)
 
 	sampleW = (surf->extents[0]>>4)+1;
 	sampleH = (surf->extents[1]>>4)+1;
-	texinfo = surf->texinfo;
-	R_TexAxisScale (texinfo, axisScale);
+	if (!s_blocklights || sampleW <= 0 || sampleH <= 0 || sampleW > s_lightroom / sampleH)
+		return;
+	vecs = R_LightmapVecs (surf);
+	R_TexAxisScale (vecs, axisScale);
 
 	for (lightNum = 0; lightNum < r_newrefdef.num_dlights; lightNum++)
 	{
@@ -829,8 +881,8 @@ void R_AddDynamicLights (msurface_t *surf)
 		for (axis = 0; axis < 3; axis++)
 			impact[axis] = lightOrigin[axis] - surf->plane->normal[axis]*planeDist;
 
-		impactST[0] = DotProduct (impact, texinfo->vecs[0]) + texinfo->vecs[0][3] - surf->texturemins[0];
-		impactST[1] = DotProduct (impact, texinfo->vecs[1]) + texinfo->vecs[1][3] - surf->texturemins[1];
+		impactST[0] = DotProduct (impact, vecs[0]) + vecs[0][3] - surf->texturemins[0];
+		impactST[1] = DotProduct (impact, vecs[1]) + vecs[1][3] - surf->texturemins[1];
 
 		block = s_blocklights;
 		for (sampleT = 0, posT = 0; sampleT < sampleH; sampleT++, posT += 16)
@@ -895,6 +947,26 @@ void R_SetCacheState( msurface_t *surf )
 	}
 }
 
+#define R_LIGHT_MAX		16777216.0f
+
+/*
+===============
+R_LightValue
+
+One channel of a combined light as an integer: negative, zero and NaN give 0, and a value past
+R_LIGHT_MAX is held there, so that every platform draws it fully bright (past the int range the
+conversion differs per platform)
+===============
+*/
+static int R_LightValue (float v)
+{
+	if (!(v > 0))
+		return 0;
+	if (v > R_LIGHT_MAX)
+		return (int)R_LIGHT_MAX;
+	return Q_ftol (v);
+}
+
 /*
 ===============
 R_BuildLightMap
@@ -918,9 +990,10 @@ void R_BuildLightMap (msurface_t *surf, byte *dest, int stride)
 
 	smax = (surf->extents[0]>>4)+1;
 	tmax = (surf->extents[1]>>4)+1;
-	size = smax*tmax;
-	if (size > (sizeof(s_blocklights)>>4) )
+	if (smax <= 0 || tmax <= 0 || !BSPX_CountFits (smax, tmax) || !BSPX_CountFits (smax * tmax, 12))
 		ri.Sys_Error (ERR_DROP, "Bad s_blocklights size");
+	size = smax*tmax;
+	R_LightBlock (size);
 
 // set to full bright if no light data
 	if (!surf->samples)
@@ -977,7 +1050,7 @@ void R_BuildLightMap (msurface_t *surf, byte *dest, int stride)
 	{
 		int maps;
 
-		memset( s_blocklights, 0, sizeof( s_blocklights[0] ) * size * 3 );
+		memset( s_blocklights, 0, sizeof( float ) * (size_t)size * 3 );
 
 		for (maps = 0 ; maps < MAXLIGHTMAPS && surf->styles[maps] != 255 ;
 			 maps++)
@@ -1028,18 +1101,9 @@ store:
 		{
 			for (j=0 ; j<smax ; j++)
 			{
-				
-				r = Q_ftol( bl[0] );
-				g = Q_ftol( bl[1] );
-				b = Q_ftol( bl[2] );
-
-				// catch negative lights
-				if (r < 0)
-					r = 0;
-				if (g < 0)
-					g = 0;
-				if (b < 0)
-					b = 0;
+				r = R_LightValue (bl[0]);
+				g = R_LightValue (bl[1]);
+				b = R_LightValue (bl[2]);
 
 				/*
 				** determine the brightest of the three color components
@@ -1088,18 +1152,9 @@ store:
 		{
 			for (j=0 ; j<smax ; j++)
 			{
-				
-				r = Q_ftol( bl[0] );
-				g = Q_ftol( bl[1] );
-				b = Q_ftol( bl[2] );
-
-				// catch negative lights
-				if (r < 0)
-					r = 0;
-				if (g < 0)
-					g = 0;
-				if (b < 0)
-					b = 0;
+				r = R_LightValue (bl[0]);
+				g = R_LightValue (bl[1]);
+				b = R_LightValue (bl[2]);
 
 				/*
 				** determine the brightest of the three color components

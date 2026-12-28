@@ -167,8 +167,8 @@ typedef struct msurface_s
 	int			firstedge;	// look up in model->surfedges[], negative numbers
 	int			numedges;	// are backwards edges
 
-	int			texturemins[2];
-	int			extents[2];
+	int			texturemins[2];	// the lightmap's frame: luxel 0's position on its axes (R_LightmapVecs), and
+	int			extents[2];		// 16 x (its size in luxels - 1); a fine lightmap's (DECOUPLED_LM) where the face has one
 
 	int			light_s, light_t;	// gl lightmap coordinates
 	int			dlight_s, dlight_t; // gl lightmap coordinates for dynamic lightmaps
@@ -188,11 +188,19 @@ typedef struct msurface_s
 	float		cached_light[MAXLIGHTMAPS];	// values currently used in lightmap
 	byte		*samples;		// [numstyles*surfsize]
 	byte		*orig_samples;	// unmodified static lightmap samples (before lightpaint charring)
+	float		(*lmvecs)[4];	// a fine lightmap's axes (DECOUPLED_LM: 16 x its record's rows); NULL: the texinfo's
 
 	// world vertex buffer: the polygon's first vertex and count (vbo_n 0 = not in the buffer)
 	int			vbo_first;
 	int			vbo_n;
 } msurface_t;
+
+// The axes of a surface's lightmap: a world point's position on them less texturemins, divided by 16, is its luxel
+// position (luxel (i, j) lit at (i, j)). A fine lightmap's own, else the texinfo's.
+static inline float (*R_LightmapVecs (const msurface_t *surf))[4]
+{
+	return surf->lmvecs ? surf->lmvecs : surf->texinfo->vecs;
+}
 
 typedef struct mnode_s
 {
@@ -311,6 +319,7 @@ typedef struct model_s
 	byte		*lightdata;
 	int			lightsize;		// bytes of lightdata; the map's own copy of it follows, which light paint never changes
 	byte		*orig_lightdata;
+	struct lightgrid_s	*lightgrid;	// the map's light grid (BSPX LIGHTGRID_OCTREE, gl_bspx.h) in its memory; NULL: none
 
 	// for alias models and skins
 	image_t		*skins[MAX_MD2SKINS];

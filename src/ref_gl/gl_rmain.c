@@ -2476,6 +2476,7 @@ void R_RenderFrame (refdef_t *refdef)
 
 
 cvar_t	*r_worldshader;		// 1: the world lighting shader (gl_rworld.c)
+cvar_t	*r_finelightmaps;	// 1: a map's fine lightmaps (DECOUPLED_LM, gl_model.c)
 cvar_t	*r_worldfast;		// 1: chunked static world renderer (gl_rchunk.c)
 cvar_t	*r_worldtexarray;	// 1: pack world textures & lightmaps into 2D texture arrays
 cvar_t	*r_sil_opt;			// 1: scissored zero-trig team outline pass + idle FBO release (diagnostic)
@@ -2583,6 +2584,7 @@ static const struct
 	{ &r_gltf,						"r_gltf",					"1",		CVAR_ARCHIVE },				// replacement .glb models, when a model is loaded
 	{ &r_dewobble,					"r_dewobble",				"1",		CVAR_ARCHIVE },	// MD2 / MDX positions smoothed in time, when a model is loaded (gl_rmhd.c)
 	{ &r_md3,						"r_md3",					"1",		CVAR_ARCHIVE },				// replacement .md3 models, when a model is loaded
+	{ &r_finelightmaps,				"r_finelightmaps",			"1",		CVAR_ARCHIVE },		// a map's fine lightmaps (DECOUPLED_LM); 0: its 16-unit lightmaps, when a map is loaded
 	{ &r_pbr,						"r_pbr",					"1",		CVAR_ARCHIVE },
 	{ &r_worldshader,				"r_worldshader",			"0",		CVAR_ARCHIVE },	// 1: world lighting per pixel in a shader	// PBR materials, when a model is loaded
 	{ &r_worldfast,					"r_worldfast",				"1",		CVAR_ARCHIVE },	// 1: chunked static world renderer (gl_rchunk.c)
@@ -2599,6 +2601,7 @@ static const struct
 	{ &kp_extlimits_world,			"kp_extlimits_world",		"0",		CVAR_NOSET },
 	{ &kp_zfar,						"kp_zfar",					"57344",	CVAR_ARCHIVE },
 	{ &r_hires,						"r_hires",					"1",		CVAR_ARCHIVE },	// the hires/ overlay (vid_restart)
+	{ &r_async,						"r_async",					"1",		CVAR_ARCHIVE },	// images (but pictures) decode on a persistent thread, except while a map registers (gl_imgasync.c)
 	{ &gl_pow2,						"gl_pow2",					"0",		CVAR_ARCHIVE },	// 0: images at their own size (GL 2.0); 1: every image rescaled to a power of two (vid_restart)
 
 	// Kingpin: burn_pickcolor swatch
@@ -2915,6 +2918,7 @@ qboolean R_Init (void *hinstance, void *hWnd)
 	Mod_Init ();
 	R_InitParticleTexture ();
 	Draw_InitLocal ();
+	GL_ImageAsyncRegistering (false);
 
 	gl_error = qglGetError();
 	if ( gl_error != GL_NO_ERROR )
@@ -2971,6 +2975,7 @@ void R_Shutdown (void)
 	GLC_Shutdown ();
 
 	LM_Shutdown ();
+	R_FreeLightBlock ();
 	GL_ShutdownImages ();
 
 	/*
@@ -3001,6 +3006,7 @@ void R_BeginFrame (float camera_separation)
 
 	GL_ClarityCheckCvars ();
 	glimp->CheckResize ();
+	GL_ImageAsyncUpdate ();
 	if (r_sil.fbo)
 	{
 		r_sil.idle_frames++;

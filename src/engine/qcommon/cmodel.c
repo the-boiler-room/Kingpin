@@ -91,6 +91,7 @@ static int	cap_leafbrushes;
 int			numcmodels;
 cmodel_t	*map_cmodels;
 static int	cap_cmodels;
+static qboolean	cm_sources_changed;	// the files a map is read from changed: the next load reads the file again
 
 int			numbrushes;
 cbrush_t	*map_brushes;
@@ -897,6 +898,39 @@ void CMod_LoadEntityString (lump_t *l)
 
 /*
 ==================
+CM_SourcesChanged
+
+The files maps are read from have changed (the game folder, a link): a map of the same name that is loaded is not the file
+the next load would read, so the next CM_LoadMap reads it again (a client load while the local server runs does not: it
+keeps the server's map).
+==================
+*/
+void CM_SourcesChanged (void)
+{
+	cm_sources_changed = true;
+}
+
+/*
+==================
+CM_KeepLoaded
+
+Whether the loaded map still answers for this load. A client load keeps the map of the server that runs in this process
+(reading the file again would close the server's open area portals, and the server decides which file its map is), and
+the change stays marked for the server's next load of the name; otherwise a change of the files the map is read from
+makes the load read it again.
+==================
+*/
+static qboolean CM_KeepLoaded (const char *name, qboolean clientload)
+{
+	if (!name || strcmp (map_name, name))
+		return false;
+	if (!clientload && Cvar_VariableValue ("flushmap"))
+		return false;
+	return !cm_sources_changed || (clientload && Com_ServerState ());
+}
+
+/*
+==================
 CM_LoadMap
 
 Loads in the map and all submodels
@@ -912,7 +946,7 @@ cmodel_t *CM_LoadMap (char *name, qboolean clientload, unsigned *checksum)
 
 	map_noareas = Cvar_Get ("map_noareas", "0", 0);
 
-	if ( name && !strcmp (map_name, name) && (clientload || !Cvar_VariableValue ("flushmap")) )
+	if (CM_KeepLoaded (name, clientload))
 	{
 		CM_EnsureNullMap ();
 		*checksum = last_checksum;
@@ -923,6 +957,8 @@ cmodel_t *CM_LoadMap (char *name, qboolean clientload, unsigned *checksum)
 		}
 		return &map_cmodels[0];		// still have the right version
 	}
+
+	cm_sources_changed = false;
 
 	// the file of a load that was refused
 	CMod_FreeCopy ();
@@ -1938,10 +1974,10 @@ trace_t		CM_TransformedBoxTraceEx (vec3_t start, vec3_t end,
 {
 	trace_t		trace;
 	vec3_t		start_l, end_l;
-	vec3_t		a;
 	vec3_t		forward, right, up;
 	vec3_t		temp;
 	qboolean	rotated;
+	int			i;
 
 	// subtract origin offset
 	VectorSubtract (start, origin, start_l);
@@ -1974,14 +2010,10 @@ trace_t		CM_TransformedBoxTraceEx (vec3_t start, vec3_t end,
 
 	if (rotated && trace.fraction != 1.0)
 	{
-		// FIXME: figure out how to do this with existing angles
-		VectorNegate (angles, a);
-		AngleVectors (a, forward, right, up);
-
+		// turn the normal back into the world: the inverse of the rotation above is its transpose
 		VectorCopy (trace.plane.normal, temp);
-		trace.plane.normal[0] = DotProduct (temp, forward);
-		trace.plane.normal[1] = -DotProduct (temp, right);
-		trace.plane.normal[2] = DotProduct (temp, up);
+		for (i=0 ; i<3 ; i++)
+			trace.plane.normal[i] = temp[0]*forward[i] - temp[1]*right[i] + temp[2]*up[i];
 	}
 
 	trace.endpos[0] = start[0] + trace.fraction * (end[0] - start[0]);

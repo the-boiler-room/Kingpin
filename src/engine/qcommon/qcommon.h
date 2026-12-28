@@ -181,7 +181,6 @@ int	COM_Argc (void);
 char *COM_Argv (int arg);	// range and null checked
 void COM_ClearArgv (int arg);
 int COM_CheckParm (char *parm);
-void COM_AddParm (char *parm);
 
 void COM_Init (void);
 void COM_InitArgv (int argc, char **argv);
@@ -757,6 +756,7 @@ CMODEL
 #include "../qcommon/qfiles.h"
 
 cmodel_t	*CM_LoadMap (char *name, qboolean clientload, unsigned *checksum);
+void		CM_SourcesChanged (void);
 cmodel_t	*CM_InlineModel (char *name);	// *1, *2, etc
 unsigned	CM_MapGeneration (void);
 

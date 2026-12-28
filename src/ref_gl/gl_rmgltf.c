@@ -717,6 +717,7 @@ void Gltf_CopyOriginal (rm_arena_t *arena, rmodel_t *rm, const rmodel_t *orig)
 	rm->hdr_num_sfxdefines = orig->hdr_num_sfxdefines;
 	rm->hdr_num_sfxentries = orig->hdr_num_sfxentries;
 	rm->num_objects = orig->num_objects;
+	rm->synth_origin = orig->synth_origin;
 	if (orig->num_skinnames > 0)
 	{
 		rm->num_skinnames = orig->num_skinnames;
@@ -1313,10 +1314,7 @@ static int Gltf_ImageOk (const cgltf_texture_view *tv, const char *slot, const c
 		if (!im->mime_type)
 			mt = dot && !_stricmp (dot, ".png") ? "image/png" : dot && (!_stricmp (dot, ".jpg") || !_stricmp (dot, ".jpeg")) ? "image/jpeg" : NULL;
 		if (ri.FS_LoadFile (gp, NULL) <= 0)
-		{
-			Gltf_Fail (err, name, "image '%s' (%s of material '%s'): %s not found", im->name ? im->name : "?", slot, m->name ? m->name : "?", gp);
-			return 0;
-		}
+			RM_Diag (RMD_IGNORED, name, 0, "image '%s' (%s of material '%s'): %s not found (drawn without it)", im->name ? im->name : "?", slot, m->name ? m->name : "?", gp);
 	}
 	else if (!im->buffer_view)
 	{
@@ -1700,6 +1698,12 @@ static int Gltf_ImageSource (rm_arena_t *arena, const cgltf_texture_view *tv, co
 	if (im->uri)
 	{
 		if (!Gltf_ImagePath (im->uri, path, MAX_QPATH))
+		{
+			path[0] = 0;
+			return 0;
+		}
+		// a file that is not there is a slot without an image (the check reports it, from the same path)
+		if (ri.FS_LoadFile (path, NULL) <= 0)
 		{
 			path[0] = 0;
 			return 0;
@@ -5260,6 +5264,7 @@ rmodel_t *RM_GltfOrigin (rm_arena_t *arena, const char *name, const byte *glb, i
 	o->num_frames = nf;
 	o->num_objects = maxobj + 1;
 	o->maxobj = maxobj;
+	o->synth_origin = 1;
 	free (text);
 	free (lines);
 	free (dnl);

@@ -395,7 +395,8 @@ image_t *R_BuildPainSkinOverlay (image_t *base_skin, int level)
 	int			sw = 0, sh = 0;
 	ps_entry_t	*ent;
 
-	if (!base_skin || !base_skin->texnum || base_skin == r_notexture)
+	if (!base_skin || !base_skin->texnum || base_skin == r_notexture || base_skin->pending
+		|| (r_notexture && base_skin->texnum == r_notexture->texnum))
 		return NULL;
 	if (level != 1 && level != 2)
 		return NULL;
