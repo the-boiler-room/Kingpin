@@ -909,6 +909,7 @@ void CL_ParseRestore (void);	// net_message back to the received packet after an
 void CL_DownloadClearMissing (void);	// the files the server said it does not have are forgotten (CL_Disconnect)
 void CL_GetSkinFolders (char *dir, char **parts);	// reads <dir>skinfolder.txt; parts[0..2] = body / head / legs folder names
 qboolean CL_ReadExtras (const char *dir, char names[512]);	// reads <dir>extras.txt
+void CL_ParseClearMetaCache (void);	// clears cached extras.txt / skinfolder.txt on map/gamedir change
 #define	CL_MAX_DLRANGES	32
 extern	int		cl_dlranges[CL_MAX_DLRANGES][2], cl_numdlranges;	// the parts of the current server packet excluded from recorded demos
 #define	CL_DEMO_EVRED_MAX	512

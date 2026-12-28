@@ -121,7 +121,7 @@ static int Ld_Short (const ldimage_t *im, int64_t off)
 // memcpy (hunk + ofs, file + ofs, count) as the retail loaders do it, clipped to the image, zero past the end of the file
 static void Ld_Copy (ldimage_t *im, const unsigned char *file, int len, int64_t ofs, int64_t count)
 {
-	int64_t	j, hi;
+	int64_t	hi, copy_hi;
 
 	if (count <= 0)
 		return;
@@ -137,8 +137,16 @@ static void Ld_Copy (ldimage_t *im, const unsigned char *file, int len, int64_t 
 	hi = ofs + count;
 	if (hi > im->size)
 		hi = im->size;
-	for (j = ofs; j < hi; j++)
-		im->img[j] = (j < len) ? file[j] : 0;
+	if (ofs >= hi)
+		return;
+	copy_hi = (hi < len) ? hi : (int64_t)len;
+	if (copy_hi > ofs)
+		memcpy (im->img + ofs, file + ofs, (size_t)(copy_hi - ofs));
+	if (hi > copy_hi)
+	{
+		int64_t zero_start = (copy_hi > ofs) ? copy_hi : ofs;
+		memset (im->img + zero_start, 0, (size_t)(hi - zero_start));
+	}
 }
 
 //=============================================================================

@@ -2249,3 +2249,41 @@ void FL_DrawVolumetricCones (void)
 	qglDepthMask (GL_TRUE);
 	qglEnable (GL_TEXTURE_2D);
 }
+
+/* Pre-compile projective flashlight & shadow shaders behind the map loading plaque
+ * so the first flashlight toggle mid-match never triggers a cold driver shader-compile hitch. */
+void FL_WarmShaders (void)
+{
+	unsigned prev_prog;
+
+	if (!r_flashlight_projected || !r_flashlight_projected->value || !R_GLDynamicActive () || !glcaps.gpu_ok)
+		return;
+	if (!qglSelectTextureSGIS || glcaps.max_texture_image_units < 8)
+		return;
+
+	prev_prog = GLP_Current ();
+	FL_LoadProcs ();
+	if (fl_fbo_ok && !fl_depth_ready && !fl_depth_failed)
+	{
+		if (GLP_Build (&fl_depth_opaque_prog, "fl_depth_opaque", fl_depth_vs, fl_depth_opaque_fs, "", NULL, 0)
+			&& GLP_Build (&fl_depth_alpha_prog, "fl_depth_alpha", fl_depth_vs, fl_depth_alpha_fs, "", NULL, 0))
+		{
+			fl_depth_alpha_u_tex = GLP_Uniform (&fl_depth_alpha_prog, "u_tex");
+			fl_depth_ready = 1;
+		}
+		else
+		{
+			GLP_Free (&fl_depth_opaque_prog);
+			GLP_Free (&fl_depth_alpha_prog);
+			fl_depth_failed = 1;
+		}
+	}
+	FL_EnsureSurfShader ();
+	if (r_flashlight_volumetric && r_flashlight_volumetric->value)
+	{
+		FL_EnsureConeVBOShader ();
+		FL_EnsureConeShader ();
+	}
+	RC_WarmShadowShader ();
+	GLP_UseId (prev_prog);
+}

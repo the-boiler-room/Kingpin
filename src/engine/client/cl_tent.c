@@ -223,6 +223,13 @@ void CL_RegisterTEntModels (void)
 	cl_mod_gib[3] = re.RegisterModel ("models/props/gibs/gib4.mdx");
 	cl_mod_gib[4] = re.RegisterModel ("models/props/gibs/gib5.mdx");
 	cl_mod_money = re.RegisterModel ("models/pu_icon/money/money_lg.md2");
+	/* Precache stock Bagman cash, handheld flashlight, and worn-armor models behind
+	 * the loading screen so first sight in combat never triggers a mid-frame disk load. */
+	re.RegisterModel ("models/pu_icon/money/money_sm.md2");
+	re.RegisterModel ("models/pu_icon/f_light/tris.md2");
+	re.RegisterModel ("models/pu_icon/armor_head/armor_head.md2");
+	re.RegisterModel ("models/pu_icon/armor/tris.md2");
+	re.RegisterModel ("models/pu_icon/armor_lo/armor_lo.md2");
 //ROGUE
 }	
 

@@ -725,13 +725,33 @@ int RMG_Bytes (const rmodel_t *rm)
 
 static void RMG_EnsureNormals (rmodel_t *rm);
 
-// The variants an ordinary scene draws (the four lights, shells and the three shadow styles, each with and without the third frame stream) are built at
+static short	rmg_anorms16[NUMVERTEXNORMALS][4];
+static int		rmg_anorms16_ready;
+
+static void RMG_EnsureAnorms16 (void)
+{
+	int i;
+
+	if (rmg_anorms16_ready)
+		return;
+	for (i = 0; i < NUMVERTEXNORMALS; i++)
+		RMG_Normal16 (r_avertexnormals[i], rmg_anorms16[i]);
+	rmg_anorms16_ready = 1;
+}
+
+// The variants an ordinary scene draws (the four lights, shells, common reflection VLOS and the three shadow styles, each with and without the third frame stream) are built at
 // the first model registration, not at the first draw (it was a 0.6-1 ms hitch per variant in the middle of a frame). Others (reflection,
 // specular, props, skin) still build on first use: their keys depend on the entity and its properties.
 static void RMG_WarmPrograms (void)
 {
 	static int	done;
-	static const int	keys[] = { 0, 1, 2, 3, 4, 5, 6, 7, 0x20, 0x40, 0x60 };
+	static const int	keys[] = {
+		0, 1, 2, 3, 4, 5, 6, 7,
+		0x08, 0x09, 0x0a, 0x0b, 0x0d,
+		0x10, 0x11, 0x12, 0x13,
+		0x18, 0x19, 0x1a, 0x1b,
+		0x20, 0x40, 0x60
+	};
 	int			i;
 
 	if (done)
@@ -896,31 +916,40 @@ static void RMG_EnsureNormals_ (rmodel_t *rm)
 {
 	rm_gpu_t	*g = rm->gpu;
 	int			nv = g->verts, nf = g->frames, np = rm->num_poseverts, f, v;
+	int			use_fnorm = (rm->fnorm && rm->props.normals != RMP_NORMALS_TABLE);
 	short		*buf;
 	size_t		bytes = (size_t)nf * nv * 8;
 
 	if (g->nrm.id)
 		return;
 	RMG_Late ("buffer", "normal stream");
+	if (!use_fnorm)
+		RMG_EnsureAnorms16 ();
 	buf = (short *)R_Malloc (bytes, "RMG_EnsureNormals_");
-	for (f = 0; f < nf; f++)
+	if (use_fnorm)
 	{
-		const dtrivertx_t	*fr = rm->vframes + (size_t)f * np;
-		short				*o = buf + (size_t)f * nv * 4;
-
-		for (v = 0; v < nv; v++, o += 4)
+		for (f = 0; f < nf; f++)
 		{
-			if (rm->fnorm && rm->props.normals != RMP_NORMALS_TABLE)
-			{
-				// normals = file / smooth: the real ones (a glTF replacement's, or computed at load)
-				RMG_Normal16 (rm->fnorm + ((size_t)f * np + rm->verts[v].posevert) * 3, o);
-			}
-			else
+			const float	*fn = rm->fnorm + (size_t)f * np * 3;
+			short		*o = buf + (size_t)f * nv * 4;
+
+			for (v = 0; v < nv; v++, o += 4)
+				RMG_Normal16 (fn + (size_t)rm->verts[v].posevert * 3, o);
+		}
+	}
+	else
+	{
+		for (f = 0; f < nf; f++)
+		{
+			const dtrivertx_t	*fr = rm->vframes + (size_t)f * np;
+			short				*o = buf + (size_t)f * nv * 4;
+
+			for (v = 0; v < nv; v++, o += 4)
 			{
 				int idx = fr[rm->verts[v].posevert].lightnormalindex;
 
-				if (idx < NUMVERTEXNORMALS)
-					RMG_Normal16 (r_avertexnormals[idx], o);
+				if ((unsigned)idx < NUMVERTEXNORMALS)
+					memcpy (o, rmg_anorms16[idx], 8);
 				else
 					o[0] = o[1] = o[2] = o[3] = 0;
 			}

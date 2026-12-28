@@ -34,6 +34,7 @@ typedef struct
 } fl_uniforms_t;
 
 void		FL_Register (void);
+void		FL_WarmShaders (void);
 void		FL_Shutdown (void);
 void		FL_OnContextRestore (void);
 int			FL_SetFlashlights (const rflashlight_t *lights, int count);
@@ -57,6 +58,7 @@ qboolean	FL_CullSphere (const vec3_t org, float radius);
 
 void		RW_DrawShadowDepth (void);
 qboolean	RC_DrawShadowDepth (void);
+void		RC_WarmShadowShader (void);
 void		RM_DrawShadowDepth (entity_t *ent);
 
 #endif	/* GL_FLASHLIGHT_H */

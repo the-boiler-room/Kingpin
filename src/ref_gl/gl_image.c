@@ -3770,6 +3770,7 @@ void GL_FreeImages (void)
 	image_t	*image;
 
 	GL_ClearImageNegCache ();
+	Mod_ClearNegCache ();
 	GL_CpuCacheClear ();
 	R_FlushPainSkinCache ();
 	R_FlushArmorSkinCache ();
@@ -3864,6 +3865,7 @@ void	GL_InitImages (void)
 	float	g;
 
 	GL_ClearImageNegCache ();
+	Mod_ClearNegCache ();
 	GL_CpuCacheClear ();
 	gl_evicted_wall_count = 0;
 	registration_sequence = 1;
@@ -3922,6 +3924,7 @@ void	GL_ShutdownImages (void)
 
 	GL_LoadRelease ();
 	GL_ClearImageNegCache ();
+	Mod_ClearNegCache ();
 	GL_CpuCacheClear ();
 	gl_evicted_wall_count = 0;
 	if (gltextures)

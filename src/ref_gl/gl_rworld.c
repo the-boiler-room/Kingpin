@@ -896,6 +896,16 @@ static void WL_Prepare (model_t *m)
 		return;
 	}
 	WL_EnsureProgram (0, 1);
+	if (wl_map_has_props)
+	{
+		WL_EnsureProgram (1, 0);
+		WL_EnsureProgram (1, 1);
+	}
+	if (wl_map_has_normals)
+	{
+		WL_EnsureProgram (2, 0);
+		WL_EnsureProgram (2, 1);
+	}
 	// vertices: the 7 floats, the style bytes, the two texinfo vectors
 	vb = (byte *)R_Malloc ((size_t)rw_nverts * WL_STRIDE, "WL_Prepare");
 	o = vb;

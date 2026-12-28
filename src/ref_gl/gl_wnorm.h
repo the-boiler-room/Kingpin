@@ -26,6 +26,7 @@ void		WN_LoadTexinfoNormal (const char *texlabel, rm_wmat_t *w, int surf_flags);
 
 /* Build per-map static light list and per-surface light assignments (after nodes, faces, entities loaded). */
 void		WN_BuildMap (model_t *mod, const char *ent_text, size_t ent_len);
+void		WN_WarmShaders (void);
 void		WN_FreeModel (model_t *mod);
 void		WN_Shutdown (void);
 

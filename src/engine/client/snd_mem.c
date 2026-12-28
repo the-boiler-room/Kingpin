@@ -555,8 +555,15 @@ sfxcache_t *S_LoadSoundThread (snd_load_t *ld, const char *name, qboolean *refus
 
 	memset (&copy, 0, sizeof(copy));
 	strcpy (copy.name, name);
+	ld->has_set_props = false;
 	S_LoadSound_ (&copy, ld);
 	*refused = copy.kp_refused;
+	if (copy.cache && name && name[0] && name[0] != '*' && name[0] != '#')
+	{
+		char props_path[MAX_QPATH + 16];
+		Com_sprintf (props_path, sizeof(props_path), "sound/%s.props", name);
+		ld->has_set_props = (FS_FileGamedir (props_path) >= 0) ? true : false;
+	}
 	return copy.cache;
 }
 
@@ -584,7 +591,12 @@ void S_LoadSoundDone (sfx_t *s, sfxcache_t *loaded, qboolean refused, snd_load_t
 	if (refused && !s->cache)
 		s->kp_refused = true;
 	if (s->cache && !s->kp_setdone)
-		S_SetAttach (s);		// sound/X.wav.props, once per registration
+	{
+		if (ld->has_set_props)
+			S_SetAttach (s);		// sound/X.wav.props, once per registration
+		else
+			s->kp_setdone = true;	// probed absent on loader thread: zero main-thread FS I/O
+	}
 }
 
 /*

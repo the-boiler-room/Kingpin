@@ -4381,10 +4381,18 @@ void CL_GamedirChange (void)
 	}
 	S_StopAllSounds ();
 	S_FreeSounds ();
+	CL_ParseClearMetaCache ();
 	CL_Vote_InvalidateTextures ();
 	if (re.FreeImages)
 		re.FreeImages ();
 	cl.refresh_prepped = false;
+}
+
+void CL_SearchPathsChanged (void)
+{
+	CL_ParseClearMetaCache ();
+	if (re.ClearNegCaches)
+		re.ClearNegCaches ();
 }
 
 
@@ -5581,7 +5589,8 @@ void CL_Frame (int msec)
 	SCR_RunCinematic ();
 	SCR_RunConsole ();
 
-	if (cl_config_dirty && cl_config_loaded && (cls.realtime - cl_config_dirty_time) >= 500)
+	if (cl_config_dirty && cl_config_loaded && (cls.realtime - cl_config_dirty_time) >= 500
+		&& !(cls.state == ca_active && cls.key_dest == key_game && cl.frame.playerstate.pmove.pm_type != PM_FREEZE))
 		CL_WriteConfiguration ();
 
 	cls.framecount++;

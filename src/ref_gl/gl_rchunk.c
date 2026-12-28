@@ -1466,14 +1466,18 @@ static void RC_BuildChunksAndBuffers (model_t *m, qboolean want_array)
 	rc_built = (rc_vbo.id != 0 && rc_ibo.id != 0);
 	rc_built_texarray = want_array;
 
-	/* Evict duplicate 2D world textures and 2D lightmap pages that are exclusively owned by our 2D texture arrays */
+	/* Evict duplicate 2D lightmap pages (and 2D wall textures only when dynamic lights cannot restore them).
+	 * When gl_dynamic is active and gl_flashblend is off, R_DrawChunkDlightOpaque / R_DrawChunkDlightAlpha draw
+	 * lit world faces through 2D textures; evicting 2D walls at load would cause 100-500 ms mid-gunfight stalls
+	 * as GL_RestoreEvictedWall_ synchronously re-decodes and mipmaps 10-25 textures on the first shot per room. */
 	if (rc_built && want_array && lm_arr_ok)
 	{
-		int		npages = LM_NumPages ();
-		byte	*tex_keep_2d = (byte *)R_Calloc ((size_t)(num_tex_entries > 0 ? num_tex_entries : 1), 1, "RC_TexKeep2D");
-		byte	*lm_keep_2d = (byte *)R_Calloc ((size_t)(npages > 0 ? npages : 1), 1, "RC_LMKeep2D");
-		int		ev_tex = 0, ev_lm = 0;
-		qboolean has_props = RW_MapHasProps ();
+		int			npages = LM_NumPages ();
+		byte		*tex_keep_2d = (byte *)R_Calloc ((size_t)(num_tex_entries > 0 ? num_tex_entries : 1), 1, "RC_TexKeep2D");
+		byte		*lm_keep_2d = (byte *)R_Calloc ((size_t)(npages > 0 ? npages : 1), 1, "RC_LMKeep2D");
+		int			ev_tex = 0, ev_lm = 0;
+		qboolean	has_props = RW_MapHasProps ();
+		qboolean	dlights_need_2d = (!gl_flashblend->value && R_GLDynamicFull ()) ? true : false;
 
 		for (i = 0; i < m->numsurfaces; i++)
 		{
@@ -1495,20 +1499,45 @@ static void RC_BuildChunksAndBuffers (model_t *m, qboolean want_array)
 			{
 				if (tidx >= 0 && tidx < num_tex_entries)
 					tex_keep_2d[tidx] = 1;
+				/* Keep every frame in an animated texture ring used by brush/non-chunked surfaces */
+				if (!dlights_need_2d && s->texinfo && s->texinfo->next)
+				{
+					const mtexinfo_t *anim = s->texinfo->next;
+					int steps = 0;
+					while (anim && anim != s->texinfo && steps++ < 64)
+					{
+						if (anim->image)
+						{
+							int k;
+							for (k = 0; k < num_tex_entries; k++)
+							{
+								if (tex_entries[k].img == anim->image)
+								{
+									tex_keep_2d[k] = 1;
+									break;
+								}
+							}
+						}
+						anim = anim->next;
+					}
+				}
 				if (pg > 0 && pg < npages)
 					lm_keep_2d[pg] = 1;
 			}
 		}
 
-		for (i = 0; i < num_tex_entries; i++)
+		if (!dlights_need_2d)
 		{
-			image_t *img = tex_entries[i].img;
-
-			if (!tex_keep_2d[i] && tex_entries[i].array_idx >= 0 && img && !img->scrap
-				&& img->name[0] != '*' && img->type == it_wall)
+			for (i = 0; i < num_tex_entries; i++)
 			{
-				GL_EvictWall2D (img);
-				ev_tex++;
+				image_t *img = tex_entries[i].img;
+
+				if (!tex_keep_2d[i] && tex_entries[i].array_idx >= 0 && img && !img->scrap
+					&& img->name[0] != '*' && img->type == it_wall)
+				{
+					GL_EvictWall2D (img);
+					ev_tex++;
+				}
 			}
 		}
 		for (i = 1; i < npages; i++)
@@ -2335,6 +2364,12 @@ static qboolean RC_EnsureArrDepthShader (void)
 	rc_sh_arr_depth_u_tex = GLP_Uniform (&rc_sh_arr_depth_alpha, "u_tex");
 	rc_sh_arr_depth_ready = true;
 	return true;
+}
+
+void RC_WarmShadowShader (void)
+{
+	if (rc_built && rc_built_texarray && r_worldfast && r_worldfast->value)
+		RC_EnsureArrDepthShader ();
 }
 
 qboolean RC_DrawShadowDepth (void)

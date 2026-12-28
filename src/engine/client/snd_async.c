@@ -47,6 +47,7 @@ typedef struct
 	sfx_t		*sfx;			// the main thread's: the loader thread only reads name
 	char		name[MAX_QPATH];
 	qboolean	load;			// false: an earlier slot loads this sound
+	qboolean	play;			// false: load-only (e.g. loop sound precache, no one-shot S_StartSound)
 	qboolean	refused;		// out: the load refused the file
 	vec3_t		origin;
 	qboolean	has_origin;
@@ -79,6 +80,7 @@ static HANDLE				sa_worker_handle;
 static qboolean				sa_sync_inited;
 static int					sa_busy;
 static int					sa_exit;
+static int					sa_started;
 #else
 static _Atomic int	sa_running;
 static _Atomic int	sa_active_threads;
@@ -110,6 +112,7 @@ static DWORD WINAPI SA_WorkerMain (LPVOID arg)
 	sa_isloader = 1;
 
 	EnterCriticalSection (&sa_cs);
+	sa_started = 1;
 	for (;;)
 	{
 		while (!sa_exit && atomic_load (&sa_loaded) == atomic_load (&sa_head))
@@ -144,12 +147,14 @@ static qboolean SA_EnsureWorker (void)
 		InitializeConditionVariable (&sa_cv_idle);
 		sa_busy = 0;
 		sa_exit = 0;
+		sa_started = 0;
 		sa_sync_inited = true;
 	}
 	if (!sa_worker_handle)
 	{
 		sa_exit = 0;
 		sa_busy = 0;
+		sa_started = 0;
 		sa_worker_handle = CreateThread (NULL, 0, SA_WorkerMain, NULL, 0, NULL);
 		if (!sa_worker_handle)
 			return false;
@@ -223,6 +228,7 @@ qboolean S_AsyncQueue (vec3_t origin, int entnum, int entchannel, sfx_t *sfx, fl
 	sl->sfx = sfx;
 	strcpy (sl->name, sfx->name);
 	sl->load = true;
+	sl->play = true;
 	for (i = sa_done; i != head; i++)
 		if (sa_slots[i & SA_MASK].sfx == sfx)
 			sl->load = false;
@@ -274,6 +280,86 @@ qboolean S_AsyncQueue (vec3_t origin, int entnum, int entchannel, sfx_t *sfx, fl
 }
 
 /*
+Queues an unloaded sound (such as a looping entity sound in S_AddLoopSounds) for
+background loading without triggering a one-shot S_StartSound on completion.
+Returns true if queued or already in flight; false if async loading is unavailable.
+*/
+qboolean S_AsyncQueueLoad (sfx_t *sfx)
+{
+	sa_slot_t	*sl;
+	int			head, i;
+
+	if (!s_async || !s_async->value || cls.state != ca_active || s_capturing || !sfx || sfx->kp_refused || atomic_load (&sa_fatal))
+		return false;
+	head = atomic_load (&sa_head);
+	for (i = sa_done; i != head; i++)
+	{
+		if (sa_slots[i & SA_MASK].sfx == sfx)
+			return true;	// already queued or loading
+	}
+	if (head - sa_done >= SA_SLOTS)
+		return true;		// queue full; retry next frame rather than stalling main thread
+	sl = &sa_slots[head & SA_MASK];
+	sl->sfx = sfx;
+	strcpy (sl->name, sfx->name);
+	sl->load = true;
+	sl->play = false;
+	sl->refused = false;
+	sl->has_origin = false;
+	sl->delayed = false;
+	sl->cache = NULL;
+	atomic_store (&sa_head, head + 1);
+#ifdef _WIN32
+	if (SA_EnsureWorker ())
+	{
+		EnterCriticalSection (&sa_cs);
+		sa_busy = 1;
+		WakeConditionVariable (&sa_cv_work);
+		LeaveCriticalSection (&sa_cs);
+	}
+	else
+	{
+		SA_Work ();
+	}
+#else
+	{
+		int idle = 0;
+		if (atomic_compare_exchange_strong (&sa_running, &idle, 1))
+		{
+			if (sa_thread)
+				Sys_ThreadRelease (sa_thread);
+			atomic_fetch_add (&sa_active_threads, 1);
+			sa_thread = Sys_ThreadStart (SA_Thread, NULL);
+			if (!sa_thread)
+			{
+				atomic_fetch_sub (&sa_active_threads, 1);
+				SA_Work ();
+				atomic_store (&sa_running, 0);
+			}
+		}
+	}
+#endif
+	return true;
+}
+
+/* Pre-start the persistent Win32 async sound worker during S_Init so its
+ * CreateThread / DLL_THREAD_ATTACH (notably nvoglv32.dll under the loader lock)
+ * finishes at startup rather than stalling the first gunshot mid-match by ~100 ms. */
+void S_AsyncInit (void)
+{
+#ifdef _WIN32
+	if (s_async && s_async->value && SA_EnsureWorker ())
+	{
+		int tries = 0;
+		EnterCriticalSection (&sa_cs);
+		while (!sa_started && !sa_exit && tries++ < 500)
+			SleepConditionVariableCS (&sa_cv_idle, &sa_cs, 10);
+		LeaveCriticalSection (&sa_cs);
+	}
+#endif
+}
+
+/*
 S_Update: the queued sounds the loader thread has gone through are put in the zone and started, with what they were
 started with; a delayed one with the time it has left. One that did not load is dropped.
 */
@@ -288,9 +374,13 @@ void S_AsyncUpdate (void)
 	{
 		sl = &sa_slots[sa_done++ & SA_MASK];
 		if (sl->load)
+		{
 			S_LoadSoundDone (sl->sfx, sl->cache, sl->refused, &sl->ld);
+			if (!sl->play && !sl->sfx->cache)
+				sl->sfx->kp_refused = true;	// absent looping sound: don't re-queue every frame
+		}
 		sl->cache = NULL;
-		if (!sl->sfx->cache)
+		if (!sl->play || !sl->sfx->cache)
 			continue;
 		timeofs = sl->timeofs;
 		if (sl->delayed)
@@ -384,6 +474,7 @@ void S_AsyncShutdown (void)
 	sa_done = 0;
 	sa_busy = 0;
 	sa_exit = 0;
+	sa_started = 0;
 #else
 	if (sa_thread)
 		Sys_ThreadRelease (sa_thread);

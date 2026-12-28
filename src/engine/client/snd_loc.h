@@ -196,9 +196,10 @@ extern cvar_t	*s_jump_timing;
 // for the main thread (each message is "P" or "D" (debug), the text and a 0)
 typedef struct
 {
-	char	log[1024];
-	int		loglen;
-	int		cachesize;		// the size of the cache the load made
+	char		log[1024];
+	int			loglen;
+	int			cachesize;		// the size of the cache the load made
+	qboolean	has_set_props;	// probed on loader thread so S_LoadSoundDone skips main-thread FS I/O when absent
 } snd_load_t;
 
 wavinfo_t GetWavinfo (snd_load_t *ld, char *name, byte *wav, int wavlength);
@@ -211,7 +212,9 @@ int S_DeviceSpeed (void);		// the device rate s_khz asks for
 sfxcache_t *S_LoadSound (sfx_t *s);
 
 // snd_async.c: s_async, the loader thread. S_StartSound queues a sound that is not loaded yet; S_Update plays it once it is.
+void		S_AsyncInit (void);				// S_Init: pre-starts the persistent loader thread at startup
 qboolean	S_AsyncQueue (vec3_t origin, int entnum, int entchannel, sfx_t *sfx, float fvol, float attenuation, float timeofs);
+qboolean	S_AsyncQueueLoad (sfx_t *sfx);	// load-only queue (for S_AddLoopSounds without blocking main thread)
 void		S_AsyncUpdate (void);			// S_Update: starts the queued sounds the thread has loaded
 void		S_AsyncFlush (void);			// drops the queue and waits for the thread (stopsound, registration, shut-down)
 void		S_AsyncShutdown (void);			// lets go of the thread (shut-down)

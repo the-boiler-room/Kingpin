@@ -237,12 +237,15 @@ static qboolean		dl_cpacket_seen;	// a compressed packet arrived in this connect
 static qboolean		dl_cpacket_fallback_sent;	// Step 6.3: sent "\x7Fp cmp 0" once after an inflate error
 static qboolean		dl_prime_send;		// chunk 0 of a multi-chunk file just arrived: send chunk 1..N immediately
 
+static void CL_ClearClientMetaCache (void);
+
 void CL_ParseResetConnection (void)
 {
 	dl_cpacket_fallback_sent = false;
 	cl_evred_inited = false;
 	cl_evred_high_id = 0;
 	cl_evred_seen_mask = 0;
+	CL_ClearClientMetaCache ();
 }
 
 void CL_DownloadNewConnection (void)
@@ -484,8 +487,12 @@ static void CL_DownloadInstall (char *oldn, char *newn)
 	}
 	if (FS_rename (oldn, newn))
 		Com_Printf ("failed to rename.\n");
-	else if (DLS_IsPakName (newn))
-		FS_MountDownloadedPak (newn);
+	else
+	{
+		if (DLS_IsPakName (newn))
+			FS_MountDownloadedPak (newn);
+		CL_SearchPathsChanged ();
+	}
 }
 
 /* frees the chunk bookkeeping and the whole-file buffer of a 1 KB-chunk download */
@@ -2036,17 +2043,78 @@ is found; the original game opened basedir/main/<dir>extras.txt with fopen. Same
 (and is followed by its title), "+ NAME" adds an entry to that group (8 at most). names[group * 128 + entry * 16]. Returns false when
 the file does not exist. Groups above 4 are ignored (the original game wrote past its 512-byte buffer there).
 */
+#define CL_META_CACHE_MAX	16
+
+typedef struct
+{
+	char		dir[MAX_QPATH];
+	qboolean	found;
+	char		names[512];
+} cl_extras_cache_t;
+
+typedef struct
+{
+	char		dir[MAX_QPATH];
+	char		buf[192];
+	int			ofs[3];
+} cl_skinfolders_cache_t;
+
+static cl_extras_cache_t		cl_extras_cache[CL_META_CACHE_MAX];
+static int						cl_extras_cache_count = 0;
+static int						cl_extras_cache_next = 0;
+static cl_skinfolders_cache_t	cl_skinfolders_cache[CL_META_CACHE_MAX];
+static int						cl_skinfolders_cache_count = 0;
+static int						cl_skinfolders_cache_next = 0;
+
+static void CL_ClearClientMetaCache (void)
+{
+	cl_extras_cache_count = 0;
+	cl_extras_cache_next = 0;
+	cl_skinfolders_cache_count = 0;
+	cl_skinfolders_cache_next = 0;
+}
+
+void CL_ParseClearMetaCache (void)
+{
+	CL_ClearClientMetaCache ();
+}
+
 qboolean CL_ReadExtras (const char *dir, char names[512])
 {
 	char	path[MAX_QPATH], tok[MAX_QPATH];
 	char	*buf, *text, *p;
-	int		len, part = 0, j, n;
+	int		len, part = 0, j, n, ci, slot;
 
 	memset (names, 0, 512);
+	for (ci = 0; ci < cl_extras_cache_count; ci++)
+	{
+		if (!Q_stricmp (cl_extras_cache[ci].dir, (char *)dir))
+		{
+			if (cl_extras_cache[ci].found)
+				memcpy (names, cl_extras_cache[ci].names, 512);
+			return cl_extras_cache[ci].found;
+		}
+	}
+
 	Com_sprintf (path, sizeof(path), "%sextras.txt", dir);
 	len = FS_LoadFile (path, (void **)&buf);
 	if (len <= 0 || !buf)
+	{
+		if (strlen (dir) < MAX_QPATH)
+		{
+			if (cl_extras_cache_count < CL_META_CACHE_MAX)
+				slot = cl_extras_cache_count++;
+			else
+			{
+				slot = cl_extras_cache_next;
+				cl_extras_cache_next = (cl_extras_cache_next + 1) % CL_META_CACHE_MAX;
+			}
+			CL_CopyString (cl_extras_cache[slot].dir, dir, MAX_QPATH);
+			cl_extras_cache[slot].found = false;
+			memset (cl_extras_cache[slot].names, 0, 512);
+		}
 		return false;
+	}
 	text = Z_Malloc (len + 1);
 	memcpy (text, buf, len);
 	text[len] = 0;
@@ -2082,6 +2150,19 @@ qboolean CL_ReadExtras (const char *dir, char names[512])
 		}
 	}
 	Z_Free (text);
+	if (strlen (dir) < MAX_QPATH)
+	{
+		if (cl_extras_cache_count < CL_META_CACHE_MAX)
+			slot = cl_extras_cache_count++;
+		else
+		{
+			slot = cl_extras_cache_next;
+			cl_extras_cache_next = (cl_extras_cache_next + 1) % CL_META_CACHE_MAX;
+		}
+		CL_CopyString (cl_extras_cache[slot].dir, dir, MAX_QPATH);
+		cl_extras_cache[slot].found = true;
+		memcpy (cl_extras_cache[slot].names, names, 512);
+	}
 	return true;
 }
 
@@ -2140,19 +2221,32 @@ void CL_GetSkinFolders (char *dir, char **parts)
 	char	path[MAX_QPATH];
 	char	*line, *p;
 	char	*buf, *text;
-	int		len, i;
+	int		len, i, ci, slot;
+
+	for (ci = 0; ci < cl_skinfolders_cache_count; ci++)
+	{
+		if (!Q_stricmp (cl_skinfolders_cache[ci].dir, dir))
+		{
+			memcpy (cl_skinfolders, cl_skinfolders_cache[ci].buf, 192);
+			parts[0] = cl_skinfolders + cl_skinfolders_cache[ci].ofs[0];
+			parts[1] = cl_skinfolders + cl_skinfolders_cache[ci].ofs[1];
+			parts[2] = cl_skinfolders + cl_skinfolders_cache[ci].ofs[2];
+			return;
+		}
+	}
 
 	// as the community patch: <dir>skinfolder.txt through the file system (any game directory, .pak files, cddir), so player
 	// models shipped in a .pak work; the original game opened basedir/main/<dir>skinfolder.txt, then cddir/main/..., with fopen
 	Com_sprintf (path, sizeof(path), "%sskinfolder.txt", dir);
 	len = FS_LoadFile (path, (void **)&buf);
 
+	memset (cl_skinfolders, 0, 192);
 	Com_sprintf (cl_skinfolders, 64, "%s", dir);
 	parts[0] = cl_skinfolders;
 	parts[1] = cl_skinfolders;
 	parts[2] = cl_skinfolders;
 	if (len <= 0 || !buf)
-		return;
+		goto cache_and_return;
 
 	text = Z_Malloc (len + 1);
 	memcpy (text, buf, len);
@@ -2176,6 +2270,8 @@ void CL_GetSkinFolders (char *dir, char **parts)
 			{
 				line = cl_skinfolders + i * 64;
 				p = line + 5;
+				if (!*p)
+					continue;
 				if (strstr (line, "body:"))
 					parts[0] = p;
 				else if (strstr (line, "head:"))
@@ -2186,12 +2282,29 @@ void CL_GetSkinFolders (char *dir, char **parts)
 		}
 	}
 
-	if (parts[0][strlen (parts[0]) - 1] != '/')
+	if (parts[0][0] && parts[0][strlen (parts[0]) - 1] != '/')
 		strcat (parts[0], "/");
-	if (parts[1][strlen (parts[1]) - 1] != '/')
+	if (parts[1][0] && parts[1][strlen (parts[1]) - 1] != '/')
 		strcat (parts[1], "/");
-	if (parts[2][strlen (parts[2]) - 1] != '/')
+	if (parts[2][0] && parts[2][strlen (parts[2]) - 1] != '/')
 		strcat (parts[2], "/");
+
+cache_and_return:
+	if (strlen (dir) < MAX_QPATH)
+	{
+		if (cl_skinfolders_cache_count < CL_META_CACHE_MAX)
+			slot = cl_skinfolders_cache_count++;
+		else
+		{
+			slot = cl_skinfolders_cache_next;
+			cl_skinfolders_cache_next = (cl_skinfolders_cache_next + 1) % CL_META_CACHE_MAX;
+		}
+		CL_CopyString (cl_skinfolders_cache[slot].dir, dir, MAX_QPATH);
+		memcpy (cl_skinfolders_cache[slot].buf, cl_skinfolders, 192);
+		cl_skinfolders_cache[slot].ofs[0] = (int)(parts[0] - cl_skinfolders);
+		cl_skinfolders_cache[slot].ofs[1] = (int)(parts[1] - cl_skinfolders);
+		cl_skinfolders_cache[slot].ofs[2] = (int)(parts[2] - cl_skinfolders);
+	}
 }
 
 // the head, body and legs skins of the three-digit groups of skins ("018 016 010", 11 characters) into ci->skin[]; a string of
@@ -2229,8 +2342,12 @@ void CL_LoadClientSkins (clientinfo_t *ci, char *skins, char *dir)
 
 	if (!gman_head && ci->skin[0] && skins[0] >= '5' && skins[0] <= '9')
 	{
-		if (snprintf (mdx, sizeof(mdx), "%shead%i.mdx", dir, skins[0] - '4') < (int)sizeof(mdx) && re.RegisterModel (mdx))
-			ci->model[0] = re.RegisterModel (mdx);
+		if (snprintf (mdx, sizeof(mdx), "%shead%i.mdx", dir, skins[0] - '4') < (int)sizeof(mdx))
+		{
+			struct model_s *head_mod = re.RegisterModel (mdx);
+			if (head_mod)
+				ci->model[0] = head_mod;
+		}
 	}
 
 	if (snprintf (path, sizeof(path), "%slegs_%s.tga", parts[2], skins + 8) < (int)sizeof(path))

@@ -154,6 +154,8 @@ static int					cl_center_deposit_team = 0;
 typedef struct
 {
 	qboolean	valid;
+	qboolean	seen_intermission;
+	int			recv_rt;
 	int			win_team;		/* 0=tie, 1=team1, 2=team2 */
 	int			t1_score;
 	int			t2_score;
@@ -853,6 +855,8 @@ qboolean CL_KPX_HandlePatchCmd (const char *cmd)
 		{
 			memset (&cl_bm_winner_state, 0, sizeof(cl_bm_winner_state));
 			cl_bm_winner_state.valid = true;
+			cl_bm_winner_state.seen_intermission = false;
+			cl_bm_winner_state.recv_rt = cls.realtime;
 			cl_bm_winner_state.win_team = win_team;
 			cl_bm_winner_state.t1_score = t1_score;
 			cl_bm_winner_state.t2_score = t2_score;
@@ -4036,6 +4040,13 @@ static void CL_KPX_DrawCrashRadar (void)
 		&& cl.frame.playerstate.pmove.pm_time >= 1
 		&& cl.frame.playerstate.pmove.pm_time <= CL_MAX_CLIENTS ()) ? 1 : 0;
 
+	if (cl_bm_winner_state.valid && cl.frame.valid
+		&& (cl.frame.playerstate.pmove.pm_type != PM_FREEZE || cl.frame.playerstate.gunindex != 0 || (!cl.attractloop && is_chase_pmove))
+		&& (cl_bm_winner_state.seen_intermission || cls.realtime - cl_bm_winner_state.recv_rt > 3000 || cls.realtime < cl_bm_winner_state.recv_rt))
+	{
+		memset (&cl_bm_winner_state, 0, sizeof(cl_bm_winner_state));
+	}
+
 	if (!CL_CrashRadar_ShouldDraw (opt_on, kpx_on,
 		cl_cradar.valid ? 1 : 0, age_ms, KPX_CRADAR_TIMEOUT_MS,
 		(cls.state == ca_active) ? 1 : 0, cl.frame.valid ? 1 : 0,
@@ -4867,18 +4878,71 @@ static qboolean CL_KPX_CalcBagmanBannerLayout (cl_bm_banner_layout_t *out)
 	char		t1_name[64], t2_name[64];
 	char		win_name[64], mvp_name[64], diff_str[32];
 	int			len1, len2;
+	int			layout_flags = 0;
+	int			is_pm_freeze, is_demo, pm_no_pred, is_darken, should_show;
+	const player_state_t *ps;
 
 	memset (out, 0, sizeof(*out));
 	CL_KPX_EnsureCvars ();
 
-	if (cls.state != ca_active || !cl.frame.valid || cl.frame.playerstate.pmove.pm_type != PM_FREEZE)
+	if (cls.state != ca_active || !cl.frame.valid)
 	{
 		cl_bm_layout_mvp_name[0] = 0;
 		cl_bm_layout_mvp_team = 0;
 		return false;
 	}
-	if (!KP_OptEnabled ("cl_bm_winner"))
+
+	ps = &cl.frame.playerstate;
+	is_pm_freeze = (ps->pmove.pm_type == PM_FREEZE) ? 1 : 0;
+	is_demo = cl.attractloop ? 1 : 0;
+	pm_no_pred = ((ps->pmove.pm_flags & PMF_NO_PREDICTION) != 0) ? 1 : 0;
+	is_darken = (ps->blend[0] <= 0.02f && ps->blend[1] <= 0.02f && ps->blend[2] <= 0.02f && ps->blend[3] >= 0.45f) ? 1 : 0;
+	if ((ps->stats[STAT_LAYOUTS] & 1) && cl.layout[0])
+		layout_flags = CL_BagmanLayout_Classify (cl.layout);
+
+	/* Expire stale \x7Fp bmwin once gameplay resumes on the same map (e.g. MATCHSETUP -> MATCH). */
+	if (cl_bm_winner_state.valid)
+	{
+		if (is_pm_freeze && ps->gunindex == 0 && (is_demo || !pm_no_pred)
+			&& !(layout_flags & CL_BMLAYOUT_NON_INTERMISSION))
+		{
+			cl_bm_winner_state.seen_intermission = true;
+		}
+		else if (cl_bm_winner_state.seen_intermission
+			|| cls.realtime - cl_bm_winner_state.recv_rt > 3000
+			|| cls.realtime < cl_bm_winner_state.recv_rt)
+		{
+			memset (&cl_bm_winner_state, 0, sizeof(cl_bm_winner_state));
+		}
+	}
+
+	should_show = CL_BagmanBanner_ShouldShow (
+		cl_bm_winner_state.valid ? 1 : 0,
+		CL_KPX_IsBagmanActive () ? 1 : 0,
+		KP_OptEnabled ("cl_bm_winner") ? 1 : 0,
+		(cls.state == ca_active) ? 1 : 0,
+		cl.frame.valid ? 1 : 0,
+		is_pm_freeze,
+		is_demo,
+		pm_no_pred,
+		ps->pmove.pm_time,
+		CL_MAX_CLIENTS (),
+		ps->gunindex,
+		(ps->stats[STAT_LAYOUTS] & 1) ? 1 : 0,
+		ps->stats[STAT_HIDE_HUD] ? 1 : 0,
+		ps->stats[STAT_HEALTH],
+		is_darken,
+		layout_flags);
+
+	if (!should_show)
+	{
+		if (!is_pm_freeze)
+		{
+			cl_bm_layout_mvp_name[0] = 0;
+			cl_bm_layout_mvp_team = 0;
+		}
 		return false;
+	}
 
 	CL_KPX_ParseTeamNamesFromStatusbar (t1_name, sizeof(t1_name), t2_name, sizeof(t2_name));
 
@@ -4900,16 +4964,8 @@ static qboolean CL_KPX_CalcBagmanBannerLayout (cl_bm_banner_layout_t *out)
 	}
 	else
 	{
-		/* Vanilla / 3rd-party Bagman fallback (e.g. joybots): require Bagman HUD + intermission scoreboard */
-		if (!CL_KPX_IsBagmanActive ())
-			return false;
-		if (!(cl.frame.playerstate.stats[STAT_LAYOUTS] & 1))
-			return false;
-		if (cl.frame.playerstate.stats[STAT_HIDE_HUD])
-			return false;
-
-		t1_score = cl.frame.playerstate.stats[STAT_TEAM1_SCORE];
-		t2_score = cl.frame.playerstate.stats[STAT_TEAM2_SCORE];
+		t1_score = ps->stats[STAT_TEAM1_SCORE];
+		t2_score = ps->stats[STAT_TEAM2_SCORE];
 		if (t1_score > t2_score)
 		{
 			win_team = 1;

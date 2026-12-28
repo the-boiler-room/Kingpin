@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #define R_LOG_AREA	LA_MODEL		// this file's prints are in this log area (R_Printf, gl_local.h)
 #include "gl_local.h"
+#include "gl_flashlight.h"
 #include "gl_wnorm.h"
 #include "gl_prof.h"
 #include "gl_rmodel.h"
@@ -334,6 +335,87 @@ void Mod_Init (void)
 
 
 
+/* Bounded negative cache for missing non-crash Mod_ForName lookups (e.g. absent
+ * players/<model>/w_*.mdx probed on every CL_LoadClientinfo). Cleared on map
+ * registration, Mod_FreeAll, and Mod_Shutdown. */
+#define MOD_NEGCACHE_SIZE	256
+
+typedef struct
+{
+	char		name[MAX_QPATH];
+	unsigned	hash;
+} mod_negcache_entry_t;
+
+static mod_negcache_entry_t	mod_negcache[MOD_NEGCACHE_SIZE];
+static int					mod_negcache_count = 0;
+static int					mod_negcache_next = 0;
+
+static unsigned Mod_NegCacheHash (const char *name)
+{
+	unsigned h = 2166136261u;
+	while (*name)
+	{
+		unsigned char c = (unsigned char)*name++;
+		if (c >= 'A' && c <= 'Z')
+			c = (unsigned char)(c - 'A' + 'a');
+		h ^= c;
+		h *= 16777619u;
+	}
+	return h;
+}
+
+static qboolean Mod_NegCacheFind (const char *name)
+{
+	unsigned	h;
+	int			i;
+
+	if (!name || !name[0] || mod_negcache_count <= 0)
+		return false;
+	h = Mod_NegCacheHash (name);
+	for (i = 0; i < mod_negcache_count; i++)
+	{
+		if (mod_negcache[i].hash == h && !Q_stricmp (mod_negcache[i].name, (char *)name))
+			return true;
+	}
+	return false;
+}
+
+static void Mod_NegCacheAdd (const char *name)
+{
+	unsigned	h;
+	int			i, slot;
+	size_t		len;
+
+	if (!name || !name[0])
+		return;
+	len = strlen (name);
+	if (len >= MAX_QPATH)
+		return;
+	h = Mod_NegCacheHash (name);
+	for (i = 0; i < mod_negcache_count; i++)
+	{
+		if (mod_negcache[i].hash == h && !Q_stricmp (mod_negcache[i].name, (char *)name))
+			return;
+	}
+	if (mod_negcache_count < MOD_NEGCACHE_SIZE)
+	{
+		slot = mod_negcache_count++;
+	}
+	else
+	{
+		slot = mod_negcache_next;
+		mod_negcache_next = (mod_negcache_next + 1) % MOD_NEGCACHE_SIZE;
+	}
+	memcpy (mod_negcache[slot].name, name, len + 1);
+	mod_negcache[slot].hash = h;
+}
+
+void Mod_ClearNegCache (void)
+{
+	mod_negcache_count = 0;
+	mod_negcache_next = 0;
+}
+
 /*
 ==================
 Mod_ForName
@@ -356,7 +438,7 @@ model_t *Mod_ForName (char *name, qboolean crash)
 			known = 1;
 			break;
 		}
-	if (known)
+	if (known || (!crash && Mod_NegCacheFind (name)))
 		return Mod_ForName_ (name, crash);
 	t0 = Prof_NowMs ();
 	PROF_BEGIN (PROF_MODLOAD);
@@ -428,6 +510,9 @@ static model_t *Mod_ForName_ (char *name, qboolean crash)
 			return model;
 	}
 
+	if (!crash && Mod_NegCacheFind (name))
+		return NULL;
+
 	// take the first empty slot, or grow the table by one
 	for (slot = 0; (model = Mod_KnownModel (slot)) != NULL; slot++)
 	{
@@ -460,6 +545,7 @@ static model_t *Mod_ForName_ (char *name, qboolean crash)
 		}
 		if (crash)
 			ri.Sys_Error (ERR_DROP, "Mod_NumForName: %s not found", model->name);
+		Mod_NegCacheAdd (model->name);
 		memset (model->name, 0, sizeof(model->name));
 		mod_loading = NULL;
 		return NULL;
@@ -3168,6 +3254,8 @@ void R_EndRegistration (void)
 	}
 
 	GL_FreeUnusedImages ();
+	FL_WarmShaders ();
+	WN_WarmShaders ();
 	RMG_PrintTotals ();
 }
 
@@ -3210,6 +3298,7 @@ void Mod_FreeAll (void)
 	int		i;
 	model_t	*mod;
 
+	Mod_ClearNegCache ();
 	Mod_DiscardRefused ();
 	for (i = 0; (mod = Mod_KnownModel (i)) != NULL; i++)
 	{

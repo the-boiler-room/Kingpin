@@ -387,6 +387,7 @@ void S_Init (void)
 		KPLOG (LA_SOUND, LL_DEBUG, "sound.init", "rate=%d bits=%d channels=%d", dma.speed, dma.samplebits, dma.channels);
 
 		S_StopAllSounds ();
+		S_AsyncInit ();
 	}
 
 	Com_Printf("------------------------------------\n");
@@ -1891,7 +1892,11 @@ void S_AddLoopSounds (void)
 		if (!sfx)
 			continue;		// bad sound effect
 		if (!sfx->cache)
-			S_LoadSound (sfx);	// Kingpin: load the loop sound on demand
+		{
+			if (S_AsyncQueueLoad (sfx))
+				continue;	// load on worker thread instead of stalling the main thread
+			S_LoadSound (sfx);	// synchronous fallback when s_async is off or capturing
+		}
 		sc = sfx->cache;
 		if (!sc)
 			continue;

@@ -458,7 +458,12 @@ void CL_PrepRefresh (void)
 		return;		// no map loaded
 
 	if (cl.attractloop)
+	{
 		CM_LoadMap (cl.configstrings[cs_models+1], true, &map_checksum);	// a demo's server loads no collision map
+#ifdef KP_OPTIONAL_RAGDOLL
+		rd_joy_client_map (cl.configstrings[cs_models+1]);
+#endif
+	}
 
 	KP_EntColor_Load (&cl_entcolors, CM_EntityString (), 0);
 

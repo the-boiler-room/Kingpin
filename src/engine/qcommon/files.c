@@ -20,6 +20,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #define KPLOG_AREA	LA_FS		// this file's prints are in this log area (qcommon.h, kplog.h)
 #include <limits.h>
+#include <stdatomic.h>
+#include <sys/stat.h>
 #include "qcommon.h"
 #include "cl_votecore.h"
 #ifdef _WIN32
@@ -30,6 +32,15 @@ __declspec(dllimport) unsigned long __stdcall GetEnvironmentVariableA (const cha
 __declspec(dllimport) int __stdcall SetCurrentDirectoryA (const char *lpPathName);
 __declspec(dllimport) unsigned long __stdcall GetCurrentProcessId (void);
 __declspec(dllimport) void __stdcall Sleep (unsigned long dwMilliseconds);
+typedef struct {
+	unsigned long	dwFileAttributes;
+	unsigned long	ftCreationTimeLow, ftCreationTimeHigh;
+	unsigned long	ftLastAccessTimeLow, ftLastAccessTimeHigh;
+	unsigned long	ftLastWriteTimeLow, ftLastWriteTimeHigh;
+	unsigned long	nFileSizeHigh;
+	unsigned long	nFileSizeLow;
+} fs_win32_fad_t;
+__declspec(dllimport) int __stdcall GetFileAttributesExA (const char *lpFileName, int fInfoLevelId, void *lpFileInformation);
 #else
 #include <stdlib.h>
 #include <unistd.h>
@@ -85,13 +96,177 @@ typedef struct
 	qboolean	config;		// a file of a downloaded pak that only exec reads (FS_LoadExecFile); the rest of the engine does not see it
 } packfile_t;
 
+#define PAK_FLAG_PROPS		(1u << 0)
+#define PAK_FLAG_HIRES		(1u << 1)
+#define PAK_FLAG_PNG_JPG	(1u << 2)
+#define PAK_FLAG_REP_MDL	(1u << 3)
+#define PAK_FLAG_OGG_MP3	(1u << 4)
+#define PAK_FLAG_ANIM		(1u << 5)
+
 typedef struct pack_s
 {
-	char	filename[MAX_OSPATH];
-	FILE	*handle;
-	int		numfiles;
-	packfile_t	*files;
+	char			filename[MAX_OSPATH];
+	FILE			*handle;
+	int				numfiles;
+	packfile_t		*files;
+	int				*hash_table;	// open-addressed index table (-1 = empty)
+	int				hash_mask;		// power-of-2 minus 1
+	unsigned int	flags;			// PAK_FLAG_* content bitmask for O(1) miss rejection
+	_Atomic int		handle_lock;	// guards persistent handle fseek/fread across main & snd_async threads
 } pack_t;
+
+static unsigned int FS_HashPathI (const char *s)
+{
+	unsigned int h = 2166136261u;
+
+	while (*s)
+	{
+		unsigned char c = (unsigned char)*s++;
+		if (c >= 'A' && c <= 'Z')
+			c = (unsigned char)(c - 'A' + 'a');
+		h ^= c;
+		h *= 16777619u;
+	}
+	return h;
+}
+
+static unsigned int FS_FilenamePakFlag (const char *name)
+{
+	unsigned int flags = 0u;
+	size_t len;
+
+	if (!name || !name[0])
+		return 0u;
+	if ((name[0] == 'h' || name[0] == 'H') && !Q_strncasecmp ((char *)name, "hires/", 6))
+		flags |= PAK_FLAG_HIRES;
+	len = strlen (name);
+	if (len >= 6 && !Q_strcasecmp ((char *)(name + len - 6), ".props"))
+		flags |= PAK_FLAG_PROPS;
+	else if (len >= 5 && !Q_strcasecmp ((char *)(name + len - 5), ".gltf"))
+		flags |= PAK_FLAG_REP_MDL;
+	else if (len >= 5 && !Q_strcasecmp ((char *)(name + len - 5), ".anim"))
+		flags |= PAK_FLAG_ANIM;
+	else if (len >= 4 && name[len - 4] == '.')
+	{
+		const char *ext = name + len - 4;
+		if (!Q_strcasecmp ((char *)ext, ".png") || !Q_strcasecmp ((char *)ext, ".jpg"))
+			flags |= PAK_FLAG_PNG_JPG;
+		else if (!Q_strcasecmp ((char *)ext, ".glb") || !Q_strcasecmp ((char *)ext, ".md3"))
+			flags |= PAK_FLAG_REP_MDL;
+		else if (!Q_strcasecmp ((char *)ext, ".ogg") || !Q_strcasecmp ((char *)ext, ".mp3"))
+			flags |= PAK_FLAG_OGG_MP3;
+	}
+	return flags;
+}
+
+static int FS_PakFindEntry (const pack_t *pak, const char *filename, qboolean config)
+{
+	unsigned int req;
+	int slot;
+
+	if (!pak || pak->numfiles <= 0 || !pak->hash_table || !filename)
+		return -1;
+	req = FS_FilenamePakFlag (filename);
+	if ((req & ~pak->flags) != 0u)
+		return -1;
+
+	slot = (int)(FS_HashPathI (filename) & (unsigned int)pak->hash_mask);
+	for (;;)
+	{
+		int idx = pak->hash_table[slot];
+		if (idx < 0)
+			return -1;
+		if (!Q_strcasecmp (pak->files[idx].name, (char *)filename) && (config || !pak->files[idx].config))
+			return idx;
+		slot = (slot + 1) & pak->hash_mask;
+	}
+}
+
+static void FS_PakLock (pack_t *pak)
+{
+	while (atomic_exchange_explicit (&pak->handle_lock, 1, memory_order_acquire) != 0)
+		FS_SleepMs (0);
+}
+
+static void FS_PakUnlock (pack_t *pak)
+{
+	atomic_store_explicit (&pak->handle_lock, 0, memory_order_release);
+}
+
+static void FS_FreePack (pack_t *pak)
+{
+	if (!pak)
+		return;
+	if (pak->handle)
+		fclose (pak->handle);
+	if (pak->hash_table)
+		Z_Free (pak->hash_table);
+	if (pak->files)
+		Z_Free (pak->files);
+	Z_Free (pak);
+}
+
+/* Reads pf->filelen bytes directly from pak->handle under pak->handle_lock without
+ * reopening the pak file on every lookup (eliminates repeated CreateFileW/CloseHandle
+ * AV-filter overhead during gameplay and precache). Reopens once only if I/O fails. */
+static qboolean FS_PakReadEntry (pack_t *pak, const packfile_t *pf, void *dst)
+{
+	int			attempt;
+	qboolean	ok = false;
+
+	if (pf->filelen == 0)
+		return true;
+
+	FS_PakLock (pak);
+	for (attempt = 0; attempt < 2; attempt++)
+	{
+		if (!pak->handle)
+		{
+			int reopen;
+			for (reopen = 0; reopen < 5; reopen++)
+			{
+				pak->handle = Sys_FOpenShared (pak->filename, "rb");
+				if (pak->handle)
+					break;
+				if (reopen < 4)
+					FS_SleepMs (20);
+			}
+			if (!pak->handle)
+				break;
+		}
+		if (fseek (pak->handle, pf->filepos, SEEK_SET) == 0)
+		{
+			byte	*out = (byte *)dst;
+			int		rem = pf->filelen;
+			int		tries = 0;
+
+			while (rem > 0)
+			{
+				int		chunk = rem > 0x10000 ? 0x10000 : rem;
+				size_t	got = fread (out, 1, (size_t)chunk, pak->handle);
+
+				if (got == 0)
+				{
+					if (++tries >= 3)
+						break;
+					FS_SleepMs (20);
+					continue;
+				}
+				out += got;
+				rem -= (int)got;
+			}
+			if (rem == 0)
+			{
+				ok = true;
+				break;
+			}
+		}
+		fclose (pak->handle);
+		pak->handle = NULL;
+	}
+	FS_PakUnlock (pak);
+	return ok;
+}
 
 char	fs_gamedir[MAX_OSPATH];
 static char	fs_read_gamedir[MAX_OSPATH];
@@ -171,6 +346,9 @@ static const char *FS_DiskPath (char *name, const char *path)
 // opens path with openfile, and when that fails, the same path with the names on disk
 static FILE *FS_fopenRead (FILE *(*openfile) (const char *, const char *), const char *path, const char *mode)
 {
+#ifdef _WIN32
+	return openfile (path, mode);
+#else
 	char		name[MAX_OSPATH * 2];
 	const char	*disk;
 	FILE		*f;
@@ -180,6 +358,7 @@ static FILE *FS_fopenRead (FILE *(*openfile) (const char *, const char *), const
 		return f;
 	disk = FS_DiskPath (name, path);
 	return strcmp (disk, path) ? openfile (disk, mode) : NULL;
+#endif
 }
 
 FILE *FS_fopen (const char *path, const char *mode)
@@ -208,6 +387,9 @@ int FS_remove (const char *path)
 // path names a file or a folder, as given or with the names on disk
 static qboolean FS_FileExists (const char *path)
 {
+#ifdef _WIN32
+	return Sys_FileExists (path);
+#else
 	char		name[MAX_OSPATH * 2];
 	const char	*disk;
 
@@ -215,6 +397,68 @@ static qboolean FS_FileExists (const char *path)
 		return true;
 	disk = FS_DiskPath (name, path);
 	return strcmp (disk, path) && Sys_FileExists (disk);
+#endif
+}
+
+/* Returns 1 if path is a regular file on disk (sets *out_len to file size, or -3 if >= 2GB),
+ * 0 if absent or a directory. Avoids CreateFileW/CloseHandle AV-filter overhead for existence probes. */
+static int FS_StatRegularFile (const char *path, int *out_len)
+{
+#ifdef _WIN32
+	fs_win32_fad_t		fad;
+	unsigned long long	sz;
+
+	if (!GetFileAttributesExA (path, 0, &fad) || (fad.dwFileAttributes & (0x10u | 0x40u)) != 0u)
+		return 0;
+	sz = ((unsigned long long)fad.nFileSizeHigh << 32) | (unsigned long long)fad.nFileSizeLow;
+	if ((fad.dwFileAttributes & 0x400u) != 0u && sz == 0u)
+	{
+		/* Reparse point (NTFS symlink): follow link to get true target size & reject dangling links */
+		struct __stat64 st;
+		if (_stat64 (path, &st) != 0 || (st.st_mode & _S_IFMT) != _S_IFREG)
+			return 0;
+		if (st.st_size < 0 || st.st_size > (long long)INT_MAX)
+		{
+			if (out_len)
+				*out_len = -3;
+			return 1;
+		}
+		if (out_len)
+			*out_len = (int)st.st_size;
+		return 1;
+	}
+	if (sz > (unsigned long long)INT_MAX)
+	{
+		if (out_len)
+			*out_len = -3;
+		return 1;
+	}
+	if (out_len)
+		*out_len = (int)sz;
+	return 1;
+#else
+	char		name[MAX_OSPATH * 2];
+	const char	*disk;
+	struct stat	st;
+
+	if (stat (path, &st) != 0)
+	{
+		disk = FS_DiskPath (name, path);
+		if (!strcmp (disk, path) || stat (disk, &st) != 0)
+			return 0;
+	}
+	if (!S_ISREG (st.st_mode))
+		return 0;
+	if (st.st_size < 0 || (unsigned long long)st.st_size > (unsigned long long)INT_MAX)
+	{
+		if (out_len)
+			*out_len = -3;
+		return 1;
+	}
+	if (out_len)
+		*out_len = (int)st.st_size;
+	return 1;
+#endif
 }
 
 
@@ -397,34 +641,33 @@ static int FS_OpenFileMinRank (char *filename, FILE **file, int *frompak, char *
 	// is the element a pak file?
 		if (search->pack)
 		{
-		// look through all the pak file elements
 			pak = search->pack;
-			for (i=0 ; i<pak->numfiles ; i++)
-				if (!Q_strcasecmp (pak->files[i].name, filename) && (config || !pak->files[i].config))
-				{	// found it!
-					int attempt;
+			i = FS_PakFindEntry (pak, filename, config);
+			if (i >= 0)
+			{	// found it!
+				int attempt;
 
-					*file = NULL;
-					// open a new shared handle on the pakfile with brief retry for transient AV/Defender locks
-					for (attempt = 0; attempt < 5; attempt++)
-					{
-						*file = Sys_FOpenShared (pak->filename, "rb");
-						if (*file)
-							break;
-						if (attempt < 4)
-							FS_SleepMs (20);
-					}
-					if (!*file)
-					{
-						if (!reopen_fail_pak[0])
-							snprintf (reopen_fail_pak, sizeof(reopen_fail_pak), "%s", pak->filename);
-						break;	// skip locked/unavailable pak and keep searching lower-priority paths
-					}
-					*frompak = pak->files[i].config ? 2 : 1;
-					snprintf (msg, msgsize, "PackFile: %s : %s\n", pak->filename, filename);
-					fseek (*file, pak->files[i].filepos, SEEK_SET);
-					return pak->files[i].filelen;
+				*file = NULL;
+				// open a new shared handle on the pakfile with brief retry for transient AV/Defender locks
+				for (attempt = 0; attempt < 5; attempt++)
+				{
+					*file = Sys_FOpenShared (pak->filename, "rb");
+					if (*file)
+						break;
+					if (attempt < 4)
+						FS_SleepMs (20);
 				}
+				if (!*file)
+				{
+					if (!reopen_fail_pak[0])
+						snprintf (reopen_fail_pak, sizeof(reopen_fail_pak), "%s", pak->filename);
+					continue;	// skip locked/unavailable pak and keep searching lower-priority paths
+				}
+				*frompak = pak->files[i].config ? 2 : 1;
+				snprintf (msg, msgsize, "PackFile: %s : %s\n", pak->filename, filename);
+				fseek (*file, pak->files[i].filepos, SEEK_SET);
+				return pak->files[i].filelen;
+			}
 		}
 		else
 		{		
@@ -548,6 +791,244 @@ void FS_Read (void *buffer, int len, FILE *f)
 }
 
 /*
+Whole-file read or existence/size stat matching FS_OpenFileMinRank search precedence.
+- When buffer == NULL: returns file length from RAM (.pak) or _stat64/stat (loose file) with ZERO fopen/CreateFileW calls.
+- When buffer != NULL: reads .pak entries directly via persistent locked pak->handle (ZERO pak reopen), and loose files via FS_fopen.
+  use_zone == true allocates via Z_Malloc and reads loose files via FS_Read (main thread);
+  use_zone == false allocates via malloc and reads loose files via fread (loader thread, writes no globals).
+*/
+static int FS_LoadWholeMinRank (char *filename, void **buffer, qboolean use_zone, int *frompak, char *msg, int msgsize, qboolean config, int min_rank)
+{
+	searchpath_t	*search;
+	char			netpath[MAX_OSPATH + MAX_QPATH + 16];
+	char			reopen_fail_pak[MAX_OSPATH];
+	pack_t			*pak;
+	int				i, len;
+	filelink_t		*link;
+	size_t			fnlen = filename ? strlen (filename) : 0;
+	qboolean		prefer_loose_bsp = (fnlen > 9
+		&& !Q_strncasecmp (filename, "maps/", 5)
+		&& !Q_strcasecmp (filename + fnlen - 4, ".bsp")) ? true : false;
+
+	if (buffer)
+		*buffer = NULL;
+	*frompak = 0;
+	msg[0] = 0;
+	reopen_fail_pak[0] = 0;
+
+	// check for links first (rank 0)
+	if (min_rank <= 0)
+	{
+		for (link = fs_links ; link ; link = link->next)
+		{
+			if (!strncmp (filename, link->from, link->fromlength))
+			{
+				snprintf (netpath, sizeof(netpath), "%s%s", link->to, filename + link->fromlength);
+				if (!buffer)
+				{
+					if (!FS_StatRegularFile (netpath, &len))
+						return -1;
+					if (len == -3)
+					{
+						snprintf (msg, msgsize, "WARNING: %s is 2 GB or more, or its length cannot be told: it is not used\n", netpath);
+						return -3;
+					}
+					snprintf (msg, msgsize, "link file: %s\n", netpath);
+					return len;
+				}
+				{
+					FILE *f = FS_fopen (netpath, "rb");
+					if (!f)
+						return -1;
+					len = FS_filelength (f);
+					if (len < 0)
+						return FS_RefuseFile (&f, msg, msgsize, netpath);
+					snprintf (msg, msgsize, "link file: %s\n", netpath);
+					if (use_zone)
+					{
+						void *buf = Z_Malloc (len);
+						FS_Read (buf, len, f);
+						fclose (f);
+						*buffer = buf;
+					}
+					else
+					{
+						byte *buf = (byte *)malloc (len ? (size_t)len : 1u);
+						if (!buf || (len > 0 && (int)fread (buf, 1, (size_t)len, f) != len))
+						{
+							free (buf);
+							fclose (f);
+							return -1;
+						}
+						fclose (f);
+						*buffer = buf;
+					}
+					return len;
+				}
+			}
+		}
+	}
+
+	for (search = fs_searchpaths ; search ; search = search->next)
+	{
+		if (min_rank > 0 && search->gamedir_rank < min_rank)
+			continue;
+		if (prefer_loose_bsp && search->pack)
+		{
+			searchpath_t *s2;
+			for (s2 = search->next ; s2 && s2->gamedir_rank == search->gamedir_rank ; s2 = s2->next)
+			{
+				if (s2->pack)
+					continue;
+				if (snprintf (netpath, sizeof(netpath), "%s/%s", s2->filename, filename) >= (int)sizeof(netpath))
+					continue;
+				if (!buffer)
+				{
+					if (!FS_StatRegularFile (netpath, &len))
+						continue;
+					if (len == -3)
+					{
+						snprintf (msg, msgsize, "WARNING: %s is 2 GB or more, or its length cannot be told: it is not used\n", netpath);
+						return -3;
+					}
+					snprintf (msg, msgsize, "FindFile: %s\n", netpath);
+					return len;
+				}
+				if (!FS_FileExists (netpath))
+					continue;
+				{
+					FILE *f = FS_fopen (netpath, "rb");
+					if (!f)
+						continue;
+					len = FS_filelength (f);
+					if (len < 0)
+						return FS_RefuseFile (&f, msg, msgsize, netpath);
+					snprintf (msg, msgsize, "FindFile: %s\n", netpath);
+					if (use_zone)
+					{
+						void *buf = Z_Malloc (len);
+						FS_Read (buf, len, f);
+						fclose (f);
+						*buffer = buf;
+					}
+					else
+					{
+						byte *buf = (byte *)malloc (len ? (size_t)len : 1u);
+						if (!buf || (len > 0 && (int)fread (buf, 1, (size_t)len, f) != len))
+						{
+							free (buf);
+							fclose (f);
+							return -1;
+						}
+						fclose (f);
+						*buffer = buf;
+					}
+					return len;
+				}
+			}
+		}
+
+		if (search->pack)
+		{
+			pak = search->pack;
+			i = FS_PakFindEntry (pak, filename, config);
+			if (i >= 0)
+			{
+				const packfile_t *pf = &pak->files[i];
+				*frompak = pf->config ? 2 : 1;
+				snprintf (msg, msgsize, "PackFile: %s : %s\n", pak->filename, filename);
+				if (!buffer)
+					return pf->filelen;
+				if (use_zone)
+				{
+					void *buf = Z_Malloc (pf->filelen);
+					if (!FS_PakReadEntry (pak, pf, buf))
+					{
+						Z_Free (buf);
+						*frompak = 0;
+						if (!reopen_fail_pak[0])
+							snprintf (reopen_fail_pak, sizeof(reopen_fail_pak), "%s", pak->filename);
+						continue;
+					}
+					*buffer = buf;
+				}
+				else
+				{
+					byte *buf = (byte *)malloc (pf->filelen ? (size_t)pf->filelen : 1u);
+					if (!buf || !FS_PakReadEntry (pak, pf, buf))
+					{
+						free (buf);
+						*frompak = 0;
+						if (!reopen_fail_pak[0])
+							snprintf (reopen_fail_pak, sizeof(reopen_fail_pak), "%s", pak->filename);
+						continue;
+					}
+					*buffer = buf;
+				}
+				return pf->filelen;
+			}
+		}
+		else
+		{
+			if (snprintf (netpath, sizeof(netpath), "%s/%s", search->filename, filename) >= (int)sizeof(netpath))
+				continue;
+			if (!buffer)
+			{
+				if (!FS_StatRegularFile (netpath, &len))
+					continue;
+				if (len == -3)
+				{
+					snprintf (msg, msgsize, "WARNING: %s is 2 GB or more, or its length cannot be told: it is not used\n", netpath);
+					return -3;
+				}
+				snprintf (msg, msgsize, "FindFile: %s\n", netpath);
+				return len;
+			}
+			if (!FS_FileExists (netpath))
+				continue;
+			{
+				FILE *f = FS_fopen (netpath, "rb");
+				if (!f)
+					continue;
+				len = FS_filelength (f);
+				if (len < 0)
+					return FS_RefuseFile (&f, msg, msgsize, netpath);
+				snprintf (msg, msgsize, "FindFile: %s\n", netpath);
+				if (use_zone)
+				{
+					void *buf = Z_Malloc (len);
+					FS_Read (buf, len, f);
+					fclose (f);
+					*buffer = buf;
+				}
+				else
+				{
+					byte *buf = (byte *)malloc (len ? (size_t)len : 1u);
+					if (!buf || (len > 0 && (int)fread (buf, 1, (size_t)len, f) != len))
+					{
+						free (buf);
+						fclose (f);
+						return -1;
+					}
+					fclose (f);
+					*buffer = buf;
+				}
+				return len;
+			}
+		}
+	}
+
+	if (reopen_fail_pak[0])
+	{
+		snprintf (msg, msgsize, "%s", reopen_fail_pak);
+		return -2;
+	}
+
+	snprintf (msg, msgsize, "FindFile: can't find %s\n", filename);
+	return -1;
+}
+
+/*
 ============
 FS_LoadFile
 
@@ -557,34 +1038,29 @@ a null buffer will just return the file length without loading
 */
 int FS_LoadFile (char *path, void **buffer)
 {
-	byte	*buf;
-	FILE	*h;
+	char	msg[MAX_OSPATH * 2 + 64];
 	int		len;
 
-	buf = NULL;	// quiet compiler warning
+	fs_lastfile_set = 1;
+	strncpy (fs_last_file, path, sizeof(fs_last_file) - 1);
+	fs_last_file[sizeof(fs_last_file) - 1] = 0;
 
-// look for it in the filesystem or pack files
-	len = FS_FOpenFile (path, &h, 1);
-	if (!h)
+	len = FS_LoadWholeMinRank (path, buffer, true, &file_from_pak, msg, sizeof(msg), false, 0);
+	if (len == -2)
 	{
+		Com_Printf ("WARNING: Couldn't reopen %s (file locked or unavailable); skipping \"%s\"\n", msg, path);
 		if (buffer)
 			*buffer = NULL;
 		return -1;
 	}
-	
-	if (!buffer)
+	if (len == -3)
 	{
-		fclose (h);
-		return len;
+		Com_Printf ("%s", msg);
+		if (buffer)
+			*buffer = NULL;
+		return -1;
 	}
-
-	buf = Z_Malloc(len);
-	*buffer = buf;
-
-	FS_Read (buf, len, h);
-
-	fclose (h);
-
+	Com_DPrintf ("%s", msg);
 	return len;
 }
 
@@ -601,24 +1077,27 @@ else, and whose text runs as the server's.
 int FS_LoadExecFile (char *path, void **buffer, qboolean *fromserver)
 {
 	char	msg[MAX_OSPATH * 2 + 64];
-	FILE	*h;
 	int		len = -1, pak = 0;
 
 	*buffer = NULL;
+	fs_lastfile_set = 1;
+	strncpy (fs_last_file, path, sizeof(fs_last_file) - 1);
+	fs_last_file[sizeof(fs_last_file) - 1] = 0;
+
 	if (Cmd_FromServer () && fs_active_gamedir_rank > fs_base_gamedir_rank)
 	{
 		/* When a remote mod server (or a script inside its downloaded pak) executes
 		 * a mod script like pak.cfg / crash_xmas.run, check the active mod's own layer
 		 * first (non-config before downloaded-pak config) so lower-rank packs or stray
 		 * files in main cannot shadow the active mod's downloaded pak configs. */
-		len = FS_OpenFileMinRank (path, &h, &pak, msg, sizeof(msg), false, fs_active_gamedir_rank);
+		len = FS_LoadWholeMinRank (path, buffer, true, &pak, msg, sizeof(msg), false, fs_active_gamedir_rank);
 		if (len == -1)
-			len = FS_OpenFileMinRank (path, &h, &pak, msg, sizeof(msg), true, fs_active_gamedir_rank);
+			len = FS_LoadWholeMinRank (path, buffer, true, &pak, msg, sizeof(msg), true, fs_active_gamedir_rank);
 	}
 	if (len == -1)
-		len = FS_OpenFile (path, &h, &pak, msg, sizeof(msg), false);
+		len = FS_LoadWholeMinRank (path, buffer, true, &pak, msg, sizeof(msg), false, 0);
 	if (len == -1)
-		len = FS_OpenFile (path, &h, &pak, msg, sizeof(msg), true);
+		len = FS_LoadWholeMinRank (path, buffer, true, &pak, msg, sizeof(msg), true, 0);
 	if (len == -2)
 	{
 		Com_Printf ("WARNING: Couldn't reopen %s (file locked or unavailable); skipping \"%s\"\n", msg, path);
@@ -630,9 +1109,6 @@ int FS_LoadExecFile (char *path, void **buffer, qboolean *fromserver)
 		return -1;
 	Com_DPrintf ("%s", msg);
 	*fromserver = pak == 2;
-	*buffer = Z_Malloc (len);
-	FS_Read (*buffer, len, h);
-	fclose (h);
 	return len;
 }
 
@@ -650,24 +1126,12 @@ folder-name cache on Unix is locked (unix/q_shunix.c). -1 (and NULL) when the fi
 int FS_LoadFileThread (char *path, void **buffer)
 {
 	char	msg[MAX_OSPATH * 2 + 64];
-	FILE	*h;
 	int		len, pak;
-	byte	*buf;
 
 	*buffer = NULL;
-	len = FS_OpenFile (path, &h, &pak, msg, sizeof(msg), false);
+	len = FS_LoadWholeMinRank (path, buffer, false, &pak, msg, sizeof(msg), false, 0);
 	if (len < 0)
 		return -1;
-	buf = malloc (len ? len : 1);
-	if (buf && (int)fread (buf, 1, len, h) != len)
-	{
-		free (buf);
-		buf = NULL;
-	}
-	fclose (h);
-	if (!buf)
-		return -1;
-	*buffer = buf;
 	return len;
 }
 
@@ -820,10 +1284,31 @@ pack_t *FS_LoadPackFile (char *packfile)
 	}
 
 	pack = Z_Malloc (sizeof (pack_t));
+	memset (pack, 0, sizeof (pack_t));
 	strcpy (pack->filename, packfile);
 	pack->handle = packhandle;
 	pack->numfiles = numpackfiles;
 	pack->files = newfiles;
+	atomic_init (&pack->handle_lock, 0);
+
+	if (numpackfiles > 0)
+	{
+		int hash_size = 1;
+		while (hash_size < numpackfiles * 2 + 2)
+			hash_size <<= 1;
+		pack->hash_mask = hash_size - 1;
+		pack->hash_table = Z_Malloc (hash_size * sizeof (int));
+		for (i = 0; i < hash_size; i++)
+			pack->hash_table[i] = -1;
+		for (i = 0; i < numpackfiles; i++)
+		{
+			int slot = (int)(FS_HashPathI (newfiles[i].name) & (unsigned int)pack->hash_mask);
+			pack->flags |= FS_FilenamePakFlag (newfiles[i].name);
+			while (pack->hash_table[slot] >= 0)
+				slot = (slot + 1) & pack->hash_mask;
+			pack->hash_table[slot] = i;
+		}
+	}
 	
 	Com_DPrintf ("Added packfile %s (%i files)\n", packfile, numpackfiles);
 	return pack;
@@ -1143,19 +1628,13 @@ int FS_FileGamedir (char *filename)
 	char			netpath[MAX_OSPATH + MAX_QPATH + 16];
 	pack_t			*pak;
 	filelink_t		*link;
-	FILE			*f;
-	int				i;
 
 	for (link = fs_links ; link ; link=link->next)
 	{
 		if (!strncmp (filename, link->from, link->fromlength))
 		{
 			snprintf (netpath, sizeof(netpath), "%s%s",link->to, filename+link->fromlength);
-			f = FS_fopen (netpath, "rb");
-			if (!f)
-				return -1;
-			fclose (f);
-			return 0;
+			return FS_StatRegularFile (netpath, NULL) ? 0 : -1;
 		}
 	}
 
@@ -1164,20 +1643,15 @@ int FS_FileGamedir (char *filename)
 		if (search->pack)
 		{
 			pak = search->pack;
-			for (i=0 ; i<pak->numfiles ; i++)
-				if (!Q_strcasecmp (pak->files[i].name, filename) && !pak->files[i].config)
-					return search->gamedir_rank;
+			if (FS_PakFindEntry (pak, filename, false) >= 0)
+				return search->gamedir_rank;
 		}
 		else
 		{
-			if (snprintf (netpath, sizeof(netpath), "%s/%s", search->filename, filename) >= (int)sizeof(netpath)
-				|| !FS_FileExists (netpath))
+			if (snprintf (netpath, sizeof(netpath), "%s/%s", search->filename, filename) >= (int)sizeof(netpath))
 				continue;
-			f = FS_fopen (netpath, "rb");
-			if (!f)
-				continue;
-			fclose (f);
-			return search->gamedir_rank;
+			if (FS_StatRegularFile (netpath, NULL))
+				return search->gamedir_rank;
 		}
 	}
 	return -1;
@@ -1671,11 +2145,7 @@ void FS_SetGamedir (char *dir)
 	while (fs_searchpaths != fs_base_searchpaths)
 	{
 		if (fs_searchpaths->pack)
-		{
-			fclose (fs_searchpaths->pack->handle);
-			Z_Free (fs_searchpaths->pack->files);
-			Z_Free (fs_searchpaths->pack);
-		}
+			FS_FreePack (fs_searchpaths->pack);
 		next = fs_searchpaths->next;
 		Z_Free (fs_searchpaths);
 		fs_searchpaths = next;
@@ -1853,6 +2323,7 @@ void FS_MountDownloadedPak (const char *packfile)
 	sp->gamedir_rank = (fs_active_gamedir_rank > 0) ? fs_active_gamedir_rank : fs_gamedir_rank;
 	sp->next = fs_searchpaths;
 	fs_searchpaths = sp;
+	CL_SearchPathsChanged ();
 }
 
 qboolean FS_ModDirSafe (const char *dir)
@@ -1979,11 +2450,7 @@ static void FS_RebuildGameSearchPaths (const char *dir)
 	while (fs_searchpaths != fs_base_searchpaths)
 	{
 		if (fs_searchpaths->pack)
-		{
-			fclose (fs_searchpaths->pack->handle);
-			Z_Free (fs_searchpaths->pack->files);
-			Z_Free (fs_searchpaths->pack);
-		}
+			FS_FreePack (fs_searchpaths->pack);
 		next = fs_searchpaths->next;
 		Z_Free (fs_searchpaths);
 		fs_searchpaths = next;
@@ -2039,6 +2506,7 @@ static void FS_RebuildGameSearchPaths (const char *dir)
 		else
 			FS_AddPackDirs ();
 	}
+	CL_SearchPathsChanged ();
 }
 
 void FS_SetRemoteModActive (qboolean active, qboolean rebuild_now)
@@ -3169,8 +3637,6 @@ void patch_create_f (void)
 
 #endif	// _WIN32
 
-#include <sys/stat.h>
-
 #define KP_STOCK_MAP_MTIME	930700800u	/* 1999-06-30 00:00:00 UTC (Kingpin retail release) */
 
 static qboolean FS_PathIsStockPak0 (const char *pakpath)
@@ -3395,19 +3861,20 @@ qboolean FS_StatBsp (const char *bspname, unsigned int *out_size, unsigned int *
 		if (search->pack)
 		{
 			pack_t *pak = search->pack;
-			int i;
-			for (i = 0; i < pak->numfiles; i++)
+			int i = FS_PakFindEntry (pak, path, false);
+			if (i >= 0)
 			{
-				if (!Q_strcasecmp (pak->files[i].name, path) && !pak->files[i].config)
+				if (pak->files[i].filelen < 16)
+					return false;
+				if (out_size)
+					*out_size = (unsigned int)pak->files[i].filelen;
+				if (out_mtime)
 				{
-					if (pak->files[i].filelen < 16)
-						return false;
-					if (out_size)
-						*out_size = (unsigned int)pak->files[i].filelen;
-					if (out_mtime)
-						*out_mtime = FS_GetHandleMtime (pak->handle, true, pak->filename);
-					return true;
+					FS_PakLock (pak);
+					*out_mtime = FS_GetHandleMtime (pak->handle, true, pak->filename);
+					FS_PakUnlock (pak);
 				}
+				return true;
 			}
 		}
 		else

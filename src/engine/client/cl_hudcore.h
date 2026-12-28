@@ -249,6 +249,24 @@ int CL_CrashRadar_ShouldDraw (int opt_enabled, int kpx_opts_enabled,
 	int is_pm_freeze, int is_chase_pmove, int cradar_flags,
 	int has_winner_banner);
 
+/* ---- 6b. Bagman End-of-Match Winner Banner Intermission Gating ---- */
+
+#define CL_BMLAYOUT_HAS_SCOREBOARD		0x01	/* layout contains Bagman team scoreboard (tscore/teampic) */
+#define CL_BMLAYOUT_NON_INTERMISSION	0x02	/* layout contains chase, respawn, pregame, team-join, or transient hud prompt */
+
+/* Parses a Quake2/Kingpin layout string and returns CL_BMLAYOUT_* classification flags. */
+int CL_BagmanLayout_Classify (const char *layout);
+
+/* Determines whether the Bagman end-of-match winner banner should display this frame.
+   Prevents premature banners during chase-cam spectating, gibbed deaths, pregame/team-join,
+   no-spec spectator freeze, deposit popups, and mid-demo layouts while preserving both
+   authoritative \x7Fp bmwin intermissions and vanilla/3rd-party Bagman intermission fallbacks. */
+int CL_BagmanBanner_ShouldShow (int has_bmwin, int is_bagman, int opt_enabled,
+	int is_active, int frame_valid, int is_pm_freeze, int is_demo,
+	int pm_flags_no_pred, int pm_time, int max_clients,
+	int gunindex, int layout_bit1, int hide_hud, int health,
+	int is_intermission_darken, int layout_flags);
+
 /* ---- 7. Bindable Vote Keys (F1-F4 defaults; situational non-exclusive F1-F3) ---- */
 
 typedef enum

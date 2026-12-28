@@ -179,6 +179,7 @@ void CDAudio_Stop (void) {}
 void SCR_UpdateScreen (void) {}
 void S_AsyncWait (void) {}
 void CL_GamedirChange (void) {}
+void CL_SearchPathsChanged (void) {}
 void CL_WriteConfiguration (void)
 {
 	g_config_write_count++;
@@ -660,6 +661,84 @@ int main (void)
 			{}
 #endif
 	}
+	/* ------------------------------------------------------------------
+	 * 9. O(1) .pak hash lookup, PAK_FLAG_* fast-reject, persistent handle
+	 *    reuse (FS_LoadFile & FS_LoadFileThread), zero-open stat, and FS_FileGamedir
+	 * ------------------------------------------------------------------ */
+	{
+		char		p9_pak[MAX_OSPATH + 64];
+		char		*tbuf = NULL;
+		void		*thbuf = NULL;
+		int			flen, r1, r2;
+		static const pak_entry_t hash_entries[] = {
+			{ "textures/Mixed_Case.tga", "TGA_DATA_1234" },
+			{ "hires/pics/armor_bg.png", "PNG_HIRES_BYTES" },
+			{ "sound/test.wav.props", "volume = 1\n" },
+			{ "models/custom.glb", "GLB_MAGIC" },
+			{ "sound/track.ogg", "OGGS_DATA" },
+			{ "models/hero.anim", "ANIM_SPEC" }
+		};
+
+		snprintf (p9_pak, sizeof(p9_pak), "%s/main/pak9.pak", root);
+		CHECK (write_pak (p9_pak, hash_entries, 6), "section 9: wrote pak9.pak with mixed extensions");
+		FS_SetGamedir ("");
+		FS_MountDownloadedPak (p9_pak);
+
+		/* Case-insensitive hit & exact stat length via buffer==NULL */
+		CHECK (FS_LoadFile ("TEXTURES/mixed_case.TGA", NULL) == 13,
+			"section 9: case-insensitive pak stat length");
+		CHECK (FS_LoadFile ("hires/pics/armor_bg.png", NULL) == 15,
+			"section 9: hires + png flag pak stat length");
+		CHECK (FS_LoadFile ("hires/pics/armor_bg.jpg", NULL) == -1,
+			"section 9: missing hires jpg rejected");
+		CHECK (FS_LoadFile ("sound/missing.wav.props", NULL) == -1,
+			"section 9: missing .props rejected");
+		CHECK (FS_LoadFile ("textures", NULL) == -1,
+			"section 9: directory name not treated as regular file");
+
+		/* Back-to-back reads from same persistent pak->handle via FS_LoadFile & FS_LoadFileThread */
+		flen = FS_LoadFile ("textures/MIXED_CASE.tga", (void **)&tbuf);
+		CHECK (flen == 13 && tbuf && memcmp (tbuf, "TGA_DATA_1234", 13) == 0,
+			"section 9: persistent pak handle read #1");
+		if (tbuf) { FS_FreeFile (tbuf); tbuf = NULL; }
+
+		flen = FS_LoadFileThread ("models/custom.glb", &thbuf);
+		CHECK (flen == 9 && thbuf && memcmp (thbuf, "GLB_MAGIC", 9) == 0,
+			"section 9: FS_LoadFileThread persistent pak handle read #2");
+		free (thbuf); thbuf = NULL;
+
+		flen = FS_LoadFile ("sound/track.ogg", (void **)&tbuf);
+		CHECK (flen == 9 && tbuf && memcmp (tbuf, "OGGS_DATA", 9) == 0,
+			"section 9: persistent pak handle read #3 after thread read");
+		if (tbuf) { FS_FreeFile (tbuf); tbuf = NULL; }
+
+		flen = FS_LoadFileThread ("HIRES/PICS/ARMOR_BG.PNG", &thbuf);
+		CHECK (flen == 15 && thbuf && memcmp (thbuf, "PNG_HIRES_BYTES", 15) == 0,
+			"section 9: FS_LoadFileThread case-insensitive hires png read");
+		free (thbuf); thbuf = NULL;
+
+		/* FS_FileGamedir on pak vs loose regular file vs missing */
+		r1 = FS_FileGamedir ("sound/test.wav.props");
+		r2 = FS_FileGamedir ("sound/missing.wav.props");
+		CHECK (r1 >= 0 && r2 == -1,
+			"section 9: FS_FileGamedir hash hit/miss (r1=%d, r2=%d)", r1, r2);
+		/* Loose regular file vs loose directory stat */
+		{
+			char lpath[MAX_OSPATH + 64];
+			snprintf (lpath, sizeof(lpath), "%s/loose_dir/sub.txt", FS_Gamedir ());
+			FS_CreatePath (lpath);
+			CHECK (write_text (lpath, "LOOSE_BYTES_77"), "section 9: wrote loose file in loose_dir");
+			CHECK (FS_LoadFile ("loose_dir/sub.txt", NULL) == 14,
+				"section 9: loose regular file zero-open stat length");
+			CHECK (FS_LoadFile ("loose_dir", NULL) == -1,
+				"section 9: loose directory rejected by FS_LoadFile(NULL)");
+			CHECK (FS_FileGamedir ("loose_dir/sub.txt") >= 0,
+				"section 9: FS_FileGamedir loose regular file hit");
+			CHECK (FS_FileGamedir ("loose_dir") == -1,
+				"section 9: FS_FileGamedir rejects loose directory");
+		}
+	}
+
 	remove_tree_best_effort (root);
 
 	printf ("modswitch_test: %d/%d checks passed\n", g_checks - g_fails, g_checks);

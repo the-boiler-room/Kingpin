@@ -2433,6 +2433,111 @@ static void Test_LauncherMaps (void)
 #endif
 }
 
+static void Test_BagmanBannerGating (void)
+{
+	const char *chase_eyecam =
+		"xm -190 yb -64 dmstr 773 \"chasing n@m in antilag eyecam mode\" "
+		"xm -225 yb -40 dmstr 552 \"[ and ] cycles, JUMP changes mode, ACTIVATE quits\" ";
+	const char *chase_locked_with_f1 =
+		"xm -85 yt 5 dmstr 752 \"team_yakumo_beta2\" yi 17 "
+		"xm -170 yv -65 tscore 1 xm -310 teampic 1 dmstr 677 \"Dragons\" "
+		"xm -150 yb -64 dmstr 773 \"chasing n@m in locked mode\" "
+		"xm -225 yb -40 dmstr 552 \"[ and ] cycles, JUMP changes mode, ACTIVATE quits\" ";
+	const char *stock_chase =
+		"xm -80 yb -68 dmstr 773 \"Chasing Bob\" "
+		"xm -230 yb -40 dmstr 552 \".. use [ and ] to cycle, ACTIVATE to disable ..\" ";
+	const char *gib_respawn =
+		"xm -105 yb -50 dmstr 773 \"press FIRE to respawn\" ";
+	const char *pregame_join =
+		"xm -90 yt 5 dmstr 752 \"team_rc\" "
+		"xm -230 yv -109 dmstr 999 \"Press the corresponding number to join a team:\" "
+		"xm -170 yv -65 tscore 1 xm -310 teampic 1 dmstr 677 \"Dragons\" ";
+	const char *match_setup =
+		"xm -160 yv -109 cstring \"This server is running Bagman\nin match setup mode.\" "
+		"xm -170 yv -65 tscore 1 xm -310 teampic 1 dmstr 677 \"Dragons\" ";
+	const char *nospec_freeze =
+		"xm -170 yv -65 tscore 1 xm -310 teampic 1 dmstr 677 \"Dragons\" "
+		"xm -110 yb -50 dmstr 773 \"spectating is disabled\" ";
+	const char *deposit_popup =
+		"hud xm -80 yv -29 dmstr 999 \"You deposited $200\" ";
+	const char *real_intermission =
+		"xm -85 yt 5 dmstr 752 \"team_yakumo_beta2\" yi 17 "
+		"xm -170 yv -65 tscore 1 xm -310 teampic 1 dmstr 677 \"Dragons\" "
+		"yv -37 dmstr 663 \"NAME         ping hits depst \" "
+		"yv -16 ds 999 3 31 21 1590 "
+		"xm -230 yb -40 dmstr 552 \"hit your scoreboard key (f1) for the vote menu\" ";
+	const char *nick_chasing_intermission =
+		"xm -85 yt 5 dmstr 752 \"team_rc\" "
+		"xm -170 yv -65 tscore 1 xm -310 teampic 1 dmstr 677 \"Dragons\" "
+		"yv -16 dmstr 999 \"Chasing        25   10   500 \" ";
+	int f;
+
+	/* Exact repro from live playtest: chasing n@m in antilag eyecam mode mid-match */
+	f = CL_BagmanLayout_Classify (chase_eyecam);
+	CHECK ((f & CL_BMLAYOUT_HAS_SCOREBOARD) == 0 && (f & CL_BMLAYOUT_NON_INTERMISSION) != 0,
+		"chase eyecam layout classified as non-intermission without scoreboard");
+	CHECK (CL_BagmanBanner_ShouldShow (0, 1, 1, 1, 1, 1, 0, 1, 3, 16, 12, 1, 0, 98, 0, f) == 0,
+		"chase eyecam mid-match suppresses premature Bagman banner");
+
+	/* Chase locked/freelook (gunindex=0) even with F1 scoreboard open */
+	f = CL_BagmanLayout_Classify (chase_locked_with_f1);
+	CHECK ((f & CL_BMLAYOUT_HAS_SCOREBOARD) != 0 && (f & CL_BMLAYOUT_NON_INTERMISSION) != 0,
+		"chase + F1 scoreboard still flagged non-intermission");
+	CHECK (CL_BagmanBanner_ShouldShow (0, 1, 1, 1, 1, 1, 0, 1, 3, 16, 0, 1, 0, 100, 0, f) == 0,
+		"chase locked + F1 scoreboard suppresses banner (live)");
+	CHECK (CL_BagmanBanner_ShouldShow (0, 1, 1, 1, 1, 1, 1, 1, 3, 16, 0, 1, 0, 100, 0, f) == 0,
+		"chase locked + F1 scoreboard suppresses banner (demo)");
+
+	/* Stock 1.21 chase-cam (pm_time=0, PMF_NO_PREDICTION=1, Chasing Bob) */
+	f = CL_BagmanLayout_Classify (stock_chase);
+	CHECK ((f & CL_BMLAYOUT_NON_INTERMISSION) != 0, "stock 1.21 chase layout flagged non-intermission");
+	CHECK (CL_BagmanBanner_ShouldShow (0, 1, 1, 1, 1, 1, 0, 1, 0, 16, 0, 1, 0, 100, 0, f) == 0,
+		"stock 1.21 chase-cam suppresses banner");
+
+	/* Gibbed dead player: without F1 and with F1 during respawn delay (before press FIRE) */
+	f = CL_BagmanLayout_Classify (gib_respawn);
+	CHECK (CL_BagmanBanner_ShouldShow (0, 1, 1, 1, 1, 1, 0, 0, 0, 16, 0, 1, 0, 0, 0, f) == 0,
+		"gibbed dead player with respawn prompt suppresses banner");
+	f = CL_BagmanLayout_Classify (real_intermission);
+	CHECK (CL_BagmanBanner_ShouldShow (0, 1, 1, 1, 1, 1, 0, 0, 0, 16, 0, 1, 0, 0, 0, f) == 0,
+		"gibbed dead player holding F1 mid-match (no intermission darken) suppresses banner");
+
+	/* Pregame team join, match setup, no-spec freeze, and deposit popup */
+	CHECK (CL_BagmanBanner_ShouldShow (0, 1, 1, 1, 1, 1, 0, 0, 0, 16, 0, 1, 0, 100, 0,
+		CL_BagmanLayout_Classify (pregame_join)) == 0, "pregame join team suppresses banner");
+	CHECK (CL_BagmanBanner_ShouldShow (0, 1, 1, 1, 1, 1, 0, 0, 0, 16, 0, 1, 0, 100, 0,
+		CL_BagmanLayout_Classify (match_setup)) == 0, "match setup layout suppresses banner");
+	CHECK (CL_BagmanBanner_ShouldShow (0, 1, 1, 1, 1, 1, 0, 0, 0, 16, 0, 1, 0, 100, 0,
+		CL_BagmanLayout_Classify (nospec_freeze)) == 0, "no-spec frozen spectator suppresses banner");
+	CHECK (CL_BagmanBanner_ShouldShow (0, 1, 1, 1, 1, 1, 0, 0, 0, 16, 0, 1, 0, 100, 0,
+		CL_BagmanLayout_Classify (deposit_popup)) == 0, "deposit HUD popup suppresses banner");
+
+	/* Real intermissions MUST still show cleanly */
+	f = CL_BagmanLayout_Classify (real_intermission);
+	CHECK ((f & CL_BMLAYOUT_HAS_SCOREBOARD) != 0 && (f & CL_BMLAYOUT_NON_INTERMISSION) == 0,
+		"real ENDGAMEVOTE intermission scoreboard classified cleanly");
+	CHECK (CL_BagmanBanner_ShouldShow (0, 1, 1, 1, 1, 1, 0, 0, 0, 16, 0, 1, 0, 0, 1, f) == 1,
+		"vanilla/MonkeyMod intermission shows banner even if player died (darkened)");
+	CHECK (CL_BagmanBanner_ShouldShow (0, 1, 1, 1, 1, 1, 0, 0, 0, 16, 0, 1, 0, 100, 0, f) == 1,
+		"stock 1.21 intermission shows banner (respawned alive, no darken)");
+	CHECK (CL_BagmanBanner_ShouldShow (0, 1, 1, 1, 1, 1, 1, 1, 3, 16, 0, 1, 0, 0, 1, f) == 1,
+		"demo playback intermission shows banner despite demo PMF_NO_PREDICTION");
+	CHECK (CL_BagmanBanner_ShouldShow (1, 1, 1, 1, 1, 1, 0, 0, 0, 16, 0, 1, 0, 100, 1, f) == 1,
+		"authoritative bmwin intermission shows banner");
+	CHECK (CL_BagmanBanner_ShouldShow (1, 1, 1, 1, 1, 1, 0, 0, 0, 16, 0, 0, 0, 100, 1, 0) == 1,
+		"authoritative bmwin shows banner even during map vote / non-tscore intermission");
+	CHECK (CL_BagmanBanner_ShouldShow (1, 1, 1, 1, 1, 1, 0, 1, 3, 16, 0, 1, 0, 100, 0,
+		CL_BagmanLayout_Classify (chase_eyecam)) == 0,
+		"stale bmwin still blocked if player is actively chasing");
+
+	/* Player literally named "Chasing" on legacy text scoreboard must NOT false-suppress banner */
+	f = CL_BagmanLayout_Classify (nick_chasing_intermission);
+	CHECK ((f & CL_BMLAYOUT_HAS_SCOREBOARD) != 0 && (f & CL_BMLAYOUT_NON_INTERMISSION) == 0,
+		"player named 'Chasing' on scoreboard is not misclassified as chase-cam");
+	CHECK (CL_BagmanBanner_ShouldShow (0, 1, 1, 1, 1, 1, 0, 0, 0, 16, 0, 1, 0, 100, 0, f) == 1,
+		"intermission with player named 'Chasing' still shows banner");
+}
+
 int main (void)
 {
 	Test_Flashlight ();
@@ -2445,6 +2550,7 @@ int main (void)
 	Test_VoteOMaticUi ();
 	Test_VidModeFallback ();
 	Test_LauncherMaps ();
+	Test_BagmanBannerGating ();
 
 	printf ("hudvote_test: %d checks, %d failed\n", g_checks, g_fails);
 	return g_fails ? 1 : 0;

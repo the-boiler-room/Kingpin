@@ -1453,6 +1453,280 @@ int CL_CrashRadar_ShouldDraw (int opt_enabled, int kpx_opts_enabled,
 	return 1;
 }
 
+/* ---- 6b. Bagman End-of-Match Winner Banner Intermission Gating ---- */
+
+static int bm_strnicmp_ascii (const char *a, const char *b, size_t n)
+{
+	size_t i;
+
+	for (i = 0; i < n; i++)
+	{
+		unsigned char ca = (unsigned char)a[i];
+		unsigned char cb = (unsigned char)b[i];
+		int la = (ca >= 'A' && ca <= 'Z') ? (ca - 'A' + 'a') : ca;
+		int lb = (cb >= 'A' && cb <= 'Z') ? (cb - 'A' + 'a') : cb;
+		if (la != lb || !ca || !cb)
+			return la - lb;
+	}
+	return 0;
+}
+
+static int bm_strcontainsi_ascii (const char *hay, const char *needle)
+{
+	size_t nlen;
+
+	if (!hay || !needle || !needle[0])
+		return 0;
+	nlen = strlen (needle);
+	for (; *hay; hay++)
+	{
+		if (bm_strnicmp_ascii (hay, needle, nlen) == 0)
+			return 1;
+	}
+	return 0;
+}
+
+static int bm_strendsi_ascii (const char *s, size_t slen, const char *suffix)
+{
+	size_t suflen = strlen (suffix);
+
+	if (slen < suflen)
+		return 0;
+	return bm_strnicmp_ascii (s + slen - suflen, suffix, suflen) == 0;
+}
+
+static int bm_line_is_non_intermission (const char *line, size_t len)
+{
+	while (len > 0 && (unsigned char)*line <= ' ')
+	{
+		line++;
+		len--;
+	}
+	while (len > 0 && (unsigned char)line[len - 1] <= ' ')
+		len--;
+	if (len == 0)
+		return 0;
+
+	/* Exact/prefix server prompts emitted only outside real end-of-match intermission */
+	if (len >= 8 && bm_strnicmp_ascii (line, "chasing ", 8) == 0 && bm_strendsi_ascii (line, len, " mode"))
+		return 1;
+	if (len >= 21 && bm_strnicmp_ascii (line, "press fire to respawn", 21) == 0)
+		return 1;
+	if (len >= 21 && bm_strnicmp_ascii (line, "press fire when ready", 21) == 0)
+		return 1;
+	if (len >= 27 && bm_strnicmp_ascii (line, "the game will start shortly", 27) == 0)
+		return 1;
+	if (len >= 45 && bm_strnicmp_ascii (line, "press the corresponding number to join a team", 45) == 0)
+		return 1;
+	if (len >= 19 && bm_strnicmp_ascii (line, "you are a spectator", 19) == 0)
+		return 1;
+	if (len >= 22 && bm_strnicmp_ascii (line, "spectating is disabled", 22) == 0)
+		return 1;
+	if (len >= 21 && bm_strnicmp_ascii (line, "hit activate to chase", 21) == 0)
+		return 1;
+	if (len >= 23 && bm_strnicmp_ascii (line, "[hit activate to chase]", 23) == 0)
+		return 1;
+	if (len >= 33 && bm_strnicmp_ascii (line, "hit a weapon key to join the game", 33) == 0)
+		return 1;
+	if (len >= 22 && bm_strnicmp_ascii (line, "this server is running", 22) == 0)
+		return 1;
+	if (len >= 19 && bm_strnicmp_ascii (line, "in match setup mode", 19) == 0)
+		return 1;
+	if (len >= 29 && bm_strnicmp_ascii (line, "and a match is about to start", 29) == 0)
+		return 1;
+	if (len >= 33 && bm_strnicmp_ascii (line, "in public mode, so please join in", 33) == 0)
+		return 1;
+	if (len >= 34 && bm_strnicmp_ascii (line, "in match mode. please don't join in", 34) == 0)
+		return 1;
+
+	/* Unambiguous chase-cam control hints (MonkeyMod/JoyBots/Xmas and stock 1.21 retail) */
+	{
+		char tmp[256];
+		size_t cp = (len < sizeof(tmp) - 1) ? len : (sizeof(tmp) - 1);
+		memcpy (tmp, line, cp);
+		tmp[cp] = 0;
+		if (bm_strcontainsi_ascii (tmp, "[ and ] cycles, jump changes mode")
+			|| bm_strcontainsi_ascii (tmp, "use [ and ] to cycle, activate to disable"))
+			return 1;
+	}
+	return 0;
+}
+
+static int bm_text_is_non_intermission (const char *text)
+{
+	const char *p = text;
+
+	if (!p || !p[0])
+		return 0;
+	while (*p)
+	{
+		const char *nl = strchr (p, '\n');
+		size_t len = nl ? (size_t)(nl - p) : strlen (p);
+		if (bm_line_is_non_intermission (p, len))
+			return 1;
+		if (!nl)
+			break;
+		p = nl + 1;
+	}
+	return 0;
+}
+
+static int bm_next_layout_tok (const char **cursor, char *out, size_t out_sz)
+{
+	const char *s = *cursor;
+	size_t n = 0;
+
+	if (!s)
+	{
+		if (out && out_sz)
+			out[0] = 0;
+		return 0;
+	}
+	while (*s && (unsigned char)*s <= ' ')
+		s++;
+	if (!*s)
+	{
+		*cursor = s;
+		if (out && out_sz)
+			out[0] = 0;
+		return 0;
+	}
+	if (*s == '"')
+	{
+		s++;
+		while (*s && *s != '"')
+		{
+			if (out && n + 1 < out_sz)
+				out[n++] = *s;
+			s++;
+		}
+		if (*s == '"')
+			s++;
+	}
+	else
+	{
+		while (*s && (unsigned char)*s > ' ')
+		{
+			if (out && n + 1 < out_sz)
+				out[n++] = *s;
+			s++;
+		}
+	}
+	if (out && out_sz)
+		out[n] = 0;
+	*cursor = s;
+	return 1;
+}
+
+int CL_BagmanLayout_Classify (const char *layout)
+{
+	const char	*s = layout;
+	char		tok[256];
+	int			flags = 0;
+	int			first = 1;
+
+	if (!s || !s[0])
+		return 0;
+
+	while (bm_next_layout_tok (&s, tok, sizeof(tok)))
+	{
+		int skip = 0;
+
+		if (first)
+		{
+			first = 0;
+			if (strcmp (tok, "hud") == 0)
+			{
+				flags |= CL_BMLAYOUT_NON_INTERMISSION;
+				continue;
+			}
+		}
+
+		if (strcmp (tok, "tscore") == 0 || strcmp (tok, "teampic") == 0)
+		{
+			flags |= CL_BMLAYOUT_HAS_SCOREBOARD;
+			bm_next_layout_tok (&s, tok, sizeof(tok));
+			continue;
+		}
+		if (strcmp (tok, "dmstr") == 0)
+		{
+			bm_next_layout_tok (&s, tok, sizeof(tok));	/* color */
+			if (bm_next_layout_tok (&s, tok, sizeof(tok)) && bm_text_is_non_intermission (tok))
+				flags |= CL_BMLAYOUT_NON_INTERMISSION;
+			continue;
+		}
+		if (strcmp (tok, "cstring") == 0 || strcmp (tok, "cstring2") == 0
+			|| strcmp (tok, "string") == 0 || strcmp (tok, "string2") == 0)
+		{
+			if (bm_next_layout_tok (&s, tok, sizeof(tok)) && bm_text_is_non_intermission (tok))
+				flags |= CL_BMLAYOUT_NON_INTERMISSION;
+			continue;
+		}
+
+		if (strcmp (tok, "xl") == 0 || strcmp (tok, "xr") == 0 || strcmp (tok, "xv") == 0
+			|| strcmp (tok, "yt") == 0 || strcmp (tok, "yb") == 0 || strcmp (tok, "yv") == 0
+			|| strcmp (tok, "xm") == 0 || strcmp (tok, "ym") == 0 || strcmp (tok, "yi") == 0
+			|| strcmp (tok, "pica") == 0 || strcmp (tok, "alpha") == 0
+			|| strcmp (tok, "leader") == 0 || strcmp (tok, "picn") == 0
+			|| strcmp (tok, "pic") == 0
+			|| strcmp (tok, "anum") == 0 || strcmp (tok, "if") == 0)
+			skip = 1;
+		else if (strcmp (tok, "num") == 0 || strcmp (tok, "stat_string") == 0 || strcmp (tok, "picnote") == 0)
+			skip = 2;
+		else if (strcmp (tok, "dt") == 0)
+			skip = 3;
+		else if (strcmp (tok, "ds") == 0 || strcmp (tok, "ctf") == 0)
+			skip = 5;
+		else if (strcmp (tok, "client") == 0)
+			skip = 7;
+
+		while (skip-- > 0 && bm_next_layout_tok (&s, tok, sizeof(tok)))
+			;
+	}
+	return flags;
+}
+
+int CL_BagmanBanner_ShouldShow (int has_bmwin, int is_bagman, int opt_enabled,
+	int is_active, int frame_valid, int is_pm_freeze, int is_demo,
+	int pm_flags_no_pred, int pm_time, int max_clients,
+	int gunindex, int layout_bit1, int hide_hud, int health,
+	int is_intermission_darken, int layout_flags)
+{
+	(void)pm_time;
+	(void)max_clients;
+
+	if (!opt_enabled || !is_active || !frame_valid || !is_pm_freeze || hide_hud)
+		return 0;
+
+	/* MoveClientToIntermission always clears gunindex to 0 (eyecam chase & live play have gunindex != 0). */
+	if (gunindex != 0)
+		return 0;
+
+	/* Live chase-cam (MonkeyMod/JoyBots/Xmas and stock 1.21) sets PMF_NO_PREDICTION while
+	   MoveClientToIntermission clears it. Demo playback (is_demo) forces PMF_NO_PREDICTION on
+	   every frame in cl_ents.c, so demos rely on the layout/gunindex/darken checks instead. */
+	if (!is_demo && pm_flags_no_pred)
+		return 0;
+
+	/* Never show over chase-cam footers, respawn prompts, pregame/team-join, or transient HUD popups. */
+	if (layout_flags & CL_BMLAYOUT_NON_INTERMISSION)
+		return 0;
+
+	if (has_bmwin)
+		return 1;
+
+	/* Vanilla / 3rd-party Bagman fallback (server did not send \x7Fp bmwin):
+	   require Bagman HUD + an actual Bagman scoreboard layout, and reject gibbed dead players
+	   (health <= 0 without MonkeyMod's darkened intermission background). */
+	if (!is_bagman || !layout_bit1)
+		return 0;
+	if (!(layout_flags & CL_BMLAYOUT_HAS_SCOREBOARD))
+		return 0;
+	if (health <= 0 && !is_intermission_darken)
+		return 0;
+	return 1;
+}
+
 /* ---- 7. Bindable Vote Keys (F1-F4 defaults; situational non-exclusive F1-F3) ---- */
 
 static int hud_stricmp (const char *a, const char *b)

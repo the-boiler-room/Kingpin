@@ -932,7 +932,7 @@ static void R_SilCheckIdle (void)
 		return;
 	if (!r_sil_opt || r_sil_opt->value != 0.0f)
 	{
-		if (r_sil.reg_seq != registration_sequence || r_sil.idle_frames > 120)
+		if (r_sil.reg_seq != registration_sequence)
 			R_SilFreeTarget ();
 	}
 }
@@ -3357,6 +3357,12 @@ int R_KPXHmgFlashActive (void)
 	return 1;
 }
 
+static void R_ClearNegCaches (void)
+{
+	GL_ClearImageNegCache ();
+	Mod_ClearNegCache ();
+}
+
 static void R_FillExports (refexport_t *exports)
 {
 	exports->Init = R_Init;
@@ -3409,6 +3415,7 @@ static void R_FillExports (refexport_t *exports)
 	exports->RegisterRawRGBA = GL_RegisterRawRGBA;
 	exports->DrawImageQuad = Draw_ImageQuad;
 	exports->GetVRInterface = GL_VR_GetInterface;
+	exports->ClearNegCaches = R_ClearNegCaches;
 	exports->Set2DScale = R_Set2DScale;
 	exports->ModelAnimDef = R_ModelAnimDef;
 	exports->SetEntityAnims = R_SetEntityAnims;

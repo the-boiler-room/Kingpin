@@ -1171,11 +1171,25 @@ Allows rendering code to cache all needed sbar graphics
 */
 void SCR_TouchPics (void)
 {
+	static const char *const armor_pics[] = {
+		"/pics/armor.tga",
+		"/pics/armor_lt_l.tga", "/pics/armor_hv_l.tga",
+		"/pics/armor_lg.tga",   "/pics/armor_ly.tga", "/pics/armor_lr.tga", "/pics/armor_lr2.tga",
+		"/pics/armor_lt_b.tga", "/pics/armor_hv_b.tga",
+		"/pics/armor_bg.tga",   "/pics/armor_by.tga", "/pics/armor_br.tga", "/pics/armor_br2.tga",
+		"/pics/armor_lt_h.tga", "/pics/armor_hv_h.tga",
+		"/pics/armor_hg.tga",   "/pics/armor_hy.tga", "/pics/armor_hr.tga", "/pics/armor_hr2.tga"
+	};
 	int		i, j;
 
 	for (i=0 ; i<2 ; i++)
 		for (j=0 ; j<11 ; j++)
 			re.RegisterPic (sb_nums[i][j]);
+
+	/* Precache HUD armor icons behind the loading screen so picking up armor
+	 * mid-combat never triggers a multi-TGA hires decode hitch. */
+	for (i = 0; i < (int)(sizeof(armor_pics) / sizeof(armor_pics[0])); i++)
+		re.RegisterPic ((char *)armor_pics[i]);
 
 	if (crosshair->value)
 	{

@@ -1281,6 +1281,17 @@ static qboolean WN_EnsureWaterProgram (void)
 	return true;
 }
 
+void WN_WarmShaders (void)
+{
+	unsigned prev_prog;
+
+	if (!WN_Enabled () || wn_map.num_water_surfs <= 0)
+		return;
+	prev_prog = GLP_Current ();
+	WN_EnsureWaterProgram ();
+	GLP_UseId (prev_prog);
+}
+
 static void WN_RotateVec3ByXform (const float xf[12], const float in[3], float out[3])
 {
 	out[0] = xf[0] * in[0] + xf[1] * in[1] + xf[2] * in[2];

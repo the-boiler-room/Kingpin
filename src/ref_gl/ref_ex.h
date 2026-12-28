@@ -236,6 +236,8 @@ typedef struct refexport_s
 	void	(*DrawImageQuad) (struct image_s *img, const float *xy, const float *uv, const float *rgba);
 	// OpenXR VR renderer interface (versioned table in kp_vr_api.h; dormant when vr_enable is 0)
 	const struct kp_vr_ref_s	*(*GetVRInterface) (void);
+	// Clear renderer image & model negative lookup caches when search paths or downloads change
+	void	(*ClearNegCaches) (void);
 } refexport_t;
 
 typedef struct refimport_s
