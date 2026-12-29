@@ -921,6 +921,91 @@ static void test_interp_auto_and_pred_decay (void)
 	}
 }
 
+static void test_crouch_and_mover_prediction (void)
+{
+	cl_pred_crouch_t	st60, st240;
+	int					i;
+
+	/* 1. Reset / uninitialized returns 0.0f */
+	CL_PredCrouch_Reset (&st60);
+	CHECK (CL_PredCrouch_ComputeOffsetZ (&st60, PM_NORMAL, 0, PM_NORMAL, 0, 0.5f, 0) == 0.0f,
+		   "uninitialized crouch predictor returns 0.0");
+
+	/* 2. Standing steady -> 0.0f offset */
+	CL_PredCrouch_Step (&st60, 0, 1.0f / 60.0f, 0);
+	CHECK (st60.initialized == 1 && fabsf (st60.smooth_vh - 36.0f) < 1e-4f,
+		   "first step initializes smoothly to standing 36.0");
+	CHECK (fabsf (CL_PredCrouch_ComputeOffsetZ (&st60, PM_NORMAL, 0, PM_NORMAL, 0, 0.5f, 0)) < 1e-4f,
+		   "standing steady produces zero delta");
+
+	/* 3. Framerate-independent smooth crouch glide (60 Hz vs 240 Hz over 90 ms) */
+	st240 = st60;
+	for (i = 0; i < 6; i++)
+		CL_PredCrouch_Step (&st60, 1, 0.015f, 0); /* 90 ms */
+	for (i = 0; i < 24; i++)
+		CL_PredCrouch_Step (&st240, 1, 0.00375f, 0); /* 90 ms */
+	CHECK (st60.smooth_vh < 22.0f && st60.smooth_vh > 18.0f,
+		   "crouch glides smoothly toward 18.0 over 90 ms (got %.3f)", st60.smooth_vh);
+	CHECK (fabsf (st60.smooth_vh - st240.smooth_vh) < 0.25f,
+		   "crouch smooth glide is framerate-independent across 60Hz vs 240Hz (%.3f vs %.3f)",
+		   st60.smooth_vh, st240.smooth_vh);
+
+	/* 4. Exact algebraic snapshot cancellation across lerp = 0..2.0 (including 40Hz extrapolation!) */
+	{
+		static const float lerps[] = { 0.0f, 0.25f, 0.5f, 1.0f, 1.5f, 2.0f };
+		float bob = 2.75f;
+		for (i = 0; i < 6; i++)
+		{
+			float L = lerps[i];
+			float ops_vo = 36.0f + bob; /* server was standing */
+			float ps_vo  = 18.0f + bob; /* server now crouched */
+			float base_eye = ops_vo + L * (ps_vo - ops_vo);
+			float delta = CL_PredCrouch_ComputeOffsetZ (&st60, PM_NORMAL, PMF_DUCKED, PM_NORMAL, 0, L, 0);
+			float final_eye = base_eye + delta;
+			CHECK (fabsf (final_eye - (st60.smooth_vh + bob)) < 1e-3f,
+				   "crouch delta cancels snapshot lerp=%.2f cleanly (final=%.4f exp=%.4f)",
+				   L, final_eye, st60.smooth_vh + bob);
+		}
+	}
+
+	/* 5. Snap on teleport & zero output on non-normal move types (dead, spectator, bike) */
+	CL_PredCrouch_Step (&st60, 0, 0.016f, 1);
+	CHECK (fabsf (st60.smooth_vh - 36.0f) < 1e-4f, "snap_immediate snaps immediately to target viewheight");
+	CHECK (CL_PredCrouch_ComputeOffsetZ (&st60, PM_DEAD, PMF_DUCKED, PM_NORMAL, 0, 0.5f, 0) == 0.0f,
+		   "PM_DEAD suppresses crouch offset");
+	CHECK (CL_PredCrouch_ComputeOffsetZ (&st60, PM_SPECTATOR, 0, PM_NORMAL, 0, 0.5f, 0) == 0.0f,
+		   "PM_SPECTATOR suppresses crouch offset");
+	CHECK (CL_PredCrouch_ComputeOffsetZ (&st60, PM_BIKE, 0, PM_NORMAL, 0, 0.5f, 0) == 0.0f,
+		   "PM_BIKE suppresses crouch offset");
+	/* Respawn from PM_DEAD (ops) to PM_NORMAL (ps) must not lerp ops dead height */
+	CHECK (fabsf (CL_PredCrouch_ComputeOffsetZ (&st60, PM_NORMAL, 0, PM_DEAD, PMF_DUCKED, 0.25f, 0)) < 1e-4f,
+		   "respawn ops=PM_DEAD -> ps=PM_NORMAL does not inject bogus dead-duck lerp");
+
+	/* 6. Mover stop clamping */
+	CHECK (fabsf (CL_MoverClampElapsed (0.20f, 0.35f, 0, 0.0f) - 0.20f) < 1e-5f, "unclamped elapsed passes through");
+	CHECK (fabsf (CL_MoverClampElapsed (0.50f, 0.35f, 0, 0.0f) - 0.35f) < 1e-5f, "max_extrap_s caps elapsed");
+	CHECK (fabsf (CL_MoverClampElapsed (0.20f, 0.35f, 1, 0.04f) - 0.04f) < 1e-5f, "remain_s clamps mover travel cleanly");
+	CHECK (CL_MoverClampElapsed (0.20f, 0.35f, 1, 0.0f) == 0.0f, "zero remain_s stops mover immediately");
+
+	/* 7. Linear + rotating ground mover carry matching SV_Push exact sign convention */
+	{
+		vec3_t p_org = { 200.0f, 0.0f, 24.0f };
+		vec3_t m_org = { 100.0f, 0.0f, 0.0f };
+		vec3_t vel   = { 0.0f, 0.0f, 160.0f };
+		vec3_t avel  = { 0.0f, 90.0f, 0.0f }; /* +90 deg/s yaw CCW around +Z */
+		vec3_t delta;
+		float rad = (float)(22.5 * (3.14159265358979323846 / 180.0));
+		float exp_dx = 100.0f * (cosf (rad) - 1.0f);
+		float exp_dy = 100.0f * sinf (rad);
+		float exp_dz = 160.0f * 0.25f;
+
+		CL_MoverCarryStep (p_org, m_org, vel, avel, 0.25f, delta);
+		CHECK (fabsf (delta[0] - exp_dx) < 0.05f && fabsf (delta[1] - exp_dy) < 0.05f && fabsf (delta[2] - exp_dz) < 0.05f,
+			   "orbital+linear mover carry matches SV_Push CCW yaw rotation (got %.3f %.3f %.3f exp %.3f %.3f %.3f)",
+			   delta[0], delta[1], delta[2], exp_dx, exp_dy, exp_dz);
+	}
+}
+
 int main (void)
 {
 	test_scheduler_all_framerates ();
@@ -929,6 +1014,7 @@ int main (void)
 	test_instant_shot_fast_path ();
 	test_pmove_rules_parity ();
 	test_interp_auto_and_pred_decay ();
+	test_crouch_and_mover_prediction ();
 
 	if (g_fails == 0)
 	{

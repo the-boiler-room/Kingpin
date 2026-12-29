@@ -524,7 +524,15 @@ static const kp_feature_t kp_feature_table[] = {
     },
     {
         "cl_pred_movers", "Client-Side Moving Door & Lift Prediction", "Network",
-        "Predicts SOLID_BSP moving doors and lifts locally between server snapshots with zero extra bandwidth.",
+        "Predicts SOLID_BSP moving doors, lifts, trains, and rotating platforms locally between snapshots (enhanced automatically on kpxded2).",
+        "Joyeuse",
+        KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
+        "0", "1", PM_EXTFULL, NULL, NULL,
+        KP_FEAT_BOOL, KP_SYNC_CLIENT, NULL, 0.0f, 1.0f, 1.0f
+    },
+    {
+        "cl_pred_crouch", "Client-Side Crouch Prediction", "Network",
+        "Predicts crouching and standing eye height immediately on all servers with smooth transitions while preserving walk bob and landing dips.",
         "Joyeuse",
         KP_SCOPE_CLIENT, KP_APPLY_LIVE, COMPAT_ALL,
         "0", "1", PM_EXTFULL, NULL, NULL,
@@ -1020,7 +1028,7 @@ static const kp_feature_t kp_feature_table[] = {
     },
     {
         "sv_fall_impact", "Velocity-Based Falling Damage", "Gameplay",
-        "Computes fall damage from actual impact velocity (1:1 at stock gravity 800, naturally softer on low-gravity maps).",
+        "Takes the lesser of velocity-impact and stock Kingpin fall damage so harmless vanilla drops/rides never hurt while landing-jumps cannot amplify damage.",
         "Joyeuse",
         KP_SCOPE_BOTH, KP_APPLY_LIVE, COMPAT_ALL,
         "0", "1", PM_EXTFULL, NULL, NULL,

@@ -396,6 +396,7 @@ void CL_ParseMuzzleFlash (void)
 		if (!cl.attractloop && cl_predict->value && cl.frame.valid)
 		{
 			VectorAdd (cl.predicted_origin, cl.frame.playerstate.viewoffset, eye);
+			eye[2] += CL_PredCrouchOffsetZ (&cl.frame.playerstate, &cl.frame.playerstate, 1.0f, false);
 			VectorCopy (cl.viewangles, ang);
 		}
 		else if (cl.frame.valid)

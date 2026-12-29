@@ -509,3 +509,142 @@ float CL_JumpLatch_ConsumeStep (cl_jump_latch_t *j, int key_is_down, int jump_he
 	j->saw_release = 0;
 	return 0.0f;
 }
+
+void CL_PredCrouch_Reset (cl_pred_crouch_t *st)
+{
+	if (!st)
+		return;
+	st->initialized = 0;
+	st->pred_ducked = 0;
+	st->smooth_vh = CL_PRED_CROUCH_STAND_VH;
+}
+
+int CL_PredCrouch_IsNormalMoveType (int pm_type)
+{
+	return (pm_type == PM_NORMAL || pm_type == PM_NORMAL_WITH_JETPACK) ? 1 : 0;
+}
+
+float CL_PredCrouch_BaseVH (int pm_flags)
+{
+	return (pm_flags & PMF_DUCKED) ? CL_PRED_CROUCH_DUCK_VH : CL_PRED_CROUCH_STAND_VH;
+}
+
+void CL_PredCrouch_Step (cl_pred_crouch_t *st, int pred_ducked, float dt_sec, int snap_immediate)
+{
+	float	target_vh;
+
+	if (!st)
+		return;
+
+	pred_ducked = pred_ducked ? 1 : 0;
+	target_vh = pred_ducked ? CL_PRED_CROUCH_DUCK_VH : CL_PRED_CROUCH_STAND_VH;
+	st->pred_ducked = pred_ducked;
+
+	if (!st->initialized || snap_immediate)
+	{
+		st->smooth_vh = target_vh;
+		st->initialized = 1;
+		return;
+	}
+
+	if (!(dt_sec == dt_sec) || dt_sec <= 0.0f)
+		return;
+	if (dt_sec > 0.1f)
+		dt_sec = 0.1f;
+
+	{
+		float alpha = 1.0f - expf (-dt_sec / CL_PRED_CROUCH_SMOOTH_TAU);
+		st->smooth_vh += (target_vh - st->smooth_vh) * alpha;
+		if (fabsf (target_vh - st->smooth_vh) < 0.01f)
+			st->smooth_vh = target_vh;
+	}
+}
+
+float CL_PredCrouch_ComputeOffsetZ (const cl_pred_crouch_t *st, int ps_pm_type, int ps_pm_flags,
+									int ops_pm_type, int ops_pm_flags, float lerp, int teleported)
+{
+	float	ps_base_vh;
+	float	ops_base_vh;
+	float	snap_lerped_vh;
+	float	delta;
+
+	if (!st || !st->initialized)
+		return 0.0f;
+	if (!CL_PredCrouch_IsNormalMoveType (ps_pm_type))
+		return 0.0f;
+	if (!(lerp == lerp))
+		lerp = 1.0f;
+
+	ps_base_vh = CL_PredCrouch_BaseVH (ps_pm_flags);
+	if (!teleported && CL_PredCrouch_IsNormalMoveType (ops_pm_type))
+		ops_base_vh = CL_PredCrouch_BaseVH (ops_pm_flags);
+	else
+		ops_base_vh = ps_base_vh;
+
+	/* Uses the exact same unclamped lerp as CL_CalcViewValues so snapshot crouch transitions
+	 * cancel out algebraically even under cl_clock_smooth extrapolation (lerp > 1.0). */
+	snap_lerped_vh = ops_base_vh + lerp * (ps_base_vh - ops_base_vh);
+	delta = st->smooth_vh - snap_lerped_vh;
+
+	if (delta > 48.0f)
+		delta = 48.0f;
+	else if (delta < -48.0f)
+		delta = -48.0f;
+	return delta;
+}
+
+float CL_MoverClampElapsed (float elapsed_s, float max_extrap_s, int has_stop_remain, float stop_remain_s)
+{
+	if (!(elapsed_s == elapsed_s) || elapsed_s <= 0.0f)
+		return 0.0f;
+	if (max_extrap_s > 0.0f && elapsed_s > max_extrap_s)
+		elapsed_s = max_extrap_s;
+	if (has_stop_remain)
+	{
+		if (stop_remain_s <= 0.0f)
+			return 0.0f;
+		if (elapsed_s > stop_remain_s)
+			elapsed_s = stop_remain_s;
+	}
+	return elapsed_s;
+}
+
+void CL_MoverCarryStep (const vec3_t player_org, const vec3_t mover_org,
+						const vec3_t mover_vel, const vec3_t mover_avel,
+						float dt_sec, vec3_t out_delta)
+{
+	vec3_t	move, amove, neg_amove, forward, right, up, rel, rot, move2;
+
+	VectorClear (out_delta);
+	if (!(dt_sec == dt_sec) || dt_sec <= 0.0f)
+		return;
+
+	if (mover_vel)
+	{
+		move[0] = mover_vel[0] * dt_sec;
+		move[1] = mover_vel[1] * dt_sec;
+		move[2] = mover_vel[2] * dt_sec;
+	}
+	else
+		VectorClear (move);
+
+	VectorCopy (move, out_delta);
+
+	if (mover_avel && (mover_avel[0] != 0.0f || mover_avel[1] != 0.0f || mover_avel[2] != 0.0f))
+	{
+		/* Matches Kingpin g_phys.c:SV_Push exact sign convention:
+		 * AngleVectors(-amove, fwd, right, up); org2 = (dot(rel,fwd), -dot(rel,right), dot(rel,up)) */
+		amove[0] = mover_avel[0] * dt_sec;
+		amove[1] = mover_avel[1] * dt_sec;
+		amove[2] = mover_avel[2] * dt_sec;
+		VectorSubtract (vec3_origin, amove, neg_amove);
+		AngleVectors (neg_amove, forward, right, up);
+
+		VectorSubtract (player_org, mover_org, rel);
+		rot[0] = DotProduct (rel, forward);
+		rot[1] = -DotProduct (rel, right);
+		rot[2] = DotProduct (rel, up);
+		VectorSubtract (rot, rel, move2);
+		VectorAdd (out_delta, move2, out_delta);
+	}
+}

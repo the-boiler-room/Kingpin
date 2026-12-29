@@ -443,6 +443,7 @@ extern	cvar_t	*cl_interp_auto;		// cl_main.c (Step 5a 1.3)
 extern	cvar_t	*cl_kpxnet;				// cl_main.c (Wave 2 wire negotiation)
 extern	cvar_t	*cl_interp_ring;		// cl_ents.c (Wave 2 B1 4-slot entity interp ring)
 extern	cvar_t	*cl_pred_movers;		// cl_pred.c (Wave 2 B6 P32 SOLID_BSP door/lift prediction)
+extern	cvar_t	*cl_pred_crouch;		// cl_pred.c (KPX client-side crouch eye-height prediction)
 extern	cvar_t	*cl_phys_smooth;		// cl_main.c / cl_pred.c (Ablation 6b: smooth 12ms physics interpolation)
 extern	cvar_t	*cl_hitconfirm_hud;		// cl_kpx_fx.c (Wave 2 B5 crosshair hit confirm flash)
 extern	cvar_t	*cl_hitconfirm_sound;	// cl_kpx_fx.c (Wave 2 B5 optional hit confirm tick sound)
@@ -513,6 +514,21 @@ double		CL_PhysSched_VisualBankedMs (void);
 int			CL_PhysSched_VisualStepMsec (void);
 qboolean	CL_PhysSmoothActive (void);
 void		CL_PredictReset (void);
+float		CL_PredCrouchOffsetZ (const player_state_t *ps, const player_state_t *ops, float lerp, qboolean teleported);
+
+typedef struct
+{
+	int		entnum;
+	byte	mflags;
+	vec3_t	vel;
+	vec3_t	avel;
+	unsigned short remain_ms;
+} cl_sv_mover_entry_t;
+
+void		CL_PredMovers_ClearServer (void);
+void		CL_PredMovers_SetServerBatch (int serverframe, int count, const cl_sv_mover_entry_t *entries);
+qboolean	CL_PredMovers_ApplyVisualPose (int entnum, const vec3_t snap_org, const vec3_t snap_ang,
+										   vec3_t io_org, vec3_t io_ang);
 int			CL_CurrentRenderOffsetMs (void);
 void		CL_SyncPmoveRules (void);
 void		CL_AutoReconnect_Start (const char *server, qboolean immediate_probe);

@@ -113,4 +113,29 @@ void	CL_JumpLatch_OnJumpTaken (cl_jump_latch_t *j);
 int		CL_JumpLatch_Active (const cl_jump_latch_t *j);
 float	CL_JumpLatch_ConsumeStep (cl_jump_latch_t *j, int key_is_down, int jump_held_active, int step_msec);
 
+/* KPX cl_pred_crouch: pure client-side crouch eye-height prediction (zero wire changes) */
+#define CL_PRED_CROUCH_STAND_VH		36.0f
+#define CL_PRED_CROUCH_DUCK_VH		18.0f
+#define CL_PRED_CROUCH_SMOOTH_TAU	0.045f
+
+typedef struct
+{
+	int		initialized;
+	int		pred_ducked;
+	float	smooth_vh;
+} cl_pred_crouch_t;
+
+void	CL_PredCrouch_Reset (cl_pred_crouch_t *st);
+int		CL_PredCrouch_IsNormalMoveType (int pm_type);
+float	CL_PredCrouch_BaseVH (int pm_flags);
+void	CL_PredCrouch_Step (cl_pred_crouch_t *st, int pred_ducked, float dt_sec, int snap_immediate);
+float	CL_PredCrouch_ComputeOffsetZ (const cl_pred_crouch_t *st, int ps_pm_type, int ps_pm_flags,
+									  int ops_pm_type, int ops_pm_flags, float lerp, int teleported);
+
+/* KPX cl_pred_movers: linear + orbital rotating-ground carry matching server SV_Push */
+float	CL_MoverClampElapsed (float elapsed_s, float max_extrap_s, int has_stop_remain, float stop_remain_s);
+void	CL_MoverCarryStep (const vec3_t player_org, const vec3_t mover_org,
+						   const vec3_t mover_vel, const vec3_t mover_avel,
+						   float dt_sec, vec3_t out_delta);
+
 #endif

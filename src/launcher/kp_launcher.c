@@ -3050,7 +3050,7 @@ static void ShowAttributionsDialog (void)
               "Created by Joyeuse\n"
               "\n"
               "Built on the work of the Kingpin community:\n"
-              "  - Engine Source: Steve Carratt, SilentDuck & community\n"
+              "  - Engine Source: Steve Carratt & community\n"
               "  - kpded2 Dedicated Server: Monkey Harris (based on R1Q2)\n"
               "  - Monkey Mod (v2.1 beta): Monkey Harris, Tical & Snap\n"
               "  - C.R.A.S.H. (v0.6c2): TRAM Design, Monkey Harris & hypov8\n"

@@ -20,6 +20,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #define KPLOG_AREA	LA_CLIENT		// this file's prints are in this log area (qcommon.h, kplog.h)
 #include "client.h"
+#include "cl_movecore.h"
 #include "cl_sys.h"
 #include "snd_fxcore.h"
 #include "../qcommon/kp_svopts.h"
@@ -30,6 +31,9 @@ double				cl_predicted_step_now_ms = 0.0;
 static unsigned int	cl_pred_org_seq[CMD_BACKUP];
 static byte			cl_pred_org_valid[CMD_BACKUP];
 static short		cl_pred_org_step[CMD_BACKUP];
+static byte			cl_pred_org_duck[CMD_BACKUP];
+static cl_pred_crouch_t cl_pred_crouch_state;
+static int			cl_pred_crouch_last_frame = -1;
 static int			cl_pred_step_seq;
 static int			cl_pred_pending_step_seq;
 static int			cl_pred_vis_step_seq;
@@ -45,6 +49,9 @@ void CL_PredictReset (void)
 	memset (cl_pred_org_seq, 0, sizeof(cl_pred_org_seq));
 	memset (cl_pred_org_valid, 0, sizeof(cl_pred_org_valid));
 	memset (cl_pred_org_step, 0, sizeof(cl_pred_org_step));
+	memset (cl_pred_org_duck, 0, sizeof(cl_pred_org_duck));
+	CL_PredCrouch_Reset (&cl_pred_crouch_state);
+	cl_pred_crouch_last_frame = -1;
 	cl_pred_step_seq = 0;
 	cl_pred_pending_step_seq = 0;
 	cl_pred_vis_step_seq = 0;
@@ -52,6 +59,7 @@ void CL_PredictReset (void)
 	cl_softcoll_cache_time = -1;
 	cl_softcoll_cache_frame = -1;
 	cl_softcoll_cache_bits = 0;
+	CL_PredMovers_ClearServer ();
 }
 
 /* KPX s_jump_timing: immediate client-predicted jump sound + FIFO server-echo deduplication */
@@ -243,6 +251,7 @@ void CL_CheckPredictionError (void)
 	if (len > 640)	// 80 world units
 	{	// a teleport or something
 		VectorClear (cl.prediction_error);
+		CL_PredCrouch_Reset (&cl_pred_crouch_state);
 	}
 	else
 	{
@@ -271,6 +280,7 @@ void CL_CheckPredictionError (void)
 			}
 		}
 		VectorCopy (cl.frame.kpx_pm_origin, cl.predicted_origins32[frame]);
+		cl_pred_org_duck[frame] = (cl.frame.playerstate.pmove.pm_flags & PMF_DUCKED) ? 1 : 0;
 		cl_pred_org_seq[frame] = ack_cmd;
 		cl_pred_org_valid[frame] = 1;
 		for (i=0 ; i<3 ; i++)
@@ -299,20 +309,72 @@ void CL_CheckPredictionError (void)
 		VectorClear (cl.prediction_error);
 }
 
-/* Wave 2 B6: zero-wire P32 moving & rotating SOLID_BSP door/lift velocity cache for CL_PredictMovement */
+/* Wave 2 B6 + KPXNET_MOVERS: moving & rotating SOLID_BSP door/lift/train velocity cache for CL_PredictMovement */
 #define CL_MAX_PRED_MOVERS	64
 
 typedef struct
 {
 	int		entnum;
+	vec3_t	snap_origin;
+	vec3_t	snap_angles;
 	vec3_t	vel;
 	vec3_t	avel;
+	byte	has_remain;
+	float	remain_s;
 } cl_pred_mover_t;
 
-static cl_pred_mover_t	cl_pred_movers_list[CL_MAX_PRED_MOVERS];
-static int				cl_pred_mover_count = 0;
-static float			cl_pred_mover_elapsed = 0.0f;
-static qboolean			cl_pred_mover_active = false;
+static cl_pred_mover_t		cl_pred_movers_list[CL_MAX_PRED_MOVERS];
+static int					cl_pred_mover_count = 0;
+static float				cl_pred_mover_elapsed = 0.0f;
+static qboolean				cl_pred_mover_active = false;
+
+static cl_sv_mover_entry_t	cl_sv_movers[KPX_MAX_SVC_MOVERS];
+static int					cl_sv_movers_count = 0;
+static int					cl_sv_movers_frame = -1;
+static qboolean				cl_sv_movers_valid = false;
+
+static cl_pred_mover_t		cl_pred_ridden_mover;
+static float				cl_pred_ridden_elapsed_s = 0.0f;
+static float				cl_pred_ridden_blend = 0.0f;
+static int					cl_pred_ridden_last_frame = -1;
+
+void CL_PredMovers_ClearServer (void)
+{
+	cl_sv_movers_count = 0;
+	cl_sv_movers_frame = -1;
+	cl_sv_movers_valid = false;
+	memset (&cl_pred_ridden_mover, 0, sizeof(cl_pred_ridden_mover));
+	cl_pred_ridden_elapsed_s = 0.0f;
+	cl_pred_ridden_blend = 0.0f;
+	cl_pred_ridden_last_frame = -1;
+}
+
+void CL_PredMovers_SetServerBatch (int serverframe, int count, const cl_sv_mover_entry_t *entries)
+{
+	if (count < 0)
+		count = 0;
+	if (count > KPX_MAX_SVC_MOVERS)
+		count = KPX_MAX_SVC_MOVERS;
+	if (count > 0 && entries)
+		memcpy (cl_sv_movers, entries, (size_t)count * sizeof(cl_sv_mover_entry_t));
+	cl_sv_movers_count = count;
+	cl_sv_movers_frame = serverframe;
+	cl_sv_movers_valid = true;
+}
+
+static const cl_sv_mover_entry_t *CL_FindServerMover (int entnum)
+{
+	int i;
+
+	if (!cl_sv_movers_valid || cl_sv_movers_count <= 0)
+		return NULL;
+	for (i = 0; i < cl_sv_movers_count; i++)
+	{
+		if (cl_sv_movers[i].entnum == entnum)
+			return &cl_sv_movers[i];
+	}
+	return NULL;
+}
 
 static float CL_AngleDeltaDeg (float from, float to)
 {
@@ -324,86 +386,284 @@ static float CL_AngleDeltaDeg (float from, float to)
 	return d;
 }
 
-static qboolean CL_PredMoverVel (int entnum, vec3_t out_vel, vec3_t out_avel)
+static const cl_pred_mover_t *CL_PredMoverFind (int entnum)
 {
 	int i;
 
 	if (!cl_pred_mover_active || cl_pred_mover_count <= 0)
-		return false;
+		return NULL;
 	for (i = 0; i < cl_pred_mover_count; i++)
 	{
 		if (cl_pred_movers_list[i].entnum == entnum)
-		{
-			if (out_vel)
-				VectorCopy (cl_pred_movers_list[i].vel, out_vel);
-			if (out_avel)
-				VectorCopy (cl_pred_movers_list[i].avel, out_avel);
-			return true;
-		}
+			return &cl_pred_movers_list[i];
 	}
-	return false;
+	return NULL;
+}
+
+static float CL_PredMoverAdvanceStep (const cl_pred_mover_t *m, float prev_elapsed_s, float next_elapsed_s,
+									  vec3_t out_cur_mover_org)
+{
+	float	t0 = CL_MoverClampElapsed (prev_elapsed_s, 0.35f, m->has_remain, m->remain_s);
+	float	t1 = CL_MoverClampElapsed (next_elapsed_s, 0.35f, m->has_remain, m->remain_s);
+
+	if (out_cur_mover_org)
+		VectorMA (m->snap_origin, t0, m->vel, out_cur_mover_org);
+	return (t1 > t0) ? (t1 - t0) : 0.0f;
 }
 
 static void CL_CollectPredMovers (void)
 {
-	int i;
+	int			i;
+	qboolean	use_sv_batch;
+	qboolean	sv_batch_exact;
 
 	cl_pred_mover_count = 0;
 	cl_pred_mover_elapsed = 0.0f;
 	cl_pred_mover_active = false;
 
-	if (!cl_pred_movers || !cl_pred_movers->value || !CL_KPXClientOptsAllowed () || !cl_ent_hist || cl_max_entities <= 0)
+	if (!cl_pred_movers || !cl_pred_movers->value || !CL_KPXClientOptsAllowed () || cl_max_entities <= 0)
 		return;
+
+	use_sv_batch = (cl_sv_movers_valid && (cls.kpxnet_mask & KPXNET_MOVERS) && !cl.attractloop
+		&& cl_sv_movers_frame == cl.frame.serverframe) ? true : false;
+	sv_batch_exact = (use_sv_batch && cl_sv_movers_count < KPX_MAX_SVC_MOVERS) ? true : false;
 
 	for (i = 0; i < cl.frame.num_entities && cl_pred_mover_count < CL_MAX_PRED_MOVERS; i++)
 	{
 		int num = (cl.frame.parse_entities + i) & cl_parse_entities_mask;
 		const entity_state_t *ent = &cl_parse_entities[num];
-		const cent_hist_ring_t *ring;
-		const cent_hist_t *cur, *prev;
-		float dt_s, lin_spd, ang_spd;
+		const cl_sv_mover_entry_t *sv_m = NULL;
 		vec3_t vel, avel;
-		qboolean has_lin, has_ang;
-		int k;
+		qboolean has_lin = false, has_ang = false;
+		byte has_remain = 0;
+		float remain_s = 0.0f;
 
 		if (ent->solid != 31 || ent->number <= 0 || ent->number >= cl_max_entities)
 			continue;
-		ring = &cl_ent_hist[ent->number];
-		if (ring->count < 2)
-			continue;
-		cur = &ring->slots[ring->head];
-		prev = &ring->slots[(ring->head - 1) & (CENT_HIST_SIZE - 1)];
-		if (cur->serverframe != cl.frame.serverframe || cur->reset_gen != prev->reset_gen)
-			continue;
-		dt_s = (float)(cur->servertime - prev->servertime) * 0.001f;
-		if (dt_s < 0.010f || dt_s > 0.500f)
-			continue;
 
-		VectorSubtract (cur->origin, prev->origin, vel);
-		VectorScale (vel, 1.0f / dt_s, vel);
-		lin_spd = VectorLength (vel);
-		has_lin = (lin_spd > 0.5f && lin_spd <= 1200.0f) ? true : false;
-		if (!has_lin)
-			VectorClear (vel);
+		VectorClear (vel);
+		VectorClear (avel);
 
-		for (k = 0; k < 3; k++)
-			avel[k] = CL_AngleDeltaDeg (prev->angles[k], cur->angles[k]) / dt_s;
-		ang_spd = VectorLength (avel);
-		has_ang = (ang_spd > 1.0f && ang_spd <= 360.0f) ? true : false;
-		if (!has_ang)
-			VectorClear (avel);
+		if (use_sv_batch)
+			sv_m = CL_FindServerMover (ent->number);
+
+		if (sv_m)
+		{
+			if (sv_m->mflags & KPX_MOVER_STOPPED)
+				continue; /* Authoritative stop from server: never fall back to stale snapshot delta */
+
+			if (sv_m->mflags & KPX_MOVER_LINEAR)
+			{
+				VectorCopy (sv_m->vel, vel);
+				if (VectorLength (vel) > 0.5f && VectorLength (vel) <= 2000.0f)
+					has_lin = true;
+				else
+					VectorClear (vel);
+			}
+			if (sv_m->mflags & KPX_MOVER_ANGULAR)
+			{
+				VectorCopy (sv_m->avel, avel);
+				if (VectorLength (avel) > 1.0f && VectorLength (avel) <= 720.0f)
+					has_ang = true;
+				else
+					VectorClear (avel);
+			}
+			if (sv_m->mflags & KPX_MOVER_HAS_REMAIN)
+			{
+				has_remain = 1;
+				remain_s = (float)sv_m->remain_ms * 0.001f;
+			}
+		}
+		else if (!sv_batch_exact && cl_ent_hist)
+		{
+			const cent_hist_ring_t *ring = &cl_ent_hist[ent->number];
+			const cent_hist_t *cur, *prev;
+			float dt_s, lin_spd, ang_spd;
+			int k;
+
+			if (ring->count < 2)
+				continue;
+			cur = &ring->slots[ring->head];
+			prev = &ring->slots[(ring->head - 1) & (CENT_HIST_SIZE - 1)];
+			if (cur->serverframe != cl.frame.serverframe || cur->reset_gen != prev->reset_gen)
+				continue;
+			dt_s = (float)(cur->servertime - prev->servertime) * 0.001f;
+			if (dt_s < 0.010f || dt_s > 0.500f)
+				continue;
+
+			VectorSubtract (cur->origin, prev->origin, vel);
+			VectorScale (vel, 1.0f / dt_s, vel);
+			lin_spd = VectorLength (vel);
+			has_lin = (lin_spd > 0.5f && lin_spd <= 1200.0f) ? true : false;
+			if (!has_lin)
+				VectorClear (vel);
+
+			for (k = 0; k < 3; k++)
+				avel[k] = CL_AngleDeltaDeg (prev->angles[k], cur->angles[k]) / dt_s;
+			ang_spd = VectorLength (avel);
+			has_ang = (ang_spd > 1.0f && ang_spd <= 360.0f) ? true : false;
+			if (!has_ang)
+				VectorClear (avel);
+		}
 
 		if (!has_lin && !has_ang)
 			continue;
 
-		cl_pred_movers_list[cl_pred_mover_count].entnum = ent->number;
-		VectorCopy (vel, cl_pred_movers_list[cl_pred_mover_count].vel);
-		VectorCopy (avel, cl_pred_movers_list[cl_pred_mover_count].avel);
-		cl_pred_mover_count++;
+		{
+			cl_pred_mover_t *dst = &cl_pred_movers_list[cl_pred_mover_count++];
+			dst->entnum = ent->number;
+			VectorCopy (ent->origin, dst->snap_origin);
+			VectorCopy (ent->angles, dst->snap_angles);
+			VectorCopy (vel, dst->vel);
+			VectorCopy (avel, dst->avel);
+			dst->has_remain = has_remain;
+			dst->remain_s = remain_s;
+		}
 	}
 
 	if (cl_pred_mover_count > 0)
 		cl_pred_mover_active = true;
+}
+
+qboolean CL_PredMovers_ApplyVisualPose (int entnum, const vec3_t snap_org, const vec3_t snap_ang,
+										vec3_t io_org, vec3_t io_ang)
+{
+	vec3_t	pred_org;
+	float	w;
+	int		k;
+
+	if (entnum <= 0 || entnum != cl_pred_ridden_mover.entnum || cl_pred_ridden_blend <= 0.001f)
+		return false;
+	if (!cl_pred_movers || !cl_pred_movers->value || !CL_KPXClientOptsAllowed ()
+		|| !cl_predict || !cl_predict->value || cl.attractloop)
+		return false;
+
+	VectorMA (snap_org, cl_pred_ridden_elapsed_s, cl_pred_ridden_mover.vel, pred_org);
+
+	w = cl_pred_ridden_blend;
+	if (w > 1.0f)
+		w = 1.0f;
+	for (k = 0; k < 3; k++)
+	{
+		/* Avoid >180 deg LerpAngle wrap reversal on fast spinning platforms by integrating
+		 * the unwrapped angular lead from snap_ang along the true rotation direction. */
+		float ang_lead = CL_AngleDeltaDeg (io_ang[k], snap_ang[k])
+			+ cl_pred_ridden_elapsed_s * cl_pred_ridden_mover.avel[k];
+		io_org[k] = io_org[k] + w * (pred_org[k] - io_org[k]);
+		io_ang[k] = anglemod (io_ang[k] + w * ang_lead);
+	}
+	return true;
+}
+
+static void CL_PredMoverStepApply (int cur_org[3], const pmove_t *pm, int ground_mover_entnum,
+								   float prev_elapsed, float next_elapsed)
+{
+	int		k;
+	vec3_t	p_mins = { -16.0f, -16.0f, -24.0f };
+	vec3_t	p_maxs = {  16.0f,  16.0f,  48.0f };
+	qboolean normal_move = CL_PredCrouch_IsNormalMoveType ((int)pm->s.pm_type) ? true : false;
+	vec3_t	ground_carry;
+	qboolean did_ground_carry = false;
+	const cl_pred_mover_t *gm = NULL;
+
+	VectorClear (ground_carry);
+	if (pm->s.pm_flags & PMF_DUCKED)
+		p_maxs[2] = 24.0f;
+
+	if (ground_mover_entnum > 0 && next_elapsed > prev_elapsed
+		&& (gm = CL_PredMoverFind (ground_mover_entnum)) != NULL)
+	{
+		vec3_t m_cur_org, p_org;
+		float step_dt = CL_PredMoverAdvanceStep (gm, prev_elapsed, next_elapsed, m_cur_org);
+		if (step_dt > 0.0f)
+		{
+			p_org[0] = cur_org[0] * 0.125f;
+			p_org[1] = cur_org[1] * 0.125f;
+			p_org[2] = cur_org[2] * 0.125f;
+			CL_MoverCarryStep (p_org, m_cur_org, gm->vel, gm->avel, step_dt, ground_carry);
+			for (k = 0; k < 3; k++)
+			{
+				float q = ground_carry[k] * 8.0f;
+				cur_org[k] += (int)(q >= 0.0f ? (q + 0.5f) : (q - 0.5f));
+			}
+			did_ground_carry = true;
+		}
+	}
+
+	/* Advance collision movers to next_elapsed before clearing 1/8u rounding contact and sideways sweep */
+	cl_pred_mover_elapsed = next_elapsed;
+
+	if (!normal_move || next_elapsed <= prev_elapsed)
+		return;
+
+	/* Ground-mover 1/8u clearance: if nearest-eighth rounding on any ground mover (rising,
+	 * descending, sloped, or rotating) left cur_org flush/inside the deck (d1 <= 0 -> startsolid),
+	 * nudge +1 eighth (+0.125u, well under PM_CatagorizePosition's 0.25u snap) so PmoveEx stays clear. */
+	if (did_ground_carry && gm)
+	{
+		vec3_t p_org = { cur_org[0] * 0.125f, cur_org[1] * 0.125f, cur_org[2] * 0.125f };
+		trace_t ptr = CL_PMTrace (p_org, p_mins, p_maxs, p_org);
+		if (ptr.startsolid && ptr.ent && (uintptr_t)ptr.ent != 1
+			&& ((const entity_state_t *)ptr.ent)->number == ground_mover_entnum)
+		{
+			vec3_t cand = { p_org[0], p_org[1], (cur_org[2] + 1) * 0.125f };
+			trace_t ctr = CL_PMTrace (cand, p_mins, p_maxs, cand);
+			if (!ctr.startsolid && !ctr.allsolid)
+				cur_org[2] += 1;
+		}
+	}
+
+	/* Safe sideways depenetration for non-ground SOLID_BSP movers sweeping into the player.
+	 * Strictly excludes ground_mover_entnum (prevents rising-lift double-push) and validates
+	 * the exact 1/8u-snapped candidate before committing cur_org. */
+	{
+		vec3_t p_org = { cur_org[0] * 0.125f, cur_org[1] * 0.125f, cur_org[2] * 0.125f };
+		trace_t ptr = CL_PMTrace (p_org, p_mins, p_maxs, p_org);
+		if (ptr.startsolid && ptr.ent && (uintptr_t)ptr.ent != 1)
+		{
+			const entity_state_t *pent = (const entity_state_t *)ptr.ent;
+			const cl_pred_mover_t *pmov = (pent->solid == 31 && pent->number != ground_mover_entnum)
+				? CL_PredMoverFind (pent->number) : NULL;
+			if (pmov)
+			{
+				vec3_t m_cur_org, push_delta;
+				float step_dt = CL_PredMoverAdvanceStep (pmov, prev_elapsed, next_elapsed, m_cur_org);
+				if (step_dt > 0.0f)
+				{
+					int cand_org[3];
+					vec3_t cand;
+					trace_t ctr;
+
+					CL_MoverCarryStep (p_org, m_cur_org, pmov->vel, pmov->avel, step_dt, push_delta);
+					for (k = 0; k < 3; k++)
+					{
+						float q = push_delta[k] * 8.0f;
+						cand_org[k] = cur_org[k] + (int)(q >= 0.0f ? (q + 0.5f) : (q - 0.5f));
+					}
+					cand[0] = cand_org[0] * 0.125f;
+					cand[1] = cand_org[1] * 0.125f;
+					cand[2] = cand_org[2] * 0.125f;
+					ctr = CL_PMTrace (cand, p_mins, p_maxs, cand);
+					if (ctr.startsolid)
+					{
+						for (k = 0; k < 3; k++)
+						{
+							if (push_delta[k] > 0.01f)
+								cand_org[k] += 1;
+							else if (push_delta[k] < -0.01f)
+								cand_org[k] -= 1;
+						}
+						cand[0] = cand_org[0] * 0.125f;
+						cand[1] = cand_org[1] * 0.125f;
+						cand[2] = cand_org[2] * 0.125f;
+						ctr = CL_PMTrace (cand, p_mins, p_maxs, cand);
+					}
+					if (!ctr.startsolid && !ctr.allsolid)
+						VectorCopy (cand_org, cur_org);
+				}
+			}
+		}
+	}
 }
 
 
@@ -502,14 +762,19 @@ void CL_ClipMoveToEntities ( vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end,
 			return;
 
 		{
-			vec3_t clip_org, clip_ang, mvel, mavel;
+			vec3_t clip_org, clip_ang;
+			const cl_pred_mover_t *pmover;
 			VectorCopy (ent->origin, clip_org);
 			VectorCopy (angles, clip_ang);
 			if (ent->solid == 31 && cl_pred_mover_active && cl_pred_mover_elapsed > 0.0f
-				&& CL_PredMoverVel (ent->number, mvel, mavel))
+				&& (pmover = CL_PredMoverFind (ent->number)) != NULL)
 			{
-				VectorMA (clip_org, cl_pred_mover_elapsed, mvel, clip_org);
-				VectorMA (clip_ang, cl_pred_mover_elapsed, mavel, clip_ang);
+				float dt_m = CL_MoverClampElapsed (cl_pred_mover_elapsed, 0.35f, pmover->has_remain, pmover->remain_s);
+				if (dt_m > 0.0f)
+				{
+					VectorMA (clip_org, dt_m, pmover->vel, clip_org);
+					VectorMA (clip_ang, dt_m, pmover->avel, clip_ang);
+				}
 			}
 			trace = CM_TransformedBoxTrace (start, end,
 				mins, maxs, headnode, mask,
@@ -792,14 +1057,19 @@ int		CL_PMpointcontents (vec3_t point)
 			continue;
 
 		{
-			vec3_t clip_org, clip_ang, mvel, mavel;
+			vec3_t clip_org, clip_ang;
+			const cl_pred_mover_t *pmover;
 			VectorCopy (ent->origin, clip_org);
 			VectorCopy (ent->angles, clip_ang);
 			if (cl_pred_mover_active && cl_pred_mover_elapsed > 0.0f
-				&& CL_PredMoverVel (ent->number, mvel, mavel))
+				&& (pmover = CL_PredMoverFind (ent->number)) != NULL)
 			{
-				VectorMA (clip_org, cl_pred_mover_elapsed, mvel, clip_org);
-				VectorMA (clip_ang, cl_pred_mover_elapsed, mavel, clip_ang);
+				float dt_m = CL_MoverClampElapsed (cl_pred_mover_elapsed, 0.35f, pmover->has_remain, pmover->remain_s);
+				if (dt_m > 0.0f)
+				{
+					VectorMA (clip_org, dt_m, pmover->vel, clip_org);
+					VectorMA (clip_ang, dt_m, pmover->avel, clip_ang);
+				}
 			}
 			contents |= CM_TransformedPointContents (point, cmodel->headnode, clip_org, clip_ang);
 		}
@@ -895,6 +1165,9 @@ void CL_PredictMovement (void)
 
 	if (!cl_predict->value || (cl.frame.playerstate.pmove.pm_flags & PMF_NO_PREDICTION))
 	{	// just set angles
+		CL_PredCrouch_Reset (&cl_pred_crouch_state);
+		cl_pred_ridden_mover.entnum = 0;
+		cl_pred_ridden_blend = 0.0f;
 		for (i=0 ; i<3 ; i++)
 		{
 			cl.predicted_angles[i] = cl.viewangles[i] + SHORT2ANGLE(cl.frame.playerstate.pmove.delta_angles[i]);
@@ -904,11 +1177,25 @@ void CL_PredictMovement (void)
 
 	if (!cl.cmds_sent_on_map)
 	{
+		cl_pred_ridden_mover.entnum = 0;
+		cl_pred_ridden_blend = 0.0f;
 		cl.predicted_origin[0] = cl.frame.kpx_pm_origin[0] * 0.125f;
 		cl.predicted_origin[1] = cl.frame.kpx_pm_origin[1] * 0.125f;
 		cl.predicted_origin[2] = cl.frame.kpx_pm_origin[2] * 0.125f;
 		for (i=0 ; i<3 ; i++)
 			cl.predicted_angles[i] = cl.viewangles[i] + SHORT2ANGLE(cl.frame.playerstate.pmove.delta_angles[i]);
+		if (cl_pred_crouch && cl_pred_crouch->value != 0.0f && CL_KPXClientOptsAllowed ()
+			&& !cl.attractloop && !(cl.frame.playerstate.pmove.pm_flags & PMF_CHASECAM)
+			&& !cl.frame.playerstate.stats[STAT_SWITCH_CAMERA]
+			&& CL_PredCrouch_IsNormalMoveType ((int)cl.frame.playerstate.pmove.pm_type))
+		{
+			CL_PredCrouch_Step (&cl_pred_crouch_state,
+				(cl.frame.playerstate.pmove.pm_flags & PMF_DUCKED) ? 1 : 0, 0.0f, 1);
+		}
+		else
+		{
+			CL_PredCrouch_Reset (&cl_pred_crouch_state);
+		}
 		return;
 	}
 
@@ -943,8 +1230,12 @@ void CL_PredictMovement (void)
 
 	CL_CollectPredMovers ();
 	{
-		float	mover_elapsed_s = 0.0f;
-		int		ground_mover_entnum = 0;
+		float			mover_elapsed_s = 0.0f;
+		int				ground_mover_entnum = 0;
+		cl_pred_mover_t	final_ridden_mover;
+		qboolean		have_final_ridden = false;
+
+		memset (&final_ridden_mover, 0, sizeof(final_ridden_mover));
 
 		if (cl_pred_mover_active && (pm.s.pm_flags & PMF_ON_GROUND))
 		{
@@ -975,6 +1266,7 @@ void CL_PredictMovement (void)
 			if (!cl_pred_org_valid[ack_slot] || cl_pred_org_seq[ack_slot] != (unsigned int)ack)
 				cl_pred_org_step[ack_slot] = 0;
 			VectorCopy (cur_org, cl.predicted_origins32[ack_slot]);
+			cl_pred_org_duck[ack_slot] = (pm.s.pm_flags & PMF_DUCKED) ? 1 : 0;
 			cl_pred_org_seq[ack_slot] = (unsigned int)ack;
 			cl_pred_org_valid[ack_slot] = 1;
 		}
@@ -994,19 +1286,12 @@ void CL_PredictMovement (void)
 
 			if (cl_pred_mover_active)
 			{
+				float prev_elapsed = mover_elapsed_s;
 				float next_elapsed = mover_elapsed_s + (float)cmd->msec * 0.001f;
-				float eff_dt;
-				vec3_t mvel;
 				if (next_elapsed > 0.35f)
 					next_elapsed = 0.35f;
-				eff_dt = next_elapsed - mover_elapsed_s;
-				if (ground_mover_entnum > 0 && eff_dt > 0.0f && CL_PredMoverVel (ground_mover_entnum, mvel, NULL))
-				{
-					for (k = 0; k < 3; k++)
-						cur_org[k] += (int)floorf (mvel[k] * eff_dt * 8.0f + (mvel[k] >= 0.0f ? 0.5f : -0.5f));
-				}
 				mover_elapsed_s = next_elapsed;
-				cl_pred_mover_elapsed = mover_elapsed_s;
+				CL_PredMoverStepApply (cur_org, &pm, ground_mover_entnum, prev_elapsed, next_elapsed);
 			}
 
 			pre_z = cur_org[2];
@@ -1044,6 +1329,7 @@ void CL_PredictMovement (void)
 
 			// save for debug checking and smooth committed-step visual interpolation
 			VectorCopy (cur_org, cl.predicted_origins32[frame]);
+			cl_pred_org_duck[frame] = (pm.s.pm_flags & PMF_DUCKED) ? 1 : 0;
 			cl_pred_org_seq[frame] = (unsigned int)ack;
 			cl_pred_org_valid[frame] = 1;
 			for (k=0 ; k<3 ; k++)
@@ -1087,20 +1373,12 @@ void CL_PredictMovement (void)
 			CL_PendingCmd (&pending, cl_pending_msec);
 			if (cl_pred_mover_active)
 			{
+				float prev_elapsed = mover_elapsed_s;
 				float next_elapsed = mover_elapsed_s + (float)pending.msec * 0.001f;
-				float eff_dt;
-				vec3_t mvel;
-				int k;
 				if (next_elapsed > 0.35f)
 					next_elapsed = 0.35f;
-				eff_dt = next_elapsed - mover_elapsed_s;
-				if (ground_mover_entnum > 0 && eff_dt > 0.0f && CL_PredMoverVel (ground_mover_entnum, mvel, NULL))
-				{
-					for (k = 0; k < 3; k++)
-						cur_org[k] += (int)floorf (mvel[k] * eff_dt * 8.0f + (mvel[k] >= 0.0f ? 0.5f : -0.5f));
-				}
 				mover_elapsed_s = next_elapsed;
-				cl_pred_mover_elapsed = mover_elapsed_s;
+				CL_PredMoverStepApply (cur_org, &pm, ground_mover_entnum, prev_elapsed, next_elapsed);
 			}
 			oldz = cur_org[2];
 			pm.cmd = pending;
@@ -1109,8 +1387,111 @@ void CL_PredictMovement (void)
 			CL_UpdateKickAirlockPostStep (&pm, &pred_airlock, &pred_airborne);
 			frame_ran = 1;
 
+			if (cl_pred_mover_active)
+			{
+				ground_mover_entnum = 0;
+				if (pm.groundentity && (uintptr_t)pm.groundentity != 1)
+				{
+					const entity_state_t *gent = (const entity_state_t *)pm.groundentity;
+					if (gent->solid == 31)
+						ground_mover_entnum = gent->number;
+				}
+			}
+
 			if (cl_pred_pending_step_seq != current && CL_StepSmooth (cur_org[2] - oldz, &pm))
 				cl_pred_pending_step_seq = current;
+		}
+
+		if (cl_pred_mover_active && ground_mover_entnum > 0 && (pm.s.pm_flags & PMF_ON_GROUND)
+			&& !cl.attractloop && cl_pred_movers && cl_pred_movers->value && CL_KPXClientOptsAllowed ())
+		{
+			const cl_pred_mover_t *rm = CL_PredMoverFind (ground_mover_entnum);
+			if (rm)
+			{
+				final_ridden_mover = *rm;
+				have_final_ridden = true;
+			}
+		}
+
+		/* Sync actively ridden mover visual alignment to exact visual timeline (matching 0.35s physics cap
+		 * and smoothly decaying blend on jump/step-off/stop so lifts never pop backward in 1 frame). */
+		{
+			float vis_lag_s = 0.0f;
+			if (phys_smooth)
+			{
+				double step_ms = (double)CL_PhysSched_VisualStepMsec ();
+				double banked_ms = CL_PhysSched_VisualBankedMs ();
+				if (step_ms > banked_ms)
+					vis_lag_s = (float)((step_ms - banked_ms) * 0.001);
+			}
+
+			if (have_final_ridden)
+			{
+				float vis_elapsed_s = mover_elapsed_s - vis_lag_s;
+				if (vis_elapsed_s < 0.0f)
+					vis_elapsed_s = 0.0f;
+				vis_elapsed_s = CL_MoverClampElapsed (vis_elapsed_s, 0.35f,
+					final_ridden_mover.has_remain, final_ridden_mover.remain_s);
+				if (cl_pred_ridden_mover.entnum != final_ridden_mover.entnum)
+					cl_pred_ridden_blend = 0.0f;
+				cl_pred_ridden_mover = final_ridden_mover;
+				cl_pred_ridden_elapsed_s = vis_elapsed_s;
+				if (cl_pred_ridden_last_frame != cls.framecount)
+				{
+					float rdt = cls.frametime;
+					if (phys_smooth && sys_frame_exact_ms > 0.0 && sys_frame_exact_ms < 250.0)
+						rdt = (float)(sys_frame_exact_ms * 0.001);
+					if (rdt < 0.0005f) rdt = 0.0005f;
+					else if (rdt > 0.1f) rdt = 0.1f;
+					cl_pred_ridden_blend += (1.0f - cl_pred_ridden_blend) * (1.0f - expf (-rdt / 0.04f));
+					if (cl_pred_ridden_blend > 0.995f)
+						cl_pred_ridden_blend = 1.0f;
+					cl_pred_ridden_last_frame = cls.framecount;
+				}
+			}
+			else if (cl_pred_ridden_mover.entnum > 0 && cl_pred_ridden_blend > 0.005f
+				&& !cl.attractloop && cl_pred_movers && cl_pred_movers->value && CL_KPXClientOptsAllowed ())
+			{
+				const cl_pred_mover_t *still_m = CL_PredMoverFind (cl_pred_ridden_mover.entnum);
+				if (still_m)
+				{
+					float vis_elapsed_s = mover_elapsed_s - vis_lag_s;
+					if (vis_elapsed_s < 0.0f)
+						vis_elapsed_s = 0.0f;
+					cl_pred_ridden_mover = *still_m;
+					cl_pred_ridden_elapsed_s = CL_MoverClampElapsed (vis_elapsed_s, 0.35f,
+						still_m->has_remain, still_m->remain_s);
+				}
+				else
+				{
+					/* Lift stopped: pin pred_org == snap_org under player's feet while interp ring catches up */
+					VectorClear (cl_pred_ridden_mover.vel);
+					VectorClear (cl_pred_ridden_mover.avel);
+					cl_pred_ridden_elapsed_s = 0.0f;
+				}
+				if (cl_pred_ridden_last_frame != cls.framecount)
+				{
+					float rdt = cls.frametime;
+					if (phys_smooth && sys_frame_exact_ms > 0.0 && sys_frame_exact_ms < 250.0)
+						rdt = (float)(sys_frame_exact_ms * 0.001);
+					if (rdt < 0.0005f) rdt = 0.0005f;
+					else if (rdt > 0.1f) rdt = 0.1f;
+					cl_pred_ridden_blend *= expf (-rdt / 0.05f);
+					if (cl_pred_ridden_blend <= 0.005f)
+					{
+						cl_pred_ridden_mover.entnum = 0;
+						cl_pred_ridden_elapsed_s = 0.0f;
+						cl_pred_ridden_blend = 0.0f;
+					}
+					cl_pred_ridden_last_frame = cls.framecount;
+				}
+			}
+			else
+			{
+				cl_pred_ridden_mover.entnum = 0;
+				cl_pred_ridden_elapsed_s = 0.0f;
+				cl_pred_ridden_blend = 0.0f;
+			}
 		}
 	}
 	cl_pred_mover_active = false;
@@ -1123,6 +1504,10 @@ void CL_PredictMovement (void)
 	cl.predicted_origin[0] = cur_org[0]*0.125f;
 	cl.predicted_origin[1] = cur_org[1]*0.125f;
 	cl.predicted_origin[2] = cur_org[2]*0.125f;
+
+	{
+		int			pred_crouch_ducked = (pm.s.pm_flags & PMF_DUCKED) ? 1 : 0;
+		qboolean	pred_crouch_snap = false;
 
 	if (phys_smooth)
 	{
@@ -1221,6 +1606,7 @@ void CL_PredictMovement (void)
 			cl_predicted_step_exact_ms = 0.0;
 			cl_pred_vis_step_seq = vis_seq;
 			cl_pred_vis_step_valid = true;
+			pred_crouch_snap = true;
 		}
 		else if (!cl_pred_vis_step_valid || vis_seq < cl_pred_vis_step_seq
 			|| vis_seq - cl_pred_vis_step_seq > CMD_BACKUP / 2)
@@ -1242,12 +1628,39 @@ void CL_PredictMovement (void)
 			if (total_step > 0)
 				CL_StepSmoothAccum (total_step * 0.125f, pred_now_ms);
 		}
+
+		{
+			int vslot = vis_seq & (CMD_BACKUP - 1);
+			if (cl_pred_org_valid[vslot] && cl_pred_org_seq[vslot] == (unsigned int)vis_seq)
+				pred_crouch_ducked = (int)cl_pred_org_duck[vslot];
+		}
 	}
 	else if (cl_move_frac && !CL_PmVehicle (pm.s.pm_type) && pm.s.pm_type != PM_FREEZE)
 	{
 		// Legacy path: commands cover whole milliseconds; cover sub-ms remainder by velocity
 		for (i=0 ; i<3 ; i++)
 			cl.predicted_origin[i] += cur_vel[i] * 0.125f * (cl_move_frac * 0.001f);
+	}
+
+	/* KPX cl_pred_crouch: advance predicted eye-height smoother once per render frame */
+	if (cl_pred_crouch && cl_pred_crouch->value != 0.0f && CL_KPXClientOptsAllowed ()
+		&& !cl.attractloop && !(cl.frame.playerstate.pmove.pm_flags & (PMF_NO_PREDICTION | PMF_CHASECAM))
+		&& !cl.frame.playerstate.stats[STAT_SWITCH_CAMERA]
+		&& CL_PredCrouch_IsNormalMoveType ((int)cl.frame.playerstate.pmove.pm_type))
+	{
+		if (cl_pred_crouch_last_frame != cls.framecount || pred_crouch_snap)
+		{
+			float crouch_dt = cls.frametime;
+			if (phys_smooth && sys_frame_exact_ms > 0.0 && sys_frame_exact_ms < 250.0)
+				crouch_dt = (float)(sys_frame_exact_ms * 0.001);
+			CL_PredCrouch_Step (&cl_pred_crouch_state, pred_crouch_ducked, crouch_dt, pred_crouch_snap ? 1 : 0);
+			cl_pred_crouch_last_frame = cls.framecount;
+		}
+	}
+	else
+	{
+		CL_PredCrouch_Reset (&cl_pred_crouch_state);
+	}
 	}
 
 	if ((phys_smooth || (!frame_ran && cl_phys_smooth && cl_phys_smooth->value && cl_async_on))
@@ -1303,4 +1716,18 @@ void CL_PredictMovement (void)
 			cl.predicted_angles[PITCH] = PM_ClampPitch (cl.predicted_angles[PITCH]);
 		}
 	}
+}
+
+float CL_PredCrouchOffsetZ (const player_state_t *ps, const player_state_t *ops, float lerp, qboolean teleported)
+{
+	if (!ps || !ops || !cl_pred_crouch || cl_pred_crouch->value == 0.0f
+		|| !CL_KPXClientOptsAllowed () || !cl_predict || !cl_predict->value
+		|| cl.attractloop || !cl_pred_crouch_state.initialized)
+		return 0.0f;
+	if ((ps->pmove.pm_flags & (PMF_NO_PREDICTION | PMF_CHASECAM)) || ps->stats[STAT_SWITCH_CAMERA])
+		return 0.0f;
+	return CL_PredCrouch_ComputeOffsetZ (&cl_pred_crouch_state,
+		(int)ps->pmove.pm_type, (int)ps->pmove.pm_flags,
+		(int)ops->pmove.pm_type, (int)ops->pmove.pm_flags,
+		lerp, teleported ? 1 : 0);
 }

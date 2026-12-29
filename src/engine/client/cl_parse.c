@@ -68,7 +68,8 @@ char *svc_strings[256] =
 	"svc_zsnap",		// Wave 2 C1a (27)
 	"svc_evred",		// Wave 2 C1b (28)
 	"svc_cradar",		// Wave 2 E-NEW-2 (29)
-	"svc_hitconfirm"	// Wave 2 B5 (30)
+	"svc_hitconfirm",	// Wave 2 B5 (30)
+	"svc_movers"		// Wave 2 KPXNET_MOVERS (31)
 };
 
 //=============================================================================
@@ -3127,6 +3128,62 @@ static void CL_ParseHitConfirm (void)
 	CL_KPX_OnHitConfirm ((byte)hflags, dmg, (byte)weapon_id, (byte)seq8);
 }
 
+static void CL_ParseMovers (void)
+{
+	int					serverframe, count, i;
+	cl_sv_mover_entry_t	entries[KPX_MAX_SVC_MOVERS];
+
+	if (net_message.readcount + 5 > net_message.cursize)
+		Com_Error (ERR_DROP, "CL_ParseServerMessage: truncated svc_movers header");
+
+	serverframe = MSG_ReadLong (&net_message);
+	count = MSG_ReadByte (&net_message);
+	if (count < 0 || count > KPX_MAX_SVC_MOVERS)
+		Com_Error (ERR_DROP, "CL_ParseServerMessage: bad svc_movers count %d", count);
+
+	for (i = 0; i < count; i++)
+	{
+		int				entnum, mflags, need = 0, k;
+		cl_sv_mover_entry_t *e = &entries[i];
+
+		if (net_message.readcount + 3 > net_message.cursize)
+			Com_Error (ERR_DROP, "CL_ParseServerMessage: truncated svc_movers entry");
+
+		entnum = (unsigned short)MSG_ReadShort (&net_message);
+		mflags = MSG_ReadByte (&net_message);
+		if (mflags < 0)
+			Com_Error (ERR_DROP, "CL_ParseServerMessage: truncated svc_movers flags");
+
+		if (mflags & KPX_MOVER_LINEAR)
+			need += 6;
+		if (mflags & KPX_MOVER_ANGULAR)
+			need += 6;
+		if (mflags & KPX_MOVER_HAS_REMAIN)
+			need += 2;
+		if (net_message.readcount + need > net_message.cursize)
+			Com_Error (ERR_DROP, "CL_ParseServerMessage: truncated svc_movers payload");
+
+		memset (e, 0, sizeof(*e));
+		e->entnum = entnum;
+		e->mflags = (byte)mflags;
+		if (mflags & KPX_MOVER_LINEAR)
+		{
+			for (k = 0; k < 3; k++)
+				e->vel[k] = (float)(short)MSG_ReadShort (&net_message) * 0.25f;
+		}
+		if (mflags & KPX_MOVER_ANGULAR)
+		{
+			for (k = 0; k < 3; k++)
+				e->avel[k] = (float)(short)MSG_ReadShort (&net_message) * 0.0625f;
+		}
+		if (mflags & KPX_MOVER_HAS_REMAIN)
+			e->remain_ms = (unsigned short)MSG_ReadShort (&net_message);
+	}
+
+	if (!cl.attractloop && CL_KPXClientOptsAllowed () && (cls.kpxnet_mask & KPXNET_MOVERS))
+		CL_PredMovers_SetServerBatch (serverframe, count, entries);
+}
+
 void CL_ParseServerMessage (void)
 {
 	MSG_SetReadProtocol (cls.serverProtocol);
@@ -3356,6 +3413,12 @@ static void CL_ParseMessages (void)
 		case svc_hitconfirm:
 			i = net_message.readcount - 1;
 			CL_ParseHitConfirm ();
+			CL_DemoExcludeRange (i);
+			break;
+
+		case svc_movers:
+			i = net_message.readcount - 1;
+			CL_ParseMovers ();
 			CL_DemoExcludeRange (i);
 			break;
 

@@ -158,6 +158,7 @@ int					cl_max_entities = 0;
 cvar_t	*cl_kpxnet;
 cvar_t	*cl_interp_ring;
 cvar_t	*cl_pred_movers;
+cvar_t	*cl_pred_crouch;
 cvar_t	*cl_hitconfirm_hud;
 cvar_t	*cl_hitconfirm_sound;
 
@@ -1247,7 +1248,7 @@ unsigned int CL_KpxNetSupportedMask (void)
 	if (cl_kpxnet && cl_kpxnet->value == 0.0f)
 		return 0;
 	/* Advertise all Wave 2 extensions supported by this client (omit KPXNET_ZSNAP 0x08 since zstd is not linked). */
-	return KPXNET_RING64 | KPXNET_MCMD | KPXNET_SUBTICK | KPXNET_EVRED | KPXNET_CRDR2 | KPXNET_HITCONF | KPXNET_CLKDIL;
+	return KPXNET_RING64 | KPXNET_MCMD | KPXNET_SUBTICK | KPXNET_EVRED | KPXNET_CRDR2 | KPXNET_HITCONF | KPXNET_CLKDIL | KPXNET_MOVERS;
 }
 
 qboolean CL_IsConnectedForSleep (void)
@@ -3743,7 +3744,8 @@ void CL_InitLocal (void)
 	cl_interp_auto = Cvar_Get ("cl_interp_auto", "1", CVAR_ARCHIVE);	// KPX Step 5a 1.3: adaptive snapshot interpolation smoothing
 	cl_kpxnet = Cvar_Get ("cl_kpxnet", "1", CVAR_ARCHIVE);				// KPX Wave 2: opt-in negotiated netcode extensions (kpxnet=<hex>)
 	cl_interp_ring = Cvar_Get ("cl_interp_ring", "1", CVAR_ARCHIVE);	// KPX Wave 2 B1: 4-slot entity interpolation ring with reset_gen
-	cl_pred_movers = Cvar_Get ("cl_pred_movers", "1", CVAR_ARCHIVE);	// KPX Wave 2 B6: zero-wire P32 SOLID_BSP moving door/lift prediction
+	cl_pred_movers = Cvar_Get ("cl_pred_movers", "1", CVAR_ARCHIVE);	// KPX Wave 2 B6: SOLID_BSP moving door/lift prediction
+	cl_pred_crouch = Cvar_Get ("cl_pred_crouch", "1", CVAR_ARCHIVE);	// KPX: client-side crouch eye-height prediction
 	cl_hitconfirm_hud = Cvar_Get ("cl_hitconfirm_hud", "1", CVAR_ARCHIVE);		// KPX Wave 2 B5: crosshair hit-confirm tick flash
 	cl_hitconfirm_sound = Cvar_Get ("cl_hitconfirm_sound", "0", CVAR_ARCHIVE);	// KPX Wave 2 B5: optional hit-confirm audio tick
 	cl_autoreconnect = Cvar_Get ("cl_autoreconnect", "1", CVAR_ARCHIVE);	// KPX Step 6.2: seamless reconnect retries on restart/timeout
@@ -5571,6 +5573,8 @@ void CL_Frame (int msec)
 			cls.kpxnet_mask = next_mask;
 			if (!(next_mask & KPXNET_CLKDIL))
 				cls.clk_dil_ppm = 0;
+			if (!(next_mask & KPXNET_MOVERS))
+				CL_PredMovers_ClearServer ();
 			MSG_WriteByte (&cls.netchan.message, clc_stringcmd);
 			MSG_WriteString (&cls.netchan.message, va ("\x7fp kpxack %x 0", next_mask));
 			CL_SyncKPXUserinfo ();

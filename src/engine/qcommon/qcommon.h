@@ -237,6 +237,14 @@ PROTOCOL
 #define	KPXNET_CRDR2		0x20u
 #define	KPXNET_HITCONF		0x40u
 #define	KPXNET_CLKDIL		0x80u
+#define	KPXNET_MOVERS		0x100u
+
+/* Wave 2 KPXNET_MOVERS (svc_movers opcode 31) per-entity flags */
+#define	KPX_MOVER_LINEAR		0x01u	/* 3x int16 vel in 1/4 u/s */
+#define	KPX_MOVER_ANGULAR		0x02u	/* 3x int16 avel in 1/16 deg/s */
+#define	KPX_MOVER_STOPPED		0x04u	/* mover just stopped; zero client extrapolation immediately */
+#define	KPX_MOVER_HAS_REMAIN	0x08u	/* uint16 remain_ms travel clamp (optional mod hint) */
+#define	KPX_MAX_SVC_MOVERS		32
 
 
 
@@ -284,7 +292,8 @@ enum svc_ops_e
 	svc_zsnap = 27,					// KPX Wave 2 (C1a): whole-SNAP Zstd compressed frame (only when KPXNET_ZSNAP negotiated)
 	svc_evred = 28,					// KPX Wave 2 (C1b): <=64B selective unreliable-event redundancy
 	svc_cradar = 29,				// KPX Wave 2 (E-NEW-2): compact binary Crash radar
-	svc_hitconfirm = 30				// KPX Wave 2 (B5): guaranteed 6B attacker hit confirmation
+	svc_hitconfirm = 30,			// KPX Wave 2 (B5): guaranteed 6B attacker hit confirmation
+	svc_movers = 31					// KPX Wave 2 (KPXNET_MOVERS): active SOLID_BSP mover velocity & stop hints
 };
 
 #define PRINT_LEVEL_MASK	3		// the print level in svc_print's byte; kpded2 game DLLs put a colour code above it

@@ -5124,7 +5124,7 @@ static void RenderUI (canvas_t *c)
         char hdr[96];
         static const char *const lines[] = {
             "Built on the work of the Kingpin community:",
-            "  - Engine Source: Steve Carratt, SilentDuck & community",
+            "  - Engine Source: Steve Carratt & community",
             "  - kpded2 Dedicated Server: Monkey Harris (based on R1Q2)",
             "  - Monkey Mod (v2.1 beta): Monkey Harris, Tical & Snap",
             "  - C.R.A.S.H. (v0.6c2): TRAM Design, Monkey Harris & hypov8",

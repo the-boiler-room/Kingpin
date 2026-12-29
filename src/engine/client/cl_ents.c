@@ -3791,15 +3791,20 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 	if (oldframe->serverframe != cl.frame.serverframe - 1 || !oldframe->valid)
 		oldframe = &cl.frame;
 	ops = &oldframe->playerstate;
-	if (abs (oldframe->kpx_pm_origin[0] - cl.frame.kpx_pm_origin[0]) > 256 * 8
-		|| abs (oldframe->kpx_pm_origin[1] - cl.frame.kpx_pm_origin[1]) > 256 * 8
-		|| abs (oldframe->kpx_pm_origin[2] - cl.frame.kpx_pm_origin[2]) > 256 * 8
-		|| ps->stats[STAT_SWITCH_CAMERA])
 	{
-		ops = ps;
-		fl_smooth_viewz_valid = false;
+		qboolean fl_teleported = false;
+		if (abs (oldframe->kpx_pm_origin[0] - cl.frame.kpx_pm_origin[0]) > 256 * 8
+			|| abs (oldframe->kpx_pm_origin[1] - cl.frame.kpx_pm_origin[1]) > 256 * 8
+			|| abs (oldframe->kpx_pm_origin[2] - cl.frame.kpx_pm_origin[2]) > 256 * 8
+			|| ps->stats[STAT_SWITCH_CAMERA])
+		{
+			ops = ps;
+			fl_smooth_viewz_valid = false;
+			fl_teleported = true;
+		}
+		interp_viewz = ops->viewoffset[2] + cl_lerp_move * (ps->viewoffset[2] - ops->viewoffset[2]);
+		interp_viewz += CL_PredCrouchOffsetZ (ps, ops, cl_lerp_move, fl_teleported);
 	}
-	interp_viewz = ops->viewoffset[2] + cl_lerp_move * (ps->viewoffset[2] - ops->viewoffset[2]);
 
 	local_alive = (!cl.attractloop && ps->pmove.pm_type < PM_DEAD && ps->stats[STAT_HEALTH] > 0);
 	if (local_alive)
@@ -4854,6 +4859,12 @@ void CL_AddPacketEntities (frame_t *frame)
 				ent.angles[i] = LerpAngle (a2, a1, cl_lerp_move);
 			}
 		}
+		}
+
+		if (s1->solid == 31)
+		{
+			if (CL_PredMovers_ApplyVisualPose (s1->number, s1->origin, s1->angles, ent.origin, ent.angles))
+				VectorCopy (ent.origin, ent.oldorigin);
 		}
 
 		if (s1->modelindex == 255)
@@ -6282,6 +6293,7 @@ void CL_CalcViewValues (void)
 				+ lerp * (ps->viewoffset[i] - ops->viewoffset[i])
 				- cl.prediction_error[i];
 		}
+		cl.refdef.vieworg[2] += CL_PredCrouchOffsetZ (ps, ops, lerp, teleported);
 
 		// smooth out stair climbing (sub-ms exact clock when cl_phys_smooth is active)
 		if (CL_PhysSmoothActive () && cl_predicted_step_exact_ms > 0.0)
