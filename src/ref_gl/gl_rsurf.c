@@ -1729,8 +1729,11 @@ void R_MarkEntityMergedInWorld (int entity_index, int total_entities)
 qboolean R_IsIdentityStaticBModel (const entity_t *ent)
 {
 	const model_t *m = (const model_t *)ent->model;
+	vec3_t btint;
 
 	if (!m || !r_worldmodel || m->type != mod_brush || !m->nummodelsurfaces || m->surfaces != r_worldmodel->surfaces)
+		return false;
+	if (m->has_anim_tex || ent->frame != 0)
 		return false;
 	if (ent->origin[0] || ent->origin[1] || ent->origin[2] ||
 		ent->angles[0] || ent->angles[1] || ent->angles[2])
@@ -1738,6 +1741,8 @@ qboolean R_IsIdentityStaticBModel (const entity_t *ent)
 	if (ent->flags & (RF_TRANSLUCENT | RF_BEAM | RF_REFL_MAP))
 		return false;
 	if (ent->renderfx2 & (0x200 | RF2_SURF_ALPHA | RF2_PASSALPHA))
+		return false;
+	if (R_EntColor_ForBrush (m, btint))
 		return false;
 	return true;
 }

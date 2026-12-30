@@ -277,6 +277,7 @@ typedef struct model_s
 //
 	int			firstmodelsurface, nummodelsurfaces;
 	int			lightmap;		// only for submodels
+	qboolean	has_anim_tex;	// submodel contains at least one animated (texinfo->next) surface
 
 	int			numsubmodels;
 	mmodel_t	*submodels;

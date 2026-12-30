@@ -2222,10 +2222,25 @@ static void Mod_LoadBrushModel (model_t *mod, void *buffer)
 		inlineModel->firstmodelsurface = submodel->firstface;
 		inlineModel->nummodelsurfaces = submodel->numfaces;
 		inlineModel->firstnode = submodel->headnode;
+		inlineModel->has_anim_tex = false;
 		if (inlineModel->firstnode >= loadmodel->numnodes)
 			ri.Sys_Error (ERR_DROP, "Inline model %i has bad firstnode", subNum);
 		if (submodel->firstface < 0 || submodel->numfaces < 0 || submodel->firstface > loadmodel->numsurfaces - submodel->numfaces)
 			ri.Sys_Error (ERR_DROP, "Inline model %i has bad faces", subNum);
+		if (subNum > 0)
+		{
+			int	fi;
+
+			for (fi = 0; fi < inlineModel->nummodelsurfaces; fi++)
+			{
+				const msurface_t *s = &loadmodel->surfaces[inlineModel->firstmodelsurface + fi];
+				if (s->texinfo && s->texinfo->next)
+				{
+					inlineModel->has_anim_tex = true;
+					break;
+				}
+			}
+		}
 
 		VectorCopy (submodel->maxs, inlineModel->maxs);
 		VectorCopy (submodel->mins, inlineModel->mins);
