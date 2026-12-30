@@ -345,6 +345,10 @@ GLuint LM_TexNum (int page)
 }
 
 
+static msurface_t	**r_showtris_surfs;
+static int			r_showtris_count;
+static int			r_showtris_cap;
+
 static void		LM_InitBlock( void );
 static void		LM_UploadBlock( qboolean dynamic );
 static qboolean	LM_AllocBlock (int w, int h, int *x, int *y);
@@ -396,6 +400,10 @@ void LM_Shutdown (void)
 	free (r_markleaves_fatvis);
 	r_markleaves_fatvis = NULL;
 	r_markleaves_fatvis_cap = 0;
+	free (r_showtris_surfs);
+	r_showtris_surfs = NULL;
+	r_showtris_count = 0;
+	r_showtris_cap = 0;
 
 	REFL_Shutdown ();
 }
@@ -569,15 +577,48 @@ void DrawGLFlowingPoly (msurface_t *fa)
 /*
 ** R_DrawTriangleOutlines
 */
+static void R_AddShowTrisSurface (msurface_t *surf)
+{
+	if (!gl_showtris->value || !surf->polys)
+		return;
+	if (r_showtris_count == r_showtris_cap)
+	{
+		r_showtris_cap = r_showtris_cap ? r_showtris_cap * 2 : 1024;
+		r_showtris_surfs = (msurface_t **)R_Realloc (r_showtris_surfs, (size_t)r_showtris_cap * sizeof (*r_showtris_surfs), "R_ShowTris");
+	}
+	r_showtris_surfs[r_showtris_count++] = surf;
+}
+
+static void R_DrawSurfaceOutlines (const msurface_t *surf)
+{
+	int			vertnum;
+	glpoly_t	*poly;
+
+	for (poly = surf->polys; poly; poly = poly->chain)
+	{
+		// each triangle of the fan as a closed line loop
+		for (vertnum = 2; vertnum < poly->numverts; vertnum++)
+		{
+			qglBegin (GL_LINE_STRIP);
+			qglVertex3fv (poly->verts[0]);
+			qglVertex3fv (poly->verts[vertnum - 1]);
+			qglVertex3fv (poly->verts[vertnum]);
+			qglVertex3fv (poly->verts[0]);
+			qglEnd ();
+		}
+	}
+}
+
 void R_DrawTriangleOutlines (void)
 {
-	int			page, vertnum;
+	int			page, i;
 	msurface_t	*surf;
-	glpoly_t	*poly;
 
 	if (!gl_showtris->value)
 		return;
 
+	GLP_Use (NULL);
+	GL_EnableMultitexture (false);
 	qglDisable (GL_TEXTURE_2D);
 	qglDisable (GL_DEPTH_TEST);
 	qglColor4f (1, 1, 1, 1);
@@ -585,22 +626,10 @@ void R_DrawTriangleOutlines (void)
 	for (page = 0; page < gl_lms.lightmap_surfaces_cap; page++)
 	{
 		for (surf = gl_lms.lightmap_surfaces[page]; surf; surf = surf->lightmapchain)
-		{
-			for (poly = surf->polys; poly; poly = poly->chain)
-			{
-				// each triangle of the fan as a closed line loop
-				for (vertnum = 2; vertnum < poly->numverts; vertnum++)
-				{
-					qglBegin (GL_LINE_STRIP);
-					qglVertex3fv (poly->verts[0]);
-					qglVertex3fv (poly->verts[vertnum - 1]);
-					qglVertex3fv (poly->verts[vertnum]);
-					qglVertex3fv (poly->verts[0]);
-					qglEnd ();
-				}
-			}
-		}
+			R_DrawSurfaceOutlines (surf);
 	}
+	for (i = 0; i < r_showtris_count; i++)
+		R_DrawSurfaceOutlines (r_showtris_surfs[i]);
 
 	qglEnable (GL_DEPTH_TEST);
 	qglEnable (GL_TEXTURE_2D);
@@ -841,7 +870,7 @@ void R_RenderBrushPoly (msurface_t *surf)
 				qglColor4f (1, 1, 1, 1);
 			return;
 		}
-		if (!gl_lightmap->value && FL_ActiveCount () > 0)
+		if (!gl_lightmap->value && !r_fullbright->value && !gl_saturatelighting->value && FL_ActiveCount () > 0)
 			fl_sh = FL_BeginSurfShader (0, 0.0f, 0, 1.0f, tint, went);
 		EmitWaterPolys (surf);
 		if (fl_sh)
@@ -1226,10 +1255,17 @@ static void R_SortAlphaSurfaces (void)
 // the second texture unit (the lightmap) is on while lit translucent surfaces are drawn
 static qboolean	alpha_multitexture;
 
-// a translucent surface with a lightmap is drawn lit (texture x translucency x lightmap in one pass)
+// a translucent surface with a lightmap is drawn lit (texture x translucency x lightmap in one pass); with r_fullbright it is drawn unlit
 static qboolean R_AlphaSurfaceIsLit (const msurface_t *surf)
 {
-	return qglMTexCoord2fSGIS && !(surf->flags & (SURF_OVERLAY | SURF_UNLIT)) && !(surf->texinfo->flags & SURF_NOLIGHTMAP);
+	return qglMTexCoord2fSGIS && !r_fullbright->value && !(surf->flags & (SURF_OVERLAY | SURF_UNLIT)) && !(surf->texinfo->flags & SURF_NOLIGHTMAP);
+}
+
+// how the second texture unit combines the lightmap with a lit face's texture: gl_saturatelighting adds it, otherwise
+// it multiplies the texture
+static GLenum R_LightmapTexEnv (void)
+{
+	return gl_saturatelighting->value ? GL_ADD : GL_MODULATE;
 }
 
 // the texture units for a lit translucent surface (lit) or an unlit one
@@ -1245,7 +1281,7 @@ static void R_AlphaMultitexture (qboolean lit)
 	if (lit)
 	{
 		GL_SelectTexture (GL_TEXTURE1_SGIS);
-		GL_TexEnv (gl_lightmap->value ? GL_REPLACE : GL_MODULATE);
+		GL_TexEnv (gl_lightmap->value ? GL_REPLACE : R_LightmapTexEnv ());
 		GL_SelectTexture (GL_TEXTURE0_SGIS);
 	}
 }
@@ -1461,7 +1497,7 @@ static void R_DrawAlphaSurface (msurface_t *surf, float intensity)
 		{
 			GL_SelectTexture (GL_TEXTURE1_SGIS);
 			GL_TexEnv (GL_COMBINE);
-			qglTexEnvi (GL_TEXTURE_ENV, GL_COMBINE_RGB, GL_MODULATE);
+			qglTexEnvi (GL_TEXTURE_ENV, GL_COMBINE_RGB, R_LightmapTexEnv ());
 			qglTexEnvi (GL_TEXTURE_ENV, GL_SOURCE0_RGB, GL_TEXTURE);
 			qglTexEnvi (GL_TEXTURE_ENV, GL_OPERAND0_RGB, GL_SRC_COLOR);
 			qglTexEnvi (GL_TEXTURE_ENV, GL_SOURCE1_RGB, GL_PREVIOUS);
@@ -1551,7 +1587,7 @@ static void R_DrawAlphaSurface (msurface_t *surf, float intensity)
 		return;
 	}
 
-	if (!gl_lightmap->value && FL_ActiveCount () > 0)
+	if (!gl_lightmap->value && !r_fullbright->value && !gl_saturatelighting->value && FL_ActiveCount () > 0)
 		fl_sh = FL_BeginSurfShader (lit ? 1 : 0, cutoff, cutoff_gequal, 1.0f, tint, surf->alpha_entity);
 
 	if (surf->flags & SURF_DRAWTURB)
@@ -1671,7 +1707,7 @@ static void R_SubmitAlphaMaskSurface (msurface_t *surf)
 
 	if (!(surf->flags & SURF_CLAMP_T) && !surf->texinfo->image->alpha_border && !(mat->differs & (RMW_D_ALPHA | RMW_D_RGB | RMW_D_SHADER)) && surf->polys)
 	{
-		if (R_SurfaceIsLit (surf) && surf->lightmaptexturenum > 0 && !(surf->flags & SURF_DRAWTURB) && qglMTexCoord2fSGIS)
+		if (!r_fullbright->value && R_SurfaceIsLit (surf) && surf->lightmaptexturenum > 0 && !(surf->flags & SURF_DRAWTURB) && qglMTexCoord2fSGIS)
 		{
 			qboolean	is_dynamic = false;
 			int			lm_page = GL_UpdateSurfaceLightmap (surf, true, &is_dynamic);
@@ -1683,7 +1719,7 @@ static void R_SubmitAlphaMaskSurface (msurface_t *surf)
 				return;
 			}
 		}
-		else if (!R_SurfaceIsLit (surf) && !(surf->flags & SURF_DRAWTURB) && qglMTexCoord2fSGIS)
+		else if ((r_fullbright->value || !R_SurfaceIsLit (surf)) && !(surf->flags & SURF_DRAWTURB) && qglMTexCoord2fSGIS)
 		{
 			if (RW_AddAlphaMaskUnlit (surf, image))
 			{
@@ -1830,6 +1866,7 @@ static void R_DrawIdentityStaticBModels (void)
 			}
 			else if (qglMTexCoord2fSGIS && !(surf->flags & SURF_DRAWTURB))
 			{
+				R_AddShowTrisSurface (surf);
 				GL_RenderLightmappedPoly (surf);
 			}
 			else
@@ -1844,6 +1881,40 @@ static void R_DrawIdentityStaticBModels (void)
 	VectorCopy (saved_org, modelorg);
 	currententity = saved_ent;
 	currentmodel = saved_mod;
+}
+
+// the texture units for a brush entity's lit faces: the texture on unit 0, the lightmap on unit 1
+// (unit 1 off with r_fullbright; unit 1 GL_REPLACE with gl_lightmap)
+static void R_BrushEntityMultitexture (void)
+{
+	GL_EnableMultitexture (!r_fullbright->value);
+	GL_SelectTexture (GL_TEXTURE0_SGIS);
+	GL_TexEnv (r_bmodel_tinted ? GL_MODULATE : GL_REPLACE);
+	GL_SelectTexture (GL_TEXTURE1_SGIS);
+	GL_TexEnv (gl_lightmap->value ? GL_REPLACE : R_LightmapTexEnv ());
+}
+
+// sets the colour of an unlit, translucent, or tinted brush entity's faces
+static void R_BrushEntityColour (qboolean unlit)
+{
+	if (unlit)
+	{
+		if (r_bmodel_tinted)
+			qglColor4f (gl_state.inverse_intensity * r_bmodel_tint[0],
+				gl_state.inverse_intensity * r_bmodel_tint[1],
+				gl_state.inverse_intensity * r_bmodel_tint[2], 1.0f);
+		else
+			qglColor4f (gl_state.inverse_intensity, gl_state.inverse_intensity, gl_state.inverse_intensity, 1.0f);
+	}
+	else if (currententity->flags & RF_TRANSLUCENT)
+	{
+		if (r_bmodel_tinted)
+			qglColor4f (r_bmodel_tint[0], r_bmodel_tint[1], r_bmodel_tint[2], 0.25f);
+		else
+			qglColor4f (1, 1, 1, 0.25f);
+	}
+	else if (r_bmodel_tinted)
+		qglColor3fv (r_bmodel_tint);
 }
 
 /*
@@ -1876,27 +1947,16 @@ void R_DrawInlineBModel (void)
 	surf = &currentmodel->surfaces[currentmodel->firstmodelsurface];
 
 	if (currententity->flags & RF_TRANSLUCENT)
-	{
 		qglEnable (GL_BLEND);
-		if (r_bmodel_tinted)
-			qglColor4f (r_bmodel_tint[0], r_bmodel_tint[1], r_bmodel_tint[2], 0.25f);
-		else
-			qglColor4f (1, 1, 1, 0.25);
-		GL_TexEnv (GL_MODULATE);
-	}
 
 	if (unlit)
 	{
 		qglDisable (GL_BLEND);
 		qglBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 		qglEnable (GL_BLEND);
-		if (r_bmodel_tinted)
-			qglColor4f (gl_state.inverse_intensity * r_bmodel_tint[0],
-				gl_state.inverse_intensity * r_bmodel_tint[1],
-				gl_state.inverse_intensity * r_bmodel_tint[2], 1);
-		else
-			qglColor4f (gl_state.inverse_intensity, gl_state.inverse_intensity, gl_state.inverse_intensity, 1);
 	}
+
+	R_BrushEntityColour (unlit);
 
 	if (!r_bmodel_tinted)
 		RW_BeginEntity ();
@@ -1919,28 +1979,23 @@ void R_DrawInlineBModel (void)
 				surf->texturechain = r_alpha_surfaces;
 				r_alpha_surfaces = surf;
 			}
-			else if (qglMTexCoord2fSGIS && !(surf->flags & SURF_DRAWTURB))
+			else if ((surf->flags & SURF_DRAWTURB) || !R_SurfaceIsLit (surf))
+			{
+				// a warped or unlit (e.g. sky) face has no lightmap and may set its own colour:
+				// draw it with the second unit off, then restore the entity's colour and texture units
+				GL_EnableMultitexture (false);
+				R_RenderBrushPoly (surf);
+				R_BrushEntityColour (unlit);
+				if (qglMTexCoord2fSGIS)
+					R_BrushEntityMultitexture ();
+			}
+			else if (qglMTexCoord2fSGIS)
 			{
 				GL_RenderLightmappedPoly (surf);
 			}
 			else
 			{
-				GL_EnableMultitexture (false);
 				R_RenderBrushPoly (surf);
-				GL_EnableMultitexture (true);
-				if (r_bmodel_tinted)
-				{
-					GL_SelectTexture (GL_TEXTURE0_SGIS);
-					GL_TexEnv (GL_MODULATE);
-					if (currententity->flags & RF_TRANSLUCENT)
-						qglColor4f (r_bmodel_tint[0], r_bmodel_tint[1], r_bmodel_tint[2], 0.25f);
-					else if (unlit)
-						qglColor4f (gl_state.inverse_intensity * r_bmodel_tint[0],
-							gl_state.inverse_intensity * r_bmodel_tint[1],
-							gl_state.inverse_intensity * r_bmodel_tint[2], 1.0f);
-					else
-						qglColor3fv (r_bmodel_tint);
-				}
 			}
 		}
 	}
@@ -1982,7 +2037,11 @@ void R_DrawOverlaySurface (msurface_t *surf)
 		}
 	}
 	else
+	{
+		if (qglMTexCoord2fSGIS)
+			R_AddShowTrisSurface (surf);
 		GL_RenderLightmappedPoly( surf );
+	}
 }
 
 static void GL_RenderLightmappedPoly( msurface_t *surf )
@@ -2014,7 +2073,7 @@ static void GL_DrawMultitexturedPolys (msurface_t *surf, image_t *image, int lm_
 		qglTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F /* GL_CLAMP_TO_EDGE */);
 	GL_MBind (GL_TEXTURE1_SGIS, LM_TexNum (lm_page));
 
-	if (!GLP_Current () && !gl_lightmap->value && FL_ActiveCount () > 0)
+	if (!GLP_Current () && !gl_lightmap->value && !r_fullbright->value && !gl_saturatelighting->value && FL_ActiveCount () > 0)
 	{
 		int use_lm = (R_SurfaceIsLit (surf) && lm_page >= 0 && surf->lightmaptexturenum > 0) ? 1 : 0;
 		float alpha = (currententity && (currententity->flags & RF_TRANSLUCENT)) ? 0.25f : 1.0f;
@@ -2243,11 +2302,8 @@ static void R_DrawBrushModel_ (entity_t *ent)
 	qglPushMatrix ();
 	R_RotateForBrushEntity (ent);
 
-	GL_EnableMultitexture (true);
-	GL_SelectTexture (GL_TEXTURE0_SGIS);
-	GL_TexEnv (r_bmodel_tinted ? GL_MODULATE : GL_REPLACE);
-	GL_SelectTexture (GL_TEXTURE1_SGIS);
-	GL_TexEnv (GL_MODULATE);
+	if (qglMTexCoord2fSGIS)
+		R_BrushEntityMultitexture ();
 
 	R_DrawInlineBModel ();
 	if (r_bmodel_tinted)
@@ -2375,6 +2431,7 @@ void R_RecursiveWorldNode (mnode_t *node)
 		}
 		else if (qglMTexCoord2fSGIS && !(surf->flags & SURF_DRAWTURB))
 		{
+			R_AddShowTrisSurface (surf);
 			GL_RenderLightmappedPoly (surf);
 		}
 		else
@@ -2424,11 +2481,11 @@ void R_QueueDynamicWorldSurface (msurface_t *surf)
 
 	if (qglMTexCoord2fSGIS && !(surf->flags & SURF_DRAWTURB))
 	{
-		GL_EnableMultitexture (true);
+		GL_EnableMultitexture (!r_fullbright->value);
 		GL_SelectTexture (GL_TEXTURE0_SGIS);
 		GL_TexEnv (GL_REPLACE);
 		GL_SelectTexture (GL_TEXTURE1_SGIS);
-		GL_TexEnv (gl_lightmap->value ? GL_REPLACE : GL_MODULATE);
+		GL_TexEnv (gl_lightmap->value ? GL_REPLACE : R_LightmapTexEnv ());
 		GL_RenderLightmappedPoly_ (surf, R_TextureAnimation (surf->texinfo));
 		GL_EnableMultitexture (false);
 		return;
@@ -2590,6 +2647,7 @@ void R_DrawWorld (void)
 	gl_state.currenttextures[0] = gl_state.currenttextures[1] = -1;
 
 	qglColor3f (1, 1, 1);
+	r_showtris_count = 0;
 	if (gl_lms.lightmap_surfaces)
 		memset (gl_lms.lightmap_surfaces, 0, (size_t)gl_lms.lightmap_surfaces_cap * sizeof(msurface_t *));
 	R_ClearSkyBox ();
@@ -2614,15 +2672,12 @@ void R_DrawWorld (void)
 
 	if (qglMTexCoord2fSGIS)
 	{
-		GL_EnableMultitexture (true);
+		GL_EnableMultitexture (!r_fullbright->value);
 
 		GL_SelectTexture (GL_TEXTURE0_SGIS);
 		GL_TexEnv (GL_REPLACE);
 		GL_SelectTexture (GL_TEXTURE1_SGIS);
-		if (gl_lightmap->value)
-			GL_TexEnv (GL_REPLACE);
-		else
-			GL_TexEnv (GL_MODULATE);
+		GL_TexEnv (gl_lightmap->value ? GL_REPLACE : R_LightmapTexEnv ());
 
 		RW_Begin ();
 		R_RecursiveWorldNode (r_worldmodel->nodes);

@@ -1158,7 +1158,7 @@ static int WL_Mode (void)
 		else
 			return 0;
 	}
-	if (!wl_ready || gl_lightmap->value || gl_saturatelighting->value || gl_monolightmap->string[0] != '0' || !gl_dynamic->value)
+	if (!wl_ready || gl_lightmap->value || gl_saturatelighting->value || r_fullbright->value || gl_monolightmap->string[0] != '0' || !gl_dynamic->value)
 		return 0;
 	// chosen by the player, needed by this map's overlay or texture .props/normals, or active projected flashlight
 	return (r_worldshader && r_worldshader->value) || (r_worldmodel && r_worldmodel->numovlsurfaces) || wl_map_has_props || wl_map_has_normals || (FL_ActiveCount () > 0);
@@ -1172,7 +1172,7 @@ qboolean RW_MapHasProps (void)
 // the map overlay is drawn while this holds (the world shader exists for the map and is selected this frame)
 qboolean RW_OverlayPathOn (void)
 {
-	return wl_ready && !gl_lightmap->value && !gl_saturatelighting->value && gl_monolightmap->string[0] == '0' && gl_dynamic->value
+	return wl_ready && !gl_lightmap->value && !gl_saturatelighting->value && !r_fullbright->value && gl_monolightmap->string[0] == '0' && gl_dynamic->value
 		&& ((r_worldshader && r_worldshader->value) || (r_worldmodel && r_worldmodel->numovlsurfaces))
 		&& rw_vbo.id && qglMTexCoord2fSGIS && qglClientActiveTextureARB;
 }
@@ -1818,7 +1818,7 @@ static void RW_DrawAlphaLit (rw_set_t *S)
 	else if (LM_InternalFormat () == 4 || LM_InternalFormat () == GL_INTENSITY8)
 	{
 		GL_TexEnv (GL_COMBINE);
-		qglTexEnvi (GL_TEXTURE_ENV, GL_COMBINE_RGB, GL_MODULATE);
+		qglTexEnvi (GL_TEXTURE_ENV, GL_COMBINE_RGB, gl_saturatelighting->value ? GL_ADD : GL_MODULATE);
 		qglTexEnvi (GL_TEXTURE_ENV, GL_SOURCE0_RGB, GL_TEXTURE);
 		qglTexEnvi (GL_TEXTURE_ENV, GL_OPERAND0_RGB, GL_SRC_COLOR);
 		qglTexEnvi (GL_TEXTURE_ENV, GL_SOURCE1_RGB, GL_PREVIOUS);
@@ -1828,7 +1828,7 @@ static void RW_DrawAlphaLit (rw_set_t *S)
 		qglTexEnvi (GL_TEXTURE_ENV, GL_OPERAND0_ALPHA, GL_SRC_ALPHA);
 	}
 	else
-		GL_TexEnv (GL_MODULATE);
+		GL_TexEnv (gl_saturatelighting->value ? GL_ADD : GL_MODULATE);
 
 	qglDisable (GL_BLEND);
 	qglBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -1838,7 +1838,7 @@ static void RW_DrawAlphaLit (rw_set_t *S)
 	qglEnable (GL_ALPHA_TEST);
 	qglAlphaFunc (GL_GREATER, 0.60f);
 
-	if (!gl_lightmap->value && FL_ActiveCount () > 0)
+	if (!gl_lightmap->value && !r_fullbright->value && !gl_saturatelighting->value && FL_ActiveCount () > 0)
 		fl_sh = FL_BeginSurfShader (1, 0.60f, 0, 1.0f, tint, NULL);
 
 	RW_Draw (S);
@@ -1874,7 +1874,7 @@ static void RW_DrawAlphaUnlit (rw_set_t *S)
 	qglEnable (GL_ALPHA_TEST);
 	qglAlphaFunc (GL_GREATER, 0.60f);
 
-	if (!gl_lightmap->value && FL_ActiveCount () > 0)
+	if (!gl_lightmap->value && !r_fullbright->value && !gl_saturatelighting->value && FL_ActiveCount () > 0)
 		fl_sh = FL_BeginSurfShader (0, 0.60f, 0, 1.0f, tint, NULL);
 
 	GLV_BindBuffer (GLC_ARRAY_BUFFER, rw_vbo.id);
@@ -2194,7 +2194,7 @@ void RW_Flush (void)
 	if (rw_old.nbuckets)
 	{
 		qboolean fl_sh = false;
-		if (!gl_lightmap->value && FL_ActiveCount () > 0)
+		if (!gl_lightmap->value && !r_fullbright->value && !gl_saturatelighting->value && FL_ActiveCount () > 0)
 		{
 			const float tint[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
 			fl_sh = FL_BeginSurfShader (1, 0.0f, 0, 0.0f, tint, rw_active == 2 ? currententity : NULL);
@@ -2242,7 +2242,7 @@ qboolean RW_DrawAlphaNormalSurface (msurface_t *surf, image_t *image, const floa
 	qboolean		used_ibo = false;
 	unsigned		fan_stack[192], *fan_idx = fan_stack;
 
-	if (!WN_Enabled () || !wl_ready || gl_lightmap->value)
+	if (!WN_Enabled () || !wl_ready || gl_lightmap->value || gl_saturatelighting->value || r_fullbright->value || gl_monolightmap->string[0] != '0' || !gl_dynamic->value)
 		return false;
 	if (!surf || !image || surf->vbo_n < 3 || (surf->flags & SURF_RECACHE))
 		return false;

@@ -5633,7 +5633,7 @@ void OVL_Frame (void)
 	OVL_SetHidden (want);
 	if (!want)
 	{
-		R_Printf (PRINT_ALL, "map overlay: off while the CPU lightmap path is selected (gl_dynamic 0, gl_lightmap, gl_saturatelighting or gl_monolightmap): the map draws as 1999\n");
+		R_Printf (PRINT_ALL, "map overlay: off while a setting turns the world lighting shader off (gl_dynamic 0, gl_lightmap, gl_saturatelighting, r_fullbright or gl_monolightmap): the map draws as 1999\n");
 		ovl.off_said = 1;
 	}
 	else if (ovl.off_said)

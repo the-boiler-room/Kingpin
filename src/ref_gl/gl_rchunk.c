@@ -1985,7 +1985,8 @@ qboolean RC_DrawWorld (void)
 
 	if (!r_worldfast || !r_worldfast->value
 		|| !glcaps.gpu_ok || !qglMTexCoord2fSGIS || !qglClientActiveTextureARB
-		|| gl_lightmap->value || gl_saturatelighting->value || gl_monolightmap->string[0] != '0'
+		|| gl_lightmap->value || gl_saturatelighting->value || r_fullbright->value || gl_showtris->value
+		|| gl_monolightmap->string[0] != '0'
 		|| (r_worldshader && r_worldshader->value) || RW_OverlayPathOn () || R_HideFacesActive ()
 		|| !r_worldmodel || r_worldmodel->numovlsurfaces > 0)
 	{
