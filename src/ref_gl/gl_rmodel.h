@@ -235,6 +235,7 @@ enum { RMP_SHELL_RETAIL, RMP_SHELL_OWN };									// shell normals = retail (U6)
 enum { RMP_DLIGHT_ORIGIN, RMP_DLIGHT_VERTEX, RMP_DLIGHT_WORLD };			// dlight response =
 enum { RMP_SKIN_ENGINE, RMP_SKIN_EMBEDDED, RMP_SKIN_PATH };				// skin =
 enum { RMP_ALPHA_AUTO, RMP_ALPHA_OPAQUE, RMP_ALPHA_MASK, RMP_ALPHA_BLEND };	// alpha =
+#define RMP_MASK_CUTOFF	0.5f												// alpha = mask: the cutoff when the line gives none
 enum { RMP_REFL_AUTO, RMP_REFL_NONE, RMP_REFL_MAP };						// reflection =
 enum { RMP_ENV_NONE, RMP_ENV_ENGINE, RMP_ENV_PATH };						// env =
 enum { RMP_MR_NONE, RMP_MR_EMBEDDED, RMP_MR_PATH };							// mr texture =

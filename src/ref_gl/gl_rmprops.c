@@ -744,7 +744,7 @@ static const char *Props_Value (rm_propline_t *pl, const rmp_keydef_t *kd, char 
 			if (w < 0)
 				return "expected 'auto', 'opaque', 'mask CUTOFF' or 'blend [FACTOR]'";
 			pl->ival = w;
-			pl->f[0] = w == RMP_ALPHA_MASK ? 0.5f : 1.0f;
+			pl->f[0] = w == RMP_ALPHA_MASK ? RMP_MASK_CUTOFF : 1.0f;
 			n = Props_Numbers (sp, pl->f, 1);
 			if (n < 0 || n > 1 || (n == 1 && w != RMP_ALPHA_MASK && w != RMP_ALPHA_BLEND) || pl->f[0] < 0 || pl->f[0] > 1)
 				return "expected 'auto', 'opaque', 'mask CUTOFF' or 'blend [FACTOR]' (numbers 0..1)";
