@@ -4471,7 +4471,7 @@ static int s_anim_end = 31;							// last frame of the running sequence
 static int s_anim_table[4][2] = { { 0, 31 }, { 37, 46 }, { 47, 62 }, { 63, 77 } };	// idle loop, then three random sequences
 
 int	m_mainmenu_active;
-static char	*s_accessory_items[32];		// 4 groups x 8
+static char	*s_accessory_items[4][9];	// 4 groups x (up to 8 entries + guaranteed NULL terminator)
 
 void PlayerConfig_FillExtrasLists( void )
 {
@@ -4479,15 +4479,15 @@ void PlayerConfig_FillExtrasLists( void )
 
 	for ( g = 0; g < 4; g++ )
 	{
-		memset( &s_accessory_items[g * 8], 0, 8 * sizeof( char * ) );
+		memset( s_accessory_items[g], 0, sizeof( s_accessory_items[g] ) );
 		for ( n = 0; n < 8; n++ )
 		{
 			if ( !*PMI_EXTRAS( (&s_pmi[s_player_model_box.curvalue]), g, n ) )
 				break;
-			s_accessory_items[g * 8 + n] = PMI_EXTRAS( (&s_pmi[s_player_model_box.curvalue]), g, n );
+			s_accessory_items[g][n] = PMI_EXTRAS( (&s_pmi[s_player_model_box.curvalue]), g, n );
 		}
-		s_extra_box_control[g].itemnames = ( const char ** ) &s_accessory_items[g * 8];
-		if ( !*PMI_EXTRAS( (&s_pmi[s_player_model_box.curvalue]), 0, s_extra_box_control[g].curvalue + g * 8 ) )
+		s_extra_box_control[g].itemnames = ( const char ** ) s_accessory_items[g];
+		if ( s_extra_box_control[g].curvalue < 0 || s_extra_box_control[g].curvalue >= n )
 			s_extra_box_control[g].curvalue = 0;
 		s_player_extras_titles[g].generic.name = PMI_EXTRATITLE( (&s_pmi[s_player_model_box.curvalue]), g );
 	}
@@ -4644,9 +4644,10 @@ void PlayerConfig_MenuDraw( void )
 	n = 4;
 	for ( j = 0; j < 4; j++ )
 	{
-		if ( s_extra_box_control[j].curvalue >= 1 )
+		if ( s_extra_box_control[j].curvalue >= 1 && s_extra_box_control[j].curvalue < 8
+			&& s_accessory_items[j][s_extra_box_control[j].curvalue] )
 		{
-			Com_sprintf( buf, sizeof( buf ), "players/%s/%s.mdx", s_pmi[s_player_model_box.curvalue].directory, s_accessory_items[s_extra_box_control[j].curvalue + j * 8] );
+			Com_sprintf( buf, sizeof( buf ), "players/%s/%s.mdx", s_pmi[s_player_model_box.curvalue].directory, s_accessory_items[j][s_extra_box_control[j].curvalue] );
 			ents[n].model = re.RegisterModel( buf );
 			ents[n].skinnum = 0;
 			ents[n].flags = RF_DIMLIGHT;
