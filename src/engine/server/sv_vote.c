@@ -2048,9 +2048,25 @@ static qboolean SV_Vote_IsTrackableOptionCvar (const cvar_t *cv)
 		return false;
 	if (cv->flags & CVAR_NOSET)
 		return false;
-	if ((cv->flags & CVAR_LATCH) && Q_stricmp (cv->name, "dm_realmode") != 0)
+	if ((cv->flags & CVAR_LATCH) && Q_stricmp (cv->name, "dm_realmode") != 0
+		&& Q_stricmp (cv->name, "teamplay") != 0)
 		return false;
 	return true;
+}
+
+static qboolean SV_Vote_IsEmptyResetOnlyCvar (const cvar_t *cv)
+{
+	if (!cv || !cv->name || !cv->name[0])
+		return false;
+	if (cv->flags & CVAR_NOSET)
+		return false;
+	return (Q_stricmp (cv->name, "password") == 0
+		|| Q_stricmp (cv->name, "cheats") == 0) ? true : false;
+}
+
+static qboolean SV_Vote_IsEmptyResetTrackable (const cvar_t *cv)
+{
+	return (SV_Vote_IsTrackableOptionCvar (cv) || SV_Vote_IsEmptyResetOnlyCvar (cv)) ? true : false;
 }
 
 static const char *SV_Vote_LookupFallbackDefault (const char *name)
@@ -2080,6 +2096,24 @@ static void SV_Vote_StoreOptionDefault (const char *name, const char *val)
 	VoteStrCpy (sv_vote_opt_defaults[sv_vote_opt_default_count].value, val ? val : "",
 		sizeof(sv_vote_opt_defaults[0].value));
 	sv_vote_opt_default_count++;
+}
+
+static void SV_Vote_UpdateOptionDefault (const char *name, const char *val)
+{
+	int i;
+
+	if (!name || !name[0])
+		return;
+	for (i = 0; i < sv_vote_opt_default_count; i++)
+	{
+		if (Q_stricmp (sv_vote_opt_defaults[i].name, (char *)name) == 0)
+		{
+			VoteStrCpy (sv_vote_opt_defaults[i].value, val ? val : "",
+				sizeof(sv_vote_opt_defaults[0].value));
+			return;
+		}
+	}
+	SV_Vote_StoreOptionDefault (name, val);
 }
 
 static void SV_Vote_ClearOptionDefaults (void)
@@ -2119,9 +2153,26 @@ static void SV_Vote_EnsureDefaultsCaptured (void)
 
 	for (cv = cvar_vars; cv; cv = cv->next)
 	{
-		if (SV_Vote_IsTrackableOptionCvar (cv))
+		if (SV_Vote_IsEmptyResetTrackable (cv))
 			SV_Vote_StoreOptionDefault (cv->name, cv->string ? cv->string : "");
 	}
+}
+
+void SV_Vote_OnMapLoaded (void)
+{
+	cvar_t *grav;
+
+	if (sv.state != ss_game)
+		return;
+
+	SV_Vote_EnsureDefaultsCaptured ();
+
+	/* Map worldspawn sets sv_gravity per map (e.g. 375 on team_embm_b10, 800 on
+	 * stock maps). Refresh sv_gravity's baseline after SpawnEntities so emptying
+	 * the server restores the current map's gravity rather than the boot map's. */
+	grav = Cvar_FindVar ("sv_gravity");
+	if (grav && SV_Vote_IsTrackableOptionCvar (grav))
+		SV_Vote_UpdateOptionDefault ("sv_gravity", grav->string ? grav->string : "800");
 }
 
 static void SV_Vote_RecordPreVoteDefault (const char *name)
@@ -2145,6 +2196,7 @@ static void SV_Vote_RecordPreVoteDefault (const char *name)
 static void SV_Vote_RestoreOptionDefaults (void)
 {
 	int i, restored = 0;
+	qboolean needs_map_reload = false;
 
 	if (!sv_vote_opt_defaults_captured || sv_vote_opt_default_count <= 0)
 		return;
@@ -2155,7 +2207,7 @@ static void SV_Vote_RestoreOptionDefaults (void)
 		cvar_t *cv = Cvar_FindVar ((char *)def->name);
 		const char *effective;
 
-		if (!cv || !SV_Vote_IsTrackableOptionCvar (cv))
+		if (!cv || !SV_Vote_IsEmptyResetTrackable (cv))
 			continue;
 
 		effective = (cv->latched_string && cv->latched_string[0])
@@ -2166,6 +2218,8 @@ static void SV_Vote_RestoreOptionDefaults (void)
 		{
 			Cvar_Set ((char *)def->name, (char *)def->value);
 			restored++;
+			if ((cv->flags & CVAR_LATCH) && strcmp (cv->string ? cv->string : "", def->value) != 0)
+				needs_map_reload = true;
 		}
 	}
 
@@ -2173,6 +2227,12 @@ static void SV_Vote_RestoreOptionDefaults (void)
 	{
 		Com_Printf ("Server empty (no humans): restored %d voteable option(s) to configured defaults.\n",
 			restored);
+	}
+	if (needs_map_reload && sv.state == ss_game && sv.name[0])
+	{
+		Com_Printf ("Server empty (no humans): reloading '%s' to apply restored latched setting(s).\n",
+			sv.name);
+		Cbuf_AddText (va ("map \"%s\"\n", sv.name));
 	}
 }
 

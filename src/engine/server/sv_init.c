@@ -692,7 +692,10 @@ void SV_SpawnServer (char *server, char *spawnpoint, server_state_t serverstate,
 	sv.state = serverstate;
 	Com_SetServerState (sv.state);
 	if (sv.state == ss_game)
+	{
 		SV_ItemTimers_RunFrame ();
+		SV_Vote_OnMapLoaded ();
+	}
 	
 	// create a baseline for more efficient communications
 	SV_CreateBaseline ();
