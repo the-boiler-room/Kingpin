@@ -833,6 +833,159 @@ int main (void)
 		Cvar_Set ("game", "");
 	}
 
+	/* ------------------------------------------------------------------
+	 * 11. Crash Team View Arms (kpx_crash_stock_arms.pak) per-weapon
+	 *     auto-detection against custom weapon packs (e.g. hypov8's pack)
+	 *     and HD .glb/.md3/hires replacements.
+	 * ------------------------------------------------------------------ */
+	{
+		char	arms_pak[MAX_OSPATH + 64];
+		char	fbuf[MAX_OSPATH + 96];
+		char	*dummy_stock;
+		FILE	*fp;
+		const pak_entry_t arms_entries[] = {
+			{ "models/weapons/blakjak/hand.mdx",           "KPX_ARMS_BLAKJAK" },
+			{ "models/weapons/shotgun/hand.mdx",           "KPX_ARMS_SHOTGUN" },
+			{ "models/weapons/v_colt/handl.mdx",           "KPX_ARMS_HANDL__" },
+			{ "models/weapons/v_colt/handr.mdx",           "KPX_ARMS_HANDR__" },
+			{ "models/weapons/v_m4/v_m4.mdx",              "KPX_ARMS_M4_____" },
+			{ "models/weapons/v_deactivator/pliers.mdx",   "KPX_ARMS_PLIERS_" },
+			{ "models/weapons/kpx_arms/stk_cs_crash_thug.tga", "TGA_SKIN" }
+		};
+		static const struct { const char *rel; int sz; } stock_files[] = {
+			{ "models/weapons/blakjak/blakjak.mdx",        17280 },
+			{ "models/weapons/blakjak/hand.mdx",           37752 },
+			{ "models/weapons/shotgun/shotgun.mdx",        38988 },
+			{ "models/weapons/shotgun/hand.mdx",           42872 },
+			{ "models/weapons/v_colt/pistol.mdx",          49840 },
+			{ "models/weapons/v_colt/handl.mdx",           42428 },
+			{ "models/weapons/v_colt/handr.mdx",           33796 },
+			{ "models/weapons/v_m4/v_m4.mdx",             145512 },
+			{ "models/weapons/v_deactivator/pliers.mdx",   78520 }
+		};
+		int si;
+		void *loaded = NULL;
+		int llen;
+
+		snprintf (arms_pak, sizeof(arms_pak), "%s/kpx_crash_stock_arms.pak", root);
+		CHECK (write_pak (arms_pak, arms_entries, 7), "section 11: wrote kpx_crash_stock_arms.pak");
+
+		/* Seed exact stock-sized Crash weapon MDXs under crash/ */
+		for (si = 0; si < (int)(sizeof(stock_files) / sizeof(stock_files[0])); si++)
+		{
+			snprintf (fbuf, sizeof(fbuf), "%s/crash/%s", root, stock_files[si].rel);
+			FS_CreatePath (fbuf);
+			dummy_stock = (char *)calloc (1, (size_t)stock_files[si].sz);
+			CHECK (dummy_stock != NULL, "section 11: alloc stock dummy");
+			fp = fopen (fbuf, "wb");
+			CHECK (fp != NULL, "section 11: open stock dummy %s", stock_files[si].rel);
+			if (fp && dummy_stock)
+			{
+				memcpy (dummy_stock, "STOCK_MDX", 9);
+				fwrite (dummy_stock, 1, (size_t)stock_files[si].sz, fp);
+				fclose (fp);
+			}
+			free (dummy_stock);
+		}
+
+		/* 11a. All stock weapons -> kpx_crash_stock_arms.pak supplies team arms for every slot */
+		Cvar_Get ("cl_crash_team_arms", "1", 0);
+		Cvar_Set ("cl_crash_team_arms", "1");
+		Cvar_Set ("game", "crash");
+		CHECK (FS_CrashTeamArmsActive (), "section 11a: FS_CrashTeamArmsActive true on stock Crash");
+		CHECK (FS_CrashWeaponArmsGroup ("models/weapons/blakjak/hand.mdx") == 1, "section 11a: blakjak group 1");
+		CHECK (FS_CrashWeaponArmsGroup ("models/weapons/v_m4/v_m4.mdx") == 2, "section 11a: v_m4 group 2");
+		CHECK (FS_CrashWeaponArmsGroup ("models/weapons/v_colt/pistol.mdx") == 0, "section 11a: pistol.mdx group 0");
+		CHECK (FS_CrashWeaponUsesTeamArms ("models/weapons/blakjak/hand.mdx"), "section 11a: stock blakjak uses team arms");
+		CHECK (FS_CrashWeaponUsesTeamArms ("models/weapons/v_colt/handr.mdx"), "section 11a: stock pistol uses team arms");
+		CHECK (FS_CrashWeaponUsesTeamArms ("models/weapons/v_m4/v_m4.mdx"), "section 11a: stock m4 uses team arms");
+		CHECK (!FS_CrashWeaponIsCustom ("models/weapons/blakjak/hand.mdx"), "section 11a: stock blakjak not custom");
+		llen = FS_LoadFile ("models/weapons/blakjak/hand.mdx", &loaded);
+		CHECK (llen == 16 && loaded && memcmp (loaded, "KPX_ARMS_BLAKJAK", 16) == 0,
+			"section 11a: stock blakjak/hand.mdx loaded from kpx_crash_stock_arms.pak (len=%d)", llen);
+		if (loaded) { FS_FreeFile (loaded); loaded = NULL; }
+
+		/* 11b. Partial custom pack (hypov8-style knife, pistol, M4) -> custom weapons bypass pak, stock stay on team arms */
+		{
+			static const struct { const char *rel; int sz; } custom_files[] = {
+				{ "models/weapons/blakjak/blakjak.mdx",  48629 },
+				{ "models/weapons/blakjak/hand.mdx",    133642 },
+				{ "models/weapons/v_colt/pistol.mdx",   324064 },
+				{ "models/weapons/v_colt/handl.mdx",      6178 },
+				{ "models/weapons/v_colt/handr.mdx",    229572 },
+				{ "models/weapons/v_m4/v_m4.mdx",       498712 }
+			};
+			for (si = 0; si < (int)(sizeof(custom_files) / sizeof(custom_files[0])); si++)
+			{
+				snprintf (fbuf, sizeof(fbuf), "%s/crash/%s", root, custom_files[si].rel);
+				dummy_stock = (char *)calloc (1, (size_t)custom_files[si].sz);
+				fp = fopen (fbuf, "wb");
+				if (fp && dummy_stock)
+				{
+					memcpy (dummy_stock, "CUSTOM_HYPO", 11);
+					fwrite (dummy_stock, 1, (size_t)custom_files[si].sz, fp);
+					fclose (fp);
+				}
+				free (dummy_stock);
+			}
+		}
+		/* Rebuild search paths (same as reconnect/map load) */
+		Cvar_Set ("game", "");
+		Cvar_Set ("game", "crash");
+
+		CHECK (FS_CrashTeamArmsActive (), "section 11b: FS_CrashTeamArmsActive still true for remaining stock weapons");
+		CHECK (!FS_CrashWeaponUsesTeamArms ("models/weapons/blakjak/hand.mdx"), "section 11b: custom knife bypasses team arms");
+		CHECK (FS_CrashWeaponIsCustom ("\\models\\weapons\\blakjak\\hand.mdx"), "section 11b: backslash normalized custom knife");
+		CHECK (!FS_CrashWeaponUsesTeamArms ("models/weapons/v_colt/handl.mdx"), "section 11b: custom pistol handl bypasses");
+		CHECK (!FS_CrashWeaponUsesTeamArms ("models/weapons/v_colt/handr.mdx"), "section 11b: custom pistol handr bypasses");
+		CHECK (!FS_CrashWeaponUsesTeamArms ("models/weapons/v_m4/v_m4.mdx"), "section 11b: custom M4 bypasses");
+		CHECK (FS_CrashWeaponUsesTeamArms ("models/weapons/shotgun/hand.mdx"), "section 11b: stock shotgun keeps team arms");
+		CHECK (FS_CrashWeaponUsesTeamArms ("models/weapons/v_deactivator/pliers.mdx"), "section 11b: stock pliers keep team arms");
+
+		llen = FS_LoadFile ("models/weapons/blakjak/hand.mdx", &loaded);
+		CHECK (llen == 133642 && loaded && memcmp (loaded, "CUSTOM_HYPO", 11) == 0,
+			"section 11b: custom blakjak/hand.mdx loads from crash/ (len=%d)", llen);
+		if (loaded) { FS_FreeFile (loaded); loaded = NULL; }
+		CHECK (FS_LoadFile ("models/weapons/v_colt/handr.mdx", NULL) == 229572,
+			"section 11b: custom v_colt/handr.mdx loads from crash/");
+		CHECK (FS_LoadFile ("models/weapons/v_m4/v_m4.mdx", NULL) == 498712,
+			"section 11b: custom v_m4/v_m4.mdx loads from crash/");
+		llen = FS_LoadFile ("models/weapons/shotgun/hand.mdx", &loaded);
+		CHECK (llen == 16 && loaded && memcmp (loaded, "KPX_ARMS_SHOTGUN", 16) == 0,
+			"section 11b: stock shotgun/hand.mdx still loads from kpx_crash_stock_arms.pak (len=%d)", llen);
+		if (loaded) { FS_FreeFile (loaded); loaded = NULL; }
+		CHECK (FS_LoadFile ("models/weapons/kpx_arms/stk_cs_crash_thug.tga", NULL) == 8,
+			"section 11b: arm skin tga inside kpx_crash_stock_arms.pak remains readable");
+
+		/* 11c. HD .glb override on companion shotgun.glb causes shotgun/hand.mdx to bypass pak */
+		snprintf (fbuf, sizeof(fbuf), "%s/crash/models/weapons/shotgun/shotgun.glb", root);
+		CHECK (write_text (fbuf, "glTF_DUMMY"), "section 11c: wrote shotgun.glb");
+		Cvar_Set ("game", "");
+		Cvar_Set ("game", "crash");
+		CHECK (!FS_CrashWeaponUsesTeamArms ("models/weapons/shotgun/hand.mdx"), "section 11c: shotgun.glb disables shotgun team arms");
+		CHECK (FS_CrashWeaponIsCustom ("models/weapons/shotgun/hand.mdx"), "section 11c: shotgun.glb marks shotgun custom");
+		CHECK (FS_LoadFile ("models/weapons/shotgun/hand.mdx", NULL) == 42872,
+			"section 11c: shotgun/hand.mdx falls through to underlying file when shotgun.glb present");
+
+		/* 11d. cl_crash_team_arms 2 force-overrides even custom weapons */
+		Cvar_Set ("cl_crash_team_arms", "2");
+		FS_SyncCrashOptionalPacks ();
+		CHECK (FS_CrashWeaponUsesTeamArms ("models/weapons/blakjak/hand.mdx"), "section 11d: mode 2 forces blakjak team arms");
+		CHECK (FS_LoadFile ("models/weapons/blakjak/hand.mdx", NULL) == 16, "section 11d: mode 2 reads from arms pak");
+
+		/* 11e. cl_crash_team_arms 0 unmounts pak while retaining custom-weapon detection */
+		Cvar_Set ("cl_crash_team_arms", "0");
+		FS_SyncCrashOptionalPacks ();
+		CHECK (!FS_CrashTeamArmsActive (), "section 11e: mode 0 disables team arms");
+		CHECK (!FS_CrashWeaponUsesTeamArms ("models/weapons/v_deactivator/pliers.mdx"), "section 11e: mode 0 disables pliers team arms");
+		CHECK (FS_CrashWeaponIsCustom ("models/weapons/blakjak/hand.mdx"), "section 11e: mode 0 still reports custom knife");
+		CHECK (!FS_CrashWeaponIsCustom ("models/weapons/v_deactivator/pliers.mdx"), "section 11e: mode 0 still reports stock pliers");
+
+		Cvar_Set ("cl_crash_team_arms", "1");
+		Cvar_Set ("game", "");
+		remove (arms_pak);
+	}
+
 	if (have_orig_cwd)
 	{
 #ifdef _WIN32

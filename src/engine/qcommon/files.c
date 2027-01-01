@@ -296,8 +296,11 @@ typedef struct searchpath_s
 	char	filename[MAX_OSPATH];
 	pack_t	*pack;		// only one of filename / pack will be used
 	int		gamedir_rank;	// which game directory added this entry (higher = later = higher priority)
+	qboolean is_crash_arms_pak;	// kpx_crash_stock_arms.pak: yields per-weapon to custom Crash weapon packs
 	struct searchpath_s *next;
 } searchpath_t;
+
+static qboolean FS_CrashArmsPakAllowsPath (const char *filename);
 
 searchpath_t	*fs_searchpaths;
 searchpath_t	*fs_base_searchpaths;	// without gamedirs
@@ -642,6 +645,8 @@ static int FS_OpenFileMinRank (char *filename, FILE **file, int *frompak, char *
 	// is the element a pak file?
 		if (search->pack)
 		{
+			if (search->is_crash_arms_pak && !FS_CrashArmsPakAllowsPath (filename))
+				continue;
 			pak = search->pack;
 			i = FS_PakFindEntry (pak, filename, config);
 			if (i >= 0)
@@ -931,6 +936,8 @@ static int FS_LoadWholeMinRank (char *filename, void **buffer, qboolean use_zone
 
 		if (search->pack)
 		{
+			if (search->is_crash_arms_pak && !FS_CrashArmsPakAllowsPath (filename))
+				continue;
 			pak = search->pack;
 			i = FS_PakFindEntry (pak, filename, config);
 			if (i >= 0)
@@ -1643,6 +1650,8 @@ int FS_FileGamedir (char *filename)
 	{
 		if (search->pack)
 		{
+			if (search->is_crash_arms_pak && !FS_CrashArmsPakAllowsPath (filename))
+				continue;
 			pak = search->pack;
 			if (FS_PakFindEntry (pak, filename, false) >= 0)
 				return search->gamedir_rank;
@@ -1932,10 +1941,225 @@ static char		fs_server_modstack[1024];
 static qboolean	fs_server_modstack_active = false;
 static qboolean	fs_remote_mod_active = false;
 static qboolean	fs_crash_arms_mounted = false;
+static int		fs_crash_arms_mode = 0;		/* 0=off, 1=auto stock weapons only, 2=force all */
+static unsigned	fs_crash_arms_allow_mask = 0u;
+static unsigned	fs_crash_arms_custom_mask = 0u;
 static qboolean	fs_crash_gman_mounted = false;
 static void		FS_MountPackList (const char *pack_str, qboolean asset_packs_only);
 static void		FS_AddRemoteAssetPackDirs (void);
 static void		FS_RebuildGameSearchPaths (const char *dir);
+static qboolean	FS_IsCrashGamedir (const char *dir);
+
+typedef struct
+{
+	const char	*arms_mdx;
+	int			group;				/* 1 = Group A (hands only), 2 = Group B (gun + arms) */
+	int			arms_stock_len;
+	const char	*extra1_mdx;
+	int			extra1_stock_len;
+	const char	*extra2_mdx;
+	int			extra2_stock_len;
+} crash_arms_weapon_t;
+
+static const crash_arms_weapon_t fs_crash_arms_weapons[] =
+{
+	/* Group A: pure arm/hand viewmodels paired with separate weapon MDXs */
+	{ "models/weapons/blakjak/hand.mdx",          1,  37752, "models/weapons/blakjak/blakjak.mdx", 17280, NULL, 0 },
+	{ "models/weapons/crowbar/hand.mdx",          1,  37752, "models/weapons/crowbar/crowbar.mdx", 14576, NULL, 0 },
+	{ "models/weapons/shotgun/hand.mdx",          1,  42872, "models/weapons/shotgun/shotgun.mdx", 38988, NULL, 0 },
+	{ "models/weapons/v_colt/handl.mdx",          1,  42428, "models/weapons/v_colt/pistol.mdx",   49840, "models/weapons/v_colt/handr.mdx", 33796 },
+	{ "models/weapons/v_colt/handr.mdx",          1,  33796, "models/weapons/v_colt/pistol.mdx",   49840, "models/weapons/v_colt/handl.mdx", 42428 },
+	{ "models/weapons/v_de/hands.mdx",            1,  74464, "models/weapons/v_de/eagle.mdx",     163312, NULL, 0 },
+	{ "models/weapons/v_msg90/hands.mdx",         1,  93368, "models/weapons/v_msg90/msg90.mdx",  166908, NULL, 0 },
+	/* Group B: combined weapon + arms viewmodels */
+	{ "models/weapons/v_awp/v_awp.mdx",           2, 234492, NULL, 0, NULL, 0 },
+	{ "models/weapons/v_c4/v_c4.mdx",             2,  58256, NULL, 0, NULL, 0 },
+	{ "models/weapons/v_deactivator/pliers.mdx",  2,  78520, NULL, 0, NULL, 0 },
+	{ "models/weapons/v_dragunov/v_dragunov.mdx", 2, 126936, NULL, 0, NULL, 0 },
+	{ "models/weapons/v_grenade/v_grenade.mdx",   2, 103280, NULL, 0, NULL, 0 },
+	{ "models/weapons/v_m4/v_m4.mdx",             2, 145512, NULL, 0, NULL, 0 },
+	{ "models/weapons/v_molotov/molotov.mdx",     2, 151128, NULL, 0, NULL, 0 },
+	{ "models/weapons/v_mp5/mp5.mdx",             2, 335244, NULL, 0, NULL, 0 },
+	{ "models/weapons/v_uzi/uzi.mdx",             2, 318580, NULL, 0, NULL, 0 }
+};
+
+#define FS_NUM_CRASH_ARMS_WEAPONS	((int)(sizeof(fs_crash_arms_weapons) / sizeof(fs_crash_arms_weapons[0])))
+#define FS_ALL_CRASH_ARMS_MASK		((1u << FS_NUM_CRASH_ARMS_WEAPONS) - 1u)
+
+static int FS_CrashWeaponSlot (const char *filename)
+{
+	char	norm[MAX_QPATH];
+	int		i;
+	size_t	o = 0;
+
+	if (!filename || !filename[0])
+		return -1;
+	while (*filename == '/' || *filename == '\\')
+		filename++;
+	while (*filename && o + 1 < sizeof(norm))
+	{
+		char c = *filename++;
+		norm[o++] = (c == '\\') ? '/' : c;
+	}
+	if (*filename)
+		return -1;
+	norm[o] = 0;
+
+	for (i = 0; i < FS_NUM_CRASH_ARMS_WEAPONS; i++)
+	{
+		if (!Q_strcasecmp (norm, (char *)fs_crash_arms_weapons[i].arms_mdx))
+			return i;
+	}
+	return -1;
+}
+
+static qboolean FS_CrashArmsPakAllowsPath (const char *filename)
+{
+	int slot = FS_CrashWeaponSlot (filename);
+	if (slot < 0)
+		return true;
+	return ((fs_crash_arms_allow_mask & (1u << slot)) != 0u) ? true : false;
+}
+
+static int FS_UnderlyingFileLength (const char *filename)
+{
+	searchpath_t	*search;
+	filelink_t		*link;
+	char			netpath[MAX_OSPATH + MAX_QPATH + 16];
+	int				len;
+
+	if (!filename || !filename[0])
+		return -1;
+
+	for (link = fs_links ; link ; link = link->next)
+	{
+		if (!strncmp (filename, link->from, link->fromlength))
+		{
+			snprintf (netpath, sizeof(netpath), "%s%s", link->to, filename + link->fromlength);
+			return FS_StatRegularFile (netpath, &len) ? len : -1;
+		}
+	}
+
+	for (search = fs_searchpaths ; search ; search = search->next)
+	{
+		if (search->is_crash_arms_pak)
+			continue;
+		if (search->pack)
+		{
+			int idx = FS_PakFindEntry (search->pack, (char *)filename, false);
+			if (idx >= 0)
+				return search->pack->files[idx].filelen;
+		}
+		else
+		{
+			if (snprintf (netpath, sizeof(netpath), "%s/%s", search->filename, filename) >= (int)sizeof(netpath))
+				continue;
+			if (FS_StatRegularFile (netpath, &len))
+				return len;
+		}
+	}
+	return -1;
+}
+
+static qboolean FS_PathHasCustomMdx (const char *mdx_path, int stock_len)
+{
+	static const char *const rep_exts[] = { ".glb", ".gltf", ".md3" };
+	char	alt[MAX_QPATH + 16];
+	size_t	plen;
+	int		len, i;
+
+	if (!mdx_path || !mdx_path[0])
+		return false;
+
+	len = FS_UnderlyingFileLength (mdx_path);
+	if (len >= 0 && stock_len > 0 && len != stock_len)
+		return true;
+
+	if (snprintf (alt, sizeof(alt), "hires/%s", mdx_path) < (int)sizeof(alt)
+		&& FS_UnderlyingFileLength (alt) > 0)
+		return true;
+
+	plen = strlen (mdx_path);
+	if (plen > 4 && !Q_strcasecmp ((char *)(mdx_path + plen - 4), ".mdx"))
+	{
+		char stem[MAX_QPATH];
+		if (plen - 4 < sizeof(stem))
+		{
+			memcpy (stem, mdx_path, plen - 4);
+			stem[plen - 4] = 0;
+			for (i = 0; i < (int)(sizeof(rep_exts) / sizeof(rep_exts[0])); i++)
+			{
+				if (snprintf (alt, sizeof(alt), "%s%s", stem, rep_exts[i]) < (int)sizeof(alt)
+					&& FS_UnderlyingFileLength (alt) > 0)
+					return true;
+				if (snprintf (alt, sizeof(alt), "hires/%s%s", stem, rep_exts[i]) < (int)sizeof(alt)
+					&& FS_UnderlyingFileLength (alt) > 0)
+					return true;
+			}
+		}
+	}
+
+	return false;
+}
+
+static int FS_WantCrashTeamArmsMode (const char *dir)
+{
+	cvar_t	*cv;
+
+	if (!FS_IsCrashGamedir (dir))
+		return 0;
+	cv = Cvar_FindVar ("cl_crash_team_arms");
+	if (!cv)
+		return 1;
+	if (cv->value == 0.0f)
+		return 0;
+	if (cv->value >= 2.0f)
+		return 2;
+	return 1;
+}
+
+static void FS_RefreshCrashArmsMasks (const char *dir)
+{
+	int			i;
+	unsigned	custom = 0u;
+	int			mode = FS_WantCrashTeamArmsMode (dir);
+
+	if (!FS_IsCrashGamedir (dir))
+	{
+		fs_crash_arms_custom_mask = 0u;
+		fs_crash_arms_allow_mask = 0u;
+		fs_crash_arms_mode = 0;
+		return;
+	}
+
+	for (i = 0; i < FS_NUM_CRASH_ARMS_WEAPONS; i++)
+	{
+		const crash_arms_weapon_t *w = &fs_crash_arms_weapons[i];
+		if (FS_PathHasCustomMdx (w->arms_mdx, w->arms_stock_len)
+			|| FS_PathHasCustomMdx (w->extra1_mdx, w->extra1_stock_len)
+			|| FS_PathHasCustomMdx (w->extra2_mdx, w->extra2_stock_len))
+		{
+			custom |= (1u << i);
+		}
+	}
+
+	fs_crash_arms_custom_mask = custom;
+	if (!fs_crash_arms_mounted || mode == 0)
+	{
+		fs_crash_arms_allow_mask = 0u;
+		fs_crash_arms_mode = 0;
+	}
+	else if (mode >= 2)
+	{
+		fs_crash_arms_allow_mask = FS_ALL_CRASH_ARMS_MASK;
+		fs_crash_arms_mode = 2;
+	}
+	else
+	{
+		fs_crash_arms_allow_mask = FS_ALL_CRASH_ARMS_MASK & ~custom;
+		fs_crash_arms_mode = 1;
+	}
+}
 
 static qboolean FS_IsBaseGamedirName (const char *dir)
 {
@@ -2015,18 +2239,6 @@ static qboolean FS_FindCrashOptionalPack (const char *dir, const char *pakname, 
 	return false;
 }
 
-static qboolean FS_WantCrashTeamArmsPack (const char *dir)
-{
-	cvar_t	*cv;
-
-	if (!FS_IsCrashGamedir (dir))
-		return false;
-	cv = Cvar_FindVar ("cl_crash_team_arms");
-	if (cv && cv->value == 0.0f)
-		return false;
-	return true;
-}
-
 static qboolean FS_WantCrashGmanPack (const char *dir)
 {
 	cvar_t	*cv;
@@ -2039,7 +2251,7 @@ static qboolean FS_WantCrashGmanPack (const char *dir)
 	return true;
 }
 
-static qboolean FS_PrependCrashPakFile (const char *pakfile)
+static qboolean FS_PrependCrashPakFile (const char *pakfile, qboolean is_crash_arms_pak)
 {
 	pack_t			*pak;
 	searchpath_t	*search;
@@ -2050,6 +2262,7 @@ static qboolean FS_PrependCrashPakFile (const char *pakfile)
 	search = Z_Malloc (sizeof(searchpath_t));
 	search->pack = pak;
 	search->gamedir_rank = fs_gamedir_rank;
+	search->is_crash_arms_pak = is_crash_arms_pak;
 	search->next = fs_searchpaths;
 	fs_searchpaths = search;
 	return true;
@@ -2058,21 +2271,27 @@ static qboolean FS_PrependCrashPakFile (const char *pakfile)
 static void FS_MaybeMountCrashOptionalPacks (const char *dir)
 {
 	char	pakfile[MAX_OSPATH];
+	int		want_mode = FS_WantCrashTeamArmsMode (dir);
 
 	fs_crash_arms_mounted = false;
+	fs_crash_arms_mode = 0;
+	fs_crash_arms_allow_mask = 0u;
+	fs_crash_arms_custom_mask = 0u;
 	fs_crash_gman_mounted = false;
 
-	if (FS_WantCrashTeamArmsPack (dir)
+	if (want_mode > 0
 		&& FS_FindCrashOptionalPack (dir, "kpx_crash_stock_arms.pak", pakfile, (int)sizeof(pakfile)))
 	{
-		if (FS_PrependCrashPakFile (pakfile))
+		if (FS_PrependCrashPakFile (pakfile, true))
 			fs_crash_arms_mounted = true;
 	}
+
+	FS_RefreshCrashArmsMasks (dir);
 
 	if (FS_WantCrashGmanPack (dir)
 		&& FS_FindCrashOptionalPack (dir, "kpx_crash_gman.pak", pakfile, (int)sizeof(pakfile)))
 	{
-		if (FS_PrependCrashPakFile (pakfile))
+		if (FS_PrependCrashPakFile (pakfile, false))
 			fs_crash_gman_mounted = true;
 	}
 }
@@ -2088,7 +2307,33 @@ qboolean FS_CrashTeamArmsPackAvailable (void)
 
 qboolean FS_CrashTeamArmsActive (void)
 {
-	return fs_crash_arms_mounted;
+	return (fs_crash_arms_mounted && fs_crash_arms_allow_mask != 0u) ? true : false;
+}
+
+int FS_CrashWeaponArmsGroup (const char *mname)
+{
+	int slot = FS_CrashWeaponSlot (mname);
+	return (slot >= 0) ? fs_crash_arms_weapons[slot].group : 0;
+}
+
+qboolean FS_CrashWeaponUsesTeamArms (const char *mname)
+{
+	int slot;
+
+	if (!fs_crash_arms_mounted)
+		return false;
+	slot = FS_CrashWeaponSlot (mname);
+	if (slot < 0)
+		return false;
+	return ((fs_crash_arms_allow_mask & (1u << slot)) != 0u) ? true : false;
+}
+
+qboolean FS_CrashWeaponIsCustom (const char *mname)
+{
+	int slot = FS_CrashWeaponSlot (mname);
+	if (slot < 0)
+		return false;
+	return ((fs_crash_arms_custom_mask & (1u << slot)) != 0u) ? true : false;
 }
 
 qboolean FS_CrashGmanPackAvailable (void)
@@ -2107,14 +2352,16 @@ void FS_SyncCrashOptionalPacks (void)
 {
 	const char	*curgame = (fs_gamedirvar && fs_gamedirvar->string[0]) ? fs_gamedirvar->string : "";
 	char		pakfile[MAX_OSPATH];
-	qboolean	want_arms, want_gman;
+	int			want_arms_mode;
+	qboolean	want_gman;
 
-	want_arms = (FS_WantCrashTeamArmsPack (curgame)
-		&& FS_FindCrashOptionalPack (curgame, "kpx_crash_stock_arms.pak", pakfile, (int)sizeof(pakfile))) ? true : false;
+	want_arms_mode = (FS_WantCrashTeamArmsMode (curgame) > 0
+		&& FS_FindCrashOptionalPack (curgame, "kpx_crash_stock_arms.pak", pakfile, (int)sizeof(pakfile)))
+		? FS_WantCrashTeamArmsMode (curgame) : 0;
 	want_gman = (FS_WantCrashGmanPack (curgame)
 		&& FS_FindCrashOptionalPack (curgame, "kpx_crash_gman.pak", pakfile, (int)sizeof(pakfile))) ? true : false;
 
-	if (want_arms != fs_crash_arms_mounted
+	if (want_arms_mode != fs_crash_arms_mode
 		|| want_gman != fs_crash_gman_mounted)
 	{
 		FS_RebuildGameSearchPaths (curgame);
@@ -2324,6 +2571,7 @@ void FS_MountDownloadedPak (const char *packfile)
 	sp->gamedir_rank = (fs_active_gamedir_rank > 0) ? fs_active_gamedir_rank : fs_gamedir_rank;
 	sp->next = fs_searchpaths;
 	fs_searchpaths = sp;
+	FS_RefreshCrashArmsMasks (curgame);
 	CM_SourcesChanged ();
 	CL_SearchPathsChanged ();
 }

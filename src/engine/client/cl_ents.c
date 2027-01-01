@@ -6192,70 +6192,67 @@ static void CL_AddViewWeaponEx (player_state_t *ps, player_state_t *ops, float g
 				memcpy (gun.skinnum_parts, ps->model_parts[i].skinnum, MAX_MODELPART_OBJECTS);
 				gun.has_parts = 1;
 
-				/* Crash team & model view arms: if kpx_crash_stock_arms.pak's multi-subobject
-				 * Thug/Bitch/Runt arm viewmodels are loaded and the server left
-				 * invisible_objects==0 and skinnum[0..3]==0, select local model & team/VIP arm subobject. */
-				if (CL_KPX_IsCrashMode () && gun.invisible_objects == 0
-					&& gun.skinnum_parts[0] == 0 && gun.skinnum_parts[1] == 0
-					&& gun.skinnum_parts[2] == 0 && gun.skinnum_parts[3] == 0
-					&& FS_CrashTeamArmsActive ())
+				/* Crash team & model view arms: only apply multi-subobject Thug/Bitch/Runt arm
+				 * selection to weapons actually loaded from kpx_crash_stock_arms.pak. For custom
+				 * weapon packs (e.g. hypov8's pack) that bypass kpx_crash_stock_arms.pak, strip
+				 * any server-sent ctrm subobject-hiding mask/skinnum so single-subobject custom
+				 * hands never vanish on female_chick / male_runt and custom glove skins stay intact. */
+				if (CL_KPX_IsCrashMode ())
 				{
-					int arm_grp = 0; /* 1=Group A (sub0..2=arms), 2=Group B (sub0=gun, sub1..3=arms) */
-					if (!Q_stricmp (mname, "models/weapons/blakjak/hand.mdx")
-						|| !Q_stricmp (mname, "models/weapons/crowbar/hand.mdx")
-						|| !Q_stricmp (mname, "models/weapons/v_colt/handr.mdx")
-						|| !Q_stricmp (mname, "models/weapons/v_colt/handl.mdx")
-						|| !Q_stricmp (mname, "models/weapons/shotgun/hand.mdx")
-						|| !Q_stricmp (mname, "models/weapons/v_de/hands.mdx")
-						|| !Q_stricmp (mname, "models/weapons/v_msg90/hands.mdx"))
-						arm_grp = 1;
-					else if (!Q_stricmp (mname, "models/weapons/v_molotov/molotov.mdx")
-						|| !Q_stricmp (mname, "models/weapons/v_awp/v_awp.mdx")
-						|| !Q_stricmp (mname, "models/weapons/v_c4/v_c4.mdx")
-						|| !Q_stricmp (mname, "models/weapons/v_deactivator/pliers.mdx")
-						|| !Q_stricmp (mname, "models/weapons/v_dragunov/v_dragunov.mdx")
-						|| !Q_stricmp (mname, "models/weapons/v_grenade/v_grenade.mdx")
-						|| !Q_stricmp (mname, "models/weapons/v_m4/v_m4.mdx")
-						|| !Q_stricmp (mname, "models/weapons/v_mp5/mp5.mdx")
-						|| !Q_stricmp (mname, "models/weapons/v_uzi/uzi.mdx"))
-						arm_grp = 2;
-
-					if (arm_grp && cl.configstrings && cl.playernum >= 0 && cl.playernum < CL_MAX_CLIENTS ())
+					int arm_grp = FS_CrashWeaponArmsGroup (mname);
+					if (arm_grp)
 					{
-						const char *pinfo = cl.configstrings[CL_CS_PLAYERSKINS () + cl.playernum];
-						const char *bs = pinfo ? strchr (pinfo, '\\') : NULL;
-						const char *sval = bs ? (bs + 1) : "";
-						int btype = 0, askin = 1;
-
-						if (!Q_strncasecmp (sval, "male_vip", 8))
+						if (!FS_CrashWeaponUsesTeamArms (mname))
 						{
-							btype = 0;
-							askin = (FS_CrashGmanActive () || strstr (sval, "gm1") || strstr (sval, "GM1")) ? 8 : 7;
+							gun.invisible_objects = 0;
+							memset (gun.skinnum_parts, 0, MAX_MODELPART_OBJECTS);
+							if (FS_CrashWeaponIsCustom (mname))
+								gun.skin = NULL;
 						}
 						else
 						{
-							const char *sp = strchr (sval, ' ');
-							qboolean is_mafia = (sp && (strncmp (sp + 1, "031", 3) == 0 || Q_strncasecmp (sp + 1, "cmf", 3) == 0)) ? true : false;
-							if (!Q_strncasecmp (sval, "female_chick", 12))
-								btype = 1;
-							else if (!Q_strncasecmp (sval, "male_runt", 9))
-								btype = 2;
-							askin = is_mafia
-								? (btype == 1 ? 4 : (btype == 2 ? 6 : 2))
-								: (btype == 1 ? 3 : (btype == 2 ? 5 : 1));
-						}
+							gun.skin = NULL;
+							if (gun.invisible_objects == 0
+								&& gun.skinnum_parts[0] == 0 && gun.skinnum_parts[1] == 0
+								&& gun.skinnum_parts[2] == 0 && gun.skinnum_parts[3] == 0
+								&& cl.configstrings && cl.playernum >= 0 && cl.playernum < CL_MAX_CLIENTS ())
+							{
+								const char *pinfo = cl.configstrings[CL_CS_PLAYERSKINS () + cl.playernum];
+								const char *bs = pinfo ? strchr (pinfo, '\\') : NULL;
+								const char *sval = bs ? (bs + 1) : "";
+								int btype = 0, askin = 1;
 
-						if (arm_grp == 1)
-						{
-							gun.invisible_objects = (byte)((0x07) & ~(1 << btype));
-							gun.skinnum_parts[btype] = (byte)askin;
-						}
-						else
-						{
-							int sub = 1 + btype;
-							gun.invisible_objects = (byte)((0x0E) & ~(1 << sub));
-							gun.skinnum_parts[0] = 0;
-							gun.skinnum_parts[sub] = (byte)askin;
+								if (!Q_strncasecmp (sval, "male_vip", 8))
+								{
+									btype = 0;
+									askin = (FS_CrashGmanActive () || strstr (sval, "gm1") || strstr (sval, "GM1")) ? 8 : 7;
+								}
+								else
+								{
+									const char *sp = strchr (sval, ' ');
+									qboolean is_mafia = (sp && (strncmp (sp + 1, "031", 3) == 0 || Q_strncasecmp (sp + 1, "cmf", 3) == 0)) ? true : false;
+									if (!Q_strncasecmp (sval, "female_chick", 12))
+										btype = 1;
+									else if (!Q_strncasecmp (sval, "male_runt", 9))
+										btype = 2;
+									askin = is_mafia
+										? (btype == 1 ? 4 : (btype == 2 ? 6 : 2))
+										: (btype == 1 ? 3 : (btype == 2 ? 5 : 1));
+								}
+
+								if (arm_grp == 1)
+								{
+									gun.invisible_objects = (byte)((0x07) & ~(1 << btype));
+									gun.skinnum_parts[btype] = (byte)askin;
+								}
+								else
+								{
+									int sub = 1 + btype;
+									gun.invisible_objects = (byte)((0x0E) & ~(1 << sub));
+									gun.skinnum_parts[0] = 0;
+									gun.skinnum_parts[sub] = (byte)askin;
+								}
+							}
 						}
 					}
 				}
