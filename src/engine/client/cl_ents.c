@@ -6006,7 +6006,7 @@ void CL_AddPacketEntities (frame_t *frame)
 CL_AddViewWeapon
 ==============
 */
-static void CL_AddViewWeaponEx (player_state_t *ps, player_state_t *ops, float gun_lerp, float gun_lerpfrac)
+static void CL_AddViewWeaponEx (player_state_t *ps, player_state_t *ops, float gun_lerp, float gun_lerpfrac, int anim_servertime, int anim_frame_msec)
 {
 	extern int		scr_shot_flags;
 	entity_t		gun;		// view model
@@ -6141,15 +6141,15 @@ static void CL_AddViewWeaponEx (player_state_t *ps, player_state_t *ops, float g
 				gun.oldframe = 14;
 				gun.backlerp = 0.0f;
 			}
-			else if (!(ps->rdflags & RDF_NOLERP) && cls.frame_msec < 100)
+			else if (!(ps->rdflags & RDF_NOLERP) && anim_frame_msec > 0 && anim_frame_msec < 100)
 			{
-				float now_ms = (float)cl.frame.servertime - (1.0f - cl.lerpfrac) * (float)cls.frame_msec;
+				float now_ms = (float)anim_servertime - (1.0f - gun_lerpfrac) * (float)anim_frame_msec;
 				CL_AnimLerp_Eval (&cl_vwep_anim_lerp, gun.frame, now_ms, &gun.oldframe, &gun.backlerp);
 			}
 		}
-		else if (!gun_frame && !(ps->rdflags & RDF_NOLERP) && cls.frame_msec < 100)
+		else if (!gun_frame && !(ps->rdflags & RDF_NOLERP) && anim_frame_msec > 0 && anim_frame_msec < 100)
 		{
-			float now_ms = (float)cl.frame.servertime - (1.0f - gun_lerpfrac) * (float)cls.frame_msec;
+			float now_ms = (float)anim_servertime - (1.0f - gun_lerpfrac) * (float)anim_frame_msec;
 			CL_AnimLerp_Eval (&cl_vwep_anim_lerp, gun.frame, now_ms, &gun.oldframe, &gun.backlerp);
 		}
 	}
@@ -6298,7 +6298,7 @@ static void CL_AddViewWeaponEx (player_state_t *ps, player_state_t *ops, float g
 
 void CL_AddViewWeapon (player_state_t *ps, player_state_t *ops)
 {
-	CL_AddViewWeaponEx (ps, ops, cl_lerp_move, cl.lerpfrac);
+	CL_AddViewWeaponEx (ps, ops, cl_lerp_move, cl.lerpfrac, cl.frame.servertime, cls.frame_msec);
 }
 
 
@@ -6830,15 +6830,19 @@ void CL_CalcViewValues (void)
 #endif
 
 	// interpolate field of view
-	if (cl_clock_smooth)
-		cl.refdef.fov_x = CL_ViewEase (&view_ease_fov, ps->fov, teleported, 0);
-	else
-		cl.refdef.fov_x = ops->fov + cl.lerpfrac * (ps->fov - ops->fov);
-	cl.refdef.fov_x = V_DemoFov (cl.refdef.fov_x);	// cl_demofov (demo playback only)
+	{
+		const player_state_t *vis_ps = using_view_bracket ? v_ps : ps;
+		const player_state_t *vis_ops = using_view_bracket ? v_ops : ops;
+		if (cl_clock_smooth)
+			cl.refdef.fov_x = CL_ViewEase (&view_ease_fov, vis_ps->fov, view_teleported, 0);
+		else
+			cl.refdef.fov_x = vis_ops->fov + view_lerpfrac * (vis_ps->fov - vis_ops->fov);
+		cl.refdef.fov_x = V_DemoFov (cl.refdef.fov_x);	// cl_demofov (demo playback only)
 
-	// don't interpolate blend color
-	for (i=0 ; i<4 ; i++)
-		cl.refdef.blend[i] = ps->blend[i];
+		// don't interpolate blend color
+		for (i=0 ; i<4 ; i++)
+			cl.refdef.blend[i] = vis_ps->blend[i];
+	}
 
 	if (CL_VR_IsActive ())
 	{
@@ -6860,11 +6864,20 @@ void CL_CalcViewValues (void)
 	   )
 	{
 		if (using_view_bracket)
-			CL_AddViewWeaponEx (v_ps, v_ops, view_lerp, view_lerpfrac);
+		{
+			int view_span_msec = view_to->servertime - view_from->servertime;
+			if (view_span_msec <= 0)
+				view_span_msec = cls.frame_msec;
+			CL_AddViewWeaponEx (v_ps, v_ops, view_lerp, view_lerpfrac, view_to->servertime, view_span_msec);
+			CL_KPX_AddViewBag (v_ps, v_ops);
+			CL_KPX_AddViewKickLeg (v_ps, v_ops);
+		}
 		else
+		{
 			CL_AddViewWeapon (ps, ops);
-		CL_KPX_AddViewBag (ps, ops);
-		CL_KPX_AddViewKickLeg (ps, ops);
+			CL_KPX_AddViewBag (ps, ops);
+			CL_KPX_AddViewKickLeg (ps, ops);
+		}
 	}
 }
 

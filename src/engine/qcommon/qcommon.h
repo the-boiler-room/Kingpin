@@ -879,6 +879,7 @@ qboolean	FS_CrashWeaponIsCustom (const char *mname);
 qboolean	FS_CrashGmanPackAvailable (void);
 qboolean	FS_CrashGmanActive (void);
 void	FS_SyncCrashOptionalPacks (void);
+qboolean	FS_DownloadFileExists (const char *filename);
 const char	*FS_GamedirProblem (const char *dir);	// why dir cannot be the game directory (a path, control characters, a leading dot or trailing dot or space, a Windows device name, too long), NULL when it can
 char	*FS_Gamedir (void);
 const char	*FS_ReadGamedir (void);

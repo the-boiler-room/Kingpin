@@ -2033,12 +2033,17 @@ static int FS_UnderlyingFileLength (const char *filename)
 
 	if (!filename || !filename[0])
 		return -1;
+	while (*filename == '/' || *filename == '\\')
+		filename++;
+	if (!filename[0])
+		return -1;
 
 	for (link = fs_links ; link ; link = link->next)
 	{
 		if (!strncmp (filename, link->from, link->fromlength))
 		{
 			snprintf (netpath, sizeof(netpath), "%s%s", link->to, filename + link->fromlength);
+			FS_CasePath (netpath);
 			return FS_StatRegularFile (netpath, &len) ? len : -1;
 		}
 	}
@@ -2057,11 +2062,21 @@ static int FS_UnderlyingFileLength (const char *filename)
 		{
 			if (snprintf (netpath, sizeof(netpath), "%s/%s", search->filename, filename) >= (int)sizeof(netpath))
 				continue;
+			FS_CasePath (netpath);
 			if (FS_StatRegularFile (netpath, &len))
 				return len;
 		}
 	}
 	return -1;
+}
+
+qboolean FS_DownloadFileExists (const char *filename)
+{
+	if (!filename || !filename[0])
+		return false;
+	if (!fs_crash_arms_mounted)
+		return FS_LoadFile ((char *)filename, NULL) != -1;
+	return FS_UnderlyingFileLength (filename) >= 0 ? true : false;
 }
 
 static qboolean FS_PathHasCustomMdx (const char *mdx_path, int stock_len)
@@ -2368,6 +2383,10 @@ void FS_SyncCrashOptionalPacks (void)
 		|| want_gman != fs_crash_gman_mounted)
 	{
 		FS_RebuildGameSearchPaths (curgame);
+	}
+	else if (FS_IsCrashGamedir (curgame))
+	{
+		FS_RefreshCrashArmsMasks (curgame);
 	}
 }
 

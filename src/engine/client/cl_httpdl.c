@@ -1902,7 +1902,11 @@ static unsigned __stdcall HttpDL_WorkerThread (void *arg)
 			}
 			else
 			{
-				FormatErr (err, sizeof(err), "HTTP request failed (%lu)", GetLastError ());
+				DWORD gle = GetLastError ();
+				if (gle == ERROR_WINHTTP_SECURE_FAILURE)
+					FormatErr (err, sizeof(err), "HTTP TLS handshake failed (%lu; on Windows 7 install KB3140245 for TLS 1.2)", (unsigned long)gle);
+				else
+					FormatErr (err, sizeof(err), "HTTP request failed (%lu)", (unsigned long)gle);
 			}
 			goto finish;
 		}

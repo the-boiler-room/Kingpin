@@ -981,6 +981,39 @@ int main (void)
 		CHECK (FS_CrashWeaponIsCustom ("models/weapons/blakjak/hand.mdx"), "section 11e: mode 0 still reports custom knife");
 		CHECK (!FS_CrashWeaponIsCustom ("models/weapons/v_deactivator/pliers.mdx"), "section 11e: mode 0 still reports stock pliers");
 
+		/* 11f. FS_DownloadFileExists ignores kpx_crash_stock_arms.pak and FS_SyncCrashOptionalPacks refreshes masks after loose download */
+		Cvar_Set ("cl_crash_team_arms", "1");
+		FS_SyncCrashOptionalPacks ();
+		snprintf (fbuf, sizeof(fbuf), "%s/crash/models/weapons/v_deactivator/pliers.mdx", root);
+		remove (fbuf);
+		FS_SyncCrashOptionalPacks ();
+		CHECK (!FS_DownloadFileExists ("models/weapons/v_deactivator/pliers.mdx"),
+			"section 11f: pliers.mdx only in kpx_crash_stock_arms.pak must NOT satisfy FS_DownloadFileExists");
+		CHECK (FS_LoadFile ("models/weapons/v_deactivator/pliers.mdx", NULL) == 16,
+			"section 11f: pliers.mdx still readable from kpx_crash_stock_arms.pak");
+		CHECK (FS_DownloadFileExists ("models/weapons/blakjak/hand.mdx"),
+			"section 11f: loose custom blakjak/hand.mdx satisfies FS_DownloadFileExists");
+		{
+			char *custom_pliers = (char *)calloc (1, 90000);
+			fp = fopen (fbuf, "wb");
+			if (fp && custom_pliers)
+			{
+				memcpy (custom_pliers, "CUSTOM_PLRS", 11);
+				fwrite (custom_pliers, 1, 90000, fp);
+				fclose (fp);
+			}
+			free (custom_pliers);
+		}
+		CHECK (FS_DownloadFileExists ("models/weapons/v_deactivator/pliers.mdx"),
+			"section 11f: loose downloaded pliers.mdx now satisfies FS_DownloadFileExists");
+		FS_SyncCrashOptionalPacks ();
+		CHECK (FS_CrashWeaponIsCustom ("models/weapons/v_deactivator/pliers.mdx"),
+			"section 11f: FS_SyncCrashOptionalPacks refreshes custom mask without gamedir/cvar change");
+		CHECK (!FS_CrashWeaponUsesTeamArms ("models/weapons/v_deactivator/pliers.mdx"),
+			"section 11f: newly downloaded custom pliers bypasses team arms pak immediately");
+		CHECK (FS_LoadFile ("models/weapons/v_deactivator/pliers.mdx", NULL) == 90000,
+			"section 11f: newly downloaded custom pliers loads instead of stock arms pak");
+
 		Cvar_Set ("cl_crash_team_arms", "1");
 		Cvar_Set ("game", "");
 		remove (arms_pak);

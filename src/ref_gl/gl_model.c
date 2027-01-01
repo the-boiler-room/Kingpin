@@ -1128,7 +1128,7 @@ int Mod_LoadTexinfo (lump_t *lump, const lump_t *faceLump)
 
 		dst->flags = Mod_TestSpecular (dst->flags, texName);
 
-		if ((texUsed && !texUsed[texNum]) || (dst->flags & SURF_NODRAW))
+		if (texUsed && !texUsed[texNum])
 		{
 			dst->image = r_notexture;
 			material = (rm_wmat_t *)Hunk_Alloc (sizeof(*material));
@@ -1145,7 +1145,7 @@ int Mod_LoadTexinfo (lump_t *lump, const lump_t *faceLump)
 			dst->image = GL_FindWorldImage (imageName);
 		if (!dst->image)
 		{
-			if (Mod_TexLogOnce (&logSet, 1u, imageName))
+			if (!(dst->flags & SURF_NODRAW) && Mod_TexLogOnce (&logSet, 1u, imageName))
 				R_Printf (PRINT_ALL, "Couldn't load %s\n", imageName);
 			dst->image = r_notexture;
 		}

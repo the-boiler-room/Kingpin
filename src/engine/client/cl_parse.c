@@ -409,7 +409,7 @@ static qboolean CL_DownloadHaveFile (const char *filename)
 			}
 			return false;
 		}
-		return FS_LoadFile ((char *)filename, NULL) != -1;
+		return FS_DownloadFileExists (filename);
 	}
 
 	// only the mod's own directory counts for PAKs and root files

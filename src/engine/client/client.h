@@ -88,7 +88,7 @@ _Static_assert (sizeof (centity_t) == 0xA24, "centity_size");
 #define CL_EXTRAS_GROUPS		4
 #define CL_EXTRAS_MAX_ITEMS		35		// base-36 single char: '1'..'9' (1..9), 'a'..'z' (10..35)
 #define CL_EXTRAS_SLOTS			(CL_EXTRAS_MAX_ITEMS + 1)	// slot 0 = "none", slots 1..35 = items
-#define CL_EXTRAS_NAME_LEN		16
+#define CL_EXTRAS_NAME_LEN		32
 
 typedef struct
 {

@@ -2882,10 +2882,13 @@ static int	dl_modfile_next;
 static int	dl_player_new;		// the current player's model was downloaded in this connection (so its skinfolder.txt / extras.txt are asked for)
 static char	dl_newmodels[KPX_DEFAULT_MAX_CLIENTS][MAX_QPATH];	// those models ("name/"); cleared by CL_Disconnect (CL_DownloadClearNewModels)
 static int	dl_numnewmodels;
+static char	dl_extras_probed[KPX_DEFAULT_MAX_CLIENTS][MAX_QPATH];	// models whose extras_kpx/extras_fit were already probed this connection
+static int	dl_num_extras_probed;
 
 void CL_DownloadClearNewModels (void)
 {
 	dl_numnewmodels = 0;
+	dl_num_extras_probed = 0;
 }
 
 static qboolean CL_DownloadNewModel (const char *model, qboolean add)
@@ -2902,8 +2905,25 @@ static qboolean CL_DownloadNewModel (const char *model, qboolean add)
 	}
 	return false;
 }
+
+static qboolean CL_DownloadExtrasProbed (const char *model, qboolean add)
+{
+	int		i;
+
+	for (i = 0; i < dl_num_extras_probed; i++)
+		if (!Q_stricmp (dl_extras_probed[i], (char *)model))
+			return true;
+	if (add && dl_num_extras_probed < KPX_DEFAULT_MAX_CLIENTS)
+	{
+		CL_CopyString (dl_extras_probed[dl_num_extras_probed++], model, MAX_QPATH);
+		return true;
+	}
+	return false;
+}
 static int	dl_extra_meta;		// 0=extras_kpx.txt, 1=extras_fit.txt, 2=extras.txt
 static int	dl_extra;			// the current player's next extras entry
+static int	dl_extra_step;		// 0=.mdx, 1=embedded .mdx skins, 2=bandana_dragons.tga, 3=bandana_nikkis.tga
+static int	dl_extra_skin_index;
 
 // As the community patch: files every game needs (armour and health pictures, player sounds, weapon sounds and models)
 // that a server does not list, asked for at the start of the sounds phase.
@@ -3309,14 +3329,19 @@ void CL_RequestNextDownload (void)
 				/* fall through */
 			case 12:
 				{
-					qboolean want_kpx_extras = dl_player_new ? true : false;
-					if (!want_kpx_extras && strlen (skin) > 12) {
-						const char *vp = skin + 12;
-						int vi;
-						for (vi = 0; vi < CL_EXTRAS_GROUPS && vp[vi]; vi++) {
-							if (CL_ExtrasDecodeChar (vp[vi]) > 0) {
-								want_kpx_extras = true;
-								break;
+					qboolean want_kpx_extras = false;
+					if (!CL_DownloadExtrasProbed (model, false)) {
+						if (dl_player_new || cl_server_is_extended) {
+							want_kpx_extras = true;
+						} else if (strlen (skin) > 12) {
+							const char *vp = skin + 12;
+							int vi;
+							for (vi = 0; vi < CL_EXTRAS_GROUPS && vp[vi]; vi++) {
+								/* Vanilla Kingpin only defines slots '1'..'8'; only probe KPX extras on non-KPX servers for extended slots */
+								if (CL_ExtrasDecodeChar (vp[vi]) > 8) {
+									want_kpx_extras = true;
+									break;
+								}
 							}
 						}
 					}
@@ -3336,9 +3361,11 @@ void CL_RequestNextDownload (void)
 						}
 					}
 					if (want_kpx_extras)
-						CL_ParseClearMetaCache ();
+						CL_DownloadExtrasProbed (model, true);
 				}
 				dl_extra = 0;
+				dl_extra_step = 0;
+				dl_extra_skin_index = 0;
 				/* fall through */
 			case 13:
 				// the extras models the player's variant (the characters after the three skin numbers) selects, as CL_LoadClientModelParts
@@ -3348,20 +3375,56 @@ void CL_RequestNextDownload (void)
 
 					if (CL_ReadExtras (va ("players/%s", model), &ex)) {
 						while (dl_extra < CL_EXTRAS_GROUPS && vp[dl_extra]) {
-							int			e = dl_extra++;
+							int			e = dl_extra;
 							int			idx = CL_ExtrasDecodeChar (vp[e]);
 							const char	*item;
 
-							if (idx < 1 || idx > CL_EXTRAS_MAX_ITEMS)
+							if (idx < 1 || idx > CL_EXTRAS_MAX_ITEMS) {
+								dl_extra++;
+								dl_extra_step = 0;
+								dl_extra_skin_index = 0;
 								continue;
-							item = ex.items[e][idx - 1];
-							if (!item[0])
-								continue;
-							Com_sprintf(fn, sizeof(fn), "players/%s%s.mdx", model, item);
-							if (!CL_CheckOrDownloadFile(fn)) {
-								precache_check = cs_playerskins + i * PLAYER_MULT + 13;
-								return; // started a download
 							}
+							item = ex.items[e][idx - 1];
+							if (!item[0]) {
+								dl_extra++;
+								dl_extra_step = 0;
+								dl_extra_skin_index = 0;
+								continue;
+							}
+							Com_sprintf(fn, sizeof(fn), "players/%s%s.mdx", model, item);
+							if (dl_extra_step == 0) {
+								dl_extra_step = 1;
+								dl_extra_skin_index = 0;
+								if (!CL_CheckOrDownloadFile(fn)) {
+									precache_check = cs_playerskins + i * PLAYER_MULT + 13;
+									return; // started a download
+								}
+							}
+							if (dl_extra_step == 1) {
+								if (!CL_CheckModelSkins (fn, &dl_extra_skin_index)) {
+									precache_check = cs_playerskins + i * PLAYER_MULT + 13;
+									return; // started a download
+								}
+								dl_extra_step = (Q_stricmp ((char *)item, "bandana") == 0) ? 2 : 4;
+							}
+							if (dl_extra_step == 2) {
+								dl_extra_step = 3;
+								if (!CL_CheckOrDownloadFile ("models/props/bandana/bandana_dragons.tga")) {
+									precache_check = cs_playerskins + i * PLAYER_MULT + 13;
+									return; // started a download
+								}
+							}
+							if (dl_extra_step == 3) {
+								dl_extra_step = 4;
+								if (!CL_CheckOrDownloadFile ("models/props/bandana/bandana_nikkis.tga")) {
+									precache_check = cs_playerskins + i * PLAYER_MULT + 13;
+									return; // started a download
+								}
+							}
+							dl_extra++;
+							dl_extra_step = 0;
+							dl_extra_skin_index = 0;
 						}
 					}
 				}
@@ -3609,6 +3672,10 @@ void CL_Precache_f (void)
 	dl_sky = 0;
 	dl_gender = 0;
 	dl_fixed = 0;
+	dl_extra_meta = 0;
+	dl_extra = 0;
+	dl_extra_step = 0;
+	dl_extra_skin_index = 0;
 
 	CL_RequestNextDownload();
 }
@@ -4465,6 +4532,7 @@ void CL_GamedirChange (void)
 
 void CL_SearchPathsChanged (void)
 {
+	FS_SyncCrashOptionalPacks ();
 	CM_SourcesChanged ();
 	CL_ParseClearMetaCache ();
 	if (re.ClearNegCaches)
