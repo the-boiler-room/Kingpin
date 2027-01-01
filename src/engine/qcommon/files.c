@@ -1852,7 +1852,10 @@ qboolean FS_DownloadAllowed (const char *name)
 	for (i = 0 ; i < (int)(sizeof(types) / sizeof(types[0])) ; i++)
 		if (!Q_stricmp ((char *)ext, (char *)types[i].ext))
 			return FS_InFolders (name, types[i].folders);
-	if (!Q_stricmp ((char *)file, "skinfolder.txt") || !Q_stricmp ((char *)file, "extras.txt"))
+	if (!Q_stricmp ((char *)file, "skinfolder.txt")
+		|| !Q_stricmp ((char *)file, "extras.txt")
+		|| !Q_stricmp ((char *)file, "extras_kpx.txt")
+		|| !Q_stricmp ((char *)file, "extras_fit.txt"))
 		return FS_InFolders (name, fs_dl_players);
 	return false;
 }

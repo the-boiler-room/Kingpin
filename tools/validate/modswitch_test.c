@@ -986,6 +986,17 @@ int main (void)
 		remove (arms_pak);
 	}
 
+	/* ------------------------------------------------------------------
+	 * 12. KPX player accessory metadata download allowlist
+	 * ------------------------------------------------------------------ */
+	CHECK (FS_DownloadAllowed ("players/male_thug/extras.txt"), "section 12: extras.txt allowed under players/");
+	CHECK (FS_DownloadAllowed ("players/male_thug/extras_kpx.txt"), "section 12: extras_kpx.txt allowed under players/");
+	CHECK (FS_DownloadAllowed ("players/male_thug/extras_fit.txt"), "section 12: extras_fit.txt allowed under players/");
+	CHECK (FS_DownloadAllowed ("players/female_chick/EXTRAS_KPX.TXT"), "section 12: case-insensitive EXTRAS_KPX.TXT allowed");
+	CHECK (FS_DownloadAllowed ("players/female_chick/EXTRAS_FIT.TXT"), "section 12: case-insensitive EXTRAS_FIT.TXT allowed");
+	CHECK (!FS_DownloadAllowed ("models/props/extras_kpx.txt"), "section 12: extras_kpx.txt rejected outside players/");
+	CHECK (!FS_DownloadAllowed ("players/male_thug/evil.txt"), "section 12: arbitrary .txt rejected under players/");
+
 	if (have_orig_cwd)
 	{
 #ifdef _WIN32

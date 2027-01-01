@@ -2564,6 +2564,83 @@ void CL_KPX_SolveEntityOriginForPivot (
 	VectorSubtract (w_target, w_src_zero, out_src_origin);
 }
 
+/* KPX per-head accessory fit transform (extras_fit.txt): applies scale, local pitch, and offset around
+ * the rule's frame-0 pivot shifted by the accessory model's live-frame bbox delta so hats/eyewear stay
+ * locked onto the head across standing, crouching, running, reloading, kicking, and menu preview frames. */
+void CL_ApplyExtraFitTransform (entity_t *ent, const cl_extra_fit_t *fit)
+{
+	vec3_t	base_org, base_ang, live_pivot, target_local, new_org;
+	float	base_scale, base_grow, fit_scale, fit_grow, acc_scale;
+	int		base_rf2, acc_rf2;
+
+	if (!ent || !fit || !fit->active || fit->hide)
+		return;
+
+	VectorCopy (fit->pivot, live_pivot);
+	if (ent->model && re.ModelPartBBox && (ent->frame != 0 || ent->oldframe != 0))
+	{
+		vec3_t	mn0, mx0, mn1, mx1;
+
+		if (re.ModelPartBBox (ent->model, 0, mn0, mx0)
+			&& re.ModelPartBBox (ent->model, ent->frame, mn1, mx1))
+		{
+			vec3_t	c0, clive;
+			int		k;
+
+			for (k = 0; k < 3; k++)
+			{
+				c0[k] = 0.5f * (mn0[k] + mx0[k]);
+				clive[k] = 0.5f * (mn1[k] + mx1[k]);
+			}
+			if (ent->oldframe != ent->frame && ent->backlerp > 0.0f)
+			{
+				vec3_t	mn2, mx2;
+
+				if (re.ModelPartBBox (ent->model, ent->oldframe, mn2, mx2))
+				{
+					float	bl = ent->backlerp;
+					float	fl;
+
+					if (bl > 1.0f)
+						bl = 1.0f;
+					fl = 1.0f - bl;
+					for (k = 0; k < 3; k++)
+						clive[k] = clive[k] * fl + 0.5f * (mn2[k] + mx2[k]) * bl;
+				}
+			}
+			for (k = 0; k < 3; k++)
+				live_pivot[k] += (clive[k] - c0[k]);
+		}
+	}
+
+	VectorAdd (live_pivot, fit->offset, target_local);
+	VectorCopy (ent->origin, base_org);
+	VectorCopy (ent->angles, base_ang);
+	base_scale = ent->scale;
+	base_rf2 = ent->renderfx2;
+
+	base_grow = base_scale + 1.0f;
+	if (base_grow < 0.01f)
+		base_grow = 0.01f;
+	fit_scale = (fit->scale > 0.01f) ? fit->scale : 1.0f;
+	fit_grow = base_grow * fit_scale;
+	if (fit_grow < 0.01f)
+		fit_grow = 0.01f;
+	acc_scale = fit_grow - 1.0f;
+	acc_rf2 = base_rf2 | RF2_SCALE_NO_ZOFF;
+
+	ent->angles[PITCH] = base_ang[PITCH] + fit->pitch;
+	ent->scale = acc_scale;
+	ent->renderfx2 = acc_rf2;
+
+	CL_KPX_SolveEntityOriginForPivot (
+		target_local, base_org, base_ang, base_scale, base_rf2,
+		live_pivot, ent->angles, acc_scale, acc_rf2,
+		new_org);
+	VectorCopy (new_org, ent->origin);
+	VectorCopy (new_org, ent->oldorigin);
+}
+
 qboolean CL_KPX_GetPlayerKickLegSpec (int pslot, unsigned *out_leg_mask, vec3_t out_hip)
 {
 	char					dir[48];

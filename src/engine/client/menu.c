@@ -3900,6 +3900,8 @@ typedef struct
 	char	displayname[16];
 	char	directory[MAX_QPATH];
 	char	kp_rest[0x368 - 0x68];
+	char	extra_titles[CL_EXTRAS_GROUPS][CL_EXTRAS_NAME_LEN];
+	char	extra_items[CL_EXTRAS_GROUPS][CL_EXTRAS_SLOTS][CL_EXTRAS_NAME_LEN];
 } playermodelinfo_s;
 
 static playermodelinfo_s s_pmi[MAX_PLAYERMODELS];
@@ -4023,9 +4025,13 @@ int PlayerConfig_ScanAndSelect( void )
 
 	for ( k = 0; k < 4; k++ )
 		kp_extras_sel[k] = 0;
-	strcpy( currentextras, extras->string );
+	strncpy( currentextras, extras->string, sizeof( currentextras ) - 1 );
+	currentextras[sizeof( currentextras ) - 1] = 0;
 	for ( s_rate_i = 0; s_rate_i < 4 && currentextras[s_rate_i]; s_rate_i++ )
-		kp_extras_sel[s_rate_i] = currentextras[s_rate_i] - '0';
+	{
+		int dec = CL_ExtrasDecodeChar( currentextras[s_rate_i] );
+		kp_extras_sel[s_rate_i] = ( dec > 0 ) ? dec : 0;
+	}
 	return 1;
 }
 
@@ -4090,8 +4096,19 @@ static char **PlayerConfig_ScanSkins( const char *skindir, const char *prefix, i
 #define PMI_BODYDIR( p )	( ( p )->kp_rest )
 #define PMI_HEADDIR( p )	( ( p )->kp_rest + 0x40 )
 #define PMI_LEGSDIR( p )	( ( p )->kp_rest + 0x80 )
-#define PMI_EXTRAS( p, e, n )	( ( p )->kp_rest + 0xC0 + ( e ) * 0x80 + ( n ) * 0x10 )
-#define PMI_EXTRATITLE( p, e )	( ( p )->kp_rest + 0x2C0 + ( e ) * 0x10 )
+#define PMI_EXTRAS( p, e, n )	( ( p )->extra_items[( e )][( n )] )
+#define PMI_EXTRATITLE( p, e )	( ( p )->extra_titles[( e )] )
+
+/* Visual-only row swap for models like female_chick whose wire extras order is Group 0 = Mouth, Group 1 = Head:
+   display Head above Mouth (Head / Mouth / Face / Body) while keeping wire/cvar slot order stock-1.21 compatible. */
+static int PlayerConfig_UiToWireSlot( const playermodelinfo_s *pmi, int ui_row )
+{
+	if ( pmi && ( ui_row == 0 || ui_row == 1 )
+		&& !Q_stricmp( (char *)PMI_EXTRATITLE( pmi, 0 ), "Mouth" )
+		&& !Q_stricmp( (char *)PMI_EXTRATITLE( pmi, 1 ), "Head" ) )
+		return 1 - ui_row;
+	return ui_row;
+}
 
 static qboolean PlayerConfig_ScanDirectories( void )
 {
@@ -4102,11 +4119,12 @@ static qboolean PlayerConfig_ScanDirectories( void )
 	char **dirnames;
 	char **skinnames;
 	char *body_dir, *head_dir, *legs_dir;
-	int i, k, m, nskins;	// k is also the skinfolder loop counter and the extras group
+	int i, k, m, nskins;	// k is also the skinfolder loop counter
 	void *filebuf;
 	int filelen;
 
 	PlayerConfig_FreeAllSkinNames();
+	CL_ParseClearMetaCache();
 	s_numplayermodels = 0;
 
 	/*
@@ -4172,62 +4190,41 @@ static qboolean PlayerConfig_ScanDirectories( void )
 			}
 		}
 
-		// extras.txt (reset k = 0 so a '+' line before a digit never writes past bounds)
-		memset( PMI_EXTRAS( &s_pmi[s_numplayermodels], 0, 0 ), 0, 0x200 );
-		for ( m = 0; m < 4; m++ )
+		// extras_kpx.txt (fallback extras.txt): up to 35 items per slot
 		{
-			strcpy( PMI_EXTRATITLE( &s_pmi[s_numplayermodels], m ), "(unused)" );
-			strcpy( PMI_EXTRAS( &s_pmi[s_numplayermodels], m, 0 ), "N/A" );
-		}
-		k = 0;
-		Com_sprintf( scratch, sizeof( scratch ), "%s/extras.txt", rel_model );
-		filelen = FS_LoadFile( scratch, &filebuf );
-		if ( filelen > 0 && filebuf )
-		{
-			const char *p = (const char *)filebuf;
-			const char *pend = p + filelen;
-			while ( p < pend )
+			cl_extras_list_t ex;
+			playermodelinfo_s *pmi = &s_pmi[s_numplayermodels];
+
+			memset( pmi->extra_items, 0, sizeof( pmi->extra_items ) );
+			memset( pmi->extra_titles, 0, sizeof( pmi->extra_titles ) );
+			for ( m = 0; m < CL_EXTRAS_GROUPS; m++ )
 			{
-				char tok[32];
-				int tl = 0;
-				char ch = *p++;
-				if ( ch >= '1' && ch <= '4' )
+				strcpy( PMI_EXTRATITLE( pmi, m ), "(unused)" );
+				strcpy( PMI_EXTRAS( pmi, m, 0 ), "N/A" );
+			}
+			Com_sprintf( scratch, sizeof( scratch ), "%s/", rel_model );
+			if ( CL_ReadExtras( scratch, &ex ) )
+			{
+				for ( m = 0; m < CL_EXTRAS_GROUPS; m++ )
 				{
-					k = ch - '1';
-					while ( p < pend && ( *p == ' ' || *p == '\t' ) )
-						p++;
-					while ( p < pend && (unsigned char)*p > ' ' && tl < 15 )
-						tok[tl++] = *p++;
-					tok[tl] = 0;
-					while ( p < pend && *p != '\n' )
-						p++;
-					if ( tl > 0 )
+					int n, dst;
+					if ( ex.has_group[m] && ex.titles[m][0] )
 					{
-						strcpy( PMI_EXTRATITLE( &s_pmi[s_numplayermodels], k ), tok );
-						strcpy( PMI_EXTRAS( &s_pmi[s_numplayermodels], k, 0 ), "none" );
+						strncpy( PMI_EXTRATITLE( pmi, m ), ex.titles[m], CL_EXTRAS_NAME_LEN - 1 );
+						PMI_EXTRATITLE( pmi, m )[CL_EXTRAS_NAME_LEN - 1] = 0;
+						strcpy( PMI_EXTRAS( pmi, m, 0 ), "none" );
 					}
-				}
-				else if ( ch == '+' )
-				{
-					int n;
-					while ( p < pend && ( *p == ' ' || *p == '\t' ) )
-						p++;
-					while ( p < pend && (unsigned char)*p > ' ' && tl < 15 )
-						tok[tl++] = *p++;
-					tok[tl] = 0;
-					while ( p < pend && *p != '\n' )
-						p++;
-					if ( tl > 0 && k >= 0 && k < 4 )
+					dst = 1;
+					for ( n = 0; n < CL_EXTRAS_MAX_ITEMS && dst < CL_EXTRAS_SLOTS; n++ )
 					{
-						for ( n = 0; n < 8; n++ )
-							if ( !*PMI_EXTRAS( &s_pmi[s_numplayermodels], k, n ) )
-								break;
-						if ( n < 8 )
-							strcpy( PMI_EXTRAS( &s_pmi[s_numplayermodels], k, n ), tok );
+						if ( !ex.items[m][n][0] )
+							break;
+						strncpy( PMI_EXTRAS( pmi, m, dst ), ex.items[m][n], CL_EXTRAS_NAME_LEN - 1 );
+						PMI_EXTRAS( pmi, m, dst )[CL_EXTRAS_NAME_LEN - 1] = 0;
+						dst++;
 					}
 				}
 			}
-			FS_FreeFile( filebuf );
 		}
 
 		// a model needs at least one body, head and legs skin (a model skipped part-way leaves its lists in this entry)
@@ -4405,7 +4402,7 @@ qboolean PlayerConfig_MenuInit( void )
 		s_extra_box_control[j].generic.name	= 0;
 		s_extra_box_control[j].generic.callback = 0;
 		s_extra_box_control[j].generic.cursor_offset = -8;
-		s_extra_box_control[j].curvalue = kp_extras_sel[j];
+		s_extra_box_control[j].curvalue = kp_extras_sel[PlayerConfig_UiToWireSlot( &s_pmi[s_player_model_sel], j )];
 	}
 	PlayerConfig_FillExtrasLists();
 
@@ -4471,25 +4468,27 @@ static int s_anim_end = 31;							// last frame of the running sequence
 static int s_anim_table[4][2] = { { 0, 31 }, { 37, 46 }, { 47, 62 }, { 63, 77 } };	// idle loop, then three random sequences
 
 int	m_mainmenu_active;
-static char	*s_accessory_items[4][9];	// 4 groups x (up to 8 entries + guaranteed NULL terminator)
+static char	*s_accessory_items[4][CL_EXTRAS_SLOTS + 1];	// 4 groups x (up to 36 entries + guaranteed NULL terminator)
 
 void PlayerConfig_FillExtrasLists( void )
 {
 	int g, n;
+	playermodelinfo_s *pmi = &s_pmi[s_player_model_box.curvalue];
 
 	for ( g = 0; g < 4; g++ )
 	{
+		int w = PlayerConfig_UiToWireSlot( pmi, g );
 		memset( s_accessory_items[g], 0, sizeof( s_accessory_items[g] ) );
-		for ( n = 0; n < 8; n++ )
+		for ( n = 0; n < CL_EXTRAS_SLOTS; n++ )
 		{
-			if ( !*PMI_EXTRAS( (&s_pmi[s_player_model_box.curvalue]), g, n ) )
+			if ( !*PMI_EXTRAS( pmi, w, n ) )
 				break;
-			s_accessory_items[g][n] = PMI_EXTRAS( (&s_pmi[s_player_model_box.curvalue]), g, n );
+			s_accessory_items[g][n] = PMI_EXTRAS( pmi, w, n );
 		}
 		s_extra_box_control[g].itemnames = ( const char ** ) s_accessory_items[g];
 		if ( s_extra_box_control[g].curvalue < 0 || s_extra_box_control[g].curvalue >= n )
 			s_extra_box_control[g].curvalue = 0;
-		s_player_extras_titles[g].generic.name = PMI_EXTRATITLE( (&s_pmi[s_player_model_box.curvalue]), g );
+		s_player_extras_titles[g].generic.name = PMI_EXTRATITLE( pmi, w );
 	}
 }
 
@@ -4513,7 +4512,10 @@ void PlayerConfig_MenuDraw( void )
 {
 	refdef_t refdef;
 	entity_t	ents[8];
+	cl_extra_fit_t	preview_fit[8];
 	char		buf[64];
+	char		model_dir[MAX_QPATH];
+	char		head_stem[CL_EXTRAS_NAME_LEN];
 	float		sx, sy;
 	float		backlerp;
 	float		angles[3];
@@ -4571,13 +4573,18 @@ void PlayerConfig_MenuDraw( void )
 	lasttime = cls.realtime;
 	backlerp = 1.0 - ( cls.realtime * 0.005 - (float)t );
 	memset( ents, 0, sizeof( ents ) );
+	memset( preview_fit, 0, sizeof( preview_fit ) );
+	Com_sprintf( model_dir, sizeof( model_dir ), "players/%s/", s_pmi[s_player_model_box.curvalue].directory );
+	strcpy( head_stem, "head" );
 
 	/* head: head<N>.mdx for a skin number above 4, else head.mdx */
 	c = s_pmi[s_player_model_box.curvalue].skindisplaynames_head[s_player_head_skin_list.curvalue][5];
-	if ( c >= '5' )
+	if ( c >= '5' && c <= '9' )
 	{
 		Com_sprintf( buf, sizeof( buf ), "players/%s/head%i.mdx", s_pmi[s_player_model_box.curvalue].directory, c - '4' );
 		ents[2].model = re.RegisterModel( buf );
+		if ( ents[2].model )
+			Com_sprintf( head_stem, sizeof( head_stem ), "head%i", c - '4' );
 	}
 	if ( !ents[2].model )
 	{
@@ -4644,11 +4651,17 @@ void PlayerConfig_MenuDraw( void )
 	n = 4;
 	for ( j = 0; j < 4; j++ )
 	{
-		if ( s_extra_box_control[j].curvalue >= 1 && s_extra_box_control[j].curvalue < 8
-			&& s_accessory_items[j][s_extra_box_control[j].curvalue] )
+		int cur = s_extra_box_control[j].curvalue;
+		if ( cur >= 1 && cur < CL_EXTRAS_SLOTS && s_accessory_items[j][cur] )
 		{
-			Com_sprintf( buf, sizeof( buf ), "players/%s/%s.mdx", s_pmi[s_player_model_box.curvalue].directory, s_accessory_items[j][s_extra_box_control[j].curvalue] );
+			cl_extra_fit_t fit;
+			const char *item = s_accessory_items[j][cur];
+			if ( CL_LookupExtraFit( model_dir, head_stem, item, &fit ) && fit.hide )
+				continue;
+			Com_sprintf( buf, sizeof( buf ), "players/%s/%s.mdx", s_pmi[s_player_model_box.curvalue].directory, item );
 			ents[n].model = re.RegisterModel( buf );
+			if ( !ents[n].model )
+				continue;
 			ents[n].skinnum = 0;
 			ents[n].flags = RF_DIMLIGHT;
 			ents[n].origin[0] = 120;
@@ -4659,6 +4672,7 @@ void PlayerConfig_MenuDraw( void )
 			ents[n].oldframe = 0;
 			ents[n].backlerp = 0.0;
 			ents[n].angles[1] = s_modelyaw;
+			preview_fit[n] = fit;
 			n++;
 		}
 	}
@@ -4711,6 +4725,12 @@ void PlayerConfig_MenuDraw( void )
 		ents[i].frame = frame;
 		ents[i].oldframe = oldframe;
 		ents[i].backlerp = backlerp;
+	}
+
+	for ( i = 4; i < n; i++ )
+	{
+		if ( preview_fit[i].active && !preview_fit[i].hide )
+			CL_ApplyExtraFitTransform( &ents[i], &preview_fit[i] );
 	}
 
 	xoff = 20;
@@ -4912,11 +4932,11 @@ const char *PlayerConfig_MenuKey (int key)
 
 		Cvar_Set( "skin", scratch );
 
-		scratch[0] = 0;
+		strcpy( scratch, "0000" );
 		for ( i = 0; i < 4; i++ )
 		{
-			scratch[i] = s_extra_box_control[i].curvalue + '0';
-			scratch[i + 1] = 0;
+			int w = PlayerConfig_UiToWireSlot( &s_pmi[s_player_model_box.curvalue], i );
+			scratch[w] = CL_ExtrasEncodeIdx( s_extra_box_control[i].curvalue );
 		}
 		Cvar_Set( "extras", scratch );
 		CL_WriteConfiguration();

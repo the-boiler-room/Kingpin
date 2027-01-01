@@ -85,6 +85,28 @@ _Static_assert (sizeof (centity_t) == 0xA24, "centity_size");
 
 #define MAX_CLIENTWEAPONMODELS		16		// Kingpin 1.21: 16 (Quake II 3.19: 20)
 #define DEFAULT_PLAYER_SKINS		"018 016 010"	// the head, body and legs skin numbers of the default player
+#define CL_EXTRAS_GROUPS		4
+#define CL_EXTRAS_MAX_ITEMS		35		// base-36 single char: '1'..'9' (1..9), 'a'..'z' (10..35)
+#define CL_EXTRAS_SLOTS			(CL_EXTRAS_MAX_ITEMS + 1)	// slot 0 = "none", slots 1..35 = items
+#define CL_EXTRAS_NAME_LEN		16
+
+typedef struct
+{
+	qboolean	active;
+	qboolean	hide;
+	float		scale;
+	float		pitch;
+	vec3_t		offset;
+	vec3_t		pivot;
+} cl_extra_fit_t;
+
+typedef struct
+{
+	qboolean	has_group[CL_EXTRAS_GROUPS];
+	char		titles[CL_EXTRAS_GROUPS][CL_EXTRAS_NAME_LEN];
+	char		items[CL_EXTRAS_GROUPS][CL_EXTRAS_MAX_ITEMS][CL_EXTRAS_NAME_LEN];
+} cl_extras_list_t;
+
 /* Kingpin clientinfo_t: CL_LoadClientinfo fills name, icon / iconname, model[] / skin[] (CL_LoadClientModelParts /
    CL_LoadClientSkins) and clears weaponmodel[]. There is no 'cinfo' copy in Kingpin. */
 typedef struct
@@ -95,6 +117,12 @@ typedef struct
 	struct model_s	*model[MAX_MODEL_PARTS];
 	struct image_s	*skin[MAX_MODEL_PARTS];
 	struct model_s	*weaponmodel[MAX_CLIENTWEAPONMODELS];
+	char			extra_dir[MAX_QPATH];
+	char			extra_head[CL_EXTRAS_NAME_LEN];
+	char			extra_name[CL_EXTRAS_GROUPS][CL_EXTRAS_NAME_LEN];
+	cl_extra_fit_t	extra_fit[CL_EXTRAS_GROUPS];
+	qboolean		extra_is_bandana[CL_EXTRAS_GROUPS];
+	struct image_s	*extra_team_skin[CL_EXTRAS_GROUPS][2];
 } clientinfo_t;
 /* the Q2 weaponmodel[] list is gone: Kingpin weapons are MDX model parts (player_state_t.model_parts) */
 
@@ -924,8 +952,12 @@ void CL_Download_f (void);
 void CL_ParseRestore (void);	// net_message back to the received packet after an error left the parse inside an svc_cpacket
 void CL_DownloadClearMissing (void);	// the files the server said it does not have are forgotten (CL_Disconnect)
 void CL_GetSkinFolders (char *dir, char **parts);	// reads <dir>skinfolder.txt; parts[0..2] = body / head / legs folder names
-qboolean CL_ReadExtras (const char *dir, char names[512]);	// reads <dir>extras.txt
-void CL_ParseClearMetaCache (void);	// clears cached extras.txt / skinfolder.txt on map/gamedir change
+int CL_ExtrasDecodeChar (char ch);					// '0'->0, '1'..'9'->1..9, 'a'..'z'/'A'..'Z'->10..35, else -1
+char CL_ExtrasEncodeIdx (int idx);					// 0->'0', 1..9->'1'..'9', 10..35->'a'..'z'
+qboolean CL_ReadExtras (const char *dir, cl_extras_list_t *out);	// reads <dir>extras_kpx.txt (fallback <dir>extras.txt)
+qboolean CL_LookupExtraFit (const char *dir, const char *head_stem, const char *item_name, cl_extra_fit_t *out);
+void CL_ApplyExtraFitTransform (entity_t *ent, const cl_extra_fit_t *fit);
+void CL_ParseClearMetaCache (void);	// clears cached extras*.txt / skinfolder.txt on map/gamedir change
 #define	CL_MAX_DLRANGES	32
 extern	int		cl_dlranges[CL_MAX_DLRANGES][2], cl_numdlranges;	// the parts of the current server packet excluded from recorded demos
 #define	CL_DEMO_EVRED_MAX	512

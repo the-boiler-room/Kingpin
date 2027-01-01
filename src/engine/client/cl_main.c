@@ -2902,6 +2902,7 @@ static qboolean CL_DownloadNewModel (const char *model, qboolean add)
 	}
 	return false;
 }
+static int	dl_extra_meta;		// 0=extras_kpx.txt, 1=extras_fit.txt, 2=extras.txt
 static int	dl_extra;			// the current player's next extras entry
 
 // As the community patch: files every game needs (armour and health pictures, player sounds, weapon sounds and models)
@@ -3294,39 +3295,69 @@ void CL_RequestNextDownload (void)
 				}
 				/* fall through */
 			case 11:
-				// a model the client did not have: its skinfolder.txt (where its skins are) and extras.txt (its accessories);
+				// a model the client did not have: its skinfolder.txt (where its skins are) and extras*.txt (its accessories);
 				// both are optional, so a server without them answers "not found" once
 				if (dl_player_new) {
 					Com_sprintf(fn, sizeof(fn), "players/%sskinfolder.txt", model);
 					if (!CL_CheckOrDownloadFile(fn)) {
 						precache_check = cs_playerskins + i * PLAYER_MULT + 12;
+						dl_extra_meta = 0;
 						return; // started a download
 					}
 				}
+				dl_extra_meta = 0;
 				/* fall through */
 			case 12:
-				if (dl_player_new) {
-					Com_sprintf(fn, sizeof(fn), "players/%sextras.txt", model);
-					if (!CL_CheckOrDownloadFile(fn)) {
-						precache_check = cs_playerskins + i * PLAYER_MULT + 13;
-						dl_extra = 0;
-						return; // started a download
+				{
+					qboolean want_kpx_extras = dl_player_new ? true : false;
+					if (!want_kpx_extras && strlen (skin) > 12) {
+						const char *vp = skin + 12;
+						int vi;
+						for (vi = 0; vi < CL_EXTRAS_GROUPS && vp[vi]; vi++) {
+							if (CL_ExtrasDecodeChar (vp[vi]) > 0) {
+								want_kpx_extras = true;
+								break;
+							}
+						}
 					}
+					while (dl_extra_meta < 3) {
+						int em = dl_extra_meta++;
+						if (em == 0 && want_kpx_extras)
+							Com_sprintf(fn, sizeof(fn), "players/%sextras_kpx.txt", model);
+						else if (em == 1 && want_kpx_extras)
+							Com_sprintf(fn, sizeof(fn), "players/%sextras_fit.txt", model);
+						else if (em == 2 && dl_player_new)
+							Com_sprintf(fn, sizeof(fn), "players/%sextras.txt", model);
+						else
+							continue;
+						if (!CL_CheckOrDownloadFile(fn)) {
+							precache_check = cs_playerskins + i * PLAYER_MULT + 12;
+							return; // started a download
+						}
+					}
+					if (want_kpx_extras)
+						CL_ParseClearMetaCache ();
 				}
 				dl_extra = 0;
 				/* fall through */
 			case 13:
 				// the extras models the player's variant (the characters after the three skin numbers) selects, as CL_LoadClientModelParts
 				if (strlen (skin) > 12) {
-					char	names[512], *vp = skin + 12;
+					cl_extras_list_t	ex;
+					char				*vp = skin + 12;
 
-					if (CL_ReadExtras (va ("players/%s", model), names)) {
-						while (dl_extra < 4 && vp[dl_extra]) {
-							int		e = dl_extra++;
+					if (CL_ReadExtras (va ("players/%s", model), &ex)) {
+						while (dl_extra < CL_EXTRAS_GROUPS && vp[dl_extra]) {
+							int			e = dl_extra++;
+							int			idx = CL_ExtrasDecodeChar (vp[e]);
+							const char	*item;
 
-							if (vp[e] <= '0' || vp[e] > '8' || !names[(vp[e] - '1' + e * 8) * 16])
+							if (idx < 1 || idx > CL_EXTRAS_MAX_ITEMS)
 								continue;
-							Com_sprintf(fn, sizeof(fn), "players/%s%s.mdx", model, &names[(vp[e] - '1' + e * 8) * 16]);
+							item = ex.items[e][idx - 1];
+							if (!item[0])
+								continue;
+							Com_sprintf(fn, sizeof(fn), "players/%s%s.mdx", model, item);
 							if (!CL_CheckOrDownloadFile(fn)) {
 								precache_check = cs_playerskins + i * PLAYER_MULT + 13;
 								return; // started a download

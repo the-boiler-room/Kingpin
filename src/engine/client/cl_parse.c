@@ -2039,19 +2039,35 @@ ACTION MESSAGES
 
 
 /*
-As the community patch: <dir>extras.txt read through the file system, so a player model shipped in a .pak (or in a mod directory)
-is found; the original game opened basedir/main/<dir>extras.txt with fopen. Same grammar as its fscanf loop: a digit 1..9 selects the group
-(and is followed by its title), "+ NAME" adds an entry to that group (8 at most). names[group * 128 + entry * 16]. Returns false when
-the file does not exist. Groups above 4 are ignored (the original game wrote past its 512-byte buffer there).
+KPX extended accessories: prefers <dir>extras_kpx.txt when present, falling back to <dir>extras.txt
+(through the file system, so player models in .pak archives or mod folders work). Same grammar:
+"1..4 <Title>" selects a group, "+ <item>" adds up to 35 items per group ('1'..'9' = 1..9, 'a'..'z' = 10..35).
+Also caches per-head accessory fit rules from <dir>extras_fit.txt.
 */
-#define CL_META_CACHE_MAX	16
+#define CL_META_CACHE_MAX			16
+#define CL_EXTRAS_FIT_MAX_RULES		96
 
 typedef struct
 {
-	char		dir[MAX_QPATH];
-	qboolean	found;
-	char		names[512];
+	char				dir[MAX_QPATH];
+	qboolean			found;
+	cl_extras_list_t	list;
 } cl_extras_cache_t;
+
+typedef struct
+{
+	char			head[CL_EXTRAS_NAME_LEN];
+	char			item[CL_EXTRAS_NAME_LEN];
+	cl_extra_fit_t	fit;
+} cl_extra_fit_rule_t;
+
+typedef struct
+{
+	char				dir[MAX_QPATH];
+	qboolean			found;
+	int					num_rules;
+	cl_extra_fit_rule_t	rules[CL_EXTRAS_FIT_MAX_RULES];
+} cl_extras_fit_cache_t;
 
 typedef struct
 {
@@ -2063,6 +2079,9 @@ typedef struct
 static cl_extras_cache_t		cl_extras_cache[CL_META_CACHE_MAX];
 static int						cl_extras_cache_count = 0;
 static int						cl_extras_cache_next = 0;
+static cl_extras_fit_cache_t	cl_extras_fit_cache[CL_META_CACHE_MAX];
+static int						cl_extras_fit_cache_count = 0;
+static int						cl_extras_fit_cache_next = 0;
 static cl_skinfolders_cache_t	cl_skinfolders_cache[CL_META_CACHE_MAX];
 static int						cl_skinfolders_cache_count = 0;
 static int						cl_skinfolders_cache_next = 0;
@@ -2071,6 +2090,8 @@ static void CL_ClearClientMetaCache (void)
 {
 	cl_extras_cache_count = 0;
 	cl_extras_cache_next = 0;
+	cl_extras_fit_cache_count = 0;
+	cl_extras_fit_cache_next = 0;
 	cl_skinfolders_cache_count = 0;
 	cl_skinfolders_cache_next = 0;
 }
@@ -2080,25 +2101,60 @@ void CL_ParseClearMetaCache (void)
 	CL_ClearClientMetaCache ();
 }
 
-qboolean CL_ReadExtras (const char *dir, char names[512])
+int CL_ExtrasDecodeChar (char ch)
+{
+	if (ch == '0')
+		return 0;
+	if (ch >= '1' && ch <= '9')
+		return ch - '0';
+	if (ch >= 'a' && ch <= 'z')
+		return 10 + (ch - 'a');
+	if (ch >= 'A' && ch <= 'Z')
+		return 10 + (ch - 'A');
+	return -1;
+}
+
+char CL_ExtrasEncodeIdx (int idx)
+{
+	if (idx <= 0 || idx > CL_EXTRAS_MAX_ITEMS)
+		return '0';
+	if (idx <= 9)
+		return (char)('0' + idx);
+	return (char)('a' + (idx - 10));
+}
+
+static void CL_StripMdxSuffix (char *s)
+{
+	size_t n = strlen (s);
+	if (n > 4 && !Q_stricmp (s + n - 4, ".mdx"))
+		s[n - 4] = 0;
+}
+
+qboolean CL_ReadExtras (const char *dir, cl_extras_list_t *out)
 {
 	char	path[MAX_QPATH], tok[MAX_QPATH];
 	char	*buf, *text, *p;
 	int		len, part = 0, j, n, ci, slot;
 
-	memset (names, 0, 512);
+	memset (out, 0, sizeof(*out));
 	for (ci = 0; ci < cl_extras_cache_count; ci++)
 	{
 		if (!Q_stricmp (cl_extras_cache[ci].dir, (char *)dir))
 		{
 			if (cl_extras_cache[ci].found)
-				memcpy (names, cl_extras_cache[ci].names, 512);
+				*out = cl_extras_cache[ci].list;
 			return cl_extras_cache[ci].found;
 		}
 	}
 
-	Com_sprintf (path, sizeof(path), "%sextras.txt", dir);
+	/* Prefer KPX extended manifest (up to 35 items/slot), fall back to stock extras.txt */
+	Com_sprintf (path, sizeof(path), "%sextras_kpx.txt", dir);
 	len = FS_LoadFile (path, (void **)&buf);
+	if (len <= 0 || !buf)
+	{
+		Com_sprintf (path, sizeof(path), "%sextras.txt", dir);
+		len = FS_LoadFile (path, (void **)&buf);
+	}
 	if (len <= 0 || !buf)
 	{
 		if (strlen (dir) < MAX_QPATH)
@@ -2112,7 +2168,7 @@ qboolean CL_ReadExtras (const char *dir, char names[512])
 			}
 			CL_CopyString (cl_extras_cache[slot].dir, dir, MAX_QPATH);
 			cl_extras_cache[slot].found = false;
-			memset (cl_extras_cache[slot].names, 0, 512);
+			memset (&cl_extras_cache[slot].list, 0, sizeof(cl_extras_cache[slot].list));
 		}
 		return false;
 	}
@@ -2123,31 +2179,48 @@ qboolean CL_ReadExtras (const char *dir, char names[512])
 
 	for (p = text; *p; )
 	{
-		char	c = *p++;
-
-		if (c >= '1' && c <= '9')
+		while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')
+			p++;
+		if (!*p)
+			break;
+		if (*p == '#' || (p[0] == '/' && p[1] == '/'))
 		{
-			part = c - '1';
+			while (*p && *p != '\n')
+				p++;
+			continue;
+		}
+		if (*p >= '1' && *p <= '9')
+		{
+			part = *p++ - '1';
 			n = 0;
 			if (sscanf (p, " %63s%n", tok, &n) < 1)		// the group's title
 				break;
 			p += n;
+			if (part >= 0 && part < CL_EXTRAS_GROUPS)
+			{
+				out->has_group[part] = true;
+				CL_CopyString (out->titles[part], tok, CL_EXTRAS_NAME_LEN);
+			}
 		}
-		else if (c == '+')
+		else if (*p == '+')
 		{
+			p++;
 			n = 0;
 			if (sscanf (p, " %63s%n", tok, &n) < 1)
 				break;
 			p += n;
-			if (part < 0 || part > 3)
+			if (part < 0 || part >= CL_EXTRAS_GROUPS)
 				continue;
-			for (j = 0; j < 8; j++)
-				if (!names[part * 128 + j * 16])
+			for (j = 0; j < CL_EXTRAS_MAX_ITEMS; j++)
+				if (!out->items[part][j][0])
 					break;
-			if (j < 8)
-			{
-				CL_CopyString (&names[(j + part * 8) * 16], tok, 16);
-			}
+			if (j < CL_EXTRAS_MAX_ITEMS)
+				CL_CopyString (out->items[part][j], tok, CL_EXTRAS_NAME_LEN);
+		}
+		else
+		{
+			while (*p && *p != '\n')
+				p++;
 		}
 	}
 	Z_Free (text);
@@ -2162,21 +2235,205 @@ qboolean CL_ReadExtras (const char *dir, char names[512])
 		}
 		CL_CopyString (cl_extras_cache[slot].dir, dir, MAX_QPATH);
 		cl_extras_cache[slot].found = true;
-		memcpy (cl_extras_cache[slot].names, names, 512);
+		cl_extras_cache[slot].list = *out;
 	}
 	return true;
 }
 
-// zeroes ci->model[], loads head/legs/body .mdx and the variant models listed in extras.txt
+static const cl_extras_fit_cache_t *CL_LoadExtrasFit (const char *dir)
+{
+	char					path[MAX_QPATH];
+	char					*buf, *text, *p;
+	int						len, ci, slot;
+	cl_extras_fit_cache_t	*entry;
+
+	if (!dir || !dir[0])
+		return NULL;
+
+	for (ci = 0; ci < cl_extras_fit_cache_count; ci++)
+	{
+		if (!Q_stricmp (cl_extras_fit_cache[ci].dir, (char *)dir))
+			return cl_extras_fit_cache[ci].found ? &cl_extras_fit_cache[ci] : NULL;
+	}
+
+	if (cl_extras_fit_cache_count < CL_META_CACHE_MAX)
+		slot = cl_extras_fit_cache_count++;
+	else
+	{
+		slot = cl_extras_fit_cache_next;
+		cl_extras_fit_cache_next = (cl_extras_fit_cache_next + 1) % CL_META_CACHE_MAX;
+	}
+	entry = &cl_extras_fit_cache[slot];
+	memset (entry, 0, sizeof(*entry));
+	CL_CopyString (entry->dir, dir, MAX_QPATH);
+
+	Com_sprintf (path, sizeof(path), "%sextras_fit.txt", dir);
+	len = FS_LoadFile (path, (void **)&buf);
+	if (len <= 0 || !buf)
+		return NULL;
+
+	text = Z_Malloc (len + 1);
+	memcpy (text, buf, len);
+	text[len] = 0;
+	FS_FreeFile (buf);
+
+	entry->found = true;
+	p = text;
+	while (*p && entry->num_rules < CL_EXTRAS_FIT_MAX_RULES)
+	{
+		char	line[256];
+		char	*lp, *eol;
+		size_t	llen;
+		char	head_tok[64], item_tok[64], tok[96];
+		int		n = 0;
+		cl_extra_fit_rule_t rule;
+
+		eol = strchr (p, '\n');
+		llen = eol ? (size_t)(eol - p) : strlen (p);
+		if (llen >= sizeof(line))
+			llen = sizeof(line) - 1;
+		memcpy (line, p, llen);
+		line[llen] = 0;
+		p = eol ? (eol + 1) : (p + strlen (p));
+
+		lp = line;
+		while (*lp == ' ' || *lp == '\t' || *lp == '\r')
+			lp++;
+		if (!*lp || *lp == '#' || (lp[0] == '/' && lp[1] == '/'))
+			continue;
+
+		if (sscanf (lp, "%63s %63s%n", head_tok, item_tok, &n) < 2)
+			continue;
+		lp += n;
+
+		CL_StripMdxSuffix (head_tok);
+		CL_StripMdxSuffix (item_tok);
+
+		memset (&rule, 0, sizeof(rule));
+		CL_CopyString (rule.head, head_tok, CL_EXTRAS_NAME_LEN);
+		CL_CopyString (rule.item, item_tok, CL_EXTRAS_NAME_LEN);
+		rule.fit.scale = 1.0f;
+
+		while (sscanf (lp, " %95s%n", tok, &n) == 1)
+		{
+			lp += n;
+			if (tok[0] == '#' || (tok[0] == '/' && tok[1] == '/'))
+				break;
+			if (!Q_stricmp (tok, "hide"))
+			{
+				rule.fit.hide = true;
+				rule.fit.active = true;
+			}
+			else if (!Q_strncasecmp (tok, "scale=", 6))
+			{
+				float s = 1.0f;
+				if (sscanf (tok + 6, "%f", &s) == 1)
+				{
+					if (s < 0.05f) s = 0.05f;
+					if (s > 5.0f) s = 5.0f;
+					rule.fit.scale = s;
+					rule.fit.active = true;
+				}
+			}
+			else if (!Q_strncasecmp (tok, "pitch=", 6))
+			{
+				float dp = 0.0f;
+				if (sscanf (tok + 6, "%f", &dp) == 1)
+				{
+					rule.fit.pitch = dp;
+					rule.fit.active = true;
+				}
+			}
+			else if (!Q_strncasecmp (tok, "offset=", 7))
+			{
+				float ox = 0.0f, oy = 0.0f, oz = 0.0f;
+				if (sscanf (tok + 7, "%f,%f,%f", &ox, &oy, &oz) == 3)
+				{
+					rule.fit.offset[0] = ox;
+					rule.fit.offset[1] = oy;
+					rule.fit.offset[2] = oz;
+					rule.fit.active = true;
+				}
+			}
+			else if (!Q_strncasecmp (tok, "pivot=", 6))
+			{
+				float px = 0.0f, py = 0.0f, pz = 0.0f;
+				if (sscanf (tok + 6, "%f,%f,%f", &px, &py, &pz) == 3)
+				{
+					rule.fit.pivot[0] = px;
+					rule.fit.pivot[1] = py;
+					rule.fit.pivot[2] = pz;
+					rule.fit.active = true;
+				}
+			}
+		}
+
+		if (rule.fit.active)
+			entry->rules[entry->num_rules++] = rule;
+	}
+
+	Z_Free (text);
+	return entry;
+}
+
+qboolean CL_LookupExtraFit (const char *dir, const char *head_stem, const char *item_name, cl_extra_fit_t *out)
+{
+	const cl_extras_fit_cache_t	*cache;
+	int							i;
+
+	if (out)
+		memset (out, 0, sizeof(*out));
+	if (!dir || !dir[0] || !head_stem || !head_stem[0] || !item_name || !item_name[0])
+		return false;
+
+	cache = CL_LoadExtrasFit (dir);
+	if (!cache)
+		return false;
+
+	for (i = 0; i < cache->num_rules; i++)
+	{
+		if (!Q_stricmp ((char *)cache->rules[i].head, (char *)head_stem)
+			&& !Q_stricmp ((char *)cache->rules[i].item, (char *)item_name))
+		{
+			if (out)
+				*out = cache->rules[i].fit;
+			return true;
+		}
+	}
+	return false;
+}
+
+static void CL_ResolveClientExtraFits (clientinfo_t *ci, const char *head_stem)
+{
+	int m;
+
+	if (!ci)
+		return;
+	CL_CopyString (ci->extra_head, (head_stem && head_stem[0]) ? head_stem : "head", CL_EXTRAS_NAME_LEN);
+	for (m = 0; m < CL_EXTRAS_GROUPS; m++)
+	{
+		memset (&ci->extra_fit[m], 0, sizeof(ci->extra_fit[m]));
+		if (ci->extra_name[m][0])
+			CL_LookupExtraFit (ci->extra_dir, ci->extra_head, ci->extra_name[m], &ci->extra_fit[m]);
+	}
+}
+
+// zeroes ci->model[], loads head/legs/body .mdx and the variant models listed in extras_kpx.txt / extras.txt
 void CL_LoadClientModelParts (clientinfo_t *ci, char *dir, char *variant)
 {
 	static const char	*const part_files[3] = { "head.mdx", "legs.mdx", "body.mdx" };
-	char	names[512];
+	cl_extras_list_t	ex;
 	char	path[64];
 	char	*vp;
 	int		i, j, k;
 
 	memset (ci->model, 0, sizeof(ci->model));
+	CL_CopyString (ci->extra_dir, dir, sizeof(ci->extra_dir));
+	CL_CopyString (ci->extra_head, "head", sizeof(ci->extra_head));
+	memset (ci->extra_name, 0, sizeof(ci->extra_name));
+	memset (ci->extra_fit, 0, sizeof(ci->extra_fit));
+	memset (ci->extra_is_bandana, 0, sizeof(ci->extra_is_bandana));
+	memset (ci->extra_team_skin, 0, sizeof(ci->extra_team_skin));
 
 	// a model whose folder name leaves no room for its files is not loaded
 	for (i = 0; i < 3; i++)
@@ -2185,31 +2442,52 @@ void CL_LoadClientModelParts (clientinfo_t *ci, char *dir, char *variant)
 			ci->model[i] = re.RegisterModel (path);
 	}
 
-	for (j = 0; j < 4; j++)
+	for (j = 0; j < CL_EXTRAS_GROUPS; j++)
 	{
 		if (!variant[j])
 			return;
-		if (variant[j] > '0')
+		if (CL_ExtrasDecodeChar (variant[j]) > 0)
 			goto found;
 	}
 	return;
 found:
 
-	// through the file system (the original game: fopen of basedir/main/<dir>extras.txt)
-	if (!CL_ReadExtras (dir, names))
+	// through the file system (preferring extras_kpx.txt, falling back to extras.txt)
+	if (!CL_ReadExtras (dir, &ex))
 		return;
 
 	k = 3;
 	vp = variant;
-	for (i = 0; i < 32; i += 8, vp++)
+	for (i = 0; i < CL_EXTRAS_GROUPS; i++, vp++)
 	{
+		int idx;
+		const char *item;
+
 		if (!*vp)
 			return;
-		if (*vp >= '1' && *vp <= '8')		// the group's eight entries
+		idx = CL_ExtrasDecodeChar (*vp);
+		if (idx >= 1 && idx <= CL_EXTRAS_MAX_ITEMS)
 		{
-			if (snprintf (path, sizeof(path), "%s%s.mdx", dir, &names[(*vp - '1' + i) * 16]) < (int)sizeof(path))
-				ci->model[k] = re.RegisterModel (path);
-			k++;
+			item = ex.items[i][idx - 1];
+			if (!item[0])
+				continue;
+			if (snprintf (path, sizeof(path), "%s%s.mdx", dir, item) < (int)sizeof(path))
+			{
+				struct model_s *mod = re.RegisterModel (path);
+				if (mod && k < 3 + CL_EXTRAS_GROUPS)
+				{
+					int eslot = k - 3;
+					ci->model[k] = mod;
+					CL_CopyString (ci->extra_name[eslot], item, CL_EXTRAS_NAME_LEN);
+					ci->extra_is_bandana[eslot] = (Q_stricmp ((char *)item, "bandana") == 0) ? true : false;
+					if (ci->extra_is_bandana[eslot])
+					{
+						ci->extra_team_skin[eslot][0] = re.RegisterSkin ("models/props/bandana/bandana_dragons.tga");
+						ci->extra_team_skin[eslot][1] = re.RegisterSkin ("models/props/bandana/bandana_nikkis.tga");
+					}
+					k++;
+				}
+			}
 		}
 	}
 }
@@ -2315,12 +2593,17 @@ void CL_LoadClientSkins (clientinfo_t *ci, char *skins, char *dir)
 	char		*parts[3];
 	char		path[64];
 	char		mdx[64];
+	char		head_stem[CL_EXTRAS_NAME_LEN];
 	qboolean	gman_vip;
 	qboolean	gman_head = false;
 
+	CL_CopyString (head_stem, "head", sizeof(head_stem));
 	ci->skin[0] = ci->skin[1] = ci->skin[2] = NULL;
 	if (strlen (skins) != 11)
+	{
+		CL_ResolveClientExtraFits (ci, head_stem);
 		return;
+	}
 
 	CL_GetSkinFolders (dir, parts);
 
@@ -2347,7 +2630,10 @@ void CL_LoadClientSkins (clientinfo_t *ci, char *skins, char *dir)
 		{
 			struct model_s *head_mod = re.RegisterModel (mdx);
 			if (head_mod)
+			{
 				ci->model[0] = head_mod;
+				Com_sprintf (head_stem, sizeof(head_stem), "head%i", skins[0] - '4');
+			}
 		}
 	}
 
@@ -2363,6 +2649,8 @@ void CL_LoadClientSkins (clientinfo_t *ci, char *skins, char *dir)
 
 	skins[3] = ' ';
 	skins[7] = ' ';
+
+	CL_ResolveClientExtraFits (ci, head_stem);
 
 #ifdef KP_OPTIONAL_RAGDOLL
 	{

@@ -3112,40 +3112,49 @@ static qboolean CL_Reload_ComputeUpperBody (const entity_state_t *s1, const clie
 			}
 
 			/* Map hats / cigar extras into matching actor dir if worn.
+			 * Index matches ci->model[3 + ei] / ci->extra_name[ei] directly so new accessories
+			 * never misalign with actor reload extras.
 			 * Note: retail models/actors/punk/{cap,fedora,stetson,cigar}.mdx embed
 			 * nonexistent models/actors/punk/*.tga skin paths instead of
 			 * models/props/<item>/<item>1.tga, so attach the valid prop skin explicitly. */
 			{
-				int ei = 0;
-				if (Q_stricmp (model_name, "female_chick") == 0)
+				int ei;
+				qboolean is_female = (Q_stricmp (model_name, "female_chick") == 0) ? true : false;
+				for (ei = 0; ei < CL_EXTRAS_GROUPS; ei++)
 				{
-					if (variant[0] == '1')
+					const char *ename = ci->extra_name[ei];
+					const char *amdx = NULL;
+					const char *askin = NULL;
+					if (!ename[0])
+						continue;
+					if (!Q_stricmp ((char *)ename, "cigar"))
 					{
-						Com_sprintf (path, sizeof(path), "%s/cigar.mdx", actor_dir);
-						out->extra[ei] = re.RegisterModel (path);
-						out->extra_skin[ei] = re.RegisterSkin ("models/props/cigar/cigar1.tga");
-						ei++;
+						amdx = "cigar.mdx";
+						askin = "models/props/cigar/cigar1.tga";
 					}
-				}
-				else
-				{
-					if (variant[0] >= '1' && variant[0] <= '3')
+					else if (!is_female)
 					{
-						const char *hat = (variant[0] == '1') ? "cap.mdx"
-							: ((variant[0] == '2') ? "fedora.mdx" : "stetson.mdx");
-						const char *hat_skin = (variant[0] == '1') ? "models/props/cap/cap1.tga"
-							: ((variant[0] == '2') ? "models/props/fedora/fedora1.tga" : "models/props/stetson/stetson1.tga");
-						Com_sprintf (path, sizeof(path), "%s/%s", actor_dir, hat);
-						out->extra[ei] = re.RegisterModel (path);
-						out->extra_skin[ei] = re.RegisterSkin (hat_skin);
-						ei++;
+						if (!Q_stricmp ((char *)ename, "cap"))
+						{
+							amdx = "cap.mdx";
+							askin = "models/props/cap/cap1.tga";
+						}
+						else if (!Q_stricmp ((char *)ename, "fedora"))
+						{
+							amdx = "fedora.mdx";
+							askin = "models/props/fedora/fedora1.tga";
+						}
+						else if (!Q_stricmp ((char *)ename, "stetson"))
+						{
+							amdx = "stetson.mdx";
+							askin = "models/props/stetson/stetson1.tga";
+						}
 					}
-					if (variant[1] == '1')
+					if (amdx)
 					{
-						Com_sprintf (path, sizeof(path), "%s/cigar.mdx", actor_dir);
+						Com_sprintf (path, sizeof(path), "%s/%s", actor_dir, amdx);
 						out->extra[ei] = re.RegisterModel (path);
-						out->extra_skin[ei] = re.RegisterSkin ("models/props/cigar/cigar1.tga");
-						ei++;
+						out->extra_skin[ei] = re.RegisterSkin ((char *)askin);
 					}
 				}
 			}
@@ -5326,6 +5335,7 @@ void CL_AddPacketEntities (frame_t *frame)
 					int saved_frame = ent.frame;
 					int saved_oldframe = ent.oldframe;
 					float saved_backlerp = ent.backlerp;
+					float saved_scale = ent.scale;
 					vec3_t saved_origin, saved_oldorigin, saved_angles;
 					int rel_wpn_idx = s1->skinnum >> 8;
 
@@ -5403,9 +5413,15 @@ void CL_AddPacketEntities (frame_t *frame)
 					int pre_add = r_numentities;
 #endif
 					qboolean use_rel_actor = false;
+					if (j >= 3 && (j - 3) < CL_EXTRAS_GROUPS && ci->extra_fit[j - 3].hide)
+					{
+						j++;
+						continue;
+					}
 					ent.frame = saved_frame;
 					ent.oldframe = saved_oldframe;
 					ent.backlerp = saved_backlerp;
+					ent.scale = saved_scale;
 					VectorCopy (saved_origin, ent.origin);
 					VectorCopy (saved_oldorigin, ent.oldorigin);
 					VectorCopy (saved_angles, ent.angles);
@@ -5589,6 +5605,21 @@ void CL_AddPacketEntities (frame_t *frame)
 						}
 					}
 
+					if (j >= 3 && (j - 3) < CL_EXTRAS_GROUPS)
+					{
+						int eslot = j - 3;
+						if (ci->extra_is_bandana[eslot] && !CL_KPX_IsCrashMode ())
+						{
+							int team_bit = s1->renderfx2 & (RF2_TEAM1 | RF2_TEAM2);
+							if (team_bit == RF2_TEAM1 && ci->extra_team_skin[eslot][0])
+								ent.skin = ci->extra_team_skin[eslot][0];
+							else if (team_bit == RF2_TEAM2 && ci->extra_team_skin[eslot][1])
+								ent.skin = ci->extra_team_skin[eslot][1];
+						}
+						if (ci->extra_fit[eslot].active && !ci->extra_fit[eslot].hide)
+							CL_ApplyExtraFitTransform (&ent, &ci->extra_fit[eslot]);
+					}
+
 					if (use_rel_actor)
 						V_AddEntity (&ent);
 					else
@@ -5613,6 +5644,7 @@ void CL_AddPacketEntities (frame_t *frame)
 				ent.frame = saved_frame;
 				ent.oldframe = saved_oldframe;
 				ent.backlerp = saved_backlerp;
+				ent.scale = saved_scale;
 				VectorCopy (saved_origin, ent.origin);
 				VectorCopy (saved_oldorigin, ent.oldorigin);
 				VectorCopy (saved_angles, ent.angles);
