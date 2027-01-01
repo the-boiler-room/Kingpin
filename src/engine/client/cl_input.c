@@ -345,6 +345,19 @@ void IN_KickUp (void)
 {
 }
 
+void IN_QuickNadeDown (void)
+{
+	if (cls.state == ca_active && CL_KPX_IsCrashMode ())
+	{
+		MSG_WriteByte (&cls.netchan.message, clc_stringcmd);
+		MSG_WriteString (&cls.netchan.message, "quicknade");
+	}
+}
+
+void IN_QuickNadeUp (void)
+{
+}
+
 void IN_Impulse (void) {in_impulse=atoi(Cmd_Argv(1));}
 
 /*
@@ -1084,6 +1097,8 @@ void CL_InitInput (void)
 	Cmd_AddCommand ("-activate", IN_ActivateUp);
 	Cmd_AddCommand ("+kick", IN_KickDown);
 	Cmd_AddCommand ("-kick", IN_KickUp);
+	Cmd_AddCommand ("+quicknade", IN_QuickNadeDown);
+	Cmd_AddCommand ("-quicknade", IN_QuickNadeUp);
 	Cmd_AddCommand ("impulse", IN_Impulse);
 	Cmd_AddCommand ("+klook", IN_KLookDown);
 	Cmd_AddCommand ("-klook", IN_KLookUp);
