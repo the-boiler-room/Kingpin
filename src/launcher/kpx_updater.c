@@ -17,6 +17,28 @@
 #ifndef WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
 #define WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY 4
 #endif
+#ifndef WINHTTP_OPTION_SECURE_PROTOCOLS
+#define WINHTTP_OPTION_SECURE_PROTOCOLS 84
+#endif
+#ifndef WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2
+#define WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 0x00000800
+#endif
+#ifndef WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3
+#define WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3 0x00002000
+#endif
+#ifndef ERROR_WINHTTP_SECURE_FAILURE
+#define ERROR_WINHTTP_SECURE_FAILURE 12175
+#endif
+
+static void enable_modern_tls (HINTERNET hSession)
+{
+    DWORD protos = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
+    if (!WinHttpSetOption(hSession, WINHTTP_OPTION_SECURE_PROTOCOLS, &protos, sizeof(protos)))
+    {
+        protos = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
+        WinHttpSetOption(hSession, WINHTTP_OPTION_SECURE_PROTOCOLS, &protos, sizeof(protos));
+    }
+}
 
 #define KPX_UPD_PATH_MAX 512
 
@@ -555,6 +577,7 @@ static int http_fetch_internal (const char *url, char *out_buf, int buf_size, in
     }
 
     WinHttpSetTimeouts(hSession, 5000, 5000, 15000, 30000);
+    enable_modern_tls(hSession);
 
     hConnect = WinHttpConnect(hSession, whost, uc.nPort, 0);
     if (!hConnect)
@@ -591,7 +614,11 @@ static int http_fetch_internal (const char *url, char *out_buf, int buf_size, in
                             WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
         !WinHttpReceiveResponse(hRequest, NULL))
     {
-        set_err(err, err_size, "Network request failed (%lu).", GetLastError());
+        DWORD gle = GetLastError();
+        if (gle == ERROR_WINHTTP_SECURE_FAILURE)
+            set_err(err, err_size, "TLS handshake failed (%lu). On Windows 7, install Microsoft update KB3140245 for TLS 1.2.", gle);
+        else
+            set_err(err, err_size, "Network request failed (%lu).", gle);
         goto cleanup;
     }
 
@@ -728,7 +755,8 @@ int KPX_Sha256FileHex (const char *path, char out_hex[65], char *err, int err_si
     BCRYPT_ALG_HANDLE hAlg = NULL;
     BCRYPT_HASH_HANDLE hHash = NULL;
     HANDLE hFile = INVALID_HANDLE_VALUE;
-    DWORD hash_len = 0, cb_data = 0;
+    DWORD hash_len = 0, hash_obj_len = 0, cb_data = 0;
+    unsigned char *hash_obj = NULL;
     unsigned char digest[64];
     unsigned char buf[32768];
     NTSTATUS st;
@@ -748,7 +776,20 @@ int KPX_Sha256FileHex (const char *path, char out_hex[65], char *err, int err_si
         set_err(err, err_size, "Unexpected SHA-256 digest length.");
         goto cleanup;
     }
-    st = BCryptCreateHash(hAlg, &hHash, NULL, 0, NULL, 0, 0);
+    /* Windows 7 requires a caller-allocated hash object buffer (NULL/0 was only added in Windows 8). */
+    st = BCryptGetProperty(hAlg, BCRYPT_OBJECT_LENGTH, (PUCHAR)&hash_obj_len, sizeof(hash_obj_len), &cb_data, 0);
+    if (st < 0 || hash_obj_len == 0 || hash_obj_len > 65536)
+    {
+        set_err(err, err_size, "BCryptGetProperty(BCRYPT_OBJECT_LENGTH) failed (0x%08lx).", (unsigned long)st);
+        goto cleanup;
+    }
+    hash_obj = (unsigned char *)malloc(hash_obj_len);
+    if (!hash_obj)
+    {
+        set_err(err, err_size, "Out of memory allocating SHA-256 context.");
+        goto cleanup;
+    }
+    st = BCryptCreateHash(hAlg, &hHash, hash_obj, hash_obj_len, NULL, 0, 0);
     if (st < 0)
     {
         set_err(err, err_size, "BCryptCreateHash failed (0x%08lx).", (unsigned long)st);
@@ -798,6 +839,7 @@ int KPX_Sha256FileHex (const char *path, char out_hex[65], char *err, int err_si
 cleanup:
     if (hFile != INVALID_HANDLE_VALUE) CloseHandle(hFile);
     if (hHash) BCryptDestroyHash(hHash);
+    if (hash_obj) free(hash_obj);
     if (hAlg) BCryptCloseAlgorithmProvider(hAlg, 0);
     return ok;
 }

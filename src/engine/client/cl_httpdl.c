@@ -47,6 +47,25 @@ See the GNU General Public License for more details.
 #ifndef WINHTTP_OPTION_REDIRECT_POLICY_NEVER
 #define WINHTTP_OPTION_REDIRECT_POLICY_NEVER 0
 #endif
+#ifndef WINHTTP_OPTION_SECURE_PROTOCOLS
+#define WINHTTP_OPTION_SECURE_PROTOCOLS 84
+#endif
+#ifndef WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2
+#define WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 0x00000800
+#endif
+#ifndef WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3
+#define WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3 0x00002000
+#endif
+
+static void HttpDL_EnableModernTls (HINTERNET hSession)
+{
+	DWORD protos = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
+	if (!WinHttpSetOption (hSession, WINHTTP_OPTION_SECURE_PROTOCOLS, &protos, sizeof(protos)))
+	{
+		protos = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
+		WinHttpSetOption (hSession, WINHTTP_OPTION_SECURE_PROTOCOLS, &protos, sizeof(protos));
+	}
+}
 #endif
 
 typedef struct
@@ -1547,6 +1566,7 @@ static int HttpDL_PoolGetConnect (httpdl_pool_t *pool, const httpdl_parsed_url_t
 			HTTPDL_CONNECT_TIMEOUT_MS,
 			HTTPDL_CONNECT_TIMEOUT_MS,
 			HTTPDL_RECV_TIMEOUT_MS);
+		HttpDL_EnableModernTls (s);
 		pool->hSession = s;
 	}
 	for (i = 0; i < HTTPDL_POOL_MAX_ORIGINS; i++)
@@ -1807,6 +1827,7 @@ static unsigned __stdcall HttpDL_WorkerThread (void *arg)
 				HTTPDL_CONNECT_TIMEOUT_MS,
 				HTTPDL_CONNECT_TIMEOUT_MS,
 				HTTPDL_RECV_TIMEOUT_MS);
+			HttpDL_EnableModernTls (hSession);
 
 			EnterCriticalSection (&job->job_cs);
 			if (InterlockedCompareExchange (&job->cancel_flag, 0, 0) != 0)
