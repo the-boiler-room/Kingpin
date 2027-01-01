@@ -475,6 +475,7 @@ After an error left a command (Com_Error): the text left in the buffer keeps its
 */
 void Cbuf_Abort (void)
 {
+	fs_mod_autoexec_active = false;
 	Cbuf_SetSource (false);
 }
 

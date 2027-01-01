@@ -2459,14 +2459,19 @@ void CL_LoadClientinfo (clientinfo_t *ci, char *s)
 		Com_sprintf (skin_names, sizeof(skin_names), "%s", skin_name);
 		CL_LoadClientSkins (ci, skin_names, model_dir);
 
-		for (i = 0; i < 3; i++)
 		{
-			if (!ci->skin[i])
+			/* ci->skin[0]=head(0), ci->skin[1]=legs(8), ci->skin[2]=body(4) */
+			static const int skin_ofs[3] = { 0, 8, 4 };
+			for (i = 0; i < 3; i++)
 			{
-				skin_names[i*4] = '0';
-				skin_names[i*4+1] = '0';
-				skin_names[i*4+2] = '1';
-				bad = true;
+				if (!ci->skin[i])
+				{
+					int ofs = skin_ofs[i];
+					skin_names[ofs] = '0';
+					skin_names[ofs + 1] = '0';
+					skin_names[ofs + 2] = '1';
+					bad = true;
+				}
 			}
 		}
 		if (bad)

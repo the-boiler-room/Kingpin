@@ -118,24 +118,49 @@ static void Test_Flashlight (void)
 	CHECK (CL_FL_ComputeStallShift (320, 0, 0, 0, 1) == 0,
 		"hitch after missed snapshot does not mask real turn-off");
 
-	/* Regression (40 Hz sv_fps 40 non-vrfl servers like Boiler Room Xmas Bagman):
-	 * Raw snapshot counts (4 / 10 / 2) previously dropped flashlights in 100 ms / 250 ms / 50 ms at 40 Hz. */
+	/* Regression (40 Hz sv_fps 40 non-vrfl servers like Boiler Room Xmas Bagman & Crash):
+	 * Raw snapshot counts previously dropped flashlights in 100 ms; culled sky/far/alpha beams
+	 * must NEVER auto-lower while alive and not explicitly toggled off. */
 	CHECK (CL_FL_ShouldDropLocal (4, 100, 0, 0) == 0,
 		"40 Hz: 4 missed snapshots (100 ms) does not auto-lower local flashlight");
 	CHECK (CL_FL_ShouldDropLocal (20, 500, 0, 0) == 0,
 		"40 Hz: 500 ms brief PHS/occlusion miss does not auto-lower local flashlight");
-	CHECK (CL_FL_ShouldDropLocal (44, 1100, 0, 0) == 1,
-		"40 Hz: sustained 1100 ms non-sky miss eventually lowers local flashlight");
-	CHECK (CL_FL_ShouldDropLocal (44, 1100, 0, 1) == 0,
-		"40 Hz: sky/far aim holds past 1100 ms");
-	CHECK (CL_FL_ShouldDropLocal (88, 2200, 0, 1) == 1,
-		"40 Hz: sustained 2200 ms sky/far miss lowers local flashlight (entering recovery grace)");
+	CHECK (CL_FL_ShouldDropLocal (44, 1100, 0, 0) == 0,
+		"40 Hz: 1100 ms close-wall miss holds past 1.1 s grace");
+	CHECK (CL_FL_ShouldDropLocal (72, 1800, 0, 0) == 1,
+		"40 Hz: sustained 1800 ms close-solid-wall miss eventually lowers local flashlight");
+	CHECK (CL_FL_ShouldDropLocal (400, 10000, 0, 1) == 0,
+		"40 Hz: sky/far/alpha/PHS-culled aim NEVER auto-lowers while not toggled off");
+	CHECK (CL_FL_ShouldDropLocal (5, 125, 1, 1) == 1,
+		"40 Hz: explicit local off still drops promptly at 125 ms even while aiming at sky/far");
 	CHECK (CL_FL_ShouldDropLocal (2, 50, 1, 0) == 0,
 		"40 Hz: explicit local off waits 120 ms before dropping");
 	CHECK (CL_FL_ShouldDropLocal (5, 125, 1, 0) == 1,
 		"40 Hz: explicit local off drops promptly at 125 ms");
 	CHECK (CL_FL_ShouldDropLocal (2, 200, 1, 0) == 1,
 		"10 Hz: explicit local off drops on 2nd missed snapshot (200 ms)");
+
+	/* Regression (40 Hz spectator chasecam view bracketing under cl_interp_auto): */
+	{
+		int times[4] = { 1000, 1025, 1050, 1075 };
+		int fi = -1, ti = -1;
+		float lf = -1.0f;
+		CHECK (CL_View_BracketTimes (times, 4, 1037.5, 25.0f, &fi, &ti, &lf) == 1
+			&& fi == 1 && ti == 2 && NearF (lf, 0.5f, 0.001f),
+			"40 Hz spec view brackets 2 snapshots back smoothly (interp_bias=37.5ms)");
+		CHECK (CL_View_BracketTimes (times, 4, 1010.0, 25.0f, &fi, &ti, &lf) == 1
+			&& fi == 0 && ti == 1 && NearF (lf, 0.4f, 0.001f),
+			"40 Hz spec view brackets 3 snapshots back cleanly");
+		CHECK (CL_View_BracketTimes (times, 4, 980.0, 25.0f, &fi, &ti, &lf) == 1
+			&& fi == 0 && ti == 0 && NearF (lf, 0.0f, 0.001f),
+			"40 Hz spec view clamps at oldest contiguous frame without backward extrapolation");
+		CHECK (CL_View_BracketTimes (times, 4, 1087.5, 25.0f, &fi, &ti, &lf) == 1
+			&& fi == 2 && ti == 3 && NearF (lf, 1.5f, 0.001f),
+			"40 Hz spec view allows bounded forward dead-reckoning past newest");
+		CHECK (CL_View_BracketTimes (times, 4, 1200.0, 25.0f, &fi, &ti, &lf) == 1
+			&& fi == 2 && ti == 3 && NearF (lf, 2.0f, 0.001f),
+			"40 Hz spec view clamps forward dead-reckoning to max_extrap_ms");
+	}
 	CHECK (CL_FL_ShouldDropExternal (2, 50) == 0,
 		"40 Hz: external 3P flashlight does not flicker off in 50 ms");
 	CHECK (CL_FL_ShouldDropExternal (8, 200) == 1,

@@ -905,9 +905,12 @@ void CL_MarkConfigDirty (void)
 static void CL_OnArchiveCvarSet (const char *name, const char *value, qboolean from_server)
 {
 	int	i;
+	qboolean transient;
 
 	if (!name || !name[0] || cl_cvar_internal_set)
 		return;
+
+	transient = (from_server || fs_mod_autoexec_active) ? true : false;
 
 	if (cl_cvar_snap_active)
 	{
@@ -926,7 +929,7 @@ static void CL_OnArchiveCvarSet (const char *name, const char *value, qboolean f
 				cl_cvar_snaps[i].name = CL_DupStr (name);
 				cl_cvar_snaps[i].saved_value = CL_DupStr (value ? value : "");
 				cl_cvar_snaps[i].live_shadow = CL_DupStr (value ? value : "");
-				cl_cvar_snaps[i].server_modified = from_server ? true : false;
+				cl_cvar_snaps[i].server_modified = transient ? true : false;
 				if (cl_cvar_snaps[i].name && cl_cvar_snaps[i].saved_value && cl_cvar_snaps[i].live_shadow)
 					cl_cvar_snap_count++;
 				else
@@ -942,7 +945,7 @@ static void CL_OnArchiveCvarSet (const char *name, const char *value, qboolean f
 				i = -1;
 			}
 		}
-		else if (from_server)
+		else if (transient)
 		{
 			char *n_live = CL_DupStr (value ? value : "");
 			if (n_live)
@@ -972,7 +975,7 @@ static void CL_OnArchiveCvarSet (const char *name, const char *value, qboolean f
 		}
 	}
 
-	if (!from_server)
+	if (!transient)
 		CL_MarkConfigDirty ();
 }
 
@@ -1687,6 +1690,7 @@ void CL_Disconnect (void)
 {
 	byte	final[32];
 
+	fs_mod_autoexec_active = false;
 #ifdef KP_OPTIONAL_RAGDOLL
 	cl_vercheck_pending = false;
 #endif
@@ -3671,6 +3675,8 @@ static void CL_DemoFastForward_f (void);
 static void CL_DemoSpeed_f (void);
 static void CL_CrashDefaultBinds_f (void);
 static void CL_ApplyModBinds_f (void);
+static void CL_ModAutoexecBegin_f (void);
+static void CL_ModAutoexecEnd_f (void);
 
 void CL_InitLocal (void)
 {
@@ -3889,6 +3895,8 @@ void CL_InitLocal (void)
 	Cmd_AddCommand ("redownload", CL_Redownload_f);
 	Cmd_AddCommand ("cl_crash_default_binds", CL_CrashDefaultBinds_f);
 	Cmd_AddCommand ("cl_apply_mod_binds", CL_ApplyModBinds_f);
+	Cmd_AddCommand ("cl_mod_autoexec_begin", CL_ModAutoexecBegin_f);
+	Cmd_AddCommand ("cl_mod_autoexec_end", CL_ModAutoexecEnd_f);
 
 	//
 	// forward to server commands
@@ -4121,6 +4129,20 @@ qboolean CL_ModBinds_BlocksServerBind (int keynum, const char *server_cmd)
 		&& server_cmd && Q_stricmp ((char *)server_cmd, "use projectile") == 0)
 		return true;
 	return false;
+}
+
+static void CL_ModAutoexecBegin_f (void)
+{
+	if (Cmd_LocalOnly ("cl_mod_autoexec_begin"))
+		return;
+	fs_mod_autoexec_active = true;
+}
+
+static void CL_ModAutoexecEnd_f (void)
+{
+	if (Cmd_LocalOnly ("cl_mod_autoexec_end"))
+		return;
+	fs_mod_autoexec_active = false;
 }
 
 static void CL_ApplyModBinds_f (void)

@@ -880,6 +880,7 @@ const char	*FS_GamedirProblem (const char *dir);	// why dir cannot be the game d
 char	*FS_Gamedir (void);
 const char	*FS_ReadGamedir (void);
 extern qboolean fs_exec_autoexec_as_stufftext;
+extern qboolean fs_mod_autoexec_active;
 qboolean	FS_MarkDownloadedPak (const char *path);	// a pak that arrived by download: its files are filtered by FS_DownloadAllowed when it is mounted (false: not marked)
 qboolean	FS_NameInGame (const char *name);	// a name from a command that stays in the game folders (no "..", ":" or leading slash); prints why when not
 qboolean	FS_NameInGameUnder (const char *prefix, const char *name);	// the same for a name read under a folder (prefix, with its slash): ".." is allowed while the joined name stays in the game folders

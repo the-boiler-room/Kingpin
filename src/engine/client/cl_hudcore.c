@@ -239,13 +239,61 @@ int CL_FL_ComputeStallShift (int raw_dt_ms, int pending_stall_ms, int is_paused,
 	return 0;
 }
 
-int CL_FL_ShouldDropLocal (int missed_snaps, int unseen_ms, int recent_off, int sky_or_far)
+int CL_FL_ShouldDropLocal (int missed_snaps, int unseen_ms, int recent_off, int cull_likely)
 {
 	if (recent_off)
 		return (missed_snaps >= 2 && unseen_ms >= 120) ? 1 : 0;
-	if (sky_or_far)
-		return (missed_snaps >= 4 && unseen_ms >= 2200) ? 1 : 0;
-	return (missed_snaps >= 4 && unseen_ms >= 1100) ? 1 : 0;
+	if (cull_likely)
+		return 0;
+	return (missed_snaps >= 4 && unseen_ms >= 1800) ? 1 : 0;
+}
+
+int CL_View_BracketTimes (const int *times, int count, double render_ms, float max_extrap_ms,
+	int *out_from_idx, int *out_to_idx, float *out_lerp)
+{
+	int i;
+
+	if (!times || count <= 0 || !out_from_idx || !out_to_idx || !out_lerp)
+		return 0;
+
+	if (count == 1 || render_ms <= (double)times[0])
+	{
+		*out_from_idx = 0;
+		*out_to_idx = 0;
+		*out_lerp = 0.0f;
+		return 1;
+	}
+
+	if (render_ms >= (double)times[count - 1])
+	{
+		int span = times[count - 1] - times[count - 2];
+		float over = (float)(render_ms - (double)times[count - 1]);
+		if (max_extrap_ms < 0.0f)
+			max_extrap_ms = 0.0f;
+		if (over > max_extrap_ms)
+			over = max_extrap_ms;
+		*out_from_idx = count - 2;
+		*out_to_idx = count - 1;
+		*out_lerp = (span > 0) ? (1.0f + over / (float)span) : 1.0f;
+		return 1;
+	}
+
+	for (i = 0; i < count - 1; i++)
+	{
+		if (render_ms >= (double)times[i] && render_ms <= (double)times[i + 1])
+		{
+			int span = times[i + 1] - times[i];
+			*out_from_idx = i;
+			*out_to_idx = i + 1;
+			*out_lerp = (span > 0) ? (float)((render_ms - (double)times[i]) / (double)span) : 1.0f;
+			return 1;
+		}
+	}
+
+	*out_from_idx = count - 2;
+	*out_to_idx = count - 1;
+	*out_lerp = 1.0f;
+	return 1;
 }
 
 int CL_FL_ShouldDropExternal (int missed_snaps, int unseen_ms)

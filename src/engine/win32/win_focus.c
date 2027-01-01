@@ -320,7 +320,7 @@ static void VID_Front_f( void )
 {
 	if ( cl_hwnd )
 	{
-		SetWindowPos( cl_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE );
+		SetWindowPos( cl_hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE );
 		SetForegroundWindow( cl_hwnd );
 	}
 }

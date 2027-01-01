@@ -37,6 +37,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "../engine/qcommon/kp_vidmode.h"
 
 static qboolean s_modeChanged;	// a display mode change is in effect and must be undone
+static qboolean s_cdsActive;	// CDS_FULLSCREEN is currently applied (false while Alt-Tabbed out)
 static DEVMODE  s_savedDevMode;	// saved legacy fullscreen DEVMODE for Alt-Tab restore
 
 glwstate_t glw_state;
@@ -262,7 +263,7 @@ qboolean VID_CreateWindow( int width, int height, qboolean fullscreen )
 
 	if ( fullscreen )
 	{
-		exStyle = WS_EX_TOPMOST;
+		exStyle = 0;
 		style = WS_POPUP | WS_VISIBLE;
 	}
 	else
@@ -459,6 +460,7 @@ static rserr_t GLimp_SetMode_wgl( int *pwidth, int *pheight, int mode, qboolean 
 		if ( ChangeDisplaySettings( &dm, CDS_FULLSCREEN ) == DISP_CHANGE_SUCCESSFUL )
 		{
 			s_modeChanged = true;
+			s_cdsActive = true;
 			s_savedDevMode = dm;
 			*pwidth = width;
 			*pheight = height;
@@ -508,6 +510,7 @@ static rserr_t GLimp_SetMode_wgl( int *pwidth, int *pheight, int mode, qboolean 
 				if ( ChangeDisplaySettings( &dm, CDS_FULLSCREEN ) == DISP_CHANGE_SUCCESSFUL )
 				{
 					s_modeChanged = true;
+					s_cdsActive = true;
 					s_savedDevMode = dm;
 					*pwidth = fit_w;
 					*pheight = fit_h;
@@ -544,6 +547,7 @@ static rserr_t GLimp_SetMode_wgl( int *pwidth, int *pheight, int mode, qboolean 
 
 				ChangeDisplaySettings( 0, 0 );
 				s_modeChanged = false;
+				s_cdsActive = false;
 
 				GLW_FitWindowedToDisplay( &width, &height );
 				*pwidth = width;
@@ -556,6 +560,7 @@ static rserr_t GLimp_SetMode_wgl( int *pwidth, int *pheight, int mode, qboolean 
 			else
 			{
 				s_modeChanged = true;
+				s_cdsActive = true;
 				s_savedDevMode = dm;
 				R_Printf ( PRINT_ALL, " ok\n" );
 				if ( !VID_CreateWindow (width, height, true) )
@@ -576,8 +581,10 @@ static rserr_t GLimp_SetMode_wgl( int *pwidth, int *pheight, int mode, qboolean 
 
 		if ( s_modeChanged )
 		{
-			ChangeDisplaySettings( 0, 0 );
+			if ( s_cdsActive )
+				ChangeDisplaySettings( 0, 0 );
 			s_modeChanged = false;
+			s_cdsActive = false;
 		}
 
 		if ( vr_mirror_want )
@@ -691,8 +698,10 @@ static void GLimp_Shutdown_wgl( void )
 
 	if ( s_modeChanged )
 	{
-		ChangeDisplaySettings( 0, 0 );
+		if ( s_cdsActive )
+			ChangeDisplaySettings( 0, 0 );
 		s_modeChanged = false;
+		s_cdsActive = false;
 	}
 	gl_state.fullscreen = false;
 }
@@ -1027,15 +1036,31 @@ static void GLimp_AppActivate_wgl( qboolean active )
 
 	if ( active )
 	{
-		if ( s_modeChanged && gl_state.fullscreen )
-			ChangeDisplaySettings( &s_savedDevMode, CDS_FULLSCREEN );
+		if ( gl_state.fullscreen && s_modeChanged && !s_cdsActive )
+		{
+			DEVMODE cur;
+			qboolean need_cds = true;
+
+			memset( &cur, 0, sizeof( cur ) );
+			cur.dmSize = sizeof( cur );
+			if ( EnumDisplaySettings( NULL, ENUM_CURRENT_SETTINGS, &cur )
+				&& cur.dmPelsWidth == s_savedDevMode.dmPelsWidth
+				&& cur.dmPelsHeight == s_savedDevMode.dmPelsHeight
+				&& ( !( s_savedDevMode.dmFields & DM_BITSPERPEL ) || cur.dmBitsPerPel == s_savedDevMode.dmBitsPerPel ) )
+			{
+				need_cds = false;
+			}
+			if ( !need_cds || ChangeDisplaySettings( &s_savedDevMode, CDS_FULLSCREEN ) == DISP_CHANGE_SUCCESSFUL )
+				s_cdsActive = true;
+		}
 		if ( IsIconic( glw_state.hWnd ) )
 			ShowWindow( glw_state.hWnd, SW_RESTORE );
 		if ( IsIconic( glw_state.hWnd ) )
 			return;
-		SetForegroundWindow( glw_state.hWnd );
-		if ( gl_state.fullscreen )
-			SetWindowPos( glw_state.hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE );
+		if ( gl_state.fullscreen && s_modeChanged )
+			SetWindowPos( glw_state.hWnd, HWND_TOP, 0, 0,
+				(int)s_savedDevMode.dmPelsWidth, (int)s_savedDevMode.dmPelsHeight,
+				SWP_NOACTIVATE | SWP_SHOWWINDOW );
 
 		if ( glw_state.hDC && glw_state.hGLRC && qwglMakeCurrent )
 		{
@@ -1047,14 +1072,18 @@ static void GLimp_AppActivate_wgl( qboolean active )
 	else
 	{
 		// always drop WS_EX_TOPMOST so desktop windows are never trapped behind KPX on Alt-Tab
-		if ( gl_state.fullscreen || ( GetWindowLong( glw_state.hWnd, GWL_EXSTYLE ) & WS_EX_TOPMOST ) )
+		if ( GetWindowLong( glw_state.hWnd, GWL_EXSTYLE ) & WS_EX_TOPMOST )
 			SetWindowPos( glw_state.hWnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE );
 
-		// a fullscreen window minimises itself and restores desktop mode when legacy CDS is active
-		if ( gl_state.fullscreen )
+		// only restore desktop display mode and minimize when legacy CDS changed the monitor mode;
+		// borderless desktop fullscreen (vid_nativefs 1) stays non-topmost so Alt-Tab is instant and blink-free
+		if ( gl_state.fullscreen && s_modeChanged )
 		{
-			if ( s_modeChanged )
+			if ( s_cdsActive )
+			{
 				ChangeDisplaySettings( 0, 0 );
+				s_cdsActive = false;
+			}
 			if ( !IsIconic( glw_state.hWnd ) )
 				ShowWindow( glw_state.hWnd, SW_MINIMIZE );
 		}

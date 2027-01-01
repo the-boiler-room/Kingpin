@@ -2449,6 +2449,70 @@ static player_state_t *CL_OldPlayerState (qboolean *teleported)
 	return &CL_OldFrame (teleported)->playerstate;
 }
 
+/* Brackets non-predicted spectator/chasecam/eyecam snapshots around cl_render_time_ms across
+ * cl.frames[] so cl_interp_auto/cl_interp_ring render smoothly in lockstep with world entities
+ * instead of clamping negative cl_lerp_move to 0.0 on oldframe -> cl.frame. */
+static qboolean CL_BracketViewFrames (double render_ms, frame_t **out_from, frame_t **out_to,
+	float *out_lerp, qboolean *out_teleported)
+{
+	enum { MAX_HIST = 8 };
+	frame_t *rev[MAX_HIST];
+	frame_t *ord[MAX_HIST];
+	int times[MAX_HIST];
+	int count = 0;
+	int mask = CL_UpdateMask ();
+	int sf = cl.frame.serverframe;
+	int i, from_i = 0, to_i = 0;
+	float lerp = 0.0f;
+	qboolean jumped = false;
+
+	if (!cl.frame.valid)
+		return false;
+
+	rev[count++] = &cl.frame;
+	for (i = 1; i < MAX_HIST && sf - i >= 0; i++)
+	{
+		frame_t *prev = &cl.frames[(sf - i) & mask];
+		frame_t *next = rev[count - 1];
+		qboolean step_jump;
+
+		if (!prev->valid || prev->serverframe != sf - i)
+			break;
+		if (prev->servertime >= next->servertime)
+			break;
+		step_jump = (abs (prev->kpx_pm_origin[0] - next->kpx_pm_origin[0]) > 256 * 8
+			|| abs (prev->kpx_pm_origin[1] - next->kpx_pm_origin[1]) > 256 * 8
+			|| abs (prev->kpx_pm_origin[2] - next->kpx_pm_origin[2]) > 256 * 8
+			|| next->playerstate.stats[STAT_SWITCH_CAMERA]
+			|| (next->playerstate.pmove.pm_type == PM_FREEZE
+				&& (next->playerstate.pmove.pm_flags & PMF_NO_PREDICTION)
+				&& prev->playerstate.pmove.pm_time != next->playerstate.pmove.pm_time)) ? true : false;
+		if (step_jump)
+		{
+			if (i == 1)
+				jumped = true;
+			break;
+		}
+		rev[count++] = prev;
+	}
+
+	for (i = 0; i < count; i++)
+	{
+		ord[i] = rev[count - 1 - i];
+		times[i] = ord[i]->servertime;
+	}
+
+	if (!CL_View_BracketTimes (times, count, render_ms, (float)CL_CLOCK_EXTRAP, &from_i, &to_i, &lerp))
+		return false;
+
+	*out_from = ord[from_i];
+	*out_to = ord[to_i];
+	*out_lerp = lerp;
+	if (out_teleported)
+		*out_teleported = jumped;
+	return true;
+}
+
 /* a model of an animated entity: the entity's request, if the model's own table agrees (CL_AnimPartHandle), else the plain frames */
 #define CL_ADD_ANIM_ENT()	do { ent.anim = anim_handle ? (unsigned short)CL_AnimPartHandle (anim_handle, ent.model) : 0; V_AddEntity (&ent); } while (0)
 
@@ -3276,13 +3340,15 @@ static qboolean CL_Taunt_ComputeLegs (const entity_state_t *s1, const centity_t 
 	return true;
 }
 
-static void CL_TraceFlashlight (const vec3_t start_in, const vec3_t forward, int ignore_entnum, vec3_t out_end)
+static void CL_TraceFlashlight (const vec3_t start_in, const vec3_t forward, int ignore_entnum,
+	vec3_t out_end, qboolean *out_cull_likely)
 {
 	vec3_t	start, end;
 	vec3_t	mins = { -8.0f, -8.0f, -8.0f };
 	vec3_t	maxs = {  8.0f,  8.0f,  8.0f };
 	trace_t	tr;
 	qboolean hit_alpha;
+	qboolean cull_likely = false;
 
 	VectorCopy (start_in, start);
 	VectorMA (start, 8194.0f, forward, end);
@@ -3295,13 +3361,14 @@ static void CL_TraceFlashlight (const vec3_t start_in, const vec3_t forward, int
 	hit_alpha = false;
 	if (tr.fraction < 1.0f)
 	{
-		if ((tr.contents & CONTENTS_ALPHA) || (tr.surface && (tr.surface->flags & 0x1000)))
+		if ((tr.contents & CONTENTS_ALPHA) || (tr.surface && (tr.surface->flags & (0x1000 | SURF_TRANS33 | SURF_TRANS66))))
 			hit_alpha = true;
 		else if (tr.ent && tr.ent != (struct edict_s *)1 && (((entity_state_t *)tr.ent)->renderfx2 & 512))
 			hit_alpha = true;
 	}
 	if (hit_alpha)
 	{
+		cull_likely = true;
 		VectorMA (tr.endpos, 8.0f, forward, start);
 		tr = CM_BoxTrace (start, end, mins, maxs, 0, MASK_SHOT);
 		if (tr.fraction < 1.0f)
@@ -3310,12 +3377,37 @@ static void CL_TraceFlashlight (const vec3_t start_in, const vec3_t forward, int
 	}
 
 	VectorCopy (tr.endpos, out_end);
+
+	if (out_cull_likely)
+	{
+		if (tr.allsolid || tr.startsolid || tr.fraction >= 0.999f
+			|| (tr.surface && (tr.surface->flags & SURF_SKY))
+			|| VectorDistance (start_in, out_end) > 768.0f)
+		{
+			cull_likely = true;
+		}
+		else if (cl.model_clip[1])
+		{
+			vec3_t s_pos, e_pos;
+			int s_leaf, e_leaf, s_area, e_area;
+			VectorCopy (start_in, s_pos);
+			VectorCopy (out_end, e_pos);
+			s_leaf = CM_PointLeafnum (s_pos);
+			e_leaf = CM_PointLeafnum (e_pos);
+			s_area = CM_LeafArea (s_leaf);
+			e_area = CM_LeafArea (e_leaf);
+			if (CM_LeafCluster (e_leaf) < 0 || (s_area > 0 && (e_area <= 0 || !CM_AreasConnected (s_area, e_area))))
+				cull_likely = true;
+		}
+		*out_cull_likely = cull_likely;
+	}
 }
 
 static void CL_GetLocalFlashlightPose (vec3_t out_org, vec3_t out_fwd)
 {
 	const player_state_t *ps = &cl.frame.playerstate;
-	frame_t *oldframe;
+	frame_t *from_f, *to_f;
+	float lerp = cl_lerp_move;
 	int i;
 
 	if (cl_predict->value && !(ps->pmove.pm_flags & (PMF_NO_PREDICTION | PMF_CHASECAM)) && !cl.attractloop)
@@ -3326,14 +3418,27 @@ static void CL_GetLocalFlashlightPose (vec3_t out_org, vec3_t out_fwd)
 		return;
 	}
 
-	oldframe = &cl.frames[(cl.frame.serverframe - 1) & CL_UpdateMask ()];
-	if (oldframe->serverframe != cl.frame.serverframe - 1 || !oldframe->valid)
-		oldframe = &cl.frame;
+	from_f = &cl.frames[(cl.frame.serverframe - 1) & CL_UpdateMask ()];
+	if (from_f->serverframe != cl.frame.serverframe - 1 || !from_f->valid)
+		from_f = &cl.frame;
+	to_f = &cl.frame;
+	if (cl_clock_smooth && cl_interp_ring && cl_interp_ring->value
+		&& CL_KPXClientOptsAllowed () && !cl_timedemo->value)
+	{
+		frame_t *bf, *bt;
+		float bl;
+		if (CL_BracketViewFrames (cl_render_time_ms, &bf, &bt, &bl, NULL))
+		{
+			from_f = bf;
+			to_f = bt;
+			lerp = bl;
+		}
+	}
 	for (i = 0; i < 3; i++)
 	{
-		float o0 = oldframe->kpx_pm_origin[i] * 0.125f;
-		float o1 = cl.frame.kpx_pm_origin[i] * 0.125f;
-		out_org[i] = o0 + cl_lerp_move * (o1 - o0);
+		float o0 = from_f->kpx_pm_origin[i] * 0.125f;
+		float o1 = to_f->kpx_pm_origin[i] * 0.125f;
+		out_org[i] = o0 + lerp * (o1 - o0);
 	}
 	if (!cl.attractloop && !(ps->pmove.pm_flags & PMF_NO_PREDICTION))
 		AngleVectors (cl.predicted_angles, out_fwd, NULL, NULL);
@@ -3806,7 +3911,18 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 		interp_viewz += CL_PredCrouchOffsetZ (ps, ops, cl_lerp_move, fl_teleported);
 	}
 
-	local_alive = (!cl.attractloop && ps->pmove.pm_type < PM_DEAD && ps->stats[STAT_HEALTH] > 0);
+	{
+		qboolean is_eyecam_ps = (!cl.attractloop
+			&& ps->pmove.pm_type == PM_FREEZE
+			&& (ps->pmove.pm_flags & PMF_NO_PREDICTION)
+			&& !(ps->pmove.pm_flags & PMF_CHASECAM)
+			&& ps->stats[STAT_HEALTH] > 0
+			&& ps->pmove.pm_time >= 1 && ps->pmove.pm_time <= CL_FL_ActiveMaxClients ()
+			&& ps->pmove.pm_time != cl.playernum + 1
+			&& (ps->viewoffset[2] > 1.0f || ps->gunindex != 0)) ? true : false;
+		local_alive = (!cl.attractloop && ps->stats[STAT_HEALTH] > 0
+			&& (ps->pmove.pm_type < PM_DEAD || is_eyecam_ps)) ? true : false;
+	}
 	if (local_alive)
 	{
 		if (!fl_local_was_alive)
@@ -3885,6 +4001,7 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 			&& ps->pmove.pm_type == PM_FREEZE
 			&& (ps->pmove.pm_flags & PMF_NO_PREDICTION)
 			&& !(ps->pmove.pm_flags & PMF_CHASECAM)
+			&& (ps->viewoffset[2] > 1.0f || ps->gunindex != 0)
 			&& ps->pmove.pm_time >= 1 && ps->pmove.pm_time <= CL_FL_ActiveMaxClients ()
 			&& ps->pmove.pm_time != cl.playernum + 1)
 		{
@@ -3919,9 +4036,22 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 		int spot_count = (fl_snap_sframe == frame->serverframe) ? fl_snap_count : 0;
 		vec3_t eye_hit;
 		qboolean have_eye_hit = false;
+		qboolean waist_cull_likely = false;
+		qboolean eye_cull_likely = false;
 
 		memset (claimed, 0, sizeof(claimed));
 		memset (spot_is_local, 0, sizeof(spot_is_local));
+
+		if (local_alive && (spot_count > 0 || fl_local_active_until >= cls.realtime))
+		{
+			/* Trace BOTH waist origin (matching legacy servers' Think_FlashLight from ent->s.origin)
+			 * AND eye origin (matching updated KPX eye-height Think_FlashLight + 1P sightline),
+			 * even when spot_count == 0 so PHS/sky/alpha/far culling never triggers false drops. */
+			CL_TraceFlashlight (player_org, aim_fwd, viewed_entnum, live_hit, &waist_cull_likely);
+			have_live_hit = true;
+			CL_TraceFlashlight (eye_org, aim_fwd, viewed_entnum, eye_hit, &eye_cull_likely);
+			have_eye_hit = true;
+		}
 
 		if (local_alive && spot_count > 0)
 		{
@@ -3932,13 +4062,6 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 			int was_on = (fl_local_active_until >= cls.realtime || auth_on) ? 1 : 0;
 			int unowned_fallback_idx = -1;
 			float unowned_fallback_dist = 1e9f;
-
-			/* Trace BOTH waist origin (matching legacy servers' Think_FlashLight from ent->s.origin)
-			 * AND eye origin (matching updated KPX eye-height Think_FlashLight + 1P sightline). */
-			CL_TraceFlashlight (player_org, aim_fwd, viewed_entnum, live_hit);
-			have_live_hit = true;
-			CL_TraceFlashlight (eye_org, aim_fwd, viewed_entnum, eye_hit);
-			have_eye_hit = true;
 
 			/* Pass 1: Deterministic owner-tagged spots from KPX servers (zero guesswork). */
 			for (s = 0; s < spot_count; s++)
@@ -4085,20 +4208,35 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 		else if (fl_local_active_until >= cls.realtime)
 		{
 			/* Rate-independent slack on servers without vrfl sync (identical across 10 Hz .. 40+ Hz):
-			 * fast drop (~120-200 ms) on explicit local off toggle; 1.1 s (2.2 s sky/far) on
-			 * brief PHS/occlusion/flick misses, with 15 s recovery grace if it still drops. */
+			 * fast drop (~120-200 ms) on explicit local off toggle; hold indefinitely when aiming at
+			 * sky, alpha/grates, far PHS/unconnected areas, or upward; only drop without recent_off
+			 * if staring at a close solid wall in our own area with no server spot for 1.8 s. */
 			qboolean recent_off_now = (cls.realtime >= fl_local_cmd_off_ms && cls.realtime - fl_local_cmd_off_ms <= 900);
-			qboolean sky_or_far = (aim_fwd[2] > 0.20f || (have_live_hit && VectorDistance (player_org, live_hit) > 1024.0f));
+			qboolean cull_likely = (aim_fwd[2] > 0.20f || waist_cull_likely || eye_cull_likely
+				|| (have_live_hit && VectorDistance (player_org, live_hit) > 768.0f)) ? true : false;
 			int unseen_ms = (fl_local_last_seen_ms > 0 && cls.realtime >= fl_local_last_seen_ms)
 				? (cls.realtime - fl_local_last_seen_ms) : 0;
 
-			fl_local_missed++;
-			if (CL_FL_ShouldDropLocal (fl_local_missed, unseen_ms, recent_off_now ? 1 : 0, sky_or_far ? 1 : 0))
+			if (!recent_off_now && cull_likely)
 			{
-				fl_local_active_until = 0;
-				fl_local_last_seen_ms = 0;
-				if (!recent_off_now)
-					fl_sky_grace_until = cls.realtime + 15000;
+				fl_local_active_until = cls.realtime + 2500;
+				fl_local_last_seen_ms = cls.realtime;
+				fl_local_missed = 0;
+			}
+			else
+			{
+				fl_local_missed++;
+				if (CL_FL_ShouldDropLocal (fl_local_missed, unseen_ms, recent_off_now ? 1 : 0, 0))
+				{
+					fl_local_active_until = 0;
+					fl_local_last_seen_ms = 0;
+					if (!recent_off_now)
+						fl_sky_grace_until = cls.realtime + 15000;
+				}
+				else if (!recent_off_now)
+				{
+					fl_local_active_until = cls.realtime + 2500;
+				}
 			}
 		}
 
@@ -4609,7 +4747,7 @@ void CL_AddSmoothFlashlights (const frame_t *frame)
 		if (local_alive && local_lit > 0.005f && !projected_ok)
 		{
 			vec3_t fallback_hit;
-			CL_TraceFlashlight (eye_org, have_local_pitched ? local_pitched_fwd : aim_fwd, viewed_entnum, fallback_hit);
+			CL_TraceFlashlight (eye_org, have_local_pitched ? local_pitched_fwd : aim_fwd, viewed_entnum, fallback_hit, NULL);
 			V_AddLight (fallback_hit, 300.0f * local_lit, 0.8f * local_lit, 0.6f * local_lit, 0.6f * local_lit);
 			V_AddLight (fallback_hit, 100.0f * local_lit, 1.0f * local_lit, 1.0f * local_lit, 1.0f * local_lit);
 		}
@@ -5836,7 +5974,7 @@ void CL_AddPacketEntities (frame_t *frame)
 CL_AddViewWeapon
 ==============
 */
-void CL_AddViewWeapon (player_state_t *ps, player_state_t *ops)
+static void CL_AddViewWeaponEx (player_state_t *ps, player_state_t *ops, float gun_lerp, float gun_lerpfrac)
 {
 	extern int		scr_shot_flags;
 	entity_t		gun;		// view model
@@ -5925,9 +6063,9 @@ void CL_AddViewWeapon (player_state_t *ps, player_state_t *ops)
 			for (i=0 ; i<3 ; i++)
 			{
 				gun.origin[i] = cl.refdef.vieworg[i] + ops->gunoffset[i]
-					+ cl_lerp_move * (ps->gunoffset[i] - ops->gunoffset[i]);
+					+ gun_lerp * (ps->gunoffset[i] - ops->gunoffset[i]);
 				gun.angles[i] = gun_base_angles[i] + LerpAngle (ops->gunangles[i],
-					ps->gunangles[i], cl_lerp_move);
+					ps->gunangles[i], gun_lerp);
 			}
 		}
 
@@ -5955,7 +6093,7 @@ void CL_AddViewWeapon (player_state_t *ps, player_state_t *ops)
 			gun.renderfx2 |= RF2_DIR_LIGHTS;
 		if (ps->rdflags & RDF_NOLERP)
 			gun.renderfx2 |= RF2_8;
-		gun.backlerp = 1.0 - cl.lerpfrac;
+		gun.backlerp = 1.0 - gun_lerpfrac;
 		if (vr_hand_melee && !gun_frame)
 		{
 			/* Suppress canned Pipe/Crowbar swing animation frames (5..13) in 6DOF VR motion mode
@@ -5979,7 +6117,7 @@ void CL_AddViewWeapon (player_state_t *ps, player_state_t *ops)
 		}
 		else if (!gun_frame && !(ps->rdflags & RDF_NOLERP) && cls.frame_msec < 100)
 		{
-			float now_ms = (float)cl.frame.servertime - (1.0f - cl.lerpfrac) * (float)cls.frame_msec;
+			float now_ms = (float)cl.frame.servertime - (1.0f - gun_lerpfrac) * (float)cls.frame_msec;
 			CL_AnimLerp_Eval (&cl_vwep_anim_lerp, gun.frame, now_ms, &gun.oldframe, &gun.backlerp);
 		}
 	}
@@ -6129,6 +6267,11 @@ void CL_AddViewWeapon (player_state_t *ps, player_state_t *ops)
 	}
 }
 
+void CL_AddViewWeapon (player_state_t *ps, player_state_t *ops)
+{
+	CL_AddViewWeaponEx (ps, ops, cl_lerp_move, cl.lerpfrac);
+}
+
 
 /*
 ===============
@@ -6258,8 +6401,11 @@ void CL_CalcViewValues (void)
 	int			i;
 	float		lerp;
 	frame_t		*oldframe;
-	player_state_t	*ps, *ops;
-	qboolean	teleported;
+	frame_t		*view_from, *view_to;
+	player_state_t	*ps, *ops, *v_ps, *v_ops;
+	qboolean	teleported, view_teleported;
+	qboolean	using_view_bracket = false;
+	float		view_lerp, view_lerpfrac;
 	int			dt;
 	vec3_t		fwd, up, angs, dir, diff, tmp, endpt, target;
 	trace_t		trace;
@@ -6283,6 +6429,13 @@ void CL_CalcViewValues (void)
 	ops = &oldframe->playerstate;
 
 	lerp = cl_lerp_move;		// the view's movement between the snapshots (and a little past them, see CL_AddEntities)
+	view_from = oldframe;
+	view_to = &cl.frame;
+	v_ps = ps;
+	v_ops = ops;
+	view_lerp = lerp;
+	view_lerpfrac = cl.lerpfrac;
+	view_teleported = teleported;
 
 	// calculate the origin
 	if ((cl_predict->value) && !(ps->pmove.pm_flags & (PMF_NO_PREDICTION|PMF_CHASECAM)))
@@ -6311,32 +6464,44 @@ void CL_CalcViewValues (void)
 		}
 	}
 	else
-	{	// just use interpolated values (demo playback, 1P CHASE_EYECAM, PMF_NO_PREDICTION)
+	{	// just use interpolated values (demo playback, 1P CHASE_EYECAM, 3P chasecam, PMF_NO_PREDICTION)
 		qboolean np_step_smooth = (CL_KPXClientOptsAllowed () && !cl_timedemo->value
 			&& cls.frame_msec > 0 && cls.frame_msec < 90
 			&& cl_clock_smooth && cl_phys_smooth && cl_phys_smooth->value != 0.0f) ? true : false;
 
-		if (!np_step_smooth || teleported || cl_np_step_servercount != cl.servercount
-			|| (cl_np_step_sframe >= 0 && cl.frame.serverframe < cl_np_step_sframe))
+		if (cl_clock_smooth && cl_interp_ring && cl_interp_ring->value
+			&& CL_KPXClientOptsAllowed () && !cl_timedemo->value
+			&& CL_BracketViewFrames (cl_render_time_ms, &view_from, &view_to, &view_lerp, &view_teleported))
+		{
+			using_view_bracket = true;
+			v_ops = &view_from->playerstate;
+			v_ps = &view_to->playerstate;
+			view_lerpfrac = (view_lerp < 0.0f) ? 0.0f : (view_lerp > 1.0f ? 1.0f : view_lerp);
+		}
+
+		if (!np_step_smooth || view_teleported || cl_np_step_servercount != cl.servercount
+			|| (cl_np_step_sframe >= 0 && view_to->serverframe < cl_np_step_sframe))
 		{
 			cl_np_step_servercount = cl.servercount;
-			cl_np_step_sframe = cl.frame.serverframe;
+			cl_np_step_sframe = view_to->serverframe;
 			cl_np_step_amount = 0.0f;
 			cl_np_step_start_ms = 0.0;
 			cl_np_step_span_dz = 0.0f;
 		}
-		else if (cl.frame.serverframe != cl_np_step_sframe)
+		else if (view_to->serverframe != cl_np_step_sframe)
 		{
-			double span_start_ms = (double)(cl.frame.servertime - cls.frame_msec);
+			double span_start_ms = using_view_bracket ? (double)view_from->servertime
+				: (double)(view_to->servertime - cls.frame_msec);
 			cl_np_step_span_dz = 0.0f;
 			if (cl_render_time_ms >= span_start_ms)
 			{
-				if (oldframe->serverframe == cl.frame.serverframe - 1
-					&& !(ps->pmove.pm_flags & PMF_CHASECAM)
-					&& (ps->pmove.pm_type == PM_NORMAL || ps->pmove.pm_type == PM_FREEZE))
+				if (view_from->serverframe == view_to->serverframe - 1
+					&& !(v_ps->pmove.pm_flags & PMF_CHASECAM)
+					&& (v_ps->pmove.pm_type == PM_NORMAL
+						|| (v_ps->pmove.pm_type == PM_FREEZE && v_ps->viewoffset[2] > 1.0f)))
 				{
-					int step_dz = cl.frame.kpx_pm_origin[2] - oldframe->kpx_pm_origin[2];
-					if (step_dz > 63 && step_dz < 160 && (ps->pmove.pm_flags & PMF_ON_GROUND))
+					int step_dz = view_to->kpx_pm_origin[2] - view_from->kpx_pm_origin[2];
+					if (step_dz > 63 && step_dz < 160 && (v_ps->pmove.pm_flags & PMF_ON_GROUND))
 					{
 						float rem = 0.0f;
 						if (cl_np_step_amount > 0.0f && cl_np_step_start_ms > 0.0)
@@ -6353,27 +6518,27 @@ void CL_CalcViewValues (void)
 						cl_np_step_start_ms = span_start_ms;
 					}
 				}
-				cl_np_step_sframe = cl.frame.serverframe;
+				cl_np_step_sframe = view_to->serverframe;
 			}
 		}
 
 		for (i=0 ; i<2 ; i++)
-			cl.refdef.vieworg[i] = oldframe->kpx_pm_origin[i]*0.125 + ops->viewoffset[i] 
-				+ lerp * (cl.frame.kpx_pm_origin[i]*0.125 + ps->viewoffset[i] 
-				- (oldframe->kpx_pm_origin[i]*0.125 + ops->viewoffset[i]) );
+			cl.refdef.vieworg[i] = view_from->kpx_pm_origin[i]*0.125 + v_ops->viewoffset[i] 
+				+ view_lerp * (view_to->kpx_pm_origin[i]*0.125 + v_ps->viewoffset[i] 
+				- (view_from->kpx_pm_origin[i]*0.125 + v_ops->viewoffset[i]) );
 
 		if (np_step_smooth && cl_np_step_span_dz > 0.0f)
 		{
 			/* Pin the ground stair Z jump to post-step origin while lerping viewoffset smoothly;
 			 * the 100 ms render-clock offset below owns the entire vertical stair glide. */
-			cl.refdef.vieworg[2] = cl.frame.kpx_pm_origin[2]*0.125 + ops->viewoffset[2]
-				+ lerp * (ps->viewoffset[2] - ops->viewoffset[2]);
+			cl.refdef.vieworg[2] = view_to->kpx_pm_origin[2]*0.125 + v_ops->viewoffset[2]
+				+ view_lerp * (v_ps->viewoffset[2] - v_ops->viewoffset[2]);
 		}
 		else
 		{
-			cl.refdef.vieworg[2] = oldframe->kpx_pm_origin[2]*0.125 + ops->viewoffset[2]
-				+ lerp * (cl.frame.kpx_pm_origin[2]*0.125 + ps->viewoffset[2]
-				- (oldframe->kpx_pm_origin[2]*0.125 + ops->viewoffset[2]) );
+			cl.refdef.vieworg[2] = view_from->kpx_pm_origin[2]*0.125 + v_ops->viewoffset[2]
+				+ view_lerp * (view_to->kpx_pm_origin[2]*0.125 + v_ps->viewoffset[2]
+				- (view_from->kpx_pm_origin[2]*0.125 + v_ops->viewoffset[2]) );
 		}
 
 		if (np_step_smooth && cl_np_step_amount > 0.0f && cl_np_step_start_ms > 0.0)
@@ -6400,7 +6565,7 @@ void CL_CalcViewValues (void)
 	else
 	{	// just use interpolated values
 		for (i=0 ; i<3 ; i++)
-			cl.refdef.viewangles[i] = LerpAngle (ops->viewangles[i], ps->viewangles[i], lerp);
+			cl.refdef.viewangles[i] = LerpAngle (v_ops->viewangles[i], v_ps->viewangles[i], view_lerp);
 	}
 
 	// cl_async: the kick angles ease from one snapshot's to the next (CL_ViewEase)
@@ -6665,7 +6830,10 @@ void CL_CalcViewValues (void)
 #endif
 	   )
 	{
-		CL_AddViewWeapon (ps, ops);
+		if (using_view_bracket)
+			CL_AddViewWeaponEx (v_ps, v_ops, view_lerp, view_lerpfrac);
+		else
+			CL_AddViewWeapon (ps, ops);
 		CL_KPX_AddViewBag (ps, ops);
 		CL_KPX_AddViewKickLeg (ps, ops);
 	}

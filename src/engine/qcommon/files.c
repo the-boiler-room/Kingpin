@@ -279,6 +279,7 @@ cvar_t	*fs_cddir;
 cvar_t	*fs_gamedirvar;
 static cvar_t	*fs_writedir;
 qboolean	fs_exec_autoexec_as_stufftext = false;
+qboolean	fs_mod_autoexec_active = false;
 
 typedef struct filelink_s
 {
@@ -1912,7 +1913,7 @@ void FS_ExecAutoexec (void)
 	if (found)
 	{
 		if (fs_exec_autoexec_as_stufftext)
-			Cbuf_AddStuffText ("exec autoexec.cfg\n");
+			Cbuf_AddLocalText ("cl_mod_autoexec_begin\nexec autoexec.cfg\ncl_mod_autoexec_end\n");
 		else
 			Cbuf_AddLocalText ("exec autoexec.cfg\n");
 	}

@@ -3678,7 +3678,7 @@ void SCR_UpdateScreen (void)
 		cvar_t *bq = Cvar_FindVar ("cl_bench_quit");
 		if (!bq || bq->value <= 0.0f)
 		{
-			if (cls.state == ca_active && cls.key_dest == key_game && !CL_DownloadActive ())
+			if (!CL_DownloadActive () && ((cls.state == ca_active && cls.key_dest == key_game) || (vid_fullscreen && vid_fullscreen->value)))
 				return;
 			if (cls.realtime >= s_last_bg_draw_ms && (cls.realtime - s_last_bg_draw_ms) < 250)
 				return;

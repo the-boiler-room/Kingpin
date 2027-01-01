@@ -167,10 +167,37 @@ void Sys_SetLogDir (const char *dir)
 	strncpy (g_stub_logdir, dir, sizeof(g_stub_logdir) - 1);
 	g_stub_logdir[sizeof(g_stub_logdir) - 1] = 0;
 }
+static int g_sec10_mod_ae_seen = 0;
+static int g_sec10_from_server_seen = 0;
+
+static void Mock_ModAutoexecBegin_f (void)
+{
+	if (Cmd_LocalOnly ("cl_mod_autoexec_begin"))
+		return;
+	fs_mod_autoexec_active = true;
+}
+
+static void Mock_ModAutoexecEnd_f (void)
+{
+	if (Cmd_LocalOnly ("cl_mod_autoexec_end"))
+		return;
+	fs_mod_autoexec_active = false;
+}
+
+static void Mock_CheckLocal_f (void)
+{
+	if (fs_mod_autoexec_active)
+		g_sec10_mod_ae_seen++;
+	if (Cmd_FromServer ())
+		g_sec10_from_server_seen++;
+}
+
 FILE *Sys_FOpenShared (const char *path, const char *mode) { return fopen (path, mode); }
 char *Sys_FindFirst (char *path, unsigned musthave, unsigned canthave)
 {
-	(void)path; (void)musthave; (void)canthave;
+	(void)musthave; (void)canthave;
+	if (path && !strchr (path, '*') && !strchr (path, '?') && Sys_FileExists (path))
+		return path;
 	return NULL;
 }
 char *Sys_FindNext (unsigned musthave, unsigned canthave) { (void)musthave; (void)canthave; return NULL; }
@@ -305,6 +332,9 @@ int main (void)
 	Cmd_Init ();
 	Cvar_Init ();
 	Cmd_AddCommand ("mark", Mock_CaptureEcho_f);
+	Cmd_AddCommand ("cl_mod_autoexec_begin", Mock_ModAutoexecBegin_f);
+	Cmd_AddCommand ("cl_mod_autoexec_end", Mock_ModAutoexecEnd_f);
+	Cmd_AddCommand ("check_local", Mock_CheckLocal_f);
 
 #ifdef _WIN32
 	{
@@ -765,6 +795,42 @@ int main (void)
 			CHECK (FS_FileGamedir ("loose_dir") == -1,
 				"section 9: FS_FileGamedir rejects loose directory");
 		}
+	}
+
+	/* ------------------------------------------------------------------
+	 * 10. Remote mod local autoexec.cfg runs as local text (never tainted
+	 *     by CBUF_SERVER), bracketed by cl_mod_autoexec_begin/end so
+	 *     nested local execs (e.g. joybinds.cfg) keep F11/F12 screenshot
+	 *     unblocked while staying transient.
+	 * ------------------------------------------------------------------ */
+	{
+		char ae_path[MAX_OSPATH + 64];
+		char jb_path[MAX_OSPATH + 64];
+
+		snprintf (ae_path, sizeof(ae_path), "%s/crash/autoexec.cfg", root);
+		snprintf (jb_path, sizeof(jb_path), "%s/crash/joybinds.cfg", root);
+		CHECK (write_text (ae_path, "exec joybinds.cfg\n"), "section 10: wrote crash/autoexec.cfg");
+		CHECK (write_text (jb_path, "check_local\nmark JOYBINDS_LOCAL\n"), "section 10: wrote crash/joybinds.cfg");
+
+		g_last_forwarded[0] = 0;
+		g_last_echo[0] = 0;
+		g_sec10_mod_ae_seen = 0;
+		g_sec10_from_server_seen = 0;
+		FS_SetRemoteModActive (true, false);
+		fs_exec_autoexec_as_stufftext = true;
+		Cvar_Set ("game", "crash");
+		fs_exec_autoexec_as_stufftext = false;
+		Cbuf_Execute ();
+		CHECK (g_sec10_mod_ae_seen == 1,
+			"section 10: fs_mod_autoexec_active was true inside nested joybinds.cfg (got %d)", g_sec10_mod_ae_seen);
+		CHECK (g_sec10_from_server_seen == 0,
+			"section 10: Cmd_FromServer was FALSE inside nested joybinds.cfg (got %d)", g_sec10_from_server_seen);
+		CHECK (!Cmd_FromServer (), "section 10: Cmd_FromServer false after autoexec");
+		CHECK (!fs_mod_autoexec_active, "section 10: fs_mod_autoexec_active false after autoexec");
+		CHECK (strstr (g_last_echo, "JOYBINDS_LOCAL") != NULL,
+			"section 10: nested joybinds.cfg executed cleanly from crash/autoexec.cfg");
+		FS_SetRemoteModActive (false, false);
+		Cvar_Set ("game", "");
 	}
 
 	if (have_orig_cwd)

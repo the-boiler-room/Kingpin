@@ -756,7 +756,7 @@ void Key_SetBinding (int keynum, char *binding)
 	 *   <mod>/kpx_binds.cfg without polluting main's startup bindings.
 	 * - Otherwise update startup bindings / kpx_config.cfg, and also sync per-mod
 	 *   <mod>/kpx_binds.cfg when launched directly into a mod (+set game <mod>). */
-	if (cl_config_loaded && !key_restoring_startup && !cmd_from_server_stufftext && !Cmd_FromServer ())
+	if (cl_config_loaded && !key_restoring_startup && !fs_mod_autoexec_active && !cmd_from_server_stufftext && !Cmd_FromServer ())
 	{
 		if (cl_remote_gamedir_changed)
 		{

@@ -65,9 +65,17 @@ int CL_FL_MergeSpotCluster (float spots[][3], int owners[], int *count, int max_
 int CL_FL_ComputeStallShift (int raw_dt_ms, int pending_stall_ms, int is_paused, int was_paused, int local_missed);
 
 /* Rate-independent (10 Hz .. 60 Hz) drop decision for an active local flashlight on servers without
-   authoritative vrfl sync. Requires both minimum missed snapshots AND elapsed unseen wall-clock ms
-   so 40 Hz servers do not auto-lower in 100 ms on brief PHS/sky/occlusion gaps. */
-int CL_FL_ShouldDropLocal (int missed_snaps, int unseen_ms, int recent_off, int sky_or_far);
+   authoritative vrfl sync. Drops promptly on explicit recent_off; holds indefinitely while
+   cull_likely (sky, alpha/grate, far PHS/area cull, or aiming up) and player didn't toggle off;
+   only times out after sustained miss when staring at a close solid wall in the same area. */
+int CL_FL_ShouldDropLocal (int missed_snaps, int unseen_ms, int recent_off, int cull_likely);
+
+/* Brackets a monotonic ascending timestamp array `times[0..count-1]` around `render_ms`
+   (never extrapolating backwards past times[0], clamping forward extrapolation to max_extrap_ms).
+   Writes bracket indices [out_from_idx, out_to_idx] and interpolation factor *out_lerp.
+   Returns 1 on success, 0 on invalid input. */
+int CL_View_BracketTimes (const int *times, int count, double render_ms, float max_extrap_ms,
+	int *out_from_idx, int *out_to_idx, float *out_lerp);
 
 /* Rate-independent (10 Hz .. 60 Hz) drop decision for an external 3P player flashlight tracker. */
 int CL_FL_ShouldDropExternal (int missed_snaps, int unseen_ms);
